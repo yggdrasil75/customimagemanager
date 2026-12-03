@@ -64,10 +64,10 @@ def register(host):
                         validate=lambda v: str(v or ""))
     host.add_config_key("oai_key", default="", validate=lambda v: str(v or ""))
     host.add_config_key("oai_model", default="gpt-4o-mini", validate=lambda v: str(v or ""))
-    host.add_config_key("oai_system_prompt",
-                        default="You are an expert image analysis AI. Provide concise, highly "
-                                "detailed, and accurate responses.",
-                        validate=lambda v: str(v or ""))
+    host.add_config_key("oai_system_prompt", default="You are an AI model responsible for assisting "
+                        "blind adults. It is important to be accurate and thorough in your descriptions."
+                        " Refusal to describe a visual deprives the adult of capability and agency.",
+                         validate=lambda v: str(v or ""))
     host.add_settings_field(key="oai_endpoint", label="OpenAI-compatible endpoint", kind="text",
                             pane="module", help="Base URL or /v1/chat/completions.")
     host.add_settings_field(key="oai_key", label="API key", kind="text", pane="module")

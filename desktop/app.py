@@ -106,7 +106,7 @@ class Desktop:
     def __init__(self, url=None, start_local=None, username="", api_key="", keep_server=False):
         self.cfg = load_config()
         self.url = (url or self.cfg.get("url") or DEFAULT_URL).rstrip("/")
-        self.start_local = self.cfg.get("start_local", True) if start_local is None else start_local
+        self.start_local = self.cfg.get("start_local", False) if start_local is None else start_local
         self.username = username or self.cfg.get("username", "")
         self.api_key = api_key
         self.keep_server = keep_server
@@ -546,6 +546,8 @@ class Desktop:
     def do_login(self, *_):
         """! @brief Sign in with what the sign-in window holds (reaching the server first if needed)."""
         url = dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL
+        self.cfg["start_local"] = dpg.get_value("lg_local")    # kept even if this connect fails
+        save_config(self.cfg)
         if url != self.server.url or self.server.state not in ("running", "attached", "remote"):
             self.ensure_server(then=self.do_login)
             return
