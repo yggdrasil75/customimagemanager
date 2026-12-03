@@ -9,7 +9,6 @@ import base64
 import contextlib
 import json
 import random
-import re
 import threading
 import time
 
@@ -17,6 +16,7 @@ import numpy as np
 import requests
 
 from optional_deps import optional_import
+from . import keywords
 cv2, _HAVE_CV2 = optional_import("cv2")
 
 HOST = None      # bound by module.register
@@ -301,11 +301,27 @@ def _boxes_of(msg):
     return (boxes if isinstance(boxes, list) else []), failed
 
 
-def parse(want, msg, choices=None):
+def tag_max_words():
+    """! @brief vlm_tag_max_words: the most words a tag may have (0 = any; -1 = tags kept
+    as the model wrote them, no clean-up)."""
+    try:
+        return int((HOST.config if HOST else {}).get("vlm_tag_max_words", 2))
+    except (TypeError, ValueError):
+        return 2
+
+
+def tag_style(prompt=""):
+    """! @brief "booru" or "plain" for a tag prompt (vlm_tag_style; "auto" = booru
+    when the prompt asks for booru tags)."""
+    return keywords.style_for(prompt, (HOST.config if HOST else {}).get("vlm_tag_style", "auto"))
+
+
+def parse(want, msg, choices=None, prompt=""):
     """! @brief A reply -> (value, flags). The value is what call() always returned
     for `want`; flags name what looks wrong with it (empty, truncated, ambiguous,
     malformed), which is what the confirming model is asked about in "flagged"
-    mode. No flags = the answer is well-formed (not necessarily right)."""
+    mode. No flags = the answer is well-formed (not necessarily right).
+    `prompt` picks the tag style (tag_style)."""
     flags = []
     if want == "boxes":
         raw, failed = _boxes_of(msg)
@@ -319,10 +335,17 @@ def parse(want, msg, choices=None):
     if not text:
         flags.append("empty")
     if want == "tags":
-        tags = [t.strip() for t in re.split(r'[,\n]', text) if t.strip()]
+        raw = [str(t).strip() for t in keywords.split_answer(text) if str(t).strip()]
+        max_words, style = tag_max_words(), tag_style(prompt)
+        if max_words < 0:
+            tags = list(dict.fromkeys(raw))
+        else:
+            if style == "booru" and max_words:
+                max_words = max(max_words, keywords.BOORU_MAX_WORDS)
+            tags, _ = keywords.clean(raw, max_words=max_words, style=style)
         if text and not tags:
             flags.append("empty")
-        if any(len(t.split()) > 6 for t in tags):
+        if any(len(t.split()) > 6 for t in raw):
             flags.append("sentence in tags")
         return tags, flags
     if want == "bool":
@@ -413,7 +436,7 @@ def verify(prompt, url, want, choices, draft, flags=None, timeout=600):
         return draft, False
     if _is_ok(msg.get("content")):
         return draft, False
-    fixed, fixed_flags = parse(want, msg, choices)
+    fixed, fixed_flags = parse(want, msg, choices, prompt)
     if fixed_flags:
         return draft, False          # the correction is no better formed than the draft
     return fixed, True
@@ -467,7 +490,7 @@ def call(prompt, image_bgr, want="text", choices=None, endpoint=None, verify_mod
     else:
         choice = request(messages, endpoint=endpoint, extra=extra, full=True)
     msg = choice.get("message") or {}
-    value, flags = parse(want, msg, choices)
+    value, flags = parse(want, msg, choices, prompt)
     if choice.get("finish_reason") == "length":
         flags.append("cut off")
     if extra:

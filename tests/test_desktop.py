@@ -411,3 +411,19 @@ def test_checks_field():
                               "options": opts})
     assert spec["value"] == ["movies"]
     assert schema.coerce(spec, ["movies", "music"]) == ["movies", "music"]
+
+
+def test_callback_defaults_survive_dispatch():
+    """`lambda s, a, u=i` (the loop-variable idiom) keeps i: dpg's own run_callbacks
+    filled u with user_data (None), so removing a tag raised TypeError."""
+    app = pytest.importorskip("desktop.app")
+    got = []
+    app.run_callbacks([
+        (lambda s, a, u=7: got.append(u), "btn", None, None),
+        (lambda s, a, u: got.append(u), "chk", True, "music"),
+        (lambda s, a: got.append(a), "inp", "text", None),
+        (lambda *_: got.append(len(_)), "x", 1, 2),
+        (lambda: got.append("none"), "x", 1, 2),
+        (None, "x", 1, 2),
+    ])
+    assert got == [7, "music", "text", 3, "none"]

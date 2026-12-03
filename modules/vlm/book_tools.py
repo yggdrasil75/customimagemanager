@@ -19,7 +19,7 @@ import re
 
 from flask import jsonify, request
 
-from . import client
+from . import client, keywords
 
 ## @brief Default prompts; each is an editable setting (vlm_prompt_<key>).
 PROMPTS = {
@@ -63,6 +63,10 @@ def parse_tags(raw) -> list[str]:
         if t and len(t) <= 40 and t not in seen and t not in _NOISE:
             seen.add(t)
             out.append(t)
+    limit = client.tag_max_words()
+    if limit >= 0:
+        # a book's tags run longer than an image's ("coming of age"): at least 3 words
+        out, _ = keywords.clean(out, max_words=limit and max(3, limit))
     return out[:20]
 
 
