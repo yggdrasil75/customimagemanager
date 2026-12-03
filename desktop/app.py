@@ -12,6 +12,7 @@ work happens on one thread.
 """
 
 import heapq
+import inspect
 import json
 import os
 import queue
@@ -66,6 +67,23 @@ def save_config(cfg):
             json.dump(cfg, f, indent=1)
     except OSError:
         pass
+
+
+def run_callbacks(jobs):
+    """! @brief dpg.run_callbacks, but a parameter with a default keeps it. dpg's fills every
+    parameter from (sender, app_data, user_data), so the loop-variable idiom
+    `lambda s, a, u=i: ...` got user_data (None) in place of i."""
+    for job in jobs or ():
+        fn = job[0]
+        if fn is None:
+            continue
+        params = inspect.signature(fn).parameters.values()
+        if any(p.kind is p.VAR_POSITIONAL for p in params):
+            n = 3
+        else:
+            n = sum(1 for p in params if p.default is p.empty
+                    and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD))
+        fn(*job[1:1 + min(n, 3)])
 
 
 def open_with_system(path):
@@ -448,7 +466,7 @@ class Desktop:
             while dpg.is_dearpygui_running():
                 self.pump()
                 self.tick()
-                dpg.run_callbacks(dpg.get_callback_queue())
+                run_callbacks(dpg.get_callback_queue())
                 dpg.render_dearpygui_frame()
         finally:
             self.shutdown()
@@ -804,6 +822,11 @@ class Desktop:
         if folder_mode:
             root = app_data.get("file_path_name") or ""
             if not os.path.isdir(root):
+                # the directory picker repeats the folder's name ("C:/pics/trip/trip") when
+                # the dialog is inside the folder it picks; that folder is current_path
+                root = app_data.get("current_path") or ""
+            if not os.path.isdir(root):
+                self.notify("not a folder: {}".format(app_data.get("file_path_name") or "?"), WARN)
                 return
             files = [p for p in upload._walk(root)
                      if not upload.is_sidecar(os.path.basename(p)) and

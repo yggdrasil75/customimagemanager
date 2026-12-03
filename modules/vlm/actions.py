@@ -29,7 +29,25 @@ DEFAULT_ACTIONS = [
     {"id": "3", "name": "Booru Tags", "prompt": "Generate a comma-separated list of Danbooru-style tags for the subjects and scene.", "target": "tags"},
     {"id": "4", "name": "Box Objects", "prompt": "Identify the main objects in the image and draw bounding boxes around them.", "target": "regions"},
     {"id": "5", "name": "Flag if bad", "prompt": "Assess this image: is it blurry, corrupted, a duplicate-looking screenshot, or otherwise low quality?", "target": "flag"},
+    {"id": "6", "name": "Natural Tags", "prompt": "List concise lowercase tags describing the subjects, setting, style, mood and notable details of this image. Respond ONLY as a comma-separated list.", "target": "tags"},
 ]
+
+## @brief Defaults added after the first release: offered once to a saved action list
+## (oai_actions_offered records which), so deleting one sticks.
+LATER_DEFAULTS = ("6",)
+
+
+def offer_new_defaults(saved, offered):
+    """! @brief (actions, offered) with each LATER_DEFAULTS action not yet offered appended,
+    unless the list already holds that id."""
+    actions, offered = list(saved), list(offered)
+    ids = {str(a.get("id")) for a in actions if isinstance(a, dict)}
+    for d in DEFAULT_ACTIONS:
+        if d["id"] in LATER_DEFAULTS and d["id"] not in offered:
+            offered.append(d["id"])
+            if d["id"] not in ids:
+                actions.append(dict(d))
+    return actions, offered
 
 
 def all_actions():

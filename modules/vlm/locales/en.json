@@ -55,6 +55,18 @@
       "label": "Flag yes/no and choice answers under this probability",
       "help": "0 = off. Needs a server that returns logprobs."
     },
+    "vlm_tag_style": {
+      "label": "AI tag style",
+      "options": {
+        "auto": "Auto (booru when the prompt asks for booru tags)",
+        "plain": "Natural tags",
+        "booru": "Booru tags"
+      }
+    },
+    "vlm_tag_max_words": {
+      "label": "Most words in an AI tag",
+      "help": "Longer answers are dropped as sentences (booru tags: at least 5). 0 = any length; -1 = keep tags exactly as the model wrote them."
+    },
     "image_categories": {
       "label": "Image categories (classify)",
       "help": "Comma-separated. Classification picks exactly one; it becomes the image's Type in the AI analysis."
@@ -168,6 +180,7 @@
     "vlm_2": "Describe Clothes",
     "vlm_3": "Booru Tags",
     "vlm_4": "Box Objects",
-    "vlm_5": "Flag if bad"
+    "vlm_5": "Flag if bad",
+    "vlm_6": "Natural Tags"
   }
 }
