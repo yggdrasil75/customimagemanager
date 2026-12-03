@@ -352,7 +352,11 @@
       cb.checked = S.original;
       cb.disabled = !S.crop;
       const lab = cb.closest('label');
-      if (lab) lab.classList.toggle('opacity-50', !S.crop);
+      if (lab) {
+        lab.classList.toggle('text-gray-500', !S.crop);
+        lab.classList.toggle('text-gray-300', !!S.crop);
+        lab.classList.toggle('cursor-pointer', !!S.crop);
+      }
     });
   }
 
@@ -509,7 +513,7 @@
     registerControlButton('viewer_toggles', { label: '↻', title: T('btn.rotate_right'), variant: 'secondary', feature: FEATURE, onclick: "metaRotate('current','right')" });
     registerControlButton('viewer_toggles', { label: T('btn.crop'), title: T('btn.crop_title'), variant: 'secondary', feature: FEATURE, onclick: 'metaCropStart()' });
     registerControlButton('viewer_toggles',
-      `<label class="me-original-wrap inline-flex items-center gap-1 text-xs text-gray-300 opacity-50" title="${esc(T('btn.original_title'))}">` +
+      `<label class="me-original-wrap inline-flex items-center gap-1 text-xs text-gray-500" title="${esc(T('btn.original_title'))}">` +
       `<input type="checkbox" class="me-original" disabled onchange="metaShowOriginal(this.checked)"> ${esc(T('btn.original'))}</label>`);
     registerControlButton('viewer_toggles', { label: T('location'), title: T('btn.location_title'), variant: 'secondary', feature: FEATURE, onclick: "metaLocation('current')" });
     registerControlButton('gallery_bulk', { label: '↺', title: T('btn.rotate_sel_left'), variant: 'secondary', feature: FEATURE, onclick: "metaRotate('selection','left')" });
