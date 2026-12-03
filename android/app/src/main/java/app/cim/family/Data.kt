@@ -10,9 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -28,6 +26,8 @@ class Prefs(ctx: Context) {
     fun str(id: Int, vararg args: Any?): String = appCtx.getString(id, *args)
     /** @brief The app's files dir (the JSON answer cache lives under it). */
     val filesDir: java.io.File get() = appCtx.filesDir
+    /** @brief The app's cache dir (sealed uploads are staged under it). */
+    val cacheDir: java.io.File get() = appCtx.cacheDir
     private val p = EncryptedSharedPreferences.create(
         ctx, "cim_family_secure",
         MasterKey.Builder(ctx).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
@@ -350,6 +350,20 @@ class Api(private val prefs: Prefs, private val baseOverride: String? = null) {
     fun push(sha: String, bucket: String, name: String, metadata: JSONObject, file: (() -> InputStream)?,
              replaces: List<String> = emptyList()): PushResult {
         val s = sealer()
+        // the sealed file goes up first, in pieces (a raw or a video in one request is more
+        // than a proxy in front of the server takes); the push then names the upload
+        var upload: String? = null
+        if (file != null) {
+            val dir = File(prefs.cacheDir, "push").apply { mkdirs() }
+            val sealed = File.createTempFile("push-", ".sealed", dir)
+            try {
+                sealed.outputStream().use { out -> file().use { s.sealStream(it, out) } }
+                upload = uploadSealed(sealed)
+            } finally {
+                sealed.delete()
+            }
+        }
+        // sealed after the upload: its timestamp must still be fresh when the push lands
         val meta = inner(JSONObject().put("origin_sha", sha).put("origin_id", prefs.deviceId)
             .put("folder", bucket).put("orig_name", name).put("metadata", metadata))
         if (file != null) meta.put("content_sha", sha)
@@ -357,19 +371,57 @@ class Api(private val prefs: Prefs, private val baseOverride: String? = null) {
         val mp = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("env", s.header.toString())
             .addFormDataPart("meta", s.sealMeta(meta))
-        if (file != null) {
-            val body = object : RequestBody() {
-                override fun contentType() = "application/octet-stream".toMediaType()
-                override fun writeTo(sink: BufferedSink) { file().use { s.sealStream(it, sink.outputStream()) } }
-            }
-            mp.addFormDataPart("file", "payload.bin", body)
-        }
+        if (upload != null) mp.addFormDataPart("upload", upload)
         return http.newCall(req("/push").post(mp.build()).build()).execute().use { r ->
             val j = JSONObject(check(r).body!!.string())
             if (!j.optBoolean("ok")) throw ApiException(j.optString("error", "refused"))
             PushResult(j.optBoolean("stored"), j.optBoolean("updated"), j.optBoolean("duplicate"), j.optBoolean("declined"),
                 j.optBoolean("queued"), j.optBoolean("need_file"), j.optString("filename"))
         }
+    }
+
+    /** @brief Send a sealed file through inbound/upload in the server's chunk size: a
+     *  dropped connection asks how much arrived and goes on from there, a 409 takes
+     *  the server's count. @return the upload id for the push. */
+    private fun uploadSealed(f: File): String {
+        val octet = "application/octet-stream".toMediaType()
+        val open = http.newCall(req("/upload").post(ByteArray(0).toRequestBody(octet)).build()).execute().use { r ->
+            JSONObject(check(r).body!!.string())
+        }
+        val id = open.getString("id")
+        val chunk = open.optInt("chunk", DEFAULT_PUSH_CHUNK).let { if (it <= 0) DEFAULT_PUSH_CHUNK else it }
+        val size = f.length()
+        var offset = open.optLong("received", 0L)
+        var fails = 0
+        val buf = ByteArray(chunk)
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            while (offset < size) {
+                val n = minOf(chunk.toLong(), size - offset).toInt()
+                raf.seek(offset)
+                raf.readFully(buf, 0, n)
+                val put = req("/upload/$id?offset=$offset").put(buf.toRequestBody(octet, 0, n)).build()
+                try {
+                    http.newCall(put).execute().use { r ->
+                        if (r.code == 409) {
+                            offset = JSONObject(r.body?.string() ?: "{}").optLong("received", offset)
+                            return@use
+                        }
+                        offset = JSONObject(check(r).body!!.string()).optLong("received", offset + n)
+                        fails = 0
+                    }
+                } catch (e: java.io.IOException) {
+                    // dropped connection: wait, ask how much arrived, go on from there
+                    if (++fails >= PUSH_CHUNK_RETRIES) throw e
+                    Thread.sleep(1000L * fails)
+                    try {
+                        http.newCall(req("/upload/$id").get().build()).execute().use { r ->
+                            offset = JSONObject(check(r).body!!.string()).optLong("received", offset)
+                        }
+                    } catch (x: java.io.IOException) { }
+                }
+            }
+        }
+        return id
     }
 
     /** @brief Which of these originals the server already has (batched, sealed both ways). */
@@ -407,6 +459,9 @@ class Api(private val prefs: Prefs, private val baseOverride: String? = null) {
     }
 
     companion object {
+        /** Piece size when the server doesn't say (it does: its upload chunk size). */
+        private const val DEFAULT_PUSH_CHUNK = 8 shl 20
+        private const val PUSH_CHUNK_RETRIES = 5
         /** One connection pool for every Api / ApiV2 instance. */
         private val HTTP: OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS).readTimeout(10, TimeUnit.MINUTES).writeTimeout(10, TimeUnit.MINUTES).build()

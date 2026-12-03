@@ -1167,10 +1167,109 @@ def register(host):
             opener, inner, _env = _open_envelope(peer, request.form.get("env"), request.form.get("meta"))
         except crypto.CryptoError as e:
             return _rejected(peer, e)
+        upload = request.form.get("upload", "").strip()
+        if upload:
+            # the sealed file arrived in pieces (inbound/upload): open the assembled part
+            part = _upload_part(peer, upload)
+            if not part or not os.path.exists(part):
+                return jsonify({"ok": False, "error": "unknown upload", "error_code": "no_upload"}), 404
+            try:
+                with _upload_lock(part), open(part, "rb") as f:
+                    body, code = _receive_push(peer, opener, inner, f)
+            finally:
+                try: os.remove(part)
+                except OSError: pass
+            return jsonify(body), code
         stream = request.files["file"].stream if "file" in request.files else None
         body, code = _receive_push(peer, opener, inner, stream)
         return jsonify(body), code
     host.add_route(INBOUND_PREFIX + "push", inbound_push, methods=["POST"])
+
+    # -- chunked push: a big sealed file (a camera raw, a video) in pieces small enough
+    # for any proxy in front of the server. POST inbound/upload opens one, PUT
+    # inbound/upload/<id>?offset=N appends exactly there (409 + the server's count on a
+    # wrong offset), GET says how much arrived, and POST inbound/push with form field
+    # upload=<id> in place of the file part ingests it. The part lives in the upload
+    # spool as <peer>-<id>.part: the core janitor drops it once idle for
+    # upload_session_hours. The bytes stay sealed until the push opens them.
+    _upload_locks = {}
+    _upload_locks_guard = threading.Lock()
+
+    def _upload_part(peer, uid):
+        """! @brief The .part path of one of this peer's uploads, or None for a bad id."""
+        uid = str(uid or "")
+        if len(uid) != 32 or any(c not in "0123456789abcdef" for c in uid):
+            return None
+        return os.path.join(core.upload_spool_dir, f"fs{int(peer['id'])}-{uid}.part")
+
+    def _upload_lock(part):
+        with _upload_locks_guard:
+            lk = _upload_locks.get(part)
+            if lk is None:
+                lk = _upload_locks[part] = threading.Lock()
+            return lk
+
+    def _upload_gate():
+        """! @brief -> (peer, None) or (None, refusal response) for the upload routes."""
+        peer = _auth_peer()
+        if not peer:
+            return None, _denied()
+        if _kind(peer) == "device" and not _may("data.upload", "write"):
+            return None, _forbidden("upload")
+        return peer, None
+
+    def inbound_upload_open():
+        peer, err = _upload_gate()
+        if err:
+            return err
+        os.makedirs(core.upload_spool_dir, exist_ok=True)
+        uid = uuid.uuid4().hex
+        open(_upload_part(peer, uid), "wb").close()
+        return jsonify({"ok": True, "id": uid, "chunk": core.upload_chunk_bytes, "received": 0})
+    host.add_route(INBOUND_PREFIX + "upload", inbound_upload_open, methods=["POST"])
+
+    def inbound_upload_status(uid):
+        peer, err = _upload_gate()
+        if err:
+            return err
+        part = _upload_part(peer, uid)
+        if not part or not os.path.exists(part):
+            return jsonify({"ok": False, "error": "unknown upload", "error_code": "no_upload"}), 404
+        return jsonify({"ok": True, "id": uid, "received": os.path.getsize(part),
+                        "chunk": core.upload_chunk_bytes})
+    host.add_route(INBOUND_PREFIX + "upload/<uid>", inbound_upload_status, methods=["GET"])
+
+    def inbound_upload_put(uid):
+        peer, err = _upload_gate()
+        if err:
+            return err
+        part = _upload_part(peer, uid)
+        if not part or not os.path.exists(part):
+            return jsonify({"ok": False, "error": "unknown upload", "error_code": "no_upload"}), 404
+        try:
+            offset = int(request.args.get("offset", ""))
+        except ValueError:
+            offset = -1
+        with _upload_lock(part):
+            received = os.path.getsize(part)
+            if offset != received:
+                return jsonify({"ok": False, "error_code": "offset_mismatch",
+                                "error": f"expected offset {received}", "received": received}), 409
+            try:
+                with open(part, "r+b") as f:
+                    f.seek(offset)
+                    f.truncate()
+                    while True:
+                        piece = request.stream.read(1 << 20)
+                        if not piece:
+                            break
+                        f.write(piece)
+            except OSError as e:
+                log.error(f"family_share: upload {uid} from {peer['name']!r}: write failed: {e}")
+                return jsonify({"ok": False, "error": "could not store the piece",
+                                "received": os.path.getsize(part)}), 507 if e.errno == 28 else 500
+            return jsonify({"ok": True, "received": os.path.getsize(part)})
+    host.add_route(INBOUND_PREFIX + "upload/<uid>", inbound_upload_put, methods=["PUT"])
 
     def inbound_revoke():
         peer = _auth_peer()

@@ -8922,6 +8922,7 @@ _core_api = SimpleNamespace(
     purge_file_everywhere=_purge_file_everywhere, audit=audit, tiering=tiering,
     models_dir=MODELS_DIR, training_logger=cimlogger_training_logger,
     upload_spool_dir=_UPLOAD_SPOOL_DIR, upload_workers_wake=_upload_workers_wake,
+    upload_chunk_bytes=_UPLOAD_CHUNK_BYTES,
     background_instances=_background_instances, fold_background=_fold_background,
     detect_boxes_batch=_detect_obb_or_box_batch, detect_objects=_detect_objects,
     read_pose_from_xmp=_read_pose_from_xmp,

@@ -499,6 +499,45 @@ def _open_resp(phone, r):
     return opener.open_bytes(r.get_data()), r.headers.get("X-Family-Mime")
 
 
+def test_device_chunked_push(client, app, phone, peer, tmp_path):
+    """A phone sends the sealed file in pieces (inbound/upload), then pushes naming it:
+    no request carries the whole file, so a proxy's body limit never sees a raw."""
+    base = "/api/family_share/inbound/upload"
+    opened = client.post(base, headers=phone["headers"]).get_json()
+    assert opened["ok"] and opened["chunk"] == 2 * 1024 * 1024 and opened["received"] == 0
+    uid = opened["id"]
+    form = _sealed(phone, {"origin_sha": "chunk1", "origin_id": "pixel-id", "folder": "DCIM",
+                           "orig_name": "IMG_9.png"}, png_bytes(seed=917), tmp_path)
+    sealed = form.pop("file")[0].read()
+    third = len(sealed) // 3
+    put = lambda off, b: client.put(f"{base}/{uid}?offset={off}", headers=phone["headers"], data=b,
+                                    content_type="application/octet-stream")
+    assert put(0, sealed[:third]).get_json()["received"] == third
+    bad = put(0, sealed[third:])                                  # a wrong offset: the server's count wins
+    assert bad.status_code == 409 and bad.get_json()["received"] == third
+    assert put(third, sealed[third:2 * third]).get_json()["received"] == 2 * third
+    assert put(2 * third, sealed[2 * third:]).get_json()["received"] == len(sealed)
+    assert client.get(f"{base}/{uid}", headers=phone["headers"]).get_json()["received"] == len(sealed)
+    # another peer can't see or use this phone's upload; a malformed id is unknown
+    assert client.get(f"{base}/{uid}", headers=peer["headers"]).status_code == 404
+    assert client.get(f"{base}/../x", headers=phone["headers"]).status_code == 404
+    form["upload"] = uid
+    r = client.post("/api/family_share/inbound/push", headers=phone["headers"],
+                    content_type="multipart/form-data", data=form)
+    j = r.get_json()
+    assert r.status_code == 200 and j["ok"] and j["filename"].startswith("phone/pixel/DCIM/"), j
+    try:
+        # the assembled part is gone; pushing it again names an unknown upload
+        assert client.get(f"{base}/{uid}", headers=phone["headers"]).status_code == 404
+        form2 = _sealed(phone, {"origin_sha": "chunk2", "orig_name": "x.png"})
+        form2["upload"] = uid
+        r = client.post("/api/family_share/inbound/push", headers=phone["headers"],
+                        content_type="multipart/form-data", data=form2)
+        assert r.status_code == 404 and r.get_json()["error_code"] == "no_upload"
+    finally:
+        client.post("/api/delete", json={"filename": j["filename"], "permanent": True})
+
+
 def test_device_upload_lands_in_device_folder_and_is_shareable(client, app, phone, peer, tmp_path):
     inner = {"origin_sha": "ph1", "origin_id": "pixel-id", "folder": "DCIM/Camera", "orig_name": "IMG_1.png",
              "metadata": {"tags": ["family"]}}
