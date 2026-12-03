@@ -41,11 +41,12 @@ def test_no_face_on_no_person(app):
 
 
 def test_cheetah_choices_live_in_the_models_tab(client):
-    """Cheetah's package and runtime pick a model: they're the provider's settings in
+    """Cheetah's package is the provider's size and its runtime the provider's setting in
     Models -> People detection, not module settings."""
     caps = {c["id"]: c for c in client.get("/api/models").get_json()["capabilities"]}
     prov = {p["id"]: p for p in caps["detect.persons"]["providers"]}
+    assert prov["cheetah"]["sizes"] == ["s", "l"]
     keys = [f["key"] for f in prov["cheetah"]["settings"]]
-    assert keys == ["cheetah_pack", "cheetah_runtime"]
+    assert keys == ["cheetah_runtime"]
     fields = {f["key"] for f in client.get("/api/modules").get_json()["settings_fields"]}
     assert "cheetah_pack" not in fields and "cheetah_runtime" not in fields

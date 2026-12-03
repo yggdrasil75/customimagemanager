@@ -30,7 +30,7 @@
       },
       "cheetah": {
         "label": "Cheetah body ReID (insightface 2.x)",
-        "note": "256-d person re-identification from the cheetah package (Faces settings pick s / l). Faces decide identity."
+        "note": "256-d person re-identification from the cheetah package. Faces decide identity."
       }
     }
   }

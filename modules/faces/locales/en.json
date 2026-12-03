@@ -4,14 +4,6 @@
     "description": "Face detection, identity embeddings, gender / age and 3D face shape."
   },
   "fields": {
-    "cheetah_pack": {
-      "label": "Package",
-      "help": "Person detector + body ReID behind the cheetah providers and the person pipeline's cheetah backend.",
-      "options": {
-        "cheetah_s": "cheetah_s (small, ~29 MB)",
-        "cheetah_l": "cheetah_l (large)"
-      }
-    },
     "cheetah_runtime": {
       "label": "Runtime",
       "help": "Use the app's runtime instead of insightface's (CPU / CUDA only).",

@@ -97,14 +97,7 @@ def register(host):
                         validate=lambda v: v if v in cheetah.PACKS else "cheetah_s")
     host.add_config_key("cheetah_runtime", default="auto",
                         validate=lambda v: v if v in cheetah.RUNTIMES else "auto")
-    # Cheetah's package and runtime are the provider's own settings (Models -> People
-    # detection -> Cheetah), not this module's: they pick a model
     _cheetah_settings = [
-        {"key": "cheetah_pack", "label": "Package", "kind": "select",
-         "options": [{"value": "cheetah_s", "label": "cheetah_s (small, ~29 MB)"},
-                     {"value": "cheetah_l", "label": "cheetah_l (large)"}],
-         "help": "Person detector + body ReID behind the cheetah providers and the "
-                 "person pipeline's cheetah backend."},
         {"key": "cheetah_runtime", "label": "Runtime", "kind": "select",
          "options": [{"value": "auto", "label": "Auto (torch on AMD / ROCm, else onnxruntime)"},
                      {"value": "onnx", "label": "onnxruntime (the app's providers: MIGraphX / CUDA / CPU)"},
@@ -120,10 +113,22 @@ def register(host):
         except RuntimeError:
             return []
 
+    def _cheetah_pack():
+        """! @brief cheetah_s / cheetah_l from the People detection size picker while cheetah
+        is the picked detector (the size is stored per capability, so another detector's
+        size must not leak in); otherwise the last stored pack."""
+        if host.broker.selected_id("detect.persons") == "cheetah":
+            size = host.model_variant("detect.persons", provider="cheetah")["size"] or "s"
+            pack = f"cheetah_{size}"
+            if pack in cheetah.PACKS:
+                host.config["cheetah_pack"] = pack
+                return pack
+        return host.config.get("cheetah_pack") or "cheetah_s"
+
     def _cheetah_ready():
         """! @brief Point the cheetah runner at the picked package / runtime and load it;
         raises with the reason."""
-        cheetah.configure(host.config.get("cheetah_pack") or "cheetah_s",
+        cheetah.configure(_cheetah_pack(),
                           host.config.get("cheetah_runtime") or "auto", _cheetah_faces)
         if cheetah._load() is None:
             raise RuntimeError(cheetah.error() or cheetah.reason() or "cheetah unavailable")
@@ -183,7 +188,7 @@ def register(host):
 
     host.provide_model(
         "detect.persons", "cheetah", label="Cheetah people (insightface 2.x)", family="insightface",
-        speed="balanced", settings=_cheetah_settings,
+        sizes=["s", "l"], speed="balanced", settings=_cheetah_settings,
         note="Person boxes from insightface's cheetah package (run on the app's own runtime); "
              "each box carries its body ReID vector and the face bound to it, so body "
              "identity needs no second model.",
