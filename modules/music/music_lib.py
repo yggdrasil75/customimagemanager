@@ -20,6 +20,11 @@ Picture, _ = optional_import("mutagen.flac", attr="Picture", quiet=True)
 MP4Cover, _ = optional_import("mutagen.mp4", attr="MP4Cover", quiet=True)
 MP4FreeForm, _ = optional_import("mutagen.mp4", attr="MP4FreeForm", quiet=True)
 APIC, _ = optional_import("mutagen.id3", attr="APIC", quiet=True)
+ID3, _ = optional_import("mutagen.id3", attr="ID3", quiet=True)
+COMM, _ = optional_import("mutagen.id3", attr="COMM", quiet=True)
+EasyID3, _ = optional_import("mutagen.easyid3", attr="EasyID3", quiet=True)
+EasyMP4Tags, _ = optional_import("mutagen.easymp4", attr="EasyMP4Tags", quiet=True)
+AAC, _ = optional_import("mutagen.aac", attr="AAC", quiet=True)
 librosa, HAVE_LIBROSA = optional_import("librosa")
 KMeans, HAVE_SKLEARN = optional_import("sklearn.cluster", attr="KMeans", quiet=True)
 
@@ -93,18 +98,124 @@ def _split_num(s):
     except (ValueError, TypeError):
         return None
 
+# -- ID3 comment / easy view ---------------------------------------------------------
+# EasyID3 has no "comment" key, so an MP3's COMM frame (the comment every player
+# shows) was never read or written. The key below maps it: the plain comment is the
+# COMM frame with an empty description; iTunes' own COMM frames (iTunNORM, iTunSMPB:
+# a description set) are left alone.
+def _comm_plain(id3):
+    return [f for f in id3.getall("COMM") if not f.desc]
+
+def _comm_get(id3, key):
+    return [t for f in _comm_plain(id3) for t in f.text]
+
+def _comm_set(id3, key, value):
+    for f in _comm_plain(id3):
+        id3.delall(f.HashKey)
+    vals = [str(v) for v in (value if isinstance(value, (list, tuple)) else [value]) if str(v)]
+    if vals:
+        id3.add(COMM(encoding=3, lang="eng", desc="", text=vals))
+
+def _comm_delete(id3, key):
+    for f in _comm_plain(id3):
+        id3.delall(f.HashKey)
+
+if EasyID3 is not None and "comment" not in EasyID3.valid_keys:
+    EasyID3.RegisterKey("comment", _comm_get, _comm_set, _comm_delete)
+
+# -- keywords (the app's tags) -------------------------------------------------------
+# Fields as ExifTool's tag tables name them (exiftool.org/TagNames):
+#   ID3v2 (MP3, WAV, AIFF, raw AAC)   'TKWD' PodcastKeywords - the only keywords frame
+#                                     in the ID3v2.3 / v2.4 tables (APE / Lyrics3 /
+#                                     MPEG have none)
+#   MP4 / M4A                         'keyw' Keyword (QuickTime ItemList)
+#   Vorbis (FLAC, Ogg, Opus), ASF     no keywords field in their tables: KEYWORDS, which
+#                                     ExifTool extracts like any Vorbis comment / ASF
+#                                     attribute
+# TKWD and keyw hold one text value: a comma-separated list, as iTunes writes them.
+# Vorbis and ASF take one value per keyword. Reading splits on "," and ";" either way.
+KEYWORDS_FIELD = "KEYWORDS"
+if EasyID3 is not None and "keywords" not in EasyID3.valid_keys:
+    EasyID3.RegisterTextKey("keywords", "TKWD")
+if EasyMP4Tags is not None and "keywords" not in EasyMP4Tags.Get:
+    EasyMP4Tags.RegisterTextKey("keywords", "keyw")
+
+
+def _single_value_keywords(tags):
+    """! @brief True for containers whose keywords field is one text value (TKWD, keyw)."""
+    return (EasyID3 is not None and isinstance(tags, EasyID3)) or \
+        (EasyMP4Tags is not None and isinstance(tags, EasyMP4Tags))
+
+
+def _split_keywords(values):
+    out, seen = [], set()
+    for v in values if isinstance(values, (list, tuple)) else [values]:
+        for k in re.split(r"[,;\0]", str(v)):
+            k = k.strip()
+            if k and k.lower() not in seen:
+                seen.add(k.lower())
+                out.append(k)
+    return out
+
+
+def _open_tags(abs_path, create=False):
+    """! @brief (file, easy tag view, save fn) for any container, or (None, None, None).
+    A raw ADTS .aac has no tag block of its own: it gets an ID3v2 header (as HLS and
+    most players expect), read and written here directly - mutagen's format guess
+    would take the tagged file for an MP3."""
+    if os.path.splitext(abs_path)[1].lower() == ".aac" and AAC is not None and ID3 is not None:
+        mf = AAC(abs_path)
+        try:
+            id3 = ID3(abs_path)
+        except Exception:
+            id3 = ID3()
+        view = EasyID3()
+        view._EasyID3__id3 = id3
+        return mf, view, lambda: id3.save(abs_path)
+    mf = MutagenFile(abs_path, easy=True)
+    if mf is None:
+        return None, None, None
+    if mf.tags is None and create:
+        mf.add_tags()
+    return mf, _easy_tags(mf), mf.save
+
+
+def _easy_tags(mf):
+    """! @brief The file's tags behind the easy-key interface. WAV / AIFF (and other
+    containers holding an ID3 chunk) come back from mutagen as a raw ID3 even with
+    easy=True, so "title" etc. neither read nor write; they get an EasyID3 view over
+    that same ID3 object (mf.save() writes it)."""
+    tags = mf.tags
+    if ID3 is not None and EasyID3 is not None and isinstance(tags, ID3) \
+            and not isinstance(tags, EasyID3):
+        view = EasyID3()
+        view._EasyID3__id3 = tags
+        return view
+    return tags
+
+
+def _drop(tags, key):
+    """! @brief Remove `key` when present. Vorbis / ASF tag dicts' pop() takes no
+    default and raises on a missing key, which used to abort the whole write."""
+    try:
+        if key in tags:
+            del tags[key]
+    except KeyError:
+        pass
+
+
 def read_audio_metadata(abs_path: str) -> dict:
     """! @brief Normalise tags from any container into one flat dict. Never raises."""
     out = {
         "title": "", "artist": "", "album": "", "albumartist": "",
         "track": None, "disc": None, "year": "", "genre": "",
-        "composer": "", "comment": "",
+        "composer": "", "comment": "", "keywords": [],
         "duration": 0.0, "bitrate": 0, "samplerate": 0, "channels": 0,
     }
     try:
-        mf = MutagenFile(abs_path, easy=True)
+        mf, tags, _save = _open_tags(abs_path)
     except Exception:
-        mf = None
+        mf, tags = None, None
     if mf is None:
         return out
 
@@ -115,7 +226,10 @@ def read_audio_metadata(abs_path: str) -> dict:
         out["samplerate"] = int(getattr(info, "sample_rate", 0) or 0)
         out["channels"]   = int(getattr(info, "channels", 0) or 0)
 
-    t = dict(mf.tags or {})
+    try:
+        t = dict(tags or {})
+    except Exception:
+        t = {}
     out["title"]       = _first(t, "title")
     out["artist"]      = _first(t, "artist")
     out["album"]       = _first(t, "album")
@@ -123,6 +237,7 @@ def read_audio_metadata(abs_path: str) -> dict:
     out["genre"]       = _first(t, "genre")
     out["composer"]    = _first(t, "composer")
     out["comment"]     = _first(t, "comment")
+    out["keywords"]    = _split_keywords([str(v) for v in t.get("keywords") or []])
     out["year"]        = _first(t, "date", "year", "originaldate")[:10]
     out["track"]       = _split_num(_first(t, "tracknumber", "track"))
     out["disc"]        = _split_num(_first(t, "discnumber", "disc"))
@@ -138,29 +253,33 @@ _EASY_KEYS = {
 def write_audio_metadata(abs_path: str, meta: dict) -> bool:
     """! @brief Write editable fields back into the file. Returns True on success."""
     try:
-        mf = MutagenFile(abs_path, easy=True)
+        mf, tags, save = _open_tags(abs_path, create=True)
         if mf is None:
             return False
-        if mf.tags is None:
-            mf.add_tags()
         for flat, ezk in _EASY_KEYS.items():
             if flat in meta and meta[flat] is not None:
                 val = str(meta[flat])
                 if val == "":
-                    mf.tags.pop(ezk, None)
+                    _drop(tags, ezk)
                 else:
-                    mf.tags[ezk] = val
+                    tags[ezk] = val
         if meta.get("track") not in (None, ""):
-            mf.tags["tracknumber"] = str(meta["track"])
+            tags["tracknumber"] = str(meta["track"])
         if meta.get("disc") not in (None, ""):
-            mf.tags["discnumber"] = str(meta["disc"])
+            tags["discnumber"] = str(meta["disc"])
         if meta.get("comment") is not None:
-            # comment isn't in every easy profile; best-effort
-            try:
-                mf.tags["comment"] = str(meta["comment"])
-            except Exception:
-                pass
-        mf.save()
+            val = str(meta["comment"])
+            if val == "":
+                _drop(tags, "comment")
+            else:
+                tags["comment"] = val
+        if meta.get("keywords") is not None:
+            kws = _split_keywords(meta["keywords"])
+            if kws:
+                tags["keywords"] = [", ".join(kws)] if _single_value_keywords(tags) else kws
+            else:
+                _drop(tags, "keywords")
+        save()
         return True
     except Exception:
         return False

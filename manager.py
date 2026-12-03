@@ -61,6 +61,7 @@ import exif_import, exif_export
 import xmp_import, xmp_export
 import iptc_import
 import mwg_fields
+import mwg_sync
 try:
     import rawpy
 except Exception:
@@ -2095,6 +2096,31 @@ def _read_mm_tag(xmp_path, tag):
         access_logger.warning(f"_read_mm_tag({tag}) {xmp_path}: {e}")
         return None
 
+def _union_tags(tags, more):
+    """! @brief `tags` with each of `more` appended unless its name is already there."""
+    out = list(tags or [])
+    seen = {tag_name(t).lower() for t in out}
+    for t in more or []:
+        nm = tag_name(t).strip()
+        if nm and nm.lower() not in seen:
+            seen.add(nm.lower())
+            out.append(t)
+    return out
+
+## @brief xmp:MetadataDate - XMP Basic's "when this resource's metadata last changed".
+# write_metadata stamps it; a sidecar carrying it was written by a metadata-aware
+# program (this app, Lightroom, Bridge...) that already folded the file's EXIF / IPTC /
+# XP copies into dc:description / dc:subject, so those copies are not read over it.
+# A bare sidecar (exiv2 seeding one for an EXIF edit of a JXL) has none.
+_METADATA_DATE = "Xmp.xmp.MetadataDate"
+_XMP_BASIC_NS = "http://ns.adobe.com/xap/1.0/"
+
+def _mwg_sync_on():
+    """! @brief Keep EXIF / IPTC / XP / embedded-XMP copies of description and keywords
+    in step with the sidecar (setting metadata_mwg_sync, default on)."""
+    v = state.get("metadata_mwg_sync", True)
+    return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
 def _document_id(path):
     """! @brief A file's xmpMM:DocumentID (media file or sidecar path), or None."""
     return xmp_import.resolve_xmp(path)[0].get("Xmp.xmpMM.DocumentID") or None
@@ -2789,7 +2815,12 @@ def read_metadata(filepath: str) -> dict:
         xmp, xmp_source, xmp_xml = xmp_import.resolve_xmp(filepath)
 
         if not xmp:
-            xtags, xdesc, xprov = _ingest_xp(filepath, [], _exif_description(filepath))
+            xdesc = _exif_description(filepath)
+            emb = mwg_sync.embedded_values(filepath)
+            xtags = _union_tags([], mwg_sync._as_list(emb["sources"].get(mwg_sync.IPTC_KEYWORDS)))
+            if not xdesc:
+                xdesc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
+            xtags, xdesc, xprov = _ingest_xp(filepath, xtags, xdesc)
             return {"tags": xtags, "description": xdesc,
                     "rating": _exif_rating(filepath),
                     "artist": "", "language": "",
@@ -2801,6 +2832,10 @@ def read_metadata(filepath: str) -> dict:
 
         val  = xmp.get('Xmp.dc.subject', [])
         tags = val if isinstance(val, list) else ([val] if val else [])
+        # A reconciled sidecar (xmp:MetadataDate) already holds what the file's own
+        # EXIF / IPTC / XP copies said; they are only read for files without one.
+        reconciled = bool(xmp_source and _METADATA_DATE in xmp
+                          and os.path.abspath(xmp_source) == os.path.abspath(xmp_path))
 
         try:
             acd_regions = xmp_import.read_acdsee_regions(filepath)
@@ -2833,10 +2868,15 @@ def read_metadata(filepath: str) -> dict:
         except Exception:
             pass
 
-        if not desc:
-            desc = _exif_description(filepath)
-
-        tags, desc, xprov = _ingest_xp(filepath, tags, desc)
+        xprov = None
+        if not reconciled:
+            if not desc:
+                desc = _exif_description(filepath)
+            emb = mwg_sync.embedded_values(filepath)
+            tags = _union_tags(tags, mwg_sync._as_list(emb["sources"].get(mwg_sync.IPTC_KEYWORDS)))
+            if not desc:
+                desc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
+            tags, desc, xprov = _ingest_xp(filepath, tags, desc)
         analysis = _read_analysis_from_xmp(xmp_path)
         if xprov:
             analysis = {**(analysis or {}), **xprov}
@@ -3231,6 +3271,7 @@ _XMP_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 def _xmp_owned(ns: str, local: str) -> bool:
     return (ns in (_MWG_RS_NS, _MWG_COLL_NS) or ns == _MM_NS
             or (ns == _XMP_DC_NS and local in ("subject", "description"))
+            or (ns == _XMP_BASIC_NS and local == "MetadataDate")
             or (ns == _PRISM_NS and local == "PageCount"))
 
 def _foreign_xmp_xml(xmp_path: str) -> str:
@@ -3336,6 +3377,8 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
         if anim_delays is None:
             anim_delays = _read_anim_delays_from_xmp(xmp_path)
         esc = saxutils.escape
+        # dc:subject (MWG Keywords) holds every tag; a suggestion keeps its TAG_UNCONF
+        # prefix ("?dog"), so other programs still see it and this one sorts it out
         subj = ("<dc:subject><rdf:Bag>" +
                 "".join(f"<rdf:li>{esc(t)}</rdf:li>" for t in tags) +
                 "</rdf:Bag></dc:subject>") if tags else ""
@@ -3344,6 +3387,8 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
                   f'</rdf:Alt></dc:description>') if description else ""
         reg_x, reg_ns = _build_mwg_regions_xml(regions)
         mm_x = ""
+        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        meta_date = f'<xmp:MetadataDate>{stamp}</xmp:MetadataDate>'
         if analysis:
             mm_x += f'<mm:analysis>{_b64dump(analysis)}</mm:analysis>'
         flag_on = bool(flag and (flag.get("delete") or flag.get("reason")))
@@ -3367,8 +3412,9 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
                f'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
                f'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
                f'<rdf:Description rdf:about="" '
-               f'xmlns:dc="http://purl.org/dc/elements/1.1/"{reg_ns}{mm_ns}{prism_ns}{coll_ns}>'
-               f'{subj}{desc_x}{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
+               f'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="{_XMP_BASIC_NS}"'
+               f'{reg_ns}{mm_ns}{prism_ns}{coll_ns}>'
+               f'{subj}{desc_x}{meta_date}{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
                f'</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
         _xmp_dir = os.path.dirname(xmp_path) or "."
         _fd, _tmp_xmp = tempfile.mkstemp(suffix=".xmp.tmp", dir=_xmp_dir)
@@ -3385,6 +3431,19 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
                     os.remove(_tmp_xmp)
                 except OSError:
                     pass
+        # Every other copy of the two fields is kept in step, so none brings back a
+        # value cleared here: the sidecar's own (ACDSee, Camera Raw, ...) always, the
+        # ones inside the media file (EXIF / IPTC / XP / embedded XMP) per setting.
+        names = [str(t) for t in tags or [] if str(t)]
+        res = mwg_sync.sync_sidecar_copies(filepath, names, description)
+        if res["written"] or res["deleted"]:
+            access_logger.info(f"sidecar copies {filepath}: wrote {res['written']} "
+                               f"deleted {res['deleted']}")
+        if _mwg_sync_on():
+            res = mwg_sync.sync_embedded(filepath, names, description)
+            if res["written"] or res["deleted"]:
+                access_logger.info(f"MWG sync {filepath}: wrote {res['written']} "
+                                   f"deleted {res['deleted']}")
         rel = _rel(filepath)
         unconf = sum(1 for r in regions if not r.get('confirmed', True))
         analysis_txt = json.dumps(analysis) if analysis else ''
@@ -3901,7 +3960,14 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
 
 
 def _sync_yolo(filepath: str, regions: list) -> None:
-    """! @brief Write confirmed regions as a YOLO label .txt (or delete it)."""
+    """! @brief Write confirmed regions as a YOLO label .txt (or delete it). Only for
+    pictures and videos: beside a plain-text book <stem>.txt is the book itself, and
+    beside a song it is the song's lyrics or notes, never a label file."""
+    txt = os.path.splitext(filepath)[0] + ".txt"
+    ext = os.path.splitext(filepath)[1].lower()
+    if (os.path.abspath(txt) == os.path.abspath(filepath)
+            or not (mt.is_video(filepath) or ext in mt.IMAGE_EXTS or ext in mt.library_image_exts())):
+        return
     def _usable(r):
         name = r.get('class_name')
         return (isinstance(name, str) and name != "" and
@@ -3912,7 +3978,6 @@ def _sync_yolo(filepath: str, regions: list) -> None:
         if r['class_name'] not in state["classes"]:
             state["classes"].append(r['class_name'])
     save_classes()
-    txt = os.path.splitext(filepath)[0] + ".txt"
     if not confirmed:
         if os.path.exists(txt): os.remove(txt)
         return

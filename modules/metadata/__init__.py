@@ -42,6 +42,17 @@ def register(host):
 
     m = host.core
 
+    # MWG: a description / keyword edit also updates the copies already inside the
+    # media file (EXIF ImageDescription, IPTC Caption-Abstract / Keywords, Windows
+    # XPComment / XPKeywords, embedded XMP). Off = the sidecar only.
+    host.add_config_key("metadata_mwg_sync", default=True,
+                        validate=lambda v: str(v).strip().lower() not in ("0", "false", "no", "off", ""))
+    host.add_settings_field(key="metadata_mwg_sync",
+                            label="Keep description and keywords inside the file in step (MWG)",
+                            kind="toggle", pane="general", section="defaults",
+                            help="Updates EXIF / IPTC / Windows / embedded XMP copies the file already has. "
+                                 "Off: only the .xmp sidecar is written.")
+
     def _schema(fields_mod):
         return lambda: jsonify({"success": True, "schema": fields_mod.schema_dict()})
 

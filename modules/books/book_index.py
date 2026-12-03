@@ -935,6 +935,21 @@ def _overlay_sidecar(abs_path: str, fmt: str, meta: dict):
     v = items('prism:Genre')
     if v:
         meta['subjects'] = [s for s in v if s]
+    # the user's tags (MWG Keywords) and the description
+    side_kw = _sidecar_kw(abs_path)
+    if side_kw["keywords"] is not None:
+        meta['tags'] = side_kw["keywords"]
+    if side_kw["description"]:
+        meta['description'] = side_kw["description"]
+
+
+def _sidecar_kw(abs_path: str) -> dict:
+    """! @brief {"keywords", "description"} from the sidecar (None = not there)."""
+    try:
+        from modules.metadata import mwg_sync
+        return mwg_sync.sidecar_values(abs_path)
+    except Exception:
+        return {"keywords": None, "description": None}
 
 def embedded_metadata(abs_path: str, fmt: str) -> list[dict]:
     """! @brief The metadata the FILE carries, listed raw: [{group, key, value}].
@@ -1378,6 +1393,8 @@ def _parse_comicinfo(data: bytes, meta: dict):
         meta['published'] = '-'.join([t('Year')] + [x.zfill(2) for x in (t('Month'), t('Day')) if x])
     if t('Genre'):
         meta['subjects'] = [g.strip() for g in t('Genre').split(',') if g.strip()]
+    if root.find('Tags') is not None:   # ComicInfo's own tags field (Genre is separate)
+        meta['tags'] = [g.strip() for g in t('Tags').split(',') if g.strip()]
     if t('LanguageISO'):
         meta['language'] = t('LanguageISO')
     if t('Web'):
@@ -1415,6 +1432,10 @@ def _meta_fb2(path: str, meta: dict):
     for g in root.findall('.//fb:title-info/fb:genre', ns):
         if g.text:
             meta['subjects'].append(g.text.strip())
+    # <keywords> is FB2's free tag list (<genre> is a fixed vocabulary)
+    if root.find('.//fb:title-info/fb:keywords', ns) is not None:
+        kw = find('.//fb:title-info/fb:keywords')
+        meta['tags'] = [k.strip() for k in re.split(r'[,;]', kw) if k.strip()]
     meta['publisher'] = find('.//fb:publish-info/fb:publisher')
     meta['published'] = find('.//fb:publish-info/fb:year')
     isbn = find('.//fb:publish-info/fb:isbn')
@@ -1530,8 +1551,12 @@ def _meta_docx(path: str, meta: dict):
             meta['language'] = txt
         elif el.tag == CP + 'category':
             meta['series'] = txt
-        elif el.tag == CP + 'keywords':
+        elif el.tag == _DC + 'subject':
             meta['subjects'] = [k.strip() for k in re.split(r'[,;]', txt) if k.strip()]
+    # cp:keywords is the document's tags (Word / Explorer "Tags"); dc:subject its subject
+    kw = root.find(CP + 'keywords')
+    if kw is not None:
+        meta['tags'] = [k.strip() for k in re.split(r'[,;]', kw.text or '') if k.strip()]
 
 def _meta_html(path: str, meta: dict):
     head = _read_head(path, 65536).decode('utf-8', 'replace')

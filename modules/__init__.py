@@ -40,6 +40,7 @@ _alias("modules.metadata.iptc_import", "iptc_import")
 _alias("modules.metadata.xmp_import",  "xmp_import")
 importlib.import_module("modules.encoding")
 _alias("modules.metadata.xmp_export",  "xmp_export")
+_alias("modules.metadata.mwg_sync",    "mwg_sync")
 _alias("modules.threading.thread_manager", "thread_manager")
 from . import theming  # noqa: F401,E402
 _alias("modules.auth.auth", "auth")

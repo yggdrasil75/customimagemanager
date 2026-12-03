@@ -108,9 +108,54 @@ def test_meta_edit_without_embedded_home_goes_to_sidecar(client):
             "series": "S", "series_index": 2, "isbn": "9780306406157"}
     assert client.post("/api/books/meta", json=edit).get_json()["success"]
     assert os.path.exists(os.path.splitext(p)[0] + ".xmp")
+    assert os.path.exists(p), "the book itself is kept"
     m = bi.read_metadata(p, "text")
     assert (m["title"], m["authors"], m["series"], m["series_index"], m["isbn"]) == \
            ("Sidecar Title", ["X Y", "Z W"], "S", 2.0, "9780306406157")
+
+
+@pytest.fixture
+def tagged_tale(app):
+    p = media_path("tagged_tale.txt")
+    yield p
+    db = app.module_host.db()
+    db.execute("DELETE FROM books WHERE rel_path=?", ("tagged_tale.txt",))
+    db.commit()
+    for ext in (".txt", ".xmp"):
+        try:
+            os.remove(os.path.splitext(p)[0] + ext)
+        except OSError:
+            pass
+
+
+def test_plain_text_tags_and_description_live_in_the_sidecar(client, app, tagged_tale):
+    """! @brief A plain-text book has nowhere to keep tags or a description: they go to
+    the sidecar's MWG homes (dc:subject, dc:description), come back after the
+    shelf row is rebuilt from scratch, and a cleared description stays cleared."""
+    import pyexiv2
+    p = tagged_tale
+    with open(p, "w") as f:
+        f.write("It was a quiet morning by the sea and nothing happened. " * 400)
+    br.index_one("tagged_tale.txt")
+    edit = {"rel_path": "tagged_tale.txt", "tags": ["cozy", "sea"], "description": "A calm one."}
+    assert client.post("/api/books/meta", json=edit).get_json()["success"]
+    with pyexiv2.Image(os.path.splitext(p)[0] + ".xmp") as img:
+        x = img.read_xmp()
+    assert x["Xmp.dc.subject"] == ["cozy", "sea"]
+    assert x["Xmp.dc.description"] == {'lang="x-default"': "A calm one."}
+
+    assert os.path.exists(p), "editing a plain-text book must not delete it (YOLO label sync)"
+    db = app.module_host.db()
+    db.execute("DELETE FROM books WHERE rel_path=?", ("tagged_tale.txt",))
+    db.commit()
+    br.index_one("tagged_tale.txt")
+    r = db.execute("SELECT tags, description FROM books WHERE rel_path=?",
+                   ("tagged_tale.txt",)).fetchone()
+    assert (r["tags"], r["description"]) == ('["cozy", "sea"]', "A calm one.")
+
+    assert client.post("/api/books/meta", json={"rel_path": "tagged_tale.txt",
+                                                 "description": ""}).get_json()["success"]
+    assert bi.read_metadata(p, "text")["description"] == ""
 
 
 def test_meta_edit_is_written_into_comicinfo(client):
@@ -184,3 +229,43 @@ def test_calibre_metadata_opf_fills_the_books_gaps(client, upload):
     # the .opf itself is no book, and no stray for triage
     assert bi.classify(media_path(j["filename"])).status == "part"
     assert not _book(client, j["filename"], tries=1)
+
+# -- tags vs subjects: formats with a tags field of their own keep the two apart --------
+_FB2 = b"""<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info>
+<genre>sf_space</genre><author><first-name>A</first-name><last-name>B</last-name></author>
+<book-title>T</book-title><lang>en</lang></title-info></description>
+<body><section><p>text</p></section></body></FictionBook>"""
+
+
+def _docx(path):
+    core = (b'<?xml version="1.0" encoding="UTF-8"?><cp:coreProperties '
+            b'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            b'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>T</dc:title></cp:coreProperties>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("docProps/core.xml", core)
+        z.writestr("word/document.xml", "<w:document/>")
+
+
+@pytest.mark.parametrize("fmt", ["fb2", "docx", "cbz"])
+def test_tags_and_subjects_round_trip_apart(tmp_path, fmt):
+    from modules.books import book_meta_write as bmw
+    p = str(tmp_path / f"b.{fmt}")
+    if fmt == "fb2":
+        open(p, "wb").write(_FB2)
+    elif fmt == "docx":
+        _docx(p)
+    else:
+        buf = io.BytesIO()
+        from PIL import Image
+        Image.new("RGB", (8, 8)).save(buf, "PNG")
+        with zipfile.ZipFile(p, "w") as z:
+            z.writestr("001.png", buf.getvalue())
+    res = bmw.write(p, fmt, {"tags": ["cozy", "re-read"], "subjects": ["Science Fiction"]})
+    assert res["written"], res
+    m = bi.read_metadata(p, fmt)
+    assert m.get("tags") == ["cozy", "re-read"], m.get("tags")
+    assert "Science Fiction" in m["subjects"] and "cozy" not in m["subjects"]
+    bmw.write(p, fmt, {"tags": []})
+    assert not bi.read_metadata(p, fmt).get("tags")

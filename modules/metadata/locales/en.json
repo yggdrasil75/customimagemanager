@@ -123,7 +123,12 @@
       "filter": "Filter tags"
     }
   },
-  "fields": {},
+  "fields": {
+    "metadata_mwg_sync": {
+      "label": "Keep description and keywords inside the file in step (MWG)",
+      "help": "Updates EXIF / IPTC / Windows / embedded XMP copies the file already has. Off: only the .xmp sidecar is written."
+    }
+  },
   "msg": {
     "patch_object": "patch must be an object",
     "write_unsupported": "{kind} write not supported",

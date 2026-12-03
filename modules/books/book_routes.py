@@ -366,7 +366,7 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
                           publisher, published, language, isbn, identifiers,
                           description, subjects, tags, page_count, cover,
                           source, added, indexed)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'[]',?,?,?,?,?)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(rel_path) DO UPDATE SET
             mtime=excluded.mtime, size=excluded.size, fmt=excluded.fmt,
             kind=excluded.kind, reader=excluded.reader,
@@ -380,6 +380,7 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
             identifiers=excluded.identifiers,
             description=CASE WHEN books.description='' THEN excluded.description ELSE books.description END,
             subjects=excluded.subjects, page_count=excluded.page_count,
+            tags=CASE WHEN ? THEN excluded.tags ELSE books.tags END,
             cover=CASE WHEN excluded.cover!='' THEN excluded.cover ELSE books.cover END,
             source=excluded.source, indexed=excluded.indexed,
             text_status='pending'
@@ -388,8 +389,11 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
           meta["series"], meta["series_index"], meta["publisher"],
           meta["published"], meta["language"], meta["isbn"],
           json.dumps(meta["identifiers"]), meta["description"],
-          json.dumps(meta["subjects"]), page_count, cover_name,
-          meta["source"], time.time(), time.time()))
+          json.dumps(meta["subjects"]), json.dumps(meta.get("tags") or []),
+          page_count, cover_name,
+          meta["source"], time.time(), time.time(),
+          # a sidecar holding the tags is their source; else the row keeps its own
+          1 if meta.get("tags") is not None else 0))
 
     # The row keeps an edit the file doesn't have yet; mirror what it holds.
     kept = db.execute("SELECT authors FROM books WHERE rel_path=?", (rel_path,)).fetchone()

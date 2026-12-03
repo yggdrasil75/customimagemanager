@@ -19,11 +19,15 @@ file stays the source of truth and carries its metadata to any other reader:
     docx            docProps/core.xml
     html            <title> and <meta> in <head>
     anything else   the app's XMP sidecar (<stem>.xmp): dc:* + prism:*
+                    (tags -> dc:subject, description -> dc:description)
 
 Fields (the books row's editable set): title, authors, series, series_index,
 publisher, published, language, isbn, identifiers, description, subjects,
-tags, source, rating (0..5). `tags` and `subjects` both land in the subject
-list (dc:subject / Keywords / Genre). Only DB-only data stays out of the file:
+tags, source, rating (0..5). Where a format has a tags field of its own, `tags`
+go there and `subjects` to its genre / subject field (ComicInfo Tags / Genre, FB2
+keywords / genre, DOCX cp:keywords / dc:subject); where it has one list only
+(EPUB dc:subject, PDF Keywords, HTML keywords) both land in it. Only DB-only data
+stays out of the file:
 reading progress, bookmarks, text chunks, embeddings, triage decisions.
 
 write(abs_path, fmt, fields) -> {"written": bool, "target": str, "error": str}
@@ -452,10 +456,10 @@ def _write_fb2(path, fields):
             ti.insert(i, el)
     if "title" in fields:
         setone(ti, "book-title", fields["title"])
-    if "subjects" in fields or "tags" in fields:
+    if "subjects" in fields:
         for g in ti.findall(n + "genre"):
             ti.remove(g)
-        for i, s in enumerate(_subjects(fields)):
+        for i, s in enumerate(fields["subjects"] or []):
             g = ET.Element(n + "genre")
             g.text = s
             ti.insert(i, g)
@@ -467,6 +471,18 @@ def _write_fb2(path, fields):
             ann = ET.SubElement(ti, n + "annotation")
             for para in [p for p in fields["description"].split("\n") if p.strip()]:
                 ET.SubElement(ann, n + "p").text = para.strip()
+    if "tags" in fields:
+        # FB2's free tag list; title-info order: genre, author, book-title, annotation,
+        # keywords, date, ...
+        for k in ti.findall(n + "keywords"):
+            ti.remove(k)
+        if fields["tags"]:
+            kids = list(ti)
+            after = [i for i, el in enumerate(kids)
+                     if el.tag in (n + "genre", n + "author", n + "book-title", n + "annotation")]
+            el = ET.Element(n + "keywords")
+            el.text = ", ".join(fields["tags"])
+            ti.insert(after[-1] + 1 if after else 0, el)
     if "language" in fields:
         setone(ti, "lang", fields["language"])
     if "series" in fields or "series_index" in fields:
@@ -510,8 +526,10 @@ def _write_docx(path, fields):
         setone(_DC + "creator", "; ".join(fields["authors"] or []))
     if "description" in fields:
         setone(_DC + "description", fields["description"])
-    if "subjects" in fields or "tags" in fields:
-        setone("{%s}keywords" % CP_NS, ", ".join(_subjects(fields)))
+    if "tags" in fields:
+        setone("{%s}keywords" % CP_NS, ", ".join(fields["tags"] or []))   # Word's "Tags"
+    if "subjects" in fields:
+        setone(_DC + "subject", ", ".join(fields["subjects"] or []))
     if "language" in fields:
         setone(_DC + "language", fields["language"])
     if "series" in fields:
@@ -558,8 +576,16 @@ def _write_html(path, fields):
 
 # -- sidecar ---------------------------------------------------------------------------
 def sidecar_patch(fields):
-    """! @brief XMP sidecar tokens for formats without an embedded home."""
+    """! @brief XMP sidecar tokens for formats without an embedded home (plain text,
+    MOBI, ...). Same homes as everywhere else in the app: description is
+    dc:description, the user's tags are dc:subject (MWG Keywords), the publisher's
+    subjects prism:Genre. A field given empty maps to None, which deletes the
+    property, so a cleared value doesn't come back from the sidecar on re-index."""
     p = {}
+    if "description" in fields:
+        p["dc.description"] = fields["description"] or None
+    if "tags" in fields:
+        p["dc.subject"] = list(fields["tags"] or []) or None
     if "title" in fields:
         p["dc.title"] = fields["title"] or None
     if "authors" in fields:
@@ -580,7 +606,7 @@ def sidecar_patch(fields):
         p["prism.SeriesNumber"] = _num(fields["series_index"]) or None
     if "subjects" in fields:
         p["prism.Genre"] = list(fields["subjects"] or []) or None
-    return {k: v for k, v in p.items() if v is not None}
+    return p
 
 
 # -- covers -------------------------------------------------------------------------
