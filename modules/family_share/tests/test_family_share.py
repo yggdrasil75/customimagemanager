@@ -504,7 +504,7 @@ def test_device_chunked_push(client, app, phone, peer, tmp_path):
     no request carries the whole file, so a proxy's body limit never sees a raw."""
     base = "/api/family_share/inbound/upload"
     opened = client.post(base, headers=phone["headers"]).get_json()
-    assert opened["ok"] and opened["chunk"] == 2 * 1024 * 1024 and opened["received"] == 0
+    assert opened["ok"] and opened["chunk"] == 8 * 1024 * 1024 and opened["received"] == 0
     uid = opened["id"]
     form = _sealed(phone, {"origin_sha": "chunk1", "origin_id": "pixel-id", "folder": "DCIM",
                            "orig_name": "IMG_9.png"}, png_bytes(seed=917), tmp_path)
