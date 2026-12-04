@@ -345,21 +345,85 @@ def _sqlite_fstype(path):
     except OSError:
         return ""
 
+def _fs_locks_ok(dirpath, timeout=5.0):
+    """! @brief Whether byte-range (fcntl) locks work, and work promptly, in `dirpath`:
+    (ok, why). Tried on a new scratch file nobody else can hold, the way SQLite
+    uses them (a read lock upgraded to a write lock), in a thread with a time
+    limit - on some NFS mounts a lock call hangs for minutes instead of failing.
+    A failure here is the filesystem's, never another program's.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return True, ""          # Windows: SQLite doesn't use fcntl there
+    key = os.path.realpath(dirpath)
+    if key in _fs_locks_cache:   # library.db and thumbs.db share the folder
+        return _fs_locks_cache[key]
+    # a probe whose lock call hung when the process exited leaves its file behind
+    for old in glob.glob(os.path.join(dirpath, ".cim-lockprobe-*")):
+        try:
+            if time.time() - os.path.getmtime(old) > 60:
+                os.remove(old)
+        except OSError:
+            pass
+    _fs_locks_cache[key] = out = _fs_locks_probe(fcntl, dirpath, timeout)
+    return out
+
+_fs_locks_cache = {}
+
+def _fs_locks_probe(fcntl, dirpath, timeout):
+    res = {}
+    def probe():
+        fd, tmp = tempfile.mkstemp(prefix=".cim-lockprobe-", dir=dirpath)
+        try:
+            os.write(fd, b"\0" * 16)
+            fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, 0)
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0)
+            fcntl.lockf(fd, fcntl.LOCK_UN, 1, 0)
+            res["ok"] = True
+        except Exception as e:
+            res["err"] = f"{type(e).__name__}: {e}"
+        finally:
+            os.close(fd)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    t0 = time.monotonic()
+    th = threading.Thread(target=probe, daemon=True, name="fs-lock-probe")
+    th.start()
+    th.join(timeout)
+    if res.get("ok"):
+        return True, ""
+    if th.is_alive():
+        return False, f"a file lock call didn't return within {timeout:.0f}s"
+    return False, res.get("err") or "lock probe failed"
+
 def _sqlite_pick_mode(path):
     """! @brief Find a way to open `path` that can take write locks.
     """
     plain = "file:" + urllib.parse.quote(path)
     dot = plain + "?vfs=unix-dotfile"
     tried = []
-    for uri, jm in ((plain, "WAL"), (plain, "DELETE"), (dot, "DELETE")):
+    ways = ((plain, "WAL"), (plain, "DELETE"), (dot, "DELETE"))
+    ok, why = _fs_locks_ok(os.path.dirname(path) or ".")
+    if not ok:
+        tried.append(f"file locks ({why})")
+        ways = ways[2:]
+    for uri, jm in ways:
         first = not tried
         timeout_ms = DB_BUSY_TIMEOUT_MS if first else min(DB_BUSY_TIMEOUT_MS, 2000)
         if uri == dot and not _sqlite_holders(path):
-            # a dot-file lock left behind by a crash would block every start
+            # a dot-file lock left behind by a crash would block every start; one
+            # under a minute old may be a live transaction from another machine
             stale = path + ".lock"
-            if os.path.isdir(stale):
+            try:
+                old = time.time() - os.lstat(stale).st_mtime > 60
+            except OSError:
+                old = False
+            if old and os.path.isdir(stale):
                 shutil.rmtree(stale, ignore_errors=True)
-            elif os.path.exists(stale):
+            elif old:
                 try:
                     os.remove(stale)
                 except OSError:
