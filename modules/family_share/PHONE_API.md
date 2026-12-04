@@ -92,7 +92,9 @@ must pass `host.check_path` for the account, else a sealed 404 - the same rule
 the books module applies to its own routes.
 
 POST (sealed inner `{"body": {...}}` forwarded as the JSON request body):
-- `music/radio/next`, `music/radio/played`, `music/shuffle`, `music/similar`
+- `music/radio/next`, `music/radio/played`, `music/radio/position`, `music/shuffle`, `music/similar`
+  (`radio/position {rel_path, position_ms}` records where the listener is in the
+  current round; `radio/status` returns it as `position: {index, ms}` for a resume)
 - `music/playlists/save`, `music/playlists/delete`
 
 The proxy dispatches to the real Flask view (same feature/level gate the route

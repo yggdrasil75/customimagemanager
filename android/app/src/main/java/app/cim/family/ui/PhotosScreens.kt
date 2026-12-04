@@ -92,24 +92,52 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// -- thumbnails: decrypted once, cached in app-private storage ----------------
+// -- thumbnails: decrypted once, kept in app-private storage -------------------
+// They live in filesDir, not cacheDir: Android empties the cache dir under storage
+// pressure, and the gallery shows its saved timeline from these at start (while the
+// server, or the remote link, is still being reached). Capped at DISK_CAP, oldest
+// first. preload() fills them ahead for the newest part of the timeline.
 object ThumbCache {
+    private const val DISK_CAP = 256L * 1024 * 1024
+    /** The newest timeline entries whose thumbnails are kept ready for the next start. */
+    const val PRELOAD = 1500
     private val mem = object : LruCache<String, Bitmap>(64 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
+    private val preloading = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    @Volatile private var trimmedAt = 0L
+
+    private fun name(path: String): String =
+        MessageDigest.getInstance("SHA-1").digest(path.toByteArray()).joinToString("") { "%02x".format(it) } + ".jpg"
+    private fun dir(ctx: Context): File = File(ctx.filesDir, "thumbs").also { it.mkdirs() }
     private fun file(ctx: Context, path: String): File {
-        val h = MessageDigest.getInstance("SHA-1").digest(path.toByteArray()).joinToString("") { "%02x".format(it) }
-        return File(ctx.cacheDir, "thumbs").also { it.mkdirs() }.resolve("$h.jpg")
+        val n = name(path)
+        val f = dir(ctx).resolve(n)
+        if (!f.exists()) {
+            // from before the move out of the cache dir
+            val old = File(ctx.cacheDir, "thumbs").resolve(n)
+            if (old.exists() && !old.renameTo(f)) runCatching { old.copyTo(f, overwrite = true); old.delete() }
+        }
+        return f
+    }
+    private fun store(ctx: Context, f: File, bytes: ByteArray) {
+        try {
+            val tmp = File(f.path + ".tmp")
+            tmp.writeBytes(bytes)
+            tmp.renameTo(f)
+        } catch (e: Exception) { }
+        trim(ctx)
     }
     suspend fun get(ctx: Context, api: Api, path: String, offline: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
         mem.get(path)?.let { return@withContext it }
         val f = file(ctx, path)
-        val bytes = if (f.exists()) f.readBytes()
-                    else if (offline) return@withContext null          // no server: only what is cached
-                    else runCatching { api.thumb(path) }.getOrNull()?.also { f.writeBytes(it) } ?: return@withContext null
+        val bytes = if (f.exists()) runCatching { f.readBytes() }.getOrNull() ?: return@withContext null
+                    else if (offline) return@withContext null          // no server: only what is kept
+                    else runCatching { api.thumb(path) }.getOrNull()?.also { store(ctx, f, it) } ?: return@withContext null
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { mem.put(path, it) }
     }
-    /** @brief The cached thumbnail only, never the network (blocking; any thread but main). */
+    /** @brief The kept thumbnail only, never the network (blocking; any thread but main). */
     fun cachedBlocking(ctx: Context, path: String): Bitmap? {
         mem.get(path)?.let { return it }
         val f = file(ctx, path)
@@ -119,7 +147,47 @@ object ThumbCache {
     }
     /** @brief True when this library path's thumbnail is on the phone (memory or disk). */
     fun hasCached(ctx: Context, path: String): Boolean = mem.get(path) != null || file(ctx, path).exists()
-    fun clear(ctx: Context) { mem.evictAll(); File(ctx.cacheDir, "thumbs").deleteRecursively(); File(ctx.cacheDir, "media").deleteRecursively() }
+
+    /** @brief Fetch, in the background, the thumbnails of `items` not on the phone yet (one
+     *  run at a time; stops at the first failure: the server went away). Over mobile data
+     *  only when read-ahead over mobile data is on. */
+    fun preload(ctx: Context, api: Api, items: List<Api.Item>) {
+        val appCtx = ctx.applicationContext
+        if (!Prefs.get(appCtx).cellularPrefetch && app.cim.family.media.isMetered(appCtx)) return
+        if (!preloading.compareAndSet(false, true)) return
+        val todo = items.asSequence().filter { !OfflinePhotos.isLocal(it) }.map { it.path }.distinct().take(PRELOAD).toList()
+        bg.launch {
+            try {
+                for (path in todo) {
+                    val f = file(appCtx, path)
+                    if (f.exists()) continue
+                    val b = try { api.thumb(path) } catch (e: Exception) { break }
+                    store(appCtx, f, b)
+                }
+            } finally { preloading.set(false) }
+        }
+    }
+
+    /** @brief Keep the kept thumbnails under DISK_CAP, oldest first (at most once a minute). */
+    private fun trim(ctx: Context) {
+        val now = System.currentTimeMillis()
+        if (now - trimmedAt < 60_000L) return
+        trimmedAt = now
+        val files = dir(ctx).listFiles() ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= DISK_CAP) return
+        for (f in files.sortedBy { it.lastModified() }) {
+            if (total <= DISK_CAP * 3 / 4) break
+            total -= f.length(); f.delete()
+        }
+    }
+
+    fun clear(ctx: Context) {
+        mem.evictAll()
+        dir(ctx).deleteRecursively()
+        File(ctx.cacheDir, "thumbs").deleteRecursively()
+        File(ctx.cacheDir, "media").deleteRecursively()
+    }
 }
 
 // -- setup: paste the server's pairing code, hand over ours ------------------
@@ -240,6 +308,9 @@ fun TimelineScreen(api: Api, onOpen: (Api.Item) -> Unit, prefs: Prefs? = null) {
                 if (fresh.size >= n || page.isEmpty()) saved = emptyList()     // the server's list is all here
                 val snap = items
                 withContext(Dispatchers.IO) { OfflinePhotos.save(ctx, snap, n) }
+                // the next start shows the saved timeline with its pictures, even before
+                // the server (or the remote link) answers
+                ThumbCache.preload(ctx, api, fresh)
             } catch (e: Exception) {
                 val msg = e.message ?: e.toString()
                 if (fresh.isEmpty()) goOffline(msg) else err = msg

@@ -153,11 +153,78 @@ def register(host, tab, deep):
             d.execute("INSERT OR REPLACE INTO corrupt_meta(key, value) VALUES(?, ?)", (key, str(value)))
         d.commit()
 
+    # -- songs and books -----------------------------------------------------------------
+    # Tracks in a music section and most books have no `files` row (their modules index
+    # them): they are read from the music / books tables, whichever exist.
+    _BOOK_FMT_BY_EXT = {".epub": "epub", ".pdf": "pdf", ".cbz": "cbz", ".cbr": "cbr", ".cb7": "cb7",
+                        ".cbt": "cbt", ".mobi": "mobi", ".azw": "mobi", ".azw3": "azw3", ".prc": "mobi",
+                        ".fb2": "fb2", ".docx": "docx", ".pdb": "palmdoc"}
+
+    def _has_table(name):
+        return host.db().execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                 (name,)).fetchone() is not None
+
+    def _media_sources():
+        """! @brief [(table, kind)] of the module tables present."""
+        return [(t, k) for t, k in (("music", "audio"), ("books", "book")) if _has_table(t)]
+
+    def _book_fmt(rel):
+        if _has_table("books"):
+            r = host.db().execute("SELECT fmt FROM books WHERE rel_path=?", (rel,)).fetchone()
+            if r is not None and r["fmt"]:
+                return r["fmt"]
+        return _BOOK_FMT_BY_EXT.get(os.path.splitext(rel)[1].lower(), "")
+
+    def _row(rel):
+        """! @brief (row, kind) of an indexed file: its files row, else its music / books row
+        (as {rel_path, mtime, media_kind, width, height}); (None, None) when unknown."""
+        d = host.db()
+        row = d.execute("SELECT rel_path, mtime, media_kind, width, height FROM files WHERE rel_path=?",
+                        (rel,)).fetchone()
+        if row is not None:
+            kind = row["media_kind"] or host.media.kind(rel)
+            if kind == "image" and host.media.is_book_candidate(rel) and _book_fmt(rel) and \
+                    _has_table("books") and d.execute("SELECT 1 FROM books WHERE rel_path=?", (rel,)).fetchone():
+                kind = "book"                  # a PDF the books module shelved
+            return row, kind
+        for table, kind in _media_sources():
+            r = d.execute(f"SELECT rel_path, mtime FROM {table} WHERE rel_path=?", (rel,)).fetchone()
+            if r is not None:
+                return {"rel_path": r["rel_path"], "mtime": r["mtime"], "media_kind": kind,
+                        "width": None, "height": None}, kind
+        return None, None
+
+    def kind_of(rel, files_kind=None):
+        """! @brief The kind a finding is listed under (image / video / audio / book)."""
+        if files_kind and files_kind not in ("image",):
+            return files_kind
+        _r, k = _row(rel)
+        return k or files_kind or host.media.kind(rel)
+
+    def next_media_pending(cursor):
+        """! @brief The next song / book after `cursor` with no `files` row (the files pass
+        covers those that have one) not checked since its last change."""
+        best = None
+        for table, _kind in _media_sources():
+            r = host.db().execute(
+                f"SELECT t.rel_path FROM {table} t LEFT JOIN corrupt_seen s ON s.rel_path=t.rel_path "
+                f"LEFT JOIN files f ON f.rel_path=t.rel_path "
+                f"WHERE t.rel_path > ? AND f.rel_path IS NULL "
+                f"AND (s.rel_path IS NULL OR s.mtime IS NOT t.mtime) ORDER BY t.rel_path LIMIT 1",
+                (cursor,)).fetchone()
+            if r is not None and (best is None or r[0] < best):
+                best = r[0]
+        return best
+
     # -- checking ----------------------------------------------------------------------
     def measure(rel, fp, kind, abort=None):
         """! @brief The damage result of one file (damage None = not measured)."""
         if kind == "video":
             return damage.video_damage(fp, abort=abort)
+        if kind == "audio":
+            return damage.audio_damage(fp, abort=abort)
+        if kind == "book":
+            return damage.book_damage(fp, _book_fmt(rel), abort=abort)
         if host.media.is_raw(rel):
             return damage.result(None, "raw files are not checked", skipped=True)
         media = host.media
@@ -172,6 +239,10 @@ def register(host, tab, deep):
         book or archive that only looks like an image by media_kind)."""
         if kind == "video":
             return bool(host.media.is_video(rel))
+        if kind == "audio":
+            return os.path.splitext(rel)[1].lower() in damage.AUDIO_EXTS
+        if kind == "book":
+            return _book_fmt(rel) in damage.BOOK_FORMATS_CHECKED
         if kind == "image":
             return bool(host.media.is_image(rel)) and not host.media.is_book_candidate(rel)
         return False
@@ -180,9 +251,9 @@ def register(host, tab, deep):
         """! @brief Drop findings for files that are no longer checked (PDFs and books flagged
         "does not decode" by an earlier version); returns how many went."""
         d = host.db()
-        rows = d.execute("SELECT c.rel_path, COALESCE(f.media_kind, 'image') AS kind FROM corrupt_files c "
+        rows = d.execute("SELECT c.rel_path, f.media_kind AS kind FROM corrupt_files c "
                          "LEFT JOIN files f ON f.rel_path=c.rel_path").fetchall()
-        gone = [r["rel_path"] for r in rows if not checkable(r["rel_path"], r["kind"])]
+        gone = [r["rel_path"] for r in rows if not checkable(r["rel_path"], kind_of(r["rel_path"], r["kind"]))]
         for rel in gone:
             d.execute("DELETE FROM corrupt_files WHERE rel_path=?", (rel,))
         # videos an earlier version called unopenable may just hold only audio: look again
@@ -346,12 +417,13 @@ def register(host, tab, deep):
     def repair(rel):
         """! @brief Attempt a repair of one listed file (the original is kept in .cim/repaired).
         @return {repaired, before, after, detail, new_rel}."""
-        d = host.db()
-        row = d.execute("SELECT rel_path, mtime, media_kind FROM files WHERE rel_path=?", (rel,)).fetchone()
+        row, kind = _row(rel)
         fp = host.safe_path(host.media_dir, rel)
         if row is None or not fp or not os.path.exists(fp):
             return {"repaired": False, "detail": "not found"}
-        kind = row["media_kind"] or host.media.kind(rel)
+        if kind not in ("image", "video"):
+            return {"repaired": False, "detail": "%s files are not repaired here: replace the file "
+                                                 "from another copy" % kind}
         if kind == "video":
             info = damage.audio_only(fp)
             if info is not None:
@@ -462,11 +534,9 @@ def register(host, tab, deep):
                 file has no row / is no image or video.
         """
         d = host.db()
-        row = d.execute("SELECT rel_path, mtime, media_kind, width, height FROM files WHERE rel_path=?",
-                        (rel,)).fetchone()
+        row, kind = _row(rel)
         if row is None:
             return None
-        kind = row["media_kind"] or host.media.kind(rel)
         want_meta = kind == "image" and cfg("corrupt_meta_check") and checkable(rel, kind)
         if stale_only:
             seen = d.execute("SELECT mtime FROM corrupt_seen WHERE rel_path=?", (rel,)).fetchone()
@@ -635,9 +705,15 @@ def register(host, tab, deep):
         images / videos (the deep pass does the checking)."""
         d = host.db()
         total = d.execute("SELECT COUNT(*) FROM files WHERE COALESCE(media_kind, 'image') "
-                          "IN ('image', 'video')").fetchone()[0]
+                          "IN ('image', 'video', 'audio', 'book')").fetchone()[0]
         checked = d.execute("SELECT COUNT(*) FROM files f JOIN corrupt_seen s ON s.rel_path=f.rel_path "
                             "AND s.mtime IS f.mtime").fetchone()[0]
+        for table, _k in _media_sources():       # songs / books without a files row
+            total += d.execute(f"SELECT COUNT(*) FROM {table} t LEFT JOIN files f ON f.rel_path=t.rel_path "
+                               f"WHERE f.rel_path IS NULL").fetchone()[0]
+            checked += d.execute(f"SELECT COUNT(*) FROM {table} t JOIN corrupt_seen s ON s.rel_path=t.rel_path "
+                                 f"AND s.mtime IS t.mtime LEFT JOIN files f ON f.rel_path=t.rel_path "
+                                 f"WHERE f.rel_path IS NULL").fetchone()[0]
         st = deep["state"]()
         return {"checked": int(checked), "total": int(total), "scanning": bool(st.get("in_cycle")),
                 "enabled": bool(st.get("enabled")), "idle_only": True,
@@ -664,21 +740,23 @@ def register(host, tab, deep):
             offset, limit = 0, 200
         vclauses, vp = host.files_clause("c.rel_path")
         vis = "".join(" AND " + c for c in vclauses)
-        base = (f"FROM corrupt_files c JOIN files f ON f.rel_path=c.rel_path "
+        # LEFT JOIN: songs and books found damaged may have no files row
+        base = (f"FROM corrupt_files c LEFT JOIN files f ON f.rel_path=c.rel_path "
                 f"WHERE c.ignored=? AND {dmg}{vis}")
         args = (ignored, *(() if lvl == "unknown" else (floor,)), *vp)
         total = d.execute("SELECT COUNT(*) " + base, args).fetchone()[0]
         counts = {r["level"]: int(r["n"]) for r in d.execute(
-            f"SELECT c.level AS level, COUNT(*) AS n FROM corrupt_files c JOIN files f ON "
+            f"SELECT c.level AS level, COUNT(*) AS n FROM corrupt_files c LEFT JOIN files f ON "
             f"f.rel_path=c.rel_path WHERE c.ignored=?{vis} GROUP BY c.level", (ignored, *vp))}
         rows = d.execute("SELECT c.rel_path, c.damage, c.level, c.detail, c.checked_at, "
-                         "COALESCE(f.media_kind, 'image') AS kind " + base +
+                         "f.media_kind AS kind " + base +
                          " ORDER BY c.damage DESC, c.rel_path LIMIT ? OFFSET ?",
                          (*args, limit, offset)).fetchall()
         items = [{"filename": r["rel_path"], "damage": None if r["damage"] < 0 else r["damage"],
                   "repair": repairs.get(r["rel_path"]),
                   "level": r["level"],
-                  "detail": r["detail"], "checked_at": r["checked_at"], "kind": r["kind"]} for r in rows]
+                  "detail": r["detail"], "checked_at": r["checked_at"],
+                  "kind": kind_of(r["rel_path"], r["kind"])} for r in rows]
         return jsonify({"success": True, "items": items, "total": int(total), "counts": counts,
                         "min": lvl, "offset": offset, "limit": limit, "progress": progress()})
 
@@ -846,9 +924,10 @@ def register(host, tab, deep):
                    admin=True)
 
     api = {"check_file": check_file, "progress": progress, "next_pending": next_pending,
+           "next_media_pending": next_media_pending,
            "checkable": checkable, "purge_uncheckable": purge_uncheckable,
            "strip_audio": strip_audio, "recheck_listed": recheck_listed,
            "check_meta": check_meta, "fix_meta": fix_meta,
            "repair": repair, "repair_async": repair_async, "repairs": repairs, "startup": _startup}
     host.provide_service("integrity.health", api)
-    return api
+    return api

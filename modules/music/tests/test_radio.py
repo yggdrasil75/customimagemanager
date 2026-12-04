@@ -263,3 +263,20 @@ def test_another_accounts_tracks_stay_private(app, client, library, listener):
         assert client.post("/api/music/meta", json={"rel_path": mine[0], "title": "x"}).status_code == 404
     sim = client.post("/api/music/similar", json={"rel_path": "jazz/track0.mp3"}).get_json()["songs"]
     assert any(s["rel_path"] in mine for s in sim)                            # the admin sees all
+
+def test_radio_resume_continues_where_it_was_left(client, library, july):
+    """A resume (another device, or the phone after its queue is gone) continues at the
+    track and offset last reported, not at the start of the round; a new round resets it."""
+    d = client.post("/api/music/radio/next", json={}).get_json()
+    songs = [s["rel_path"] for s in d["songs"]]
+    st = client.get("/api/music/radio/status").get_json()
+    assert st["position"] == {"index": 0, "ms": 0}
+    r = client.post("/api/music/radio/position", json={"rel_path": songs[3], "position_ms": 61000}).get_json()
+    assert r["success"], r
+    st = client.get("/api/music/radio/status").get_json()
+    assert st["position"]["index"] == 3 and st["position"]["ms"] == 61000
+    assert st["songs"][st["position"]["index"]]["rel_path"] == songs[3]
+    bad = client.post("/api/music/radio/position", json={"rel_path": "nope/x.mp3", "position_ms": 5}).get_json()
+    assert not bad["success"]
+    client.post("/api/music/radio/next", json={})
+    assert client.get("/api/music/radio/status").get_json()["position"] == {"index": 0, "ms": 0}

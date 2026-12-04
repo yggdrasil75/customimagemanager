@@ -145,7 +145,7 @@ PROXY_GET = (
     "model_share/yolo", "model_share/yolo/find", "model_share/yolo/download",
 )
 PROXY_POST = (
-    "music/radio/next", "music/radio/played", "music/shuffle", "music/similar",
+    "music/radio/next", "music/radio/played", "music/radio/position", "music/shuffle", "music/similar",
     "music/playlists/save", "music/playlists/delete",
 )
 

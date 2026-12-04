@@ -89,10 +89,10 @@ object PlayerConnection {
         connect(ctx)
     }
 
-    fun play(ctx: Context, items: List<MediaItem>, start: Int = 0) {
+    fun play(ctx: Context, items: List<MediaItem>, start: Int = 0, startMs: Long = 0L) {
         if (items.isEmpty()) return
         run(ctx) { c ->
-            c.setMediaItems(items, start.coerceIn(0, items.size - 1), 0L)
+            c.setMediaItems(items, start.coerceIn(0, items.size - 1), startMs.coerceAtLeast(0L))
             c.prepare()
             c.play()
         }
@@ -124,6 +124,15 @@ object PlayerConnection {
     }
 
     fun pause() { controller?.pause() }
+
+    /** @brief Carry on with what is already queued (a resume while the queue is still here). */
+    fun resume(ctx: Context) {
+        run(ctx) { c ->
+            if (c.mediaItemCount == 0) return@run
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+            c.play()
+        }
+    }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() {
         val c = controller ?: return

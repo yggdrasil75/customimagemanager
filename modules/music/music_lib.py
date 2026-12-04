@@ -654,6 +654,87 @@ def compute_embedding(abs_path: str, max_seconds: float = 90.0) -> np.ndarray | 
     except Exception:
         return None
 
+# -- segments: how a track starts, sounds, and ends -------------------------------
+# The radio joins tracks end to start, so a track is described three ways: its first,
+# middle and last SEGMENT_SECONDS of sound, after the silence at either end (a quiet
+# lead-in, a fade to nothing, a hidden-track gap) is cut away.
+SEGMENT_SECONDS = 20.0
+SEGMENT_NAMES = ("intro", "middle", "outro")
+_EDGE_SECONDS = 90.0       # how much of each end is searched for where the sound starts / stops
+_EDGE_SR = 11025
+_SILENCE_DB = 50.0         # quieter than the loudest part by this much counts as silence
+
+
+def audio_bounds(abs_path: str, top_db: float = _SILENCE_DB):
+    """! @brief (start_s, end_s, total_s): where the sound starts and stops, the silence at
+    either end left out. Only the first and last _EDGE_SECONDS are decoded.
+    None when the file can't be read or holds no sound."""
+    if not HAVE_LIBROSA:
+        return None
+    try:
+        total = float(librosa.get_duration(path=abs_path))
+    except Exception:
+        return None
+    if total <= 0:
+        return None
+    try:
+        head, sr = librosa.load(abs_path, sr=_EDGE_SR, mono=True, duration=min(total, _EDGE_SECONDS))
+        tail_off = max(0.0, total - _EDGE_SECONDS)
+        tail, _ = librosa.load(abs_path, sr=_EDGE_SR, mono=True, offset=tail_off)
+    except Exception:
+        return None
+    if head.size == 0 or tail.size == 0:
+        return None
+    hop = 512
+    rh = librosa.feature.rms(y=head, frame_length=2048, hop_length=hop)[0]
+    rt = librosa.feature.rms(y=tail, frame_length=2048, hop_length=hop)[0]
+    # one loudness reference for both ends: the loudest frame of either
+    ref = max(float(rh.max(initial=0.0)), float(rt.max(initial=0.0)))
+    if ref <= 1e-6:
+        return None                                      # all silence
+    floor = ref * (10.0 ** (-top_db / 20.0))
+    loud_h = np.flatnonzero(rh > floor)
+    loud_t = np.flatnonzero(rt > floor)
+    if loud_h.size == 0 and loud_t.size == 0:
+        return None
+    # the first loud frame of the head (else of the tail), the last loud one of the tail
+    # (else of the head); rms frames are centred, so half a frame either side is kept
+    half = 1024 / sr
+    start = (loud_h[0] * hop / sr) if loud_h.size else (tail_off + loud_t[0] * hop / sr)
+    end = (tail_off + loud_t[-1] * hop / sr) if loud_t.size else (loud_h[-1] * hop / sr)
+    start, end = max(0.0, float(start) - half), float(end) + half
+    if end - start < 1.0:
+        return None
+    return round(start, 3), round(min(end, total), 3), round(total, 3)
+
+
+def segment_spans(bounds, seconds: float = SEGMENT_SECONDS):
+    """! @brief {name: (offset_s, duration_s)} for intro / middle / outro inside the sound
+    (start_s, end_s, _). A track shorter than `seconds` gives its whole sound to each;
+    the segments overlap when it is shorter than three of them."""
+    start, end = float(bounds[0]), float(bounds[1])
+    length = end - start
+    d = min(seconds, length)
+    mid = start + (length - d) / 2.0
+    return {"intro": (start, d), "middle": (mid, d), "outro": (end - d, d)}
+
+
+def write_clip(abs_path: str, offset: float, duration: float, out_path: str) -> bool:
+    """! @brief Decode [offset, offset + duration) of the track to a 16-bit WAV at
+    out_path (mono, its own sample rate), for embedding models that take a file."""
+    if not HAVE_LIBROSA:
+        return False
+    try:
+        import soundfile
+        y, sr = librosa.load(abs_path, sr=None, mono=True, offset=max(0.0, offset), duration=duration)
+        if y is None or y.size < sr // 2:
+            return False
+        soundfile.write(out_path, y, sr, subtype="PCM_16")
+        return True
+    except Exception:
+        return False
+
+
 def normalize_matrix(M: np.ndarray, zscore: bool = True) -> np.ndarray:
     """! @brief Rows L2-normalised -> cosine == dot product. zscore=True first z-scores
     each column: right for the hand-crafted librosa fingerprint (features on
@@ -798,3 +879,95 @@ def route_playlist(paths, embs, start_vec=None, zscore=True, seed=None):
         out.extend(int(idx[i]) for i in local)
         prev = X[out[-1]]; entry = None
     return [paths[i] for i in out]
+
+# -- radio: one round as a chain of good joins --------------------------------------
+## @brief Tracks per cluster of the broad tour: large enough that the joins (chosen inside
+## a cluster) have real choice, small enough that a round still moves across the library.
+ROUTE_CLUSTER_SIZE = 250
+
+## @brief How much a step weighs the join (this track's outro -> the next one's intro)
+## against the two tracks' overall sound (middles): the join is what is heard.
+JOIN_WEIGHT = 0.7
+
+
+def route_transitions(paths, middles, intros=None, outros=None, start_vec=None, zscore=True,
+                      seed=None, join_weight=JOIN_WEIGHT):
+    """! @brief Every track once, ordered so each one leads into the next: the cost of
+    playing B after A is mostly how far A's ending (outro) is from B's opening (intro),
+    and partly how far apart the two sound overall (middles), so the round still moves
+    through the library in broad strokes rather than hopping between styles.
+
+    Clusters of the middles (~ROUTE_CLUSTER_SIZE tracks each) are toured as in
+    route_playlist (the broad strokes); inside a cluster the next track is the cheapest
+    join from the current one (greedy: O(size^2) per cluster), and each cluster is
+    entered at the cheapest join from the track before it. `start_vec` (the last round's
+    final outro) picks the first track by its intro. A track without segment vectors
+    stands in with its middle for both ends.
+    """
+    n = len(paths)
+    if n == 0:
+        return []
+    if n <= 2:
+        return list(paths)
+    intros = [m if v is None else v for v, m in zip(intros or [None] * n, middles)]
+    outros = [m if v is None else v for v, m in zip(outros or [None] * n, middles)]
+    # one normalisation for all three, so they are comparable to one another
+    X = normalize_matrix(np.vstack(list(middles) + intros + outros), zscore=zscore)
+    M, I, O = X[:n], X[n:2 * n], X[2 * n:]
+    rng = np.random.default_rng(seed)
+    w = float(join_weight)
+
+    def cost_from(a, cand):
+        """Step costs from track a to each of `cand` (indices)."""
+        return w * (1.0 - I[cand] @ O[a]) + (1.0 - w) * (1.0 - M[cand] @ M[a])
+
+    if start_vec is not None and np.asarray(start_vec).size == X.shape[1]:
+        q = np.asarray(start_vec, np.float32)
+        q = q / (np.linalg.norm(q) + 1e-9)
+        first = int(np.argmax(I @ q))
+    else:
+        first = int(rng.integers(n))
+    k = max(1, min(400, int(round(n / ROUTE_CLUSTER_SIZE))))
+    # rough clusters are enough for the broad strokes: one quick numpy pass (sklearn's
+    # several restarts cost ~10 s at 20k tracks for no audible gain)
+    labels = _kmeans_np(M, k, iters=12, seed=int(rng.integers(1 << 30))) if k > 1 else np.zeros(n, int)
+    members = {c: np.flatnonzero(labels == c) for c in np.unique(labels)}
+    cids = sorted(members)
+    c_start = cids.index(int(labels[first]))
+    if len(cids) > 1:
+        C = np.vstack([M[members[c]].mean(axis=0) for c in cids])
+        C = C / (np.linalg.norm(C, axis=1, keepdims=True) + 1e-9)
+        c_order = _two_opt(C, _nn_tour(C, start=c_start))
+        c_order = c_order[c_order.index(c_start):] + c_order[:c_order.index(c_start)]
+    else:
+        c_order = [0]
+    out, cur = [], None
+    for ci in c_order:
+        idx = members[cids[ci]]
+        # every join inside the cluster at once (m x m), then a greedy walk over it
+        Cm = w * (1.0 - O[idx] @ I[idx].T) + (1.0 - w) * (1.0 - M[idx] @ M[idx].T)
+        np.fill_diagonal(Cm, np.inf)
+        if cur is None:
+            j = int(np.flatnonzero(idx == first)[0])
+        else:
+            j = int(np.argmin(cost_from(cur, idx)))
+        used = np.zeros(len(idx), bool)
+        while True:
+            out.append(int(idx[j]))
+            used[j] = True
+            Cm[:, j] = np.inf                  # nothing joins into a played track again
+            if used.all():
+                break
+            j = int(np.argmin(Cm[j]))
+        cur = out[-1]
+    return [paths[i] for i in out]
+
+
+def join_costs(order_idx, middles, intros, outros, zscore=True, join_weight=JOIN_WEIGHT):
+    """! @brief The step cost of each join in an order (for tests and the round's info)."""
+    n = len(middles)
+    X = normalize_matrix(np.vstack(list(middles) + list(intros) + list(outros)), zscore=zscore)
+    M, I, O = X[:n], X[n:2 * n], X[2 * n:]
+    w = float(join_weight)
+    return [float(w * (1 - I[b] @ O[a]) + (1 - w) * (1 - M[b] @ M[a]))
+            for a, b in zip(order_idx, order_idx[1:])]

@@ -38,10 +38,24 @@ object Radio {
         }
     }
 
-    /** @brief GET music/radio/status -> (round, songs of the current round) to resume. */
-    fun status(ctx: Context): Pair<Int, List<Song>> {
+    /** @brief Where a resume continues: the round, its songs, and the index into them and
+     *  the offset in that track the listener last reached (radio/position). */
+    data class Resume(val round: Int, val songs: List<Song>, val index: Int, val positionMs: Long)
+
+    /** @brief GET music/radio/status -> the current round and where it was left. */
+    fun status(ctx: Context): Resume {
         val j = ApiV2(Prefs.get(ctx)).getJson("music/radio/status")
-        return j.optInt("round", 0) to Song.list(j)
+        val songs = Song.list(j)
+        val pos = j.optJSONObject("position") ?: JSONObject()
+        val i = pos.optInt("index", 0)
+        return if (i in songs.indices) Resume(j.optInt("round", 0), songs, i, pos.optLong("ms", 0L).coerceAtLeast(0L))
+        else Resume(j.optInt("round", 0), songs, 0, 0L)
+    }
+
+    /** @brief POST music/radio/position: the listener is at [positionMs] into [rel]. */
+    fun position(ctx: Context, rel: String, positionMs: Long) {
+        ApiV2(Prefs.get(ctx)).postJson("music/radio/position",
+            JSONObject().put("rel_path", rel).put("position_ms", positionMs.coerceAtLeast(0L)))
     }
 
     /** @brief POST music/radio/played: this track counts as played (radio spacing). */

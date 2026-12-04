@@ -85,8 +85,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // -- actions ----------------------------------------------------------------------
-fun playSongs(ctx: Context, songs: List<Song>, start: Int = 0, radio: Boolean = false) {
-    PlayerConnection.play(ctx, songs.map { Items.song(it, radio) }, start)
+fun playSongs(ctx: Context, songs: List<Song>, start: Int = 0, radio: Boolean = false, startMs: Long = 0L) {
+    PlayerConnection.play(ctx, songs.map { Items.song(it, radio) }, start, startMs)
 }
 
 private fun api(ctx: Context) = ApiV2(Prefs.get(ctx))
@@ -127,7 +127,7 @@ fun RadioSection(push: (Route) -> Unit) {
     val scope = rememberCoroutineScope()
     val rs by Radio.state.collectAsState()
     val ps by PlayerConnection.state.collectAsState()
-    var resume by remember { mutableStateOf<Pair<Int, List<Song>>?>(null) }
+    var resume by remember { mutableStateOf<Radio.Resume?>(null) }
     LaunchedEffect(Unit) {
         resume = withContext(Dispatchers.IO) { try { Radio.status(ctx) } catch (e: Exception) { null } }
     }
@@ -152,8 +152,17 @@ fun RadioSection(push: (Route) -> Unit) {
                             }
                         }, enabled = !rs.loading) { Text(if (rs.loading) stringResource(R.string.common_loading) else stringResource(R.string.radio_start)) }
                         val r = resume
-                        if (r != null && r.second.isNotEmpty()) {
-                            OutlinedButton(onClick = { start(r.second) }) { Text(stringResource(R.string.radio_resume, r.first)) }
+                        if (ps.radio && ps.hasItem) {
+                            // the radio is still queued here: carry on where it is
+                            OutlinedButton(onClick = { PlayerConnection.resume(ctx); push(Route.NowPlaying) }) {
+                                Text(stringResource(R.string.radio_resume, if (rs.round > 0) rs.round else (r?.round ?: 0)))
+                            }
+                        } else if (r != null && r.songs.isNotEmpty()) {
+                            // continue the round at the track and offset last reported to the server
+                            OutlinedButton(onClick = {
+                                playSongs(ctx, r.songs, r.index, radio = true, startMs = r.positionMs)
+                                push(Route.NowPlaying)
+                            }) { Text(stringResource(R.string.radio_resume, r.round)) }
                         }
                     }
                     if (ps.radio) {

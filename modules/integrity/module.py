@@ -31,6 +31,8 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
+    # PDF books' damage check (page by page); without it PDFs are not checked
+    "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz"],
     "assets":      ["integrity.js", "health.js"],
 }
 
@@ -120,6 +122,11 @@ def _num(lo, hi, cast):
     def v(x):
         return max(lo, min(hi, cast(float(x))))
     return v
+
+
+## @brief Prefix of the deep cursor once the files are done and the pass is on the songs /
+# books without a files row ("\x01" sorts before any path, so the files phase never sees it).
+MEDIA_PHASE = "\x01media:"
 
 
 def register(host):
@@ -831,11 +838,29 @@ def register(host):
         new = {}
         try:
             while time.time() < stop_at and not abort():
+                if cursor.startswith(MEDIA_PHASE):
+                    # songs and books the modules index without a files row: their damage only
+                    # (no hash to compare, no sidecar of the core's)
+                    rel = health_api["next_media_pending"](cursor[len(MEDIA_PHASE):])
+                    if rel is None:
+                        meta_set({"deep_cursor": None, "deep_finished": time.time()})
+                        return
+                    try:
+                        hres = health_api["check_file"](rel, abort=abort, stale_only=True)
+                    except Exception as e:
+                        log.warning(f"integrity: health check {rel}: {e}")
+                        hres = None
+                    if hres and hres.get("aborted"):
+                        break
+                    cursor = MEDIA_PHASE + rel
+                    meta_set({"deep_cursor": cursor})
+                    continue
                 r = host.db().execute("SELECT rel_path FROM files WHERE rel_path > ? ORDER BY rel_path "
                                       "LIMIT 1", (cursor,)).fetchone()
                 if r is None:
-                    meta_set({"deep_cursor": None, "deep_finished": time.time()})
-                    return
+                    cursor = MEDIA_PHASE              # the files are done: songs and books next
+                    meta_set({"deep_cursor": cursor})
+                    continue
                 try:
                     res = check_deep(r["rel_path"], new, time.time(), abort=abort, settle=True)
                 except Exception as e:
@@ -972,6 +997,8 @@ def register(host):
             """! @brief Rows at or before the cursor, or None between cycles."""
             if cursor is None:
                 return None
+            if cursor.startswith(MEDIA_PHASE):
+                return total                  # every files row is done; songs / books are on
             return int(host.db().execute("SELECT COUNT(*) FROM files WHERE rel_path <= ?",
                                          (cursor,)).fetchone()[0])
         return {"files": total, "running": run["running"], "counts": counts(),

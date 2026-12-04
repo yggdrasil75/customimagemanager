@@ -539,3 +539,455 @@ def extract_audio(path, out, info, timeout=600):
         except OSError:
             pass
     return err[:300]
+
+# -- audio ---------------------------------------------------------------------------
+# A track is scored in seconds: how much of the length its own header promises
+# actually decodes. The demuxer's packet list (with each packet's duration) against the
+# decoded frame list gives the packets that did not decode (garbled bytes); the header's
+# duration (MP3 Xing / VBRI frame count, FLAC STREAMINFO samples, the MP4 moov) against
+# the packets' total gives a file that was cut short. Containers whose length is read
+# from the data itself (Ogg, Opus, a WAV whose header ffprobe distrusts) are checked by
+# their own framing instead: a WAV data chunk declaring more bytes than are there, an
+# Ogg stream whose last page lacks the end-of-stream flag.
+AUDIO_EXTS = {".mp3", ".m4a", ".m4p", ".mp4", ".aac", ".flac", ".ogg", ".oga", ".opus", ".wav",
+              ".wma", ".aiff", ".aif"}
+## @brief Seconds of shortfall below which a header / packet mismatch is rounding, not damage.
+AUDIO_SLACK_S = 0.5
+## @brief Fixed estimate for an Ogg stream cut short (the missing length is not recorded).
+OGG_TRUNCATED_ESTIMATE = 0.01
+_ESTIMATED = "Estimating duration from bitrate"
+
+
+def _audio_info(path):
+    """! @brief ({codec, duration, trusted}, "") for the first audio stream, or (None, why).
+    trusted: the duration comes from the file's header, not a bitrate estimate."""
+    cmd = ["ffprobe", "-v", "warning", "-select_streams", "a:0", "-show_entries",
+           "stream=codec_name,duration:format=duration", "-of", "default=nw=1", path]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, errors="replace")
+    except subprocess.TimeoutExpired:
+        return None, INVALID + "ffprobe timed out"
+    except OSError as e:
+        return None, INVALID + "ffprobe failed to start: %s" % e
+    if p.returncode < 0:
+        return None, INVALID + "ffprobe was killed (signal %d)" % -p.returncode
+    info = {}
+    for line in (p.stdout or "").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            info.setdefault(k.strip(), v.strip())
+    if p.returncode != 0 or not info.get("codec_name"):
+        errs = [ln for ln in (p.stderr or "").strip().splitlines() if ln.strip()]
+        return None, (errs[-1] if errs else "no audio stream")[:300]
+    try:
+        dur = float(info.get("duration"))
+    except (TypeError, ValueError):
+        dur = 0.0
+    return {"codec": info["codec_name"], "duration": dur,
+            "trusted": _ESTIMATED not in (p.stderr or "")}, ""
+
+
+def wav_shortfall(path):
+    """! @brief (declared, missing) bytes of a RIFF/WAVE (or AIFF) data chunk that runs past
+    the end of the file; (0, 0) when it fits or the file is no such container."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            head = fh.read(12)
+            if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+                little, want = True, b"data"
+            elif head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+                little, want = False, b"SSND"
+            else:
+                return 0, 0
+            pos = 12
+            while pos + 8 <= size:
+                fh.seek(pos)
+                hdr = fh.read(8)
+                n = int.from_bytes(hdr[4:8], "little" if little else "big")
+                if hdr[:4] == want:
+                    if n in (0, 0xFFFFFFFF):          # streaming writers leave it open
+                        return 0, 0
+                    have = size - (pos + 8)
+                    return n, max(0, n - have)
+                pos += 8 + n + (n & 1)
+    except OSError:
+        pass
+    return 0, 0
+
+
+def ogg_ends_cleanly(path):
+    """! @brief False when an Ogg file's last page lacks the end-of-stream flag (the file was
+    cut short); True when it has it, or the file is no Ogg."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if fh.read(4) != b"OggS":
+                return True
+            fh.seek(max(0, size - 65536))
+            tail = fh.read()
+    except OSError:
+        return True
+    i = tail.rfind(b"OggS")
+    while i >= 0:
+        if i + 27 <= len(tail) and tail[i + 4] == 0:  # stream structure version 0: a real page
+            return bool(tail[i + 5] & 0x04)
+        i = tail.rfind(b"OggS", 0, i)
+    return False
+
+
+def audio_damage(path, abort=None):
+    """! @brief Damage of a track's first audio stream, as the share of its promised length
+    that does not decode (decodes the whole stream; audio is cheap to decode)."""
+    if shutil.which("ffprobe") is None:
+        return result(None, "ffprobe not installed", skipped=True)
+    info, err = _audio_info(path)
+    if info is None:
+        if err.startswith(INVALID):
+            return invalid(err[len(INVALID):])
+        return result(1.0, "does not open: %s" % err)
+    timeout = TIMEOUT_FLOOR + 0.5 * (info["duration"] or 0)
+    # keyed output: ffprobe prints fields in its own order, not the order asked for
+    rc, out, _ = _run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                       "packet=pos,duration_time", "-of", "compact=p=0:nk=0", path], timeout, abort)
+    if rc == "aborted":
+        return result(None, "aborted", aborted=True)
+    if rc is None:
+        return invalid("reading the packet list timed out")
+    if rc < 0:
+        return invalid("ffprobe was killed while reading packets (signal %d)" % -rc)
+    packets = []
+    for line in out.splitlines():
+        kv = dict(x.split("=", 1) for x in line.strip().split("|") if "=" in x)
+        if "pos" not in kv:
+            continue
+        try:
+            d = float(kv.get("duration_time")) if kv.get("duration_time") not in (None, "", "N/A") else None
+        except ValueError:
+            d = None
+        packets.append((kv["pos"], d))
+    rc, out, errtext = _run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+                             "frame=pkt_pos", "-of", "csv=p=0", path], timeout, abort)
+    if rc == "aborted":
+        return result(None, "aborted", aborted=True)
+    if rc is None:
+        return invalid("the decode timed out")
+    if rc != 0:
+        why = ("ffprobe was killed (signal %d)" % -rc) if rc < 0 else ("ffprobe exited with %d" % rc)
+        return invalid(why + " part-way through the decode")
+    if not packets:
+        return result(1.0, "no audio could be read")
+    known = [d for _p, d in packets if d]
+    each = (sum(known) / len(known)) if known else 0.0
+    durs = [(p, d if d else each) for p, d in packets]
+    decoded_pos = [ln.strip().split(",")[0] for ln in out.splitlines() if ln.strip()]
+    if all(p != "N/A" for p, _d in durs) and decoded_pos and decoded_pos[0] != "N/A":
+        got = set(decoded_pos)
+        lost_s = sum(d for p, d in durs if p not in got)
+        lost_n = sum(1 for p, _d in durs if p not in got)
+    else:                                   # no byte positions: count frames instead
+        lost_n = max(0, len(durs) - len(decoded_pos))
+        lost_s = lost_n * each
+    packet_s = sum(d for _p, d in durs)
+    errors = [ln.strip() for ln in errtext.splitlines() if ln.strip()]
+    if not errors and lost_s < AUDIO_SLACK_S:
+        # an encoder's priming / padding packets give no output (AAC's first one): not damage
+        lost_n, lost_s = 0, 0.0
+    bits = []
+    short_s = 0.0
+    if info["trusted"] and info["duration"] > packet_s + AUDIO_SLACK_S:
+        short_s = info["duration"] - packet_s
+    expected_s = max(packet_s + short_s, info["duration"] or 0.0, 1e-6)
+    dmg = (lost_s + short_s) / expected_s
+    ext = os.path.splitext(path)[1].lower()
+    declared, missing = wav_shortfall(path) if ext in (".wav", ".aiff", ".aif") else (0, 0)
+    if missing and declared:
+        frac = missing / float(declared)
+        if frac > dmg:
+            dmg = frac
+            short_s = frac * expected_s / max(1e-6, 1 - frac) if not short_s else short_s
+        bits.append("its data chunk declares %d bytes, %d are missing" % (declared, missing))
+    if ext in (".ogg", ".oga", ".opus") and not ogg_ends_cleanly(path):
+        dmg = max(dmg, OGG_TRUNCATED_ESTIMATE)
+        bits.append("the stream ends without its end mark (cut short; how much is not recorded)")
+    if lost_n:
+        bits.insert(0, "%d of %d audio frames did not decode (~%.1f s)" % (lost_n, len(durs), lost_s))
+    if short_s > AUDIO_SLACK_S and not missing:
+        bits.insert(0, "%.1f s of its %.1f s are not in the file (cut short, or bytes lost)"
+                    % (short_s, expected_s))
+    if dmg <= 0 and errors:
+        # the decoder complained but every frame came out: at most minor
+        dmg = min(ERRORS_ONLY_CAP, len(errors) / float(max(1, len(durs))))
+        bits.append("every frame decoded, but the decoder reported %d error%s"
+                    % (len(errors), "" if len(errors) == 1 else "s"))
+    dmg = min(1.0, max(0.0, dmg))
+    first = (" - %s" % errors[0][:160]) if errors and dmg > 0 else ""
+    return result(dmg, ("; ".join(bits) + first) if dmg > 0 else "",
+                  seconds=round(expected_s, 1), lost=lost_n, errors=len(errors))
+
+
+# -- books ---------------------------------------------------------------------------
+# What can be verified depends on the format; damage is the share of the book that is
+# lost, measured in the format's own units:
+#   zip family (epub, cbz, docx, zip)  members whose bytes fail their CRC / don't inflate,
+#                                      by compressed size; an EPUB also counts reading-order
+#                                      (spine) files that are missing from the archive
+#   pdf                                pages that fail to load / extract (PyMuPDF); a broken
+#                                      cross-reference table the reader had to rebuild is minor
+#   cbt (tar), cb7, cbr                members that fail to read / test
+#   mobi / azw3 / palm                 PalmDB records that lie past the end of the file
+#   fb2                                the XML must parse (the reader needs all of it)
+# Plain text, HTML, RTF, DOC and formats read through calibre are not checked.
+BOOK_FORMATS_CHECKED = {"epub", "cbz", "docx", "zip", "pdf", "cbt", "cb7", "cbr",
+                        "mobi", "azw3", "palmdoc", "fb2"}
+## @brief A PDF whose xref table had to be rebuilt but whose pages all load.
+PDF_REPAIRED_DAMAGE = 0.005
+
+
+def _zip_damage(path, fmt):
+    import zipfile
+    try:
+        z = zipfile.ZipFile(path)
+    except zipfile.BadZipFile as e:
+        return result(1.0, "the archive does not open (%s): its directory is missing, the file "
+                           "was cut short or overwritten" % e)
+    except OSError as e:
+        return invalid("could not read the file (%s)" % e)
+    with z:
+        infos = [i for i in z.infolist() if not i.is_dir()]
+        if not infos:
+            return result(1.0, "the archive is empty")
+        total = sum(max(1, i.compress_size) for i in infos)
+        bad, bad_size = [], 0
+        for i in infos:
+            try:
+                with z.open(i) as fh:
+                    while fh.read(1 << 20):
+                        pass
+            except (zipfile.BadZipFile, OSError, EOFError, RuntimeError, NotImplementedError) as e:
+                if isinstance(e, (RuntimeError, NotImplementedError)) and "encrypt" in str(e).lower():
+                    return result(None, "encrypted archive (not checked)", skipped=True)
+                bad.append(i.filename)
+                bad_size += max(1, i.compress_size)
+            except Exception:                       # zlib.error and the like
+                bad.append(i.filename)
+                bad_size += max(1, i.compress_size)
+        names = {i.filename for i in infos}
+        missing = []
+        if fmt == "epub":
+            missing = _epub_missing(z, names)
+    dmg = bad_size / float(total)
+    bits = []
+    if bad:
+        bits.append("%d of %d files in the archive are damaged (%s%s)"
+                    % (len(bad), len(infos), ", ".join(bad[:3]), ", ..." if len(bad) > 3 else ""))
+    if missing:
+        share = missing[1] / float(max(1, missing[2]))
+        dmg = max(dmg, share)
+        bits.append("%d of %d chapters in the reading order are missing (%s)"
+                    % (missing[1], missing[2], ", ".join(missing[0][:3])))
+    return result(min(1.0, dmg), "; ".join(bits), members=len(infos), bad=len(bad))
+
+
+def _epub_missing(z, names):
+    """! @brief ([missing hrefs], n missing, n in spine) of an EPUB's reading order, or []."""
+    import posixpath
+    import xml.etree.ElementTree as ET
+    try:
+        c = ET.fromstring(z.read("META-INF/container.xml"))
+        rf = next((e.get("full-path") for e in c.iter() if e.tag.endswith("rootfile")), None)
+        if not rf:
+            return []
+        opf = ET.fromstring(z.read(rf))
+    except Exception:
+        return [["the package file (OPF)"], 1, 1]
+    base = posixpath.dirname(rf)
+    manifest = {}
+    for e in opf.iter():
+        if e.tag.endswith("}item") or e.tag == "item":
+            manifest[e.get("id")] = e.get("href") or ""
+    spine = [e.get("idref") for e in opf.iter() if e.tag.endswith("itemref") or e.tag == "itemref"]
+    from urllib.parse import unquote
+    gone = []
+    for idref in spine:
+        href = manifest.get(idref)
+        if href is None:
+            gone.append(idref or "?")
+            continue
+        full = posixpath.normpath(posixpath.join(base, unquote(href.split("#")[0])))
+        if full not in names:
+            gone.append(href)
+    return [gone, len(gone), len(spine)] if gone else []
+
+
+def _pdf_damage(path, abort=None):
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        try:
+            import fitz
+        except ImportError:
+            return result(None, "PyMuPDF not installed", skipped=True)
+    try:
+        doc = fitz.open(path)
+    except Exception as e:
+        return result(1.0, "does not open as a PDF: %s" % str(e)[:200])
+    try:
+        if doc.needs_pass:
+            return result(None, "password-protected PDF (not checked)", skipped=True)
+        n = doc.page_count
+        if n <= 0:
+            return result(1.0, "the PDF has no pages")
+        bad = []
+        for i in range(n):
+            if abort is not None and i % 50 == 0 and abort():
+                return result(None, "aborted", aborted=True)
+            try:
+                page = doc.load_page(i)
+                page.get_text("text")
+                if not _pdf_page_content_ok(doc, page):
+                    bad.append(i + 1)
+            except Exception:
+                bad.append(i + 1)
+        repaired = bool(getattr(doc, "is_repaired", False))
+    finally:
+        doc.close()
+    if bad:
+        return result(len(bad) / float(n), "%d of %d pages do not load (page %s%s)"
+                      % (len(bad), n, ", ".join(map(str, bad[:5])), ", ..." if len(bad) > 5 else ""),
+                      pages=n, bad=len(bad))
+    if repaired:
+        return result(PDF_REPAIRED_DAMAGE, "the cross-reference table is broken; readers rebuild it "
+                                           "(every page loads)", pages=n)
+    return result(0.0, "", pages=n)
+
+
+def _pdf_page_content_ok(doc, page):
+    """! @brief The page's declared content streams are all there and readable. A page with
+    no /Contents at all is blank, not damaged; one that names streams the file no longer
+    holds (it was cut short; a repaired xref drops them) is."""
+    try:
+        key = doc.xref_get_key(page.xref, "Contents")
+    except Exception:
+        return False
+    if not key or key[0] == "null":
+        return True
+    xs = page.get_contents()
+    if not xs:
+        return False
+    for x in xs:
+        try:
+            if not doc.xref_stream(x):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _palm_damage(path):
+    """! @brief A PalmDB (MOBI / AZW3 / PDB): records whose offsets lie past the end."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            head = fh.read(78)
+            if len(head) < 78:
+                return result(1.0, "the file is too short for a PalmDB header")
+            n = int.from_bytes(head[76:78], "big")
+            table = fh.read(8 * n)
+    except OSError as e:
+        return invalid("could not read the file (%s)" % e)
+    if n == 0 or len(table) < 8 * n:
+        return result(1.0, "the record table is cut off")
+    offs = [int.from_bytes(table[8 * i:8 * i + 4], "big") for i in range(n)]
+    past = sum(1 for o in offs if o >= size)
+    out_of_order = sum(1 for a, b in zip(offs, offs[1:]) if b < a)
+    if not past and not out_of_order:
+        return result(0.0, "", records=n)
+    bits = []
+    if past:
+        bits.append("%d of %d records lie past the end of the file (cut short)" % (past, n))
+    if out_of_order:
+        bits.append("%d record offsets go backwards (overwritten)" % out_of_order)
+    return result(min(1.0, (past + out_of_order) / float(n)), "; ".join(bits), records=n)
+
+
+def _tar_damage(path):
+    import tarfile
+    try:
+        t = tarfile.open(path)
+    except (tarfile.TarError, OSError) as e:
+        return result(1.0, "the archive does not open: %s" % e)
+    bad, total = 0, 0
+    try:
+        with t:
+            for m in t:
+                if not m.isfile():
+                    continue
+                total += 1
+                try:
+                    fh = t.extractfile(m)
+                    got = 0
+                    while True:
+                        b = fh.read(1 << 20)
+                        if not b:
+                            break
+                        got += len(b)
+                    if got != m.size:
+                        bad += 1
+                except (tarfile.TarError, OSError, EOFError):
+                    bad += 1
+    except (tarfile.TarError, OSError, EOFError):
+        bad += 1                                 # the listing itself broke off
+        total += 1
+    if not total:
+        return result(1.0, "the archive holds no files")
+    return result(bad / float(total), ("%d of %d files in the archive are damaged" % (bad, total)) if bad else "",
+                  members=total, bad=bad)
+
+
+def _test_archive(path, fmt):
+    """! @brief cb7 (py7zr) / cbr (rarfile): the library's own test of every member."""
+    try:
+        if fmt == "cb7":
+            import py7zr
+            with py7zr.SevenZipFile(path) as a:
+                ok = a.testzip()            # None when every member's CRC matches
+            return result(0.0, "") if ok is None else result(0.5, "a damaged file in the archive: %s" % ok)
+        import rarfile
+        with rarfile.RarFile(path) as a:
+            a.testrar()
+        return result(0.0, "")
+    except ImportError:
+        return result(None, "%s support is not installed" % fmt, skipped=True)
+    except Exception as e:
+        msg = str(e)
+        if "unrar" in msg.lower() and "not" in msg.lower():
+            return result(None, "no RAR tool installed (not checked)", skipped=True)
+        return result(1.0, "the archive fails its test: %s" % msg[:200])
+
+
+def book_damage(path, fmt, abort=None):
+    """! @brief Damage of a book file by its canonical format (the books table's `fmt`)."""
+    fmt = (fmt or "").lower()
+    if fmt not in BOOK_FORMATS_CHECKED:
+        return result(None, "%s books are not checked" % (fmt or "these"), skipped=True)
+    if fmt in ("epub", "cbz", "docx", "zip"):
+        return _zip_damage(path, fmt)
+    if fmt == "pdf":
+        return _pdf_damage(path, abort)
+    if fmt in ("mobi", "azw3", "palmdoc"):
+        return _palm_damage(path)
+    if fmt == "cbt":
+        return _tar_damage(path)
+    if fmt in ("cb7", "cbr"):
+        return _test_archive(path, fmt)
+    if fmt == "fb2":
+        import xml.etree.ElementTree as ET
+        try:
+            ET.parse(path)
+            return result(0.0, "")
+        except ET.ParseError as e:
+            return result(1.0, "the XML does not parse (%s): the reader cannot open it" % e)
+        except OSError as e:
+            return invalid("could not read the file (%s)" % e)
+    return result(None, "not checked", skipped=True)

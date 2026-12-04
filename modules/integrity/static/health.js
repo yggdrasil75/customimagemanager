@@ -181,7 +181,7 @@
       </div>
       <div class="flex gap-1 flex-shrink-0 text-[11px] items-center">
         ${repairLabel(it)}
-        ${unknown || (it.repair && it.repair.state === "running") ? "" :
+        ${unknown || (it.repair && it.repair.state === "running") || !["image", "video"].includes(it.kind) ? "" :
           b("repair", "bg-sky-800 hover:bg-sky-700", T("damage.repair"), T("damage.repair_title"))}
         ${b("check", "bg-gray-700 hover:bg-gray-600", T("row.recheck"), T("damage.recheck_title"))}
         ${b("ignore", "bg-gray-700 hover:bg-gray-600", T(showIgnored ? "damage.unignore" : "damage.ignore"),

@@ -97,7 +97,7 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             while (isActive) {
                 delay(30_000L)
-                if (player?.isPlaying == true) prefetchNow()
+                if (player?.isPlaying == true) { prefetchNow(); reportRadioPosition() }
             }
         }
     }
@@ -110,6 +110,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        reportRadioPosition(blocking = true)
         accountListening()
         prefetcher?.release()
         prefetcher = null
@@ -137,6 +138,7 @@ class PlaybackService : MediaSessionService() {
             curItem = mediaItem
             listenedMs = 0L
             playingSince = if (player?.isPlaying == true) SystemClock.elapsedRealtime() else -1L
+            reportRadioPosition()
             maybeRefillRadio()
             prefetchNow()
         }
@@ -147,9 +149,12 @@ class PlaybackService : MediaSessionService() {
                 brokenInRow = 0
                 if (playingSince < 0) playingSince = now
                 prefetchNow()
-            } else if (playingSince >= 0) {
-                listenedMs += now - playingSince
-                playingSince = -1L
+            } else {
+                if (playingSince >= 0) {
+                    listenedMs += now - playingSince
+                    playingSince = -1L
+                }
+                reportRadioPosition()             // paused / stopped: a resume continues here
             }
         }
 
@@ -215,6 +220,20 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             withContext(Dispatchers.IO) { try { Radio.played(ctx, rel) } catch (e: Exception) { } }
         }
+    }
+
+    private fun reportRadioPosition(blocking: Boolean = false) {
+        val p = player ?: return
+        val item = p.currentMediaItem ?: return
+        if (!Items.isRadio(item)) return
+        val rel = item.mediaId
+        val ms = p.currentPosition.coerceAtLeast(0L)
+        val ctx: Context = applicationContext
+        val send: () -> Unit = {
+            try { Radio.position(ctx, rel, ms) } catch (e: Exception) { Log.w(TAG, "radio: position not saved: ${e.message}") }
+        }
+        if (blocking) Thread { send() }.start()
+        else scope.launch { withContext(Dispatchers.IO) { send() } }
     }
 
     /** @brief Radio: fewer than 3 tracks after the current one -> fetch and append the next round. */

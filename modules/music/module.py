@@ -34,6 +34,7 @@ import threading
 import time
 
 import random
+import tempfile
 
 import numpy as np
 from urllib.parse import quote
@@ -54,7 +55,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         ["mutagen", "librosa"],
-    "pip_optional": ["scikit-learn:sklearn"],
+    "pip_optional": ["scikit-learn:sklearn", "soundfile"],   # soundfile: the radio's segment clips
     "assets":      ["music.js", "music_lyrics.js"],
 }
 
@@ -91,6 +92,21 @@ def register(host):
         except Exception:
             pass
     host.add_table(ml.DDL, kind="mirrored", check=_migrate)  # audio tags mirror the file; emb / cluster recompute
+    # How each track starts, sounds and ends (music_lib segments): the radio joins tracks
+    # outro -> intro. Vectors in the audio model's space `sig`; start_s / end_s are where
+    # the sound is, the silence at either end cut away. A row with NULL vectors is a track
+    # that had no sound to embed (not retried until the model changes).
+    host.add_table("""
+        CREATE TABLE IF NOT EXISTS music_segments (
+            rel_path TEXT PRIMARY KEY,
+            sig      TEXT NOT NULL,
+            start_s  REAL,
+            end_s    REAL,
+            intro    BLOB,
+            middle   BLOB,
+            outro    BLOB,
+            created  REAL
+        )""", kind="cache")
     host.register_feature("tab.music", "Music tab (read=listen, write=edit tags)",
                           section="gallery_tabs", section_label="Gallery tabs", default="read")
     host.add_asset("music.js")
@@ -434,6 +450,63 @@ def register(host):
             state["indexing"] = False
             _videos_dirty()
 
+    def _embed_segments(rel_path, abs_path, embed, sig):
+        """! @brief The track's intro / middle / outro vectors (each SEGMENT_SECONDS of sound,
+        silence at the ends cut away), through the picked model: each segment is cut to
+        a WAV and handed to the model like any track. Stored in music_segments."""
+        bounds = ml.audio_bounds(abs_path)
+        vecs = {}
+        if bounds is not None:
+            spans = ml.segment_spans(bounds)
+            with tempfile.TemporaryDirectory(prefix="cim_seg_") as d:
+                done = {}
+                for name in ml.SEGMENT_NAMES:
+                    off, dur = spans[name]
+                    key = (round(off, 2), round(dur, 2))
+                    if key in done:                  # a short track: the same audio again
+                        vecs[name] = done[key]; continue
+                    clip = os.path.join(d, name + ".wav")
+                    v = embed(clip) if ml.write_clip(abs_path, off, dur, clip) else None
+                    vecs[name] = done[key] = v
+        pack = lambda v: ml._pack_emb(np.asarray(v, np.float32)) if v is not None else None
+        db().execute("INSERT OR REPLACE INTO music_segments(rel_path, sig, start_s, end_s, intro, middle, "
+                     "outro, created) VALUES(?,?,?,?,?,?,?,?)",
+                     (rel_path, sig, bounds[0] if bounds else None, bounds[1] if bounds else None,
+                      pack(vecs.get("intro")), pack(vecs.get("middle")), pack(vecs.get("outro")), time.time()))
+        db().commit()
+
+    def _needs(rel_path, sig):
+        """! @brief (track vector missing, segment vectors missing) in space `sig`."""
+        r = db().execute("SELECT (m.emb IS NULL OR m.emb_sig IS NULL OR m.emb_sig!=?) AS e, "
+                         "(s.rel_path IS NULL) AS g FROM music m LEFT JOIN music_segments s "
+                         "ON s.rel_path=m.rel_path AND s.sig=? WHERE m.rel_path=?",
+                         (sig, sig, rel_path)).fetchone()
+        return (True, True) if r is None else (bool(r["e"]), bool(r["g"]))
+
+    def _embed_track(rel_path, abs_path, embed, sig, force=False):
+        """! @brief Whatever the track lacks in space `sig`: its overall vector (similar,
+        search, shuffle) and its segment vectors (the radio's joins).
+        @return False when the model gave no overall vector."""
+        need_emb, need_seg = (True, True) if force else _needs(rel_path, sig)
+        ok = True
+        if need_emb:
+            vec = embed(abs_path)
+            if vec is None:
+                ok = False
+            else:
+                host.update_file(rel_path, table="music", dont_write=True,
+                                 set={"emb": ml._pack_emb(vec), "emb_sig": sig})
+        if need_seg:
+            try:
+                _embed_segments(rel_path, abs_path, embed, sig)
+            except Exception as e:
+                log.error(f"music segments {rel_path}: {e}")
+        return ok
+
+    _PENDING_SQL = ("SELECT m.rel_path FROM music m LEFT JOIN music_segments s "
+                    "ON s.rel_path=m.rel_path AND s.sig=? "
+                    "WHERE (m.emb IS NULL OR m.emb_sig IS NULL OR m.emb_sig!=? OR s.rel_path IS NULL)")
+
     def embed_all(force=False):
         if state["embedding"]:
             return
@@ -441,22 +514,17 @@ def register(host):
         try:
             embed, sig, _ = _audio_handle()
             rows = db().execute(
-                "SELECT rel_path FROM music" if force else
-                "SELECT rel_path FROM music WHERE emb IS NULL OR emb_sig IS NULL OR emb_sig!=?",
-                () if force else (sig,)).fetchall()
+                "SELECT rel_path FROM music" if force else _PENDING_SQL,
+                () if force else (sig, sig)).fetchall()
             state.update(emb_total=len(rows), emb_done=0)
             for r in rows:
                 rp = r["rel_path"]
                 ap = host.safe_path(host.media_dir, rp)
                 if ap and os.path.exists(ap):
                     try:
-                        vec = embed(ap)
+                        _embed_track(rp, ap, embed, sig, force=force)
                     except Exception as e:
                         log.error(f"music embed {rp}: {e}")
-                        vec = None
-                    if vec is not None:
-                        host.update_file(rp, table="music", dont_write=True,
-                                         set={"emb": ml._pack_emb(vec), "emb_sig": sig})
                 state["emb_done"] += 1
             state["status"] = "idle"
         except RuntimeError as e:
@@ -476,22 +544,19 @@ def register(host):
         if not sig:
             return []
         return [r[0] for r in db().execute(
-            "SELECT rel_path FROM music WHERE (emb IS NULL OR emb_sig IS NULL OR emb_sig!=?) "
-            "AND rel_path > ? ORDER BY rel_path LIMIT ?", (sig, after or "", n)).fetchall()]
+            _PENDING_SQL + " AND m.rel_path > ? ORDER BY m.rel_path LIMIT ?",
+            (sig, sig, after or "", n)).fetchall()]
 
     def _sweep_run(rel_path, abs_path, _handle):
         embed, sig, _ = _audio_handle()
-        vec = embed(abs_path)
-        if vec is None:
+        if not _embed_track(rel_path, abs_path, embed, sig):
             raise RuntimeError("no embedding for this track")
-        host.update_file(rel_path, table="music", dont_write=True,
-                         set={"emb": ml._pack_emb(vec), "emb_sig": sig})
 
     def _sweep_progress(_db):
         sig = _sweep_sig()
         total = db().execute("SELECT COUNT(*) FROM music").fetchone()[0]
-        done = db().execute("SELECT COUNT(*) FROM music WHERE emb IS NOT NULL AND emb_sig=?",
-                            (sig,)).fetchone()[0] if sig else 0
+        done = total - db().execute(f"SELECT COUNT(*) FROM ({_PENDING_SQL})",
+                                    (sig, sig)).fetchone()[0] if sig else 0
         return {"done": done, "total": total}
 
     host.add_background_sweep("embed.audio", _sweep_pending, _sweep_run, progress=_sweep_progress)
@@ -578,12 +643,9 @@ def register(host):
         return True                      # handled: core skips the image path
     host.on("file.index", _file_index)
     def _embed_one(rel_path, abs_path):
-        """! @brief One track's audio embedding (the import pipeline's last step)."""
+        """! @brief One track's audio embeddings (the import pipeline's last step)."""
         embed, sig, _ = _audio_handle()
-        vec = embed(abs_path)
-        if vec is not None:
-            host.update_file(rel_path, table="music", dont_write=True,
-                             set={"emb": ml._pack_emb(vec), "emb_sig": sig})
+        _embed_track(rel_path, abs_path, embed, sig, force=True)
 
     music_import.register(host, file_index=_file_index, embed_one=_embed_one, is_video=_is_video, tr=tr)
 
@@ -615,6 +677,9 @@ def register(host):
             if _is_music(old_rel):
                 host.update_file(table="music", where=("rel_path=?", (old_rel,)),
                                  set={"rel_path": new_rel}, dont_write=True)
+                db().execute("DELETE FROM music_segments WHERE rel_path=?", (new_rel,))
+                db().execute("UPDATE music_segments SET rel_path=? WHERE rel_path=?", (new_rel, old_rel))
+                db().commit()
             else:
                 ap = host.safe_path(host.media_dir, new_rel)
                 if ap and os.path.exists(ap):
@@ -646,6 +711,8 @@ def register(host):
             _videos_dirty()
         _drop_art(rel_path)
         host.update_file(rel_path, table="music", remove=True, dont_write=True)
+        db().execute("DELETE FROM music_segments WHERE rel_path=?", (rel_path,))
+        db().commit()
     host.on("file.deleted", _file_deleted)
 
     def _library_sync(direction, rel_paths=None):
@@ -1436,6 +1503,28 @@ def register(host):
         order.insert(j + 1, item)
         return j + 1
 
+    def _segments(paths, space, embs_by_path):
+        """! @brief {rel_path: {intro, middle, outro, has}} in `space`: the stored segment
+        vectors, each missing one standing in with the track's overall vector."""
+        got = {}
+        for i in range(0, len(paths), 500):
+            chunk = paths[i:i + 500]
+            q = ",".join("?" * len(chunk))
+            for r in db().execute(f"SELECT rel_path, intro, middle, outro FROM music_segments "
+                                  f"WHERE sig=? AND rel_path IN ({q})", [space] + chunk):
+                got[r["rel_path"]] = r
+        out = {}
+        for p in paths:
+            base = embs_by_path[p]
+            r = got.get(p)
+            vec = {}
+            for name in ml.SEGMENT_NAMES:
+                v = ml.unpack_emb(r[name]) if r is not None and r[name] is not None else None
+                vec[name] = v if v is not None and v.size == base.size else base
+            vec["has"] = r is not None and all(vec[n_] is not base for n_ in ("intro", "outro"))
+            out[p] = vec
+        return out
+
     def radio_round(seed=None, season=None):
         """! @brief Build the next round: the normal radio (a seasonal song only in its
         season), or `season`'s own radio (only its songs). Returns (songs, info, error)."""
@@ -1509,9 +1598,12 @@ def register(host):
         if len(keep) < 2:
             return [], {}, tr("msg.nothing_left")
         last = _radio_get("last_vec")
-        order = ml.route_playlist(keep, [embs_by_path[p] for p in keep],
-                                  start_vec=np.asarray(last, np.float32) if last else None,
-                                  zscore=_zscore(space), seed=rng.randrange(1 << 30))
+        segs = _segments(keep, space, embs_by_path)
+        order = ml.route_transitions(keep, [segs[p]["middle"] for p in keep],
+                                     [segs[p]["intro"] for p in keep], [segs[p]["outro"] for p in keep],
+                                     start_vec=np.asarray(last, np.float32) if last else None,
+                                     zscore=_zscore(space), seed=rng.randrange(1 << 30))
+        n_joined = sum(1 for p in keep if segs[p]["has"])
         # recently played songs: not before `gap` of playback has gone by
         if recent_song:
             cum, moved = 0.0, []
@@ -1536,14 +1628,20 @@ def register(host):
                 repeats += 1
         n_round = int(_radio_get("round", 0)) + 1
         _radio_set("round", n_round)
-        _radio_set("last_vec", [float(x) for x in embs_by_path[order[-1]]])
+        # the next round starts with the track whose opening best follows this ending
+        _radio_set("last_vec", [float(x) for x in segs[order[-1]]["outro"]]
+                   if order[-1] in segs else [float(x) for x in embs_by_path[order[-1]]])
         _radio_set("current", order)
+        _radio_set("position", None)          # a new round starts at its first track
         total = sum(dur.get(p, 240.0) for p in order)
         info = {"round": n_round, "tracks": len(order), "hours": round(total / 3600.0, 1),
                 "season": next((x["name"] for x in _seasons() if x["id"] == season), "") if season else "",
                 "seasonal_skipped": 0 if season else len(skip & set(paths)),
                 "rating_skipped": len(paths) - len(skip & set(paths)) - n_rated,
-                "repeats": repeats, "versions_skipped": versions_skipped, "space": space}
+                "repeats": repeats, "versions_skipped": versions_skipped, "space": space,
+                # tracks routed by their own intro / outro (the rest by their overall sound
+                # until the background embedding reaches them)
+                "joined": n_joined}
         return songs_for_ordered(order), info, None
 
     def songs_for_ordered(order):
@@ -1582,10 +1680,48 @@ def register(host):
         db().commit()
         return jsonify({"success": True})
 
+    def radio_position():
+        """! @brief POST {rel_path, position_ms}: where the listener is in the current
+        round, so a resume (any device) continues there instead of restarting it."""
+        d = request.json or {}
+        rp = d.get("rel_path", "")
+        if not rp:
+            return jsonify({"success": False, "error": "rel_path required"})
+        if not host.check_path(rp):
+            return jsonify({"success": False, "error": "not found"}), 404
+        cur = _radio_get("current", []) or []
+        if rp not in cur:
+            return jsonify({"success": False, "error": "not in the current round"})
+        try:
+            ms = max(0, int(d.get("position_ms") or 0))
+        except (TypeError, ValueError):
+            ms = 0
+        try:
+            i = int(d.get("index"))            # the queue index, for a track in the round twice
+        except (TypeError, ValueError):
+            i = -1
+        if not (0 <= i < len(cur) and cur[i] == rp):
+            i = cur.index(rp)
+        _radio_set("position", {"rel_path": rp, "index": i, "ms": ms, "at": time.time()})
+        return jsonify({"success": True})
+
     def radio_status():
         cur = _radio_get("current", []) or []
+        songs = songs_for_ordered(cur) if cur else []
+        pos = _radio_get("position") or None
+        resume = {"index": 0, "ms": 0}
+        if pos and pos.get("rel_path") in cur:
+            # the stored index is into the round; songs drops tracks gone since
+            have = {s_["rel_path"] for s_ in songs}
+            i = int(pos.get("index", 0))
+            if not (0 <= i < len(cur) and cur[i] == pos["rel_path"]):
+                i = cur.index(pos["rel_path"])
+            resume = {"index": sum(1 for p_ in cur[:i] if p_ in have),
+                      "ms": int(pos.get("ms") or 0), "rel_path": pos["rel_path"]}
         return jsonify({"success": True, "round": int(_radio_get("round", 0)),
-                        "tracks": len(cur), "songs": songs_for_ordered(cur) if cur else []})
+                        "tracks": len(cur), "songs": songs,
+                        # where to resume: index into songs and the offset in that track
+                        "position": resume})
 
     def similar():
         d = request.json or {}
@@ -1723,6 +1859,7 @@ def register(host):
         ("/api/music/shuffle", shuffle, ["POST"], R), ("/api/music/similar", similar, ["POST"], R),
         ("/api/music/radio/next", radio_next, ["POST"], R), ("/api/music/radio/played", radio_played, ["POST"], R),
         ("/api/music/radio/status", radio_status, ["GET"], R),
+        ("/api/music/radio/position", radio_position, ["POST"], R),
         ("/api/music/radio/seasons", radio_seasons, ["GET"], R),
     ):
         host.add_route(rule, fn, methods=methods, feature="tab.music", level=level)
