@@ -187,8 +187,8 @@ def register(host):
     db = host.db
 
     def tr(key, **params):
-        """! @brief This module's text `key` ("search.<key>" in locales/) in the request's language."""
-        return host.core.t("search." + key, None, **params)
+        """! @brief This module's text `key` ("search_sort.<key>" in locales/) in the request's language."""
+        return host.core.t("search_sort." + key, None, **params)
 
     def has(t):
         return table_exists(db(), t)

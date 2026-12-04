@@ -4,7 +4,7 @@
  * is part of the query (URL, quick filters and typed tokens all keep working);
  * the icon lights up while a sort is set. */
 (function () {
-  const T = (k, p) => _t("search.ui." + k, p);
+  const T = (k, p) => _t("search_sort.ui." + k, p);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const KEYS = ["", "path", "filename", "date", "mtime", "width", "height", "pixels", "ratio",
