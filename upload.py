@@ -1792,9 +1792,13 @@ def write_link_config(cfg, path=LINK_CONFIG):
 
 
 def pairing_code(cfg):
-    """! @brief This tool's pairing code (same fs1 format as the phone app's)."""
-    body = json.dumps({"v": 1, "name": cfg["name"], "url": "", "pub": cfg["pub"], "key": cfg["key_in"],
-                       "id": cfg["id"], "peer_name": ""}, separators=(",", ":")).encode()
+    """! @brief This tool's pairing code (same fs1 format as the phone app's). "app" tells
+    the server which client it is: the desktop app's gets the whole app over the link."""
+    d = {"v": 1, "name": cfg["name"], "url": "", "pub": cfg["pub"], "key": cfg["key_in"],
+         "id": cfg["id"], "peer_name": "", "app": cfg.get("app") or "upload"}
+    if cfg.get("sas"):
+        d["sas"] = 1        # this app shows check words: the server holds its key until they match
+    body = json.dumps(d, separators=(",", ":")).encode()
     return "fs1." + _b64e(body)
 
 
@@ -1811,51 +1815,133 @@ def parse_pairing_code(code):
     return d
 
 
-def link_pair(code="", name="", path=LINK_CONFIG):
-    """! @brief --pair: make this tool's key (once), take the server's code when given,
-    print this tool's code. @return the exit code."""
-    cfg = read_link_config(path)
-    try:
-        link, _ = load_link()
-    except RuntimeError as e:
-        print("Error: {}".format(e))
-        return 2
+## @brief The 64 check words, in the same order as modules/family_share/pairing.py WORDS and
+# the phone app's Sas.WORDS (tests pin them together).
+CHECK_WORDS = ["apple", "anchor", "bear", "bell", "bike", "bird", "boat", "book", "bread", "bus", "cake",
+               "camera", "car", "carrot", "cat", "cheese", "cherry", "clock", "cloud", "corn", "cow", "crab",
+               "crown", "dog", "drum", "duck", "egg", "fire", "fish", "flower", "fox", "frog", "gift", "grapes",
+               "guitar", "hammer", "hat", "heart", "horse", "house", "key", "kite", "lemon", "lion", "lock",
+               "moon", "mouse", "mushroom", "owl", "panda", "pear", "pencil", "pig", "pizza", "rabbit", "rocket",
+               "shoe", "snail", "star", "sun", "tiger", "train", "tree", "whale"]
+
+
+def check_words(server_pub_b64, device_pub_b64):
+    """! @brief The four words that prove both ends hold the same two keys: what My devices
+    shows for this app's row (pairing.code_words). A key swapped in transit changes them."""
+    h = hashlib.sha256(b"cimfamily/pair/v1\ncode" + _b64d(server_pub_b64) + _b64d(device_pub_b64)).digest()
+    bits = (h[0] << 16) | (h[1] << 8) | h[2]
+    return [CHECK_WORDS[(bits >> (18 - 6 * i)) & 63] for i in range(4)]
+
+
+def new_link_identity(cfg, name="", app="upload", sas=False):
+    """! @brief Give a link config its own key pair, secret and name (once). @return cfg.
+    @param sas  this app shows check words (check_words): its code asks the server to hold
+                its key until they are confirmed in My devices."""
+    link, _ = load_link()
     if not cfg.get("priv"):
         priv = link.raw_priv(link.X25519PrivateKey.generate())
         cfg.update(priv=_b64e(priv), pub=_b64e(link.pub_of(priv)), key_in=_b64e(os.urandom(32)),
-                   id=uuid.uuid4().hex, name=name or "upload-" + re.sub(r"[^a-z0-9-]+", "-",
-                                                                         socket.gethostname().lower())[:40])
+                   id=uuid.uuid4().hex, name=name or app + "-" + re.sub(r"[^a-z0-9-]+", "-",
+                                                                       socket.gethostname().lower())[:40])
     elif name:
         cfg["name"] = name
+    cfg["app"] = app
+    cfg["sas"] = bool(sas)
+    return cfg
+
+
+def take_server_code(cfg, code):
+    """! @brief Store the server's pairing code ("Code for the app") in cfg.
+    @throws ValueError with what is wrong with it."""
+    d = parse_pairing_code(code)
+    if d["pub"] == cfg.get("pub"):
+        raise ValueError("that is this app's own pairing code; paste the server's.")
+    cfg.update(server_pub=d["pub"], server_name=str(d.get("name") or ""),
+               server_url=str(d.get("url") or ""))
+    if d.get("peer_name"):
+        cfg["name"] = str(d["peer_name"])
+    ra = d.get("ra") if isinstance(d.get("ra"), dict) else {}
+    if ra.get("mode") == "remote":
+        # how to find the server from outside, so the link works before it is ever
+        # reached directly (refresh_link_config keeps it current while it is)
+        cfg.update(gateways=list(ra.get("gw") or []), stun=list(ra.get("stun") or []) or DEFAULT_STUN,
+                   dht=bool(ra.get("dht")))
+    return cfg
+
+
+def link_pair(code="", name="", path=LINK_CONFIG, app="upload", cmd="cim-upload", sas=False):
+    """! @brief --pair: make this tool's key (once), take the server's code when given,
+    print this tool's code (and, with sas, the check words to confirm). @return the exit code."""
+    cfg = read_link_config(path)
+    try:
+        new_link_identity(cfg, name, app, sas)
+    except RuntimeError as e:
+        print("Error: {}".format(e))
+        return 2
     if code:
         try:
-            d = parse_pairing_code(code)
+            take_server_code(cfg, code)
         except ValueError as e:
             print("Error: {}".format(e))
             return 2
-        if d["pub"] == cfg["pub"]:
-            print("Error: that is this tool's own pairing code; paste the server's.")
-            return 2
-        cfg.update(server_pub=d["pub"], server_name=str(d.get("name") or ""),
-                   server_url=str(d.get("url") or ""))
-        if d.get("peer_name"):
-            cfg["name"] = str(d["peer_name"])
     write_link_config(cfg, path)
-    print("This uploader's pairing code (name {}):\n\n{}\n".format(cfg["name"], pairing_code(cfg)))
+    print("This app's pairing code (name {}):\n\n{}\n".format(cfg["name"], pairing_code(cfg)))
     if cfg.get("server_pub"):
         print("[*] Paired with {} (key {}). Settings saved in {}.".format(
             cfg.get("server_name") or "the server", fingerprint(cfg["server_pub"]), path))
         print("    If the server doesn't have the code above yet: Settings -> My devices -> add a device, "
               "paste it.")
+        if sas:
+            print("[!] Check words: {}\n    In My devices this app's row must show exactly these; press "
+                  "\"They match\" there\n    (over HTTPS, on the server itself or from a local network). "
+                  "Different words: remove the device, someone swapped a key.".format(
+                      " ".join(check_words(cfg["server_pub"], cfg["pub"]))))
     else:
         print("Next: on the server, Settings -> My devices -> add a device and paste the code above,\n"
-              "then click \"Code for the app\" and run:  cim-upload --pair <that code>")
+              "then click \"Code for the app\" and run:  {} --pair <that code>".format(cmd))
     return 0
 
 
 def fingerprint(pub_b64):
     h = hashlib.sha256(_b64d(pub_b64)).hexdigest()[:16]
     return " ".join(h[i:i + 4] for i in range(0, 16, 4))
+
+
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def is_loopback_url(url):
+    """! @brief Does `url` point at this machine (nothing crosses a network)?"""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in LOOPBACK_HOSTS or host.startswith("127.")
+
+
+def plain_http_warning(url):
+    """! @brief A warning when `url` is plain HTTP to another machine (a password, an API key
+    and every file would cross the network unencrypted), else ""."""
+    if urllib.parse.urlsplit(url).scheme != "http" or is_loopback_url(url):
+        return ""
+    return ("Warning: {} is plain HTTP to another machine: your password and files cross the "
+            "network unencrypted. Use its https:// address, or pair this app (--pair) and use "
+            "the encrypted link (--link on).".format(url))
+
+
+def transport_policy(url, verify=True, timeout=5.0):
+    """! @brief The server's answer to "may I use plain HTTP from here?"
+    (/api/transport/pub/policy: {policy, secure, local, accepted}), or None when it
+    doesn't say (an older server, or no answer)."""
+    ctx = None
+    if url.startswith("https") and not verify:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/transport/pub/policy", timeout=timeout,
+                                    context=ctx) as r:
+            j = _json(r.read())
+    except Exception:
+        return None
+    return j if isinstance(j, dict) and j.get("ok") else None
 
 
 def reachable(url, timeout=3.0):
@@ -1953,28 +2039,51 @@ class LinkTunnel(object):
         self.loop = None
 
 
-def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CONFIG):
-    """! @brief Pick how to reach the server. @return (base_url, tunnel or None, error)."""
+def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CONFIG, say=print,
+               who="this uploader", pair_hint="--pair"):
+    """! @brief Pick how to reach the server.
+
+    off   always url. on: always the link (paired, else an error).
+    auto  url when it answers and accepts plain HTTP from here (or is HTTPS, or this
+          machine); the link (when paired) when it doesn't answer, or refuses plain HTTP from
+          here (the server's "Plain HTTP from other machines" setting) - unpaired, that
+          refusal is an error saying how to connect.
+    @return (base_url, tunnel or None, error)."""
     if link_mode == "off":
         return url, None, ""
     cfg = read_link_config(path)
     paired = bool(cfg.get("priv") and cfg.get("server_pub"))
-    if not paired:
-        if link_mode == "on":
-            return url, None, "Error: --link on, but this uploader is not paired yet (run --pair)."
-        return url, None, ""
-    if link_mode == "auto" and reachable(url):
-        refresh_link_config(url, cfg, verify, path)
-        return url, None, ""
-    print("[*] {} - connecting over the direct link...".format(
-        "--link on" if link_mode == "on" else "{} does not answer from here".format(url)))
+    if link_mode == "on" and not paired:
+        return url, None, "Error: the link is on, but {} is not paired yet ({}).".format(who, pair_hint)
+    why = "the link is on"
+    if link_mode == "auto":
+        if reachable(url):
+            if is_loopback_url(url):
+                return url, None, ""        # this machine: nothing crosses a network
+            pol = transport_policy(url, verify)
+            if pol is None or pol.get("accepted", True):
+                if paired:
+                    refresh_link_config(url, cfg, verify, path)
+                return url, None, ""
+            if not paired:
+                return url, None, ("Error: {} refuses plain HTTP from this machine. Use its https:// "
+                                   "address, or pair {} ({}) to connect over the encrypted link."
+                                   ).format(url, who, pair_hint)
+            if pol.get("policy"):
+                refresh_link_config(url, cfg, verify, path)   # it answers: learn its gateways
+            why = "{} refuses plain HTTP from here".format(url)
+        elif not paired:
+            return url, None, ""
+        else:
+            why = "{} does not answer from here".format(url)
+    say("[*] {} - connecting over the direct link (end-to-end encrypted)...".format(why))
     tunnel = LinkTunnel(cfg, gateways, dht)
     try:
         base = tunnel.start()
     except RuntimeError as e:
         tunnel.close()
         return url, None, "Error: no direct link to the server: {}".format(e)
-    print("[*] Linked to {} via {}.".format(cfg.get("server_name") or "the server", tunnel.via))
+    say("[*] Linked to {} via {}.".format(cfg.get("server_name") or "the server", tunnel.via))
     return base, tunnel, ""
 
 
@@ -2076,8 +2185,13 @@ def main():
              "store it. Then exit.")
     link_group.add_argument("--name", default="",
         help="This uploader's name for --pair (default upload-<hostname>).")
-    link_group.add_argument("--link", choices=("auto", "on", "off"), default="auto",
-        help="auto: use the direct link when paired and --url does not answer; on: always; off: never.")
+    link_group.add_argument("--link", choices=("auto", "on", "off"), default=None,
+        help="auto: use the encrypted link when paired and --url does not answer or refuses plain "
+             "HTTP from here; on: always (nothing crosses the network unencrypted); off: never. "
+             "Default: the one saved with --set-link, else auto.")
+    link_group.add_argument("--set-link", choices=("auto", "on", "off"), default=None, metavar="MODE",
+        help="Save the default for --link (auto, on, off) with the pairing. 'on' makes every run "
+             "go over the encrypted link. With no source_dir, exits after saving.")
     link_group.add_argument("--gateway", action="append", default=[], metavar="HOST:PORT",
         help="A Remote access gateway to try (repeatable); the server's own list is learnt "
              "whenever it answers directly.")
@@ -2087,10 +2201,18 @@ def main():
         help="Where the pairing is kept.")
     args = parser.parse_args()
 
+    if args.set_link is not None:
+        cfg = read_link_config(args.link_config)
+        cfg["link"] = args.set_link
+        write_link_config(cfg, args.link_config)
+        print("[*] --link defaults to '{}' from now on ({}).".format(args.set_link, args.link_config))
     if args.pair is not None:
         sys.exit(link_pair(args.pair, args.name, args.link_config))
     if not args.source_dir:
+        if args.set_link is not None:
+            sys.exit(0)
         parser.error("source_dir is required (or --pair)")
+    link_mode = args.link or read_link_config(args.link_config).get("link") or "auto"
 
     # Password: --password-file, then $CIM_PASSWORD, then --password, then a prompt
     # (only with a tty, so cron never hangs).
@@ -2115,11 +2237,13 @@ def main():
 
     if args.organize_music is not None:
         UPLOAD_HINTS["_organize_music"] = args.organize_music
-    server_url, tunnel, err = open_route(args.url, args.link, args.gateway, args.dht,
+    server_url, tunnel, err = open_route(args.url, link_mode, args.gateway, args.dht,
                                          not args.no_verify_tls, args.link_config)
     if err:
         print(err)
         sys.exit(2)
+    if tunnel is None and args.username and plain_http_warning(server_url):
+        print("[!] " + plain_http_warning(server_url))
     try:
         code = bulk_upload(
             source_dir      = args.source_dir,

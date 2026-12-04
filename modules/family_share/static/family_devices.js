@@ -36,6 +36,16 @@
       `<option value="${s}" ${cur === s ? "selected" : ""}>${esc(SCOPE_LABEL[s])}</option>`).join("")}</select>`;
   }
 
+  /** @brief A key waiting for its check words: the four words with pictures, and the button
+   *  that lets it in (the server takes it only over HTTPS, on itself or from a local network). */
+  function waiting(dv) {
+    if (dv.confirmed !== false || !dv.words) return "";
+    return `<div class="fd-check"><div class="fs-err">${esc(T("check_words"))}</div>
+      <div class="fd-words" style="display:flex;gap:12px;flex-wrap:wrap;margin:6px 0;font-size:15px">
+        ${dv.words.map((w, i) => `<span style="text-align:center"><span style="font-size:26px;display:block">${esc((dv.pictures || [])[i] || "")}</span>${esc(w)}</span>`).join("")}</div>
+      <button class="fs-btn fs-btn-sm fd-confirm" title="${esc(T("confirm_title"))}">${esc(T("confirm"))}</button></div>`;
+  }
+
   /** @brief One device row: settings, pairing state and actions. */
   function row(dv) {
     const status = dv.paired
@@ -45,9 +55,10 @@
       <td><input class="fd-name" value="${esc(dv.name)}"></td>
       <td><input class="fd-folder" value="${esc(dv.folder || "")}" placeholder="${esc(T("folder_ph", { name: dv.name }))}"></td>
       <td>${scopeSel(dv.scope)}</td>
+      <td><input class="fd-full" type="checkbox" title="${esc(T("full_title"))}" ${dv.link_access === "full" ? "checked" : ""}></td>
       <td><input class="fd-en" type="checkbox" ${dv.enabled ? "checked" : ""}></td>
       <td><input class="fd-code" placeholder="${esc(dv.paired ? T("code_ph_paired") : T("code_ph"))}">
-          <div class="fs-why">${status}${dv.fingerprint ? esc(T("key", { fp: dv.fingerprint })) : ""}</div></td>
+          <div class="fs-why">${status}${dv.fingerprint ? esc(T("key", { fp: dv.fingerprint })) : ""}</div>${waiting(dv)}</td>
       <td class="fs-actions">
         <button class="fs-btn fs-btn-sm fd-save">${esc(_t("common.save"))}</button>
         <button class="fs-btn fs-btn-sm fd-pair" title="${esc(T("pair_title"))}">${esc(T("pair_btn"))}</button>
@@ -190,12 +201,12 @@
       <section class="fs-card">
         <h3>${esc(T("title"))} <small>${T("sub", { name: esc(me) })}</small></h3>
         ${data.inbound ? "" : `<p class="fs-err">${esc(T("inbound_off"))}</p>`}
-        <table class="fs-table"><thead><tr><th>${esc(_t("family_share.ui.col.name"))}</th><th>${esc(T("col_folder"))}</th><th>${esc(T("col_sees"))}</th><th>${esc(_t("family_share.ui.col.on"))}</th>
+        <table class="fs-table"><thead><tr><th>${esc(_t("family_share.ui.col.name"))}</th><th>${esc(T("col_folder"))}</th><th>${esc(T("col_sees"))}</th><th title="${esc(T("full_title"))}">${esc(T("col_full"))}</th><th>${esc(_t("family_share.ui.col.on"))}</th>
           <th>${esc(T("col_pairing"))}</th><th></th></tr></thead>
           <tbody>${devs.map(row).join("")}
           <tr class="fs-new"><td><input class="fd-name" placeholder="${esc((data.me.username || "my") + "-device")}"></td>
             <td><input class="fd-folder" placeholder="${esc(T("folder_ph_new"))}"></td><td>${scopeSel("personal")}</td>
-            <td><input class="fd-en" type="checkbox" checked></td><td></td>
+            <td></td><td><input class="fd-en" type="checkbox" checked></td><td></td>
             <td class="fs-actions"><button class="fs-btn fs-btn-sm fd-add">${esc(_t("common.add"))}</button></td></tr></tbody></table>
         <p class="fs-help">${T("help_account")}</p>
         <p class="fs-help">${T("help_pairing")}</p>
@@ -210,6 +221,10 @@
                     scope: q(".fd-scope").value, enabled: q(".fd-en").checked };
         const code = q(".fd-code") ? q(".fd-code").value.trim() : "";
         if (code) b.pairing_code = code;
+        // a new row has no box and a pasted code with the box off: the code decides
+        // (the desktop app's turns full access on)
+        const full = q(".fd-full");
+        if (full && (full.checked || !code)) b.link_access = full.checked ? "full" : "";
         return b;
       };
       const add = q(".fd-add"); if (add) add.addEventListener("click", async () => {
@@ -232,6 +247,9 @@
       const rot = q(".fd-rotate"); if (rot) rot.addEventListener("click", async () => {
         if (!confirm(T("rotate_confirm"))) return;
         try { await post("/save", { ...body(), rotate_key_in: true }); toast(_t("family_share.ui.rotated")); await load(); } catch (e) { toast(e.message); }
+      });
+      const ok = q(".fd-confirm"); if (ok) ok.addEventListener("click", async () => {
+        try { await post("/confirm", { id }); toast(T("confirmed")); await load(); } catch (e) { toast(e.message); }
       });
       const del = q(".fd-del"); if (del) del.addEventListener("click", async () => {
         if (!confirm(T("remove_confirm", { name: q(".fd-name").value }))) return;

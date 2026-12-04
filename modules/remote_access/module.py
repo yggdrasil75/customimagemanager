@@ -27,11 +27,14 @@ Family share uses the same link between instances: a peer with route "link"
 (or "auto" with no URL) is dialled directly, so two instances without a public
 address share with each other without a mailbox or a hub in between.
 
-The command-line uploader uses it too: `upload.py --pair` (or the cim-upload
-executable, packaging/build_upload.py) pairs like a phone in My devices, and when
-the server URL doesn't answer it uploads over the link. Phones and the uploader
-may reach the inbound, login and upload API through it (an account password is
-still needed for an upload); family peers only the inbound API.
+The command-line uploader and the desktop app use it too: `upload.py --pair` (or
+the cim-upload executable, packaging/build_upload.py) and `python -m desktop --pair`
+pair like a phone in My devices, and connect over the link when the server URL
+doesn't answer, when it refuses plain HTTP from them (the transport module), or always
+when set to. Phones and the uploader may reach the inbound, login and upload API
+through it (an account password is still needed for an upload); a device marked
+"full app" (the desktop app's code marks itself) every path, behind the same login
+as on the LAN; family peers only the inbound API.
 
 Nothing is announced and no socket is opened until at least one phone or
 peer is paired in family_share.
@@ -56,6 +59,7 @@ MANIFEST = {
                    "end encrypted.",
     "core":        False,
     "requires":    ["family_share"],
+    "after":       ["transport"],   # its exempt() is there when this registers
     "pip":         ["cryptography"],
     "assets":      [],
     "default_enabled": False,       # opens a UDP port and talks to outside servers: opt-in
@@ -229,7 +233,7 @@ def register(host):
     runner = Runner(log)
     # beside library.db (a dot-file: the library scan skips it)
     runner.dht_state_path = os.path.join(os.path.abspath(host.media_dir), ".remote_access_dht.json")
-    state = {"timer": None, "devices_at": 0.0, "devices": [], "note": ""}
+    state = {"timer": None, "devices_at": 0.0, "devices": [], "note": "", "lock": threading.Lock()}
 
     validators = {
         "remote_access_builtin_gateways": bool,
@@ -287,12 +291,14 @@ def register(host):
 
     def devices():
         """! @brief [(name, pub_raw, allowed paths)] of every key family_share pinned: phones and the
-        upload tool (My devices) reach the inbound, login and upload API; family peers the inbound API."""
+        upload tool (My devices) reach the inbound, login and upload API, a device marked "full app"
+        (the desktop app) every path behind the login; family peers the inbound API."""
         fs = host.get_service("family_share")
         if fs is None or "devices" not in fs:
             return []
         out = []
-        rows = [(d, link.DEVICE_PREFIXES) for d in fs["devices"]()]
+        rows = [(d, link.FULL_ACCESS if d.get("link_access") == "full" else link.DEVICE_PREFIXES)
+                for d in fs["devices"]()]
         rows += [(d, link.GATE_PREFIXES) for d in (fs["peers"]() if "peers" in fs else [])]
         for d, allowed in rows:
             try:
@@ -328,19 +334,26 @@ def register(host):
         else:
             log.error("remote_access: did not start: %s" % runner.error)
 
+    def devices_changed():
+        """! @brief Pick up phones and peers paired or removed: hand the live link the new keys,
+        or start / stop it (the link runs only while something is paired)."""
+        with state["lock"]:
+            devs = devices()
+            if devs == state["devices"]:
+                return
+            state["devices"] = devs
+            if runner.running() and devs:
+                runner.call(lambda srv, ds: srv.set_devices(ds), devs)
+            else:
+                apply()
+
     def refresh_devices():
-        """! @brief Pick up phones and peers paired or removed since the last look."""
+        """! @brief Every DEVICE_REFRESH seconds, in case a pairing didn't say so (another process
+        edited the table); family_share calls devices_changed() itself on every save."""
         while True:
             time.sleep(DEVICE_REFRESH)
             try:
-                devs = devices()
-                if devs == state["devices"]:
-                    continue
-                state["devices"] = devs
-                if runner.running() and devs:
-                    runner.call(lambda srv, ds: srv.set_devices(ds), devs)
-                else:
-                    apply()
+                devices_changed()
             except Exception as e:
                 log.error("remote_access: device refresh: %s" % e)
 
@@ -408,6 +421,11 @@ def register(host):
                         "gateways": c["gateways"], "stun": c["stun"], "dht": bool(c["remote_access_dht"])})
 
     host.add_public_prefix(PUB_PREFIX)
+    # public and secret-free (how a device finds this server): served whatever plain-HTTP policy the
+    # transport module enforces (it is optional: None while off)
+    transport = host.get_service("transport")
+    if transport is not None:
+        transport["exempt"](PUB_PREFIX)
     host.add_route(PUB_PREFIX + "client", api_client, methods=["GET"])
     host.add_route("/api/remote_access/status", api_status, feature="settings.modules")
 
@@ -423,11 +441,16 @@ def register(host):
 
     def client_info():
         """! @brief What a device needs to find this server from outside (no secrets), for
-        a pairing code: {gateways, stun, dht, running}."""
+        a pairing code: {gateways, stun, dht, running, ready}. ready: running, or idle only
+        because no key is paired (or confirmed) yet - it starts the moment one is, so a
+        code made now can already say how to reach it."""
         c = cfg()
+        running = bool(runner.running())
+        idle = not running and not runner.error and not state["devices"]
         return {"gateways": list(c["gateways"]), "stun": list(c["stun"]),
-                "dht": bool(c["remote_access_dht"]), "running": bool(runner.running())}
+                "dht": bool(c["remote_access_dht"]), "running": running, "ready": running or idle}
 
     host.provide_service("remote_access", {"apply": apply, "running": runner.running, "stop": runner.stop,
-                                           "peer_url": peer_url, "client_info": client_info})
+                                           "peer_url": peer_url, "client_info": client_info,
+                                           "devices_changed": devices_changed})
     log.info("remote_access registered")

@@ -413,9 +413,9 @@ function syncUrl(){
   if(currentFolder && currentFolderRecursive) p.set('recursive','1');
   // Preserve ?tab= - this rebuild used to drop it, so a refresh always came
   // back to Gallery no matter which tab set it (panes.js:_syncPaneUrl).
-  if(typeof currentPane!=='undefined' && currentPane && currentPane!=='gallery'){
-    p.set('tab',currentPane);
-  }
+  // A ?tab= module tab still loading (init.js _pendingPane) counts as the active one.
+  const pane=window._pendingPane || (typeof currentPane!=='undefined' ? currentPane : '');
+  if(pane && pane!=='gallery') p.set('tab',pane);
   const qs=p.toString();
   history.replaceState(history.state||null,'',qs?('?'+qs):location.pathname);
 }

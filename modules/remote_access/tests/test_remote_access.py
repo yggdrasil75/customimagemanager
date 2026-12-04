@@ -7,6 +7,8 @@ BEP 44 test vectors.
 import asyncio
 import base64
 import hashlib
+import io
+import json
 import os
 import random
 import socket
@@ -27,7 +29,11 @@ from modules.remote_access import gateway as gw
 from modules.remote_access import link
 from modules.remote_access import module as ra
 from modules.family_share import crypto as fc
+from modules.transport import module as tm
 from cimtest import png_bytes
+
+import upload as up
+from desktop import route
 
 
 def _priv():
@@ -758,3 +764,239 @@ def test_an_answer_only_counts_from_a_configured_gateway():
         assert ("203.0.113.66", 4444) in d.targets
         node.close()
     run(go())
+
+# -- the whole app over the link (desktop app), proxy headers ----------------------------
+def test_full_access_passes_every_path_and_proxy_headers_are_dropped():
+    g = link.HttpGate(link.FULL_ACCESS)
+    req = (b"GET /api/file/trip..2024.jpg HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.9\r\n"
+           b"X-Forwarded-Proto: https\r\nforwarded: for=1.2.3.4\r\nX-Real-IP: 1.2.3.4\r\nAccept: */*\r\n\r\n")
+    out = g.feed(req)
+    assert not g.refused
+    assert out == b"GET /api/file/trip..2024.jpg HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n"
+    for bad in (b"GET api/list HTTP/1.1\r\n\r\n", b"GET /api/list FTP/1.0\r\n\r\n"):
+        g = link.HttpGate(link.FULL_ACCESS)
+        g.feed(bad)
+        assert g.refused
+    # the device gate strips them too: a link client can't claim another address to the
+    # app (which believes a proxy on 127.0.0.1, where every link stream arrives)
+    g = link.HttpGate(link.DEVICE_PREFIXES)
+    out = g.feed(b"POST /api/auth/login HTTP/1.1\r\nX-Forwarded-For: 10.9.9.9\r\nContent-Length: 2\r\n\r\n{}")
+    assert not g.refused and b"10.9.9.9" not in out and out.endswith(b"\r\n\r\n{}")
+
+
+def _device_code(name, app=None, sas=False, pub=None, key=None):
+    """! @brief A device's fs1 pairing code, as upload.py / the desktop app make one."""
+    body = {"v": 1, "name": name, "url": "", "pub": pub or fc.public_key(fc.generate_private_key()),
+            "key": key or fc.b64e(os.urandom(32)), "id": "id-" + name, "peer_name": ""}
+    if app:
+        body["app"] = app
+    if sas:
+        body["sas"] = 1
+    return "fs1." + fc.b64e(json.dumps(body).encode())
+
+
+def test_the_desktop_code_gets_the_whole_app_over_the_link(client, host):
+    fs = host.get_service("family_share")
+    save = lambda body: client.post("/api/family_share/devices/save", json=body).get_json()
+    ids = []
+    try:
+        j = save({"name": "d1", "pairing_code": _device_code("d1", "desktop")})
+        assert j["ok"], j
+        ids.append(j["id"])
+        assert j["peer"]["link_access"] == "full"
+        j2 = save({"name": "u1", "pairing_code": _device_code("u1", "upload")})
+        ids.append(j2["id"])
+        assert j2["peer"]["link_access"] == ""
+        assert j2["peer"]["confirmed"] is True, "a code without check words is not held (uploader, as before)"
+        rows = {d["name"]: d for d in fs["devices"]()}
+        assert rows["d1"]["link_access"] == "full" and rows["u1"]["link_access"] == ""
+        # the "Full app" box in My devices turns it off and on
+        j = save({"id": ids[0], "name": "d1", "link_access": ""})
+        assert j["ok"] and j["peer"]["link_access"] == ""
+        j = save({"id": ids[1], "name": "u1", "link_access": "full"})
+        assert j["ok"] and j["peer"]["link_access"] == "full"
+        j = save({"id": ids[1], "name": "u1"})                      # not sent: kept
+        assert j["peer"]["link_access"] == "full"
+        assert save({"id": ids[1], "name": "u1", "link_access": "root"})["ok"] is False
+    finally:
+        for i in ids:
+            client.post("/api/family_share/devices/delete", json={"id": i})
+
+
+def test_remote_access_gives_full_devices_every_path(host, monkeypatch):
+    fs = host.get_service("family_share")
+    k1, k2 = fc.public_key(fc.generate_private_key()), fc.public_key(fc.generate_private_key())
+    monkeypatch.setitem(fs, "devices", lambda: [{"name": "desk", "pub_key": k1, "link_access": "full"},
+                                                {"name": "phone", "pub_key": k2, "link_access": ""}])
+    monkeypatch.setitem(fs, "peers", lambda: [])
+    # devices() is a closure in register(): see what apply() hands the link server
+    captured = {}
+    monkeypatch.setattr(ra.Runner, "start", lambda self, cfg, priv, devs: captured.setdefault("devs", devs) and False)
+    host.get_service("remote_access")["apply"]()
+    devs = {d[0]: d[2] for d in captured["devs"]}
+    assert devs["desk"] == link.FULL_ACCESS and devs["phone"] == link.DEVICE_PREFIXES
+
+
+def _lan_ip():
+    """! @brief This machine's non-loopback address, or None (only loopback here)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+    return None if ip.startswith("127.") else ip
+
+
+def _drive(d, cond, seconds=90):
+    """! @brief Run the window's loop (no screen) until cond() or the time is up."""
+    end = time.time() + seconds
+    while time.time() < end and not cond():
+        d.pump()
+        d.tick()
+        time.sleep(0.02)
+    return cond()
+
+
+def test_the_desktop_app_pairs_and_works_over_the_link(app, client, host, tmp_path, monkeypatch):
+    """! @brief The desktop app's own window code. Signed in directly (at home), Server > Pair
+    this app adds it to My devices and keeps the server's code - nothing copied by hand; the
+    code gives it the whole app over the link. Then, link set to always and the URL dead, it
+    signs in, lists and reads metadata through the gateway and the encrypted link into the real
+    app. With "auto", a server that refuses plain HTTP from this machine (the transport module:
+    local) is reached over the link by itself."""
+    dpg = pytest.importorskip("dearpygui.dearpygui", exc_type=ImportError)
+    import desktop.app as desktop_app       # only importable with dearpygui (skipped above)
+    monkeypatch.setattr(desktop_app, "CONFIG_PATH", str(tmp_path / "config.json"))
+    lpath = str(tmp_path / "link.json")
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    gtask, gspec = asyncio.run_coroutine_threadsafe(_gateway(), loop).result(10)
+    lan = _lan_ip()
+    web = make_server("0.0.0.0" if lan else "127.0.0.1", 0, app.app, threaded=True)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    svc = host.get_service("remote_access")
+    d = None
+    old_policy = host.config.get(tm.POLICY_KEY, "allow")
+    try:
+        # Remote access running with a gateway first: the server's code carries it
+        host.set_config("remote_access_gateways", gspec, save=False)
+        _settle(host, svc, dht=False, port=0, gateways=gspec, target="127.0.0.1:%d" % web.server_port)
+        client.post("/api/upload", data={"file": (io.BytesIO(png_bytes(seed=8801)), "linkdesk.png"),
+                                         "folder": "linkdesk"}, content_type="multipart/form-data")
+
+        # at home: sign in directly, then Server > Pair this app
+        d = desktop_app.Desktop(url="http://127.0.0.1:%d" % web.server_port, start_local=False,
+                                link="off", link_path=lpath)
+        d.build(viewport=False)
+        d.start()
+        assert _drive(d, lambda: d.client is not None and d.modules), d.server.message
+        if not (d.enabled("family_share") and d.enabled("remote_access")):
+            pytest.skip("family_share / remote_access not both on here")
+        d.pair_from_app()
+        assert _drive(d, lambda: route.paired(lpath) and dpg.does_item_exist("check_words_win"), 30), \
+            "paired from the window, which shows the check words"
+        cfg = up.read_link_config(lpath)
+        assert cfg["app"] == "desktop" and cfg["device_id"] and gspec in cfg["gateways"], cfg
+        dev = client.get("/api/family_share/devices").get_json()["devices"]
+        mine = [x for x in dev if x["id"] == cfg["device_id"]][0]
+        assert mine["link_access"] == "full" and mine["paired"]
+        # held: the window shows four words, the row the same ones, and the key is off the link
+        assert dpg.does_item_exist("check_words_win")
+        shown = dpg.get_value("check_words_text").lower().split()
+        assert mine["confirmed"] is False and mine["words"] == shown == route.words(lpath) and len(shown) == 4
+        fs = host.get_service("family_share")
+        assert cfg["name"] not in {x["name"] for x in fs["devices"]()}, "a held key never reaches the link"
+        assert "check words" in route.status(lpath)
+        # confirming over plain HTTP from another machine is refused; from this machine it is taken
+        r = client.post("/api/family_share/devices/confirm", json={"id": cfg["device_id"]},
+                        environ_base={"REMOTE_ADDR": "192.168.1.77"})
+        assert r.status_code == 403 and "HTTPS" in r.get_json()["error"]
+        j = client.post("/api/family_share/devices/confirm", json={"id": cfg["device_id"]}).get_json()
+        assert j["ok"] and j["peer"]["confirmed"] is True and "words" not in j["peer"]
+        assert cfg["name"] in {x["name"] for x in fs["devices"]()}
+        d.pair_from_app()                                   # again: the same device, re-keyed, held again
+        _drive(d, lambda: False, 2)
+        dev2 = client.get("/api/family_share/devices").get_json()["devices"]
+        assert len(dev2) == len(dev)
+        assert [x for x in dev2 if x["id"] == cfg["device_id"]][0]["confirmed"] is False
+        client.post("/api/family_share/devices/confirm", json={"id": cfg["device_id"]})
+        d.keep_server = True
+        d.shutdown()
+        d = None
+
+        # away: the URL is dead, the link always
+        d = desktop_app.Desktop(url="http://127.0.0.1:9", start_local=False, link="on", link_path=lpath)
+        d.build(viewport=False)
+        d.start()
+        assert _drive(d, lambda: d.client is not None and d.gallery.entries), d.server.message
+        assert d.tunnel is not None and d.server.state == "linked" and d.api_url.startswith("http://127.0.0.1:")
+        assert not up.read_link_config(lpath).get("confirm_pending"), "a link came up: the words were confirmed"
+        listing = d.client.get("/api/list", folder="linkdesk")       # not on the phone/uploader list
+        assert any("linkdesk" in e.get("filename", "") for e in listing["files"]), listing
+        meta = d.client.post("/api/metadata", {"action": "read", "filename": listing["files"][0]["filename"]})
+        assert meta["success"]
+        d.keep_server = True
+        d.shutdown()
+        d = None
+
+        if lan:
+            # auto + a server refusing plain HTTP from this machine's LAN address: the link.
+            # (Its own addresses count as local; here the LAN address stands in for another machine.)
+            monkeypatch.setattr(tm, "own_addresses", lambda: frozenset())
+            host.set_config(tm.POLICY_KEY, "local", save=False)
+            url = "http://%s:%d" % (lan, web.server_port)
+            assert up.transport_policy(url)["accepted"] is False
+            base, tunnel, err = route.open_route(url, "auto", lpath)
+            try:
+                assert not err and tunnel is not None and base.startswith("http://127.0.0.1:"), err
+                assert up.transport_policy(base)["accepted"] is True     # over the link: local
+            finally:
+                if tunnel is not None:
+                    tunnel.close()
+            # unpaired, the refusal says how to connect
+            base, tunnel, err = route.open_route(url, "auto", str(tmp_path / "none.json"))
+            assert tunnel is None and "refuses plain HTTP" in err and "pair" in err
+    finally:
+        host.config[tm.POLICY_KEY] = old_policy
+        if d is not None:
+            d.keep_server = True
+            d.shutdown()
+        host.set_config("remote_access_gateways", "", save=False)
+        svc["stop"]()
+        web.shutdown()
+        cfg = up.read_link_config(lpath)
+        if cfg.get("device_id"):
+            client.post("/api/family_share/devices/delete", json={"id": cfg["device_id"]})
+        loop.call_soon_threadsafe(gtask.cancel)
+
+
+def test_a_key_with_check_words_is_held_until_they_are_confirmed(client, host):
+    """! @brief A code that says its app shows check words: the server holds the key - not on the
+    link, refused by the device API even with the right secret - and shows the same words as the
+    app on the row, until "They match" over a protected connection."""
+    priv = fc.generate_private_key()
+    pub, secret = fc.public_key(priv), fc.b64e(os.urandom(32))
+    j = client.post("/api/family_share/devices/save", json={
+        "name": "held1", "pairing_code": _device_code("held1", "desktop", sas=True, pub=pub, key=secret)}).get_json()
+    assert j["ok"], j
+    pid = j["id"]
+    try:
+        row = j["peer"]
+        server_pub = client.post("/api/family_share/devices/key", json={"id": pid}).get_json()["pairing_code"]
+        srv = up.parse_pairing_code(server_pub)
+        assert row["confirmed"] is False and row["words"] == up.check_words(srv["pub"], pub)
+        assert "held1" not in {x["name"] for x in host.get_service("family_share")["devices"]()}
+        key_in = host.db().execute("SELECT key_in FROM fs_peers WHERE id=?", (pid,)).fetchone()["key_in"]
+        hdr = {"X-Family-Peer": "held1", "X-Family-Key": key_in}
+        assert client.get("/api/family_share/inbound/caps", headers=hdr).status_code in (401, 403)
+        r = client.post("/api/family_share/devices/confirm", json={"id": pid},
+                        environ_base={"REMOTE_ADDR": "10.0.0.9"})
+        assert r.status_code == 403
+        assert client.post("/api/family_share/devices/confirm", json={"id": pid}).get_json()["ok"]
+        assert "held1" in {x["name"] for x in host.get_service("family_share")["devices"]()}
+        assert client.get("/api/family_share/inbound/caps", headers=hdr).status_code == 200
+    finally:
+        client.post("/api/family_share/devices/delete", json={"id": pid})

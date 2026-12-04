@@ -109,7 +109,7 @@ class ControlsPane:
             with dpg.tab(label=schema.plain(t.get("label") or t["id"]), parent="controls_tabs"):
                 dpg.add_text("This tab is drawn by the {} module's own page script.".format(t.get("module_id")),
                              wrap=300, color=MUTED)
-                dpg.add_button(label="Open it in the web app", callback=lambda: webbrowser.open(a.url))
+                dpg.add_button(label="Open it in the web app", callback=lambda: webbrowser.open(a.api_url))
         dpg.configure_item("album_pick", items=[x["name"] for x in a.albums])
         a.bg(lambda: a.client.get("/api/ai/actions"), self.set_ai_groups, lambda e: None)
 

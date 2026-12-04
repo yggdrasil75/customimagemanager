@@ -51,6 +51,17 @@ def words(session, server_pub, device_pub):
     return [WORDS[(bits >> (18 - 6 * i)) & 63] for i in range(4)]
 
 
+## @brief The words' tag for a key pair swapped by pairing code (no quick-pair session):
+# a client that shows them (the desktop app) and My devices show the same four.
+CODE_TAG = "code"
+
+
+def code_words(server_pub, device_pub):
+    """! @brief The four check words for keys swapped by pairing code: words() with CODE_TAG
+    in place of a session. upload.check_words computes the same on the client."""
+    return words(CODE_TAG, server_pub, device_pub)
+
+
 def pictures(ws):
     return [PICTURES[WORDS.index(w)] for w in ws]
 

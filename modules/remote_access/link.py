@@ -36,8 +36,12 @@ and time thresholds, probe timeout) and their frames re-sent in new packets;
 congestion control is NewReno. Each stream is one TCP connection: the phone
 listens on 127.0.0.1 and the server dials the app (127.0.0.1:8000), so the
 existing HTTP API runs unchanged over the link. The server side gates every
-request on the stream: only the family_share inbound API and the link's own
-client endpoint are reachable this way.
+request on the stream (HttpGate): family peers reach only the family_share
+inbound API and the link's own client endpoint, phones and the uploader also
+the login and upload API, and a device marked "full app" (the desktop app)
+every path - always behind the same sign-in as on the LAN. Proxy headers
+(X-Forwarded-*, Forwarded, X-Real-IP) are dropped from every request: the app
+believes them from 127.0.0.1, where link streams arrive.
 
 Rendezvous packets (plain, they carry addresses only):
   PUNCH   C4 ver token                   opens the sender's NAT toward the peer
@@ -96,6 +100,14 @@ UPLOAD_PATHS = ("/api/auth/config", "/api/auth/login", "/api/auth/logout", "/api
 # detection models for devices that box things themselves (modules/model_share)
 MODEL_PATHS = ("/api/model_share/",)
 DEVICE_PREFIXES = GATE_PREFIXES + UPLOAD_PATHS + MODEL_PATHS
+# A device paired for the whole app (the desktop app; My devices -> "Full app over the
+# link"): every path, behind the same login and permissions as on the LAN. The link
+# only replaces the network; the account is still needed for everything.
+FULL_ACCESS = ("/",)
+# Proxy headers a link client must not set: the server trusts them from 127.0.0.1,
+# which is where every link stream arrives (modules/transport). Dropped from each request.
+STRIP_HEADERS = (b"forwarded", b"x-forwarded-for", b"x-forwarded-proto", b"x-forwarded-host",
+                 b"x-forwarded-port", b"x-forwarded-prefix", b"x-real-ip")
 GATE_HEAD_MAX = 64 * 1024
 REFUSED = (b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 30\r\n"
            b"Connection: close\r\n\r\nnot reachable through the link")
@@ -292,6 +304,14 @@ def split_hostport(s, default_port):
 
 
 # -- HTTP gate (server side of a stream) ---------------------------------------
+def strip_headers(head):
+    """! @brief A request head (request line + headers + blank line) without STRIP_HEADERS."""
+    lines = bytes(head).split(b"\r\n")
+    keep = [lines[0]] + [ln for ln in lines[1:]
+                         if ln.partition(b":")[0].strip().lower() not in STRIP_HEADERS]
+    return b"\r\n".join(keep)
+
+
 class HttpGate:
     """! @brief Passes HTTP/1.1 requests through verbatim, refusing any whose path is
     outside the allowed prefixes. Frames bodies by Content-Length or chunked
@@ -311,6 +331,10 @@ class HttpGate:
             return False
         path = parts[1].split(b"?", 1)[0]
         low = path.lower()
+        if self.prefixes == FULL_ACCESS:
+            # the whole app: the app routes the path itself (a file named "a..b.jpg"
+            # is fine); only a well-formed origin-form request line is asked for
+            return path.startswith(b"/")
         if not path.startswith(b"/") or b".." in path or b"%2e" in low or b"%2f" in low or b"\\" in path:
             return False
         for p in self.prefixes:
@@ -367,7 +391,7 @@ class HttpGate:
                 if not self._allowed(head) or fr is None:
                     self.refused = True
                     break
-                out += head
+                out += strip_headers(head)
                 self.state, self.left = fr
                 self.buf = bytearray()
                 data = memoryview(bytes(rest))

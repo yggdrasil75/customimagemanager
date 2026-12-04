@@ -1,0 +1,45 @@
+{
+  "module": {
+    "name": "Connection security",
+    "description": "Refuse plain HTTP from other machines, trust only listed proxies, HSTS."
+  },
+  "fields": {
+    "http_from_others": {
+      "label": "Plain HTTP from other machines",
+      "help": "Without HTTPS, passwords and photos cross the network unencrypted. Paired apps switch to the encrypted link by themselves.",
+      "options": {
+        "allow": "Allow",
+        "private": "Home network only",
+        "local": "Refuse (HTTPS or the encrypted link only)"
+      }
+    },
+    "trusted_networks": {
+      "label": "Networks treated as local",
+      "help": "VPNs that already encrypt, e.g. 100.64.0.0/10 (Tailscale). Comma separated."
+    },
+    "trusted_proxies": {
+      "label": "Trusted proxies",
+      "help": "Reverse proxies whose X-Forwarded-For / -Proto headers are believed. Empty: none."
+    },
+    "hsts": {
+      "label": "HSTS on HTTPS",
+      "help": "Browsers that saw the HTTPS address keep using HTTPS for it."
+    }
+  },
+  "refused": {
+    "title": "This server needs a secure connection",
+    "why": "You reached it over plain HTTP from another machine, which this server doesn't accept: your password and photos would cross the network unencrypted.",
+    "way_https": "Use its HTTPS address (the one your administrator set up behind a reverse proxy).",
+    "way_link": "On a phone or the desktop app: pair it (My devices); it then connects over the end-to-end encrypted link.",
+    "way_vpn": "Or connect through your VPN, if your administrator added it as a local network.",
+    "admin": "Administrator: Settings → Connection security, from this machine or over HTTPS.",
+    "api": "plain HTTP from other machines is refused here: use HTTPS or the encrypted link (pair this client in My devices)"
+  },
+  "err": {
+    "bad_policy": "must be allow, private or local",
+    "lockout": "that would refuse your own connection (plain HTTP from {address}): change it from this machine, over HTTPS or the link, or add your network to \"Networks treated as local\" first"
+  },
+  "tabs": {
+    "transport": "Connection security"
+  }
+}

@@ -11,13 +11,39 @@ let _initialPane='gallery';
   if(si&&currentSearch) si.value=currentSearch;
   const tab=p.get('tab');
   if(tab&&VALID_PANES.includes(tab)) _initialPane=tab;
+  else if(tab) window._pendingPane=tab;
 })();
 
 loadFolders();
 loadImageAlbums();
+window._pendingPaneHold=true;   // this first setPane must not cancel a pending ?tab=
 setPane(_initialPane);
 loadGallery();
+window._pendingPaneHold=false;
 refreshReviewCount();
+_restorePendingPane();
+
+function _tryPendingPane(final){
+  const want=window._pendingPane;
+  if(!want) return;
+  const auth=(window.CIMAuth&&window.CIMAuth.ready)||Promise.resolve();
+  auth.catch(()=>{}).then(()=>{
+    if(window._pendingPane!==want) return;  // resolved, or the user picked a tab meanwhile
+    const known=!!(window._leftTabs&&window._leftTabs[want]);
+    if(!known&&!final) return;
+    window._pendingPane=null;
+    if(known) setPane(want);
+    else syncUrl();                         // never registered: drop it from the URL
+  });
+}
+window._tryPendingPane=_tryPendingPane;
+
+function _restorePendingPane(){
+  if(!window._pendingPane) return;
+  _tryPendingPane(false);                   // already registered (CIM_MODULE_UI is inline)
+  if(document.readyState==='complete') setTimeout(()=>_tryPendingPane(true),0);
+  else window.addEventListener('load',()=>setTimeout(()=>_tryPendingPane(true),0),{once:true});
+}
 
 // -- Branding ----------------------------------------------------------------
 

@@ -357,4 +357,8 @@ def parse_pairing_code(code):
            "my_name": str(d.get("peer_name") or "")[:64]}
     if isinstance(d.get("ra"), dict):          # how a device should reach us (newer codes)
         out["reach"] = d["ra"]
+    if d.get("app"):                           # which client made it ("desktop", "upload")
+        out["app"] = str(d["app"])[:32]
+    if d.get("sas"):                           # it shows check words: hold its key until they match
+        out["sas"] = True
     return out

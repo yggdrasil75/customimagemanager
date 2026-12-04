@@ -17,6 +17,7 @@ let currentPane = 'gallery';
  */
 function _syncPaneUrl(pane) {
   if (typeof history === 'undefined' || !history.pushState) return;
+  if (window._pendingPane) return;   // a ?tab= module tab is still loading (init.js): keep it
   const url = new URL(location.href);
   if (pane === 'gallery') url.searchParams.delete('tab');
   else url.searchParams.set('tab', pane);
@@ -61,6 +62,13 @@ function registerLeftTab(spec) {
     group: spec.group || cur.group || null,
   };
   _renderLeftTabButtons();
+  // The tab may already be showing (restored from ?tab= off its Python declaration)
+  // before the module script that brings onShow has loaded: run it now.
+  if (spec.id === currentPane && !cur.onShow && typeof spec.onShow === 'function') {
+    try { spec.onShow(); } catch (e) { console.error(spec.id + ' onShow', e); }
+  }
+  // a refresh on ?tab=<this id> was waiting for it (init.js)
+  if (spec.id === window._pendingPane && typeof window._tryPendingPane === 'function') window._tryPendingPane(false);
 }
 window.registerLeftTab = registerLeftTab;
 
@@ -235,6 +243,8 @@ function _syncLeftTabChrome(activeId) {
 }
 
 function setPane(pane) {
+  // Any tab switch after startup supersedes a ?tab= still waiting for its module.
+  if (!window._pendingPaneHold) window._pendingPane = null;
   if (window.CIMFeatures && pane !== 'gallery' &&
       !window.CIMFeatures.allowed('tab.' + pane)) {
     pane = 'gallery';

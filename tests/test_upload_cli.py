@@ -13,6 +13,8 @@ import sys
 
 import pytest
 
+from modules.family_share import pairing
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import upload as upcli  # noqa: E402
@@ -504,3 +506,84 @@ def test_server_stores_section_sidecars_as_sent(app, host, client):
     finally:
         for fn in stored:
             client.post("/api/delete", json={"filename": fn, "permanent": True})
+
+
+# -- the encrypted link and plain HTTP ---------------------------------------------
+def test_plain_http_warning_only_for_another_machine():
+    assert upcli.plain_http_warning("http://127.0.0.1:8000") == ""
+    assert upcli.plain_http_warning("http://localhost:8000") == ""
+    assert upcli.plain_http_warning("https://nas.example") == ""
+    w = upcli.plain_http_warning("http://192.168.1.20:8000")
+    assert "unencrypted" in w and "--pair" in w
+
+
+def test_open_route_follows_the_servers_policy(tmp_path, monkeypatch):
+    """! @brief auto: a server that refuses plain HTTP from here is an error saying how to
+    connect when unpaired, and the link when paired; one that accepts is used directly."""
+    path = str(tmp_path / "link.json")
+    url = "http://192.168.1.20:8000"
+    monkeypatch.setattr(upcli, "reachable", lambda u, timeout=3.0: True)
+    monkeypatch.setattr(upcli, "transport_policy", lambda u, verify=True, timeout=5.0:
+                        {"ok": True, "policy": "local", "accepted": False})
+    base, tunnel, err = upcli.open_route(url, "auto", path=path, say=lambda t: None)
+    assert tunnel is None and "refuses plain HTTP" in err and "--pair" in err
+    # paired: the link is taken (stubbed here; the real one is tested in remote_access)
+    upcli.write_link_config({"priv": "x", "server_pub": "y", "name": "n"}, path)
+    monkeypatch.setattr(upcli, "refresh_link_config", lambda *a, **k: None)
+    started = []
+
+    class Tunnel(object):
+        via = "test"
+        def __init__(self, cfg, gateways=(), dht=False):
+            started.append(cfg)
+        def start(self):
+            return "http://127.0.0.1:5555"
+        def close(self):
+            pass
+    monkeypatch.setattr(upcli, "LinkTunnel", Tunnel)
+    said = []
+    base, tunnel, err = upcli.open_route(url, "auto", path=path, say=said.append)
+    assert not err and base == "http://127.0.0.1:5555" and started
+    assert "refuses plain HTTP" in said[0]
+    # accepted (or an older server that doesn't say): direct
+    monkeypatch.setattr(upcli, "transport_policy", lambda *a, **k: {"ok": True, "accepted": True})
+    assert upcli.open_route(url, "auto", path=path, say=said.append)[:2] == (url, None)
+    monkeypatch.setattr(upcli, "transport_policy", lambda *a, **k: None)
+    assert upcli.open_route(url, "auto", path=path, say=said.append)[:2] == (url, None)
+    # off: never; on: always
+    assert upcli.open_route(url, "off", path=path)[:2] == (url, None)
+    assert upcli.open_route(url, "on", path=path, say=said.append)[0] == "http://127.0.0.1:5555"
+
+
+def test_set_link_saves_the_default(tmp_path, monkeypatch, capsys):
+    path = str(tmp_path / "link.json")
+    monkeypatch.setattr(sys, "argv", ["upload.py", "--set-link", "on", "--link-config", path])
+    with pytest.raises(SystemExit) as e:
+        upcli.main()
+    assert e.value.code == 0
+    assert upcli.read_link_config(path)["link"] == "on"
+
+
+def test_pairing_code_says_which_app():
+    cfg = {"name": "n", "pub": upcli._b64e(b"\x01" * 32), "key_in": "k", "id": "i"}
+    assert upcli.parse_pairing_code(upcli.pairing_code(cfg))["app"] == "upload"
+    cfg["app"] = "desktop"
+    assert upcli.parse_pairing_code(upcli.pairing_code(cfg))["app"] == "desktop"
+
+
+def test_check_words_match_the_servers():
+    """! @brief upload.check_words (the desktop app's window) and pairing.code_words (the row in
+    My devices) are the same words for the same keys; a different key gives different words."""
+    assert upcli.CHECK_WORDS == pairing.WORDS
+    for seed in range(20):
+        srv, dev = bytes([seed]) * 32, bytes([seed + 100]) * 32
+        assert upcli.check_words(upcli._b64e(srv), upcli._b64e(dev)) == pairing.code_words(srv, dev)
+    a, b = bytes(32), bytes([1]) + bytes(31)
+    assert upcli.check_words(upcli._b64e(a), upcli._b64e(a)) != upcli.check_words(upcli._b64e(a), upcli._b64e(b))
+
+
+def test_a_code_that_shows_words_says_so():
+    cfg = {"name": "n", "pub": upcli._b64e(b"\x02" * 32), "key_in": "k", "id": "i", "app": "desktop"}
+    assert "sas" not in upcli.parse_pairing_code(upcli.pairing_code(cfg))
+    cfg["sas"] = True
+    assert upcli.parse_pairing_code(upcli.pairing_code(cfg))["sas"] == 1

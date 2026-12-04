@@ -78,6 +78,7 @@ MANIFEST = {
                    "end encrypted.",
     "core":        False,
     "requires":    [],
+    "after":       ["transport"],   # its exempt() is there when this registers
     "pip":         ["requests", "cryptography"],
     "pip_optional": ["qrcode"],   # "Code for the app" as a QR the phone scans
     "assets":      ["family_share.js", "family_devices.js", "family_share.css"],
@@ -113,6 +114,7 @@ def _qr_data_url(text):
 DEVICES_TAB = "family_devices"
 DEVICES_FEATURE = "settings." + DEVICES_TAB      # Settings -> My devices: pair your own phones
 SCOPES = ("personal", "all")                     # what a phone sees of its owner's library
+LINK_ACCESS = ("", "full")                       # over the link: phone/uploader API | the whole app
 _EVERYONE = {"viewer": "write", "uploader": "write", "custom": "write"}
 INBOUND_PREFIX = "/api/family_share/inbound/"
 MAX_ATTEMPTS = 6
@@ -218,6 +220,14 @@ def register(host):
             db.execute("ALTER TABLE fs_peers ADD COLUMN scope TEXT DEFAULT ''")
         if "owner_auto" not in cols:
             db.execute("ALTER TABLE fs_peers ADD COLUMN owner_auto INTEGER DEFAULT 0")
+        # what a device reaches over the remote_access link: '' the phone / uploader API,
+        # 'full' the whole app (the desktop app), behind the same login as on the LAN
+        if "link_access" not in cols:
+            db.execute("ALTER TABLE fs_peers ADD COLUMN link_access TEXT DEFAULT ''")
+        # 0 while a device's key waits for its check words to be confirmed (a client that shows
+        # them: the desktop app); a pending key reaches neither the link nor the device API
+        if "confirmed" not in cols:
+            db.execute("ALTER TABLE fs_peers ADD COLUMN confirmed INTEGER DEFAULT 1")
         rcols = {r["name"] for r in db.execute("PRAGMA table_info(fs_received)").fetchall()}
         if "replaces" not in rcols:
             db.execute("ALTER TABLE fs_received ADD COLUMN replaces TEXT DEFAULT '[]'")
@@ -323,6 +333,11 @@ def register(host):
     host.add_asset("family_devices.js")
     host.add_asset("family_share.css")
     host.add_public_prefix(INBOUND_PREFIX)
+    # sealed end to end (phones and family peers): served whatever plain-HTTP policy the
+    # transport module enforces (it is optional: None while off)
+    transport = host.get_service("transport")
+    if transport is not None:
+        transport["exempt"](INBOUND_PREFIX)
 
     def _my_id():
         iid = host.config.get("family_share_instance_id") or ""
@@ -796,6 +811,8 @@ def register(host):
             return None
         if not hmac.compare_digest(sent, str(r["key_in"]).encode("utf-8", "replace")):
             return None
+        if not int(r["confirmed"] if "confirmed" in r.keys() else 1):
+            return None                      # its check words are not confirmed yet
         peer = dict(r)
         g.peer = {"id": peer["id"], "name": peer["name"], "kind": _kind(peer), "scope": _scope_of(peer)}
         if _kind(peer) == "device" and core.authmgr.enabled():
@@ -1931,6 +1948,14 @@ def register(host):
             d = {**d, "name": d.get("name") or pc_["name"], "url": d.get("url") or pc_["url"],
                  "key_out": pc_["key_out"], "pub_key": pc_["pub_key"], "instance_id": pc_["instance_id"],
                  "my_name": pc_["my_name"]}
+            # the desktop app's code says so: it needs the whole app over the link
+            if pc_.get("app") == "desktop" and "link_access" not in d:
+                d["link_access"] = "full"
+            # a client that shows check words: its key is held until they are confirmed
+            # here, so a key swapped in transit never gets in unnoticed
+            hold = bool(pc_.get("sas"))
+        else:
+            hold = False
         name = str(d.get("name") or "").strip()[:64]
         url = str(d.get("url") or "").strip()[:512]
         pub_key = str(d.get("pub_key") or "").strip()
@@ -1988,20 +2013,25 @@ def register(host):
             if user_id and not _owner_rows([user_id]):
                 return {"ok": False, "error": tr("msg.no_account")}, 400
             owner_auto = 0 if (owner_given or not cur) else int(cur.get("owner_auto") or 0)
+            link_access = str(d["link_access"] if "link_access" in d else (cur or {}).get("link_access") or "")
+            if link_access not in LINK_ACCESS:
+                return {"ok": False, "error": tr("msg.bad_link_access")}, 400
         else:
-            user_id, scope, owner_auto = 0, "", 0
+            user_id, scope, owner_auto, link_access = 0, "", 0, ""
         key_out = d.get("key_out")
         enabled = 1 if d.get("enabled", True) else 0
         def _do():
             db = host.db()
             if pid:
                 db.execute("UPDATE fs_peers SET name=?, url=?, enabled=?, kind=?, folder=?, user_id=?, scope=?, "
-                           "owner_auto=? WHERE id=?",
-                           (name, url, enabled, kind, folder, user_id, scope, owner_auto, pid))
+                           "owner_auto=?, link_access=? WHERE id=?",
+                           (name, url, enabled, kind, folder, user_id, scope, owner_auto, link_access, pid))
                 if key_out is not None and str(key_out) != "":
                     db.execute("UPDATE fs_peers SET key_out=? WHERE id=?", (str(key_out).strip(), pid))
                 if pub_key:
                     db.execute("UPDATE fs_peers SET pub_key=? WHERE id=?", (pub_key, pid))
+                    if hold and kind == "device":
+                        db.execute("UPDATE fs_peers SET confirmed=0 WHERE id=?", (pid,))
                 if instance_id:
                     db.execute("UPDATE fs_peers SET instance_id=? WHERE id=?", (instance_id, pid))
                 if my_name:
@@ -2014,11 +2044,12 @@ def register(host):
                 pid_new = pid
             else:
                 cur_ = db.execute("INSERT INTO fs_peers(name, url, key_out, key_in, enabled, created, pub_key, "
-                                  "instance_id, kind, folder, my_name, route, via_peer, user_id, scope, owner_auto) "
-                                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                  "instance_id, kind, folder, my_name, route, via_peer, user_id, scope, owner_auto, "
+                                  "link_access, confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                   (name, url, str(key_out or "").strip(), secrets.token_urlsafe(32),
                                    enabled, time.time(), pub_key, instance_id, kind, folder, my_name,
-                                   route, via_peer if route == "via" else 0, user_id, scope, owner_auto))
+                                   route, via_peer if route == "via" else 0, user_id, scope, owner_auto,
+                                   link_access, 0 if hold and kind == "device" else 1))
                 pid_new = cur_.lastrowid
             db.commit()
             return pid_new
@@ -2027,6 +2058,7 @@ def register(host):
         except Exception as e:
             return {"ok": False, "error": tr("msg.save_failed", error=e)}, 400
         mark_dirty(full=True)
+        _keys_changed()
         core.audit("family_share_peer_save", f"peer={name!r} id={new_id} kind={kind}"
                                              + (f" owner={user_id} scope={scope}" if kind == "device" else ""))
         return {"ok": True, "id": new_id, "peer": _peer_public(_peer(new_id))}, 200
@@ -2064,7 +2096,7 @@ def register(host):
             return {"mode": "lan"}, ""
         ra = host.get_service("remote_access")
         info = ra["client_info"]() if ra is not None and "client_info" in ra else None
-        if not info or not info.get("running"):
+        if not info or not info.get("ready", info.get("running")):
             return None, ("Remote access is not running on this server (Settings -> Modules -> Remote access), "
                           "so the code only carries the URL.")
         if not info.get("dht") and not info.get("gateways"):
@@ -2106,6 +2138,16 @@ def register(host):
     host.add_route("/api/family_share/peers/key", api_peer_key, methods=["POST"],
                    feature=FEATURE, level="write")
 
+    def _keys_changed():
+        """! @brief Tell remote_access (optional) that the paired keys changed, so the link takes
+        them now: the first device starts it, and its pairing code can say how to reach us."""
+        ra = host.get_service("remote_access")
+        if ra is not None and "devices_changed" in ra:
+            try:
+                ra["devices_changed"]()
+            except Exception as e:
+                log.warning(f"family_share: remote access did not take the new keys: {e}")
+
     def _delete_peer(pid):
         """! @brief Remove a peer with its outbox and mailbox (received files stay)."""
         def _do():
@@ -2115,6 +2157,7 @@ def register(host):
             db.commit()
         _mailbox_delete(host.db().execute("SELECT id, blob FROM fs_mailbox WHERE to_peer=?", (pid,)).fetchall())
         _write(_do)
+        _keys_changed()
 
     def api_peer_delete():
         pid = int((request.get_json(silent=True) or {}).get("id") or 0)
@@ -2129,7 +2172,29 @@ def register(host):
         d = _peer_public(p)
         return {k: d.get(k) for k in ("id", "name", "folder", "scope", "enabled", "last_ok", "last_error",
                                       "fingerprint", "created", "owner", "owner_display")} | \
+            {"link_access": d.get("link_access") or ""} | _check_words(p) | \
             {"paired": bool(p.get("pub_key")), "has_key_out": bool(p.get("key_out"))}
+
+    def _check_words(p):
+        """! @brief {"confirmed"} for a device row, plus the four check words (and pictures)
+        while its key waits for them: the same words its app shows (pairing.code_words)."""
+        ok = bool(int(p.get("confirmed", 1) if p.get("confirmed") is not None else 1))
+        if ok or not p.get("pub_key"):
+            return {"confirmed": ok}
+        ws = pairing.code_words(crypto.b64d(_my_pub()), crypto.b64d(p["pub_key"]))
+        return {"confirmed": False, "words": ws, "pictures": pairing.pictures(ws)}
+
+    def _protected():
+        """! @brief Could nobody on the network have changed this request? The transport module
+        (optional) knows the trusted proxies and VPN ranges; without it: HTTPS, or straight from
+        this machine with no proxy in between."""
+        t = host.get_service("transport")
+        if t is not None and "protected" in t:
+            return bool(t["protected"]())
+        if request.is_secure:
+            return True
+        addr = str(request.remote_addr or "")
+        return addr in ("127.0.0.1", "::1") and not request.headers.get("X-Forwarded-For")
 
     def _own_device(pid):
         """! @brief The requester's own phone row, or None (another user's, or not a phone)."""
@@ -2168,7 +2233,7 @@ def register(host):
         if pid and _own_device(pid) is None:
             return jsonify({"ok": False, "error": tr("msg.no_device")}), 404
         body = {k: d.get(k) for k in ("id", "name", "folder", "scope", "enabled", "pairing_code",
-                                      "rotate_key_in", "key_out") if k in d}
+                                      "rotate_key_in", "key_out", "link_access") if k in d}
         body.update(kind="device", user_id=_me_id() or None)
         out, code = _save_peer(body)
         if out.get("peer"):
@@ -2267,6 +2332,7 @@ def register(host):
                        (dev["pub"], dev["key"], dev["id"], pid))
             db.commit()
         _write(_pin)
+        _keys_changed()
         pair_sessions.set_state(sid, "confirmed")
         core.audit("family_share_device_paired", f"id={pid} fingerprint={crypto.fingerprint(dev['pub'])}")
         return jsonify({"ok": True, "state": "confirmed", "fingerprint": crypto.fingerprint(dev["pub"])})
@@ -2333,6 +2399,30 @@ def register(host):
         core.audit("family_share_peer_delete", f"id={p['id']} name={p['name']!r} by=owner")
         return jsonify({"ok": True})
     host.add_route("/api/family_share/devices/delete", api_device_delete, methods=["POST"],
+                   feature=DEVICES_FEATURE, level="write")
+
+    def api_device_confirm():
+        """! @brief The check words match: let the device's key in. Only over a request nobody
+        on the network could have changed - the same someone who could swap a key in transit
+        could also rewrite this page and press Confirm for you."""
+        if _no_keys():
+            return _no_keys()
+        p = _own_device(int((request.get_json(silent=True) or {}).get("id") or 0))
+        if p is None:
+            return jsonify({"ok": False, "error": tr("msg.no_device")}), 404
+        if not _protected():
+            return jsonify({"ok": False, "error": tr("msg.confirm_unprotected")}), 403
+
+        def _do():
+            db = host.db()
+            db.execute("UPDATE fs_peers SET confirmed=1 WHERE id=?", (p["id"],))
+            db.commit()
+        _write(_do)
+        _keys_changed()
+        core.audit("family_share_device_confirmed",
+                   f"id={p['id']} name={p['name']!r} fingerprint={crypto.fingerprint(p['pub_key'])}")
+        return jsonify({"ok": True, "peer": _device_public(_peer(p["id"]))})
+    host.add_route("/api/family_share/devices/confirm", api_device_confirm, methods=["POST"],
                    feature=DEVICES_FEATURE, level="write")
 
     def api_peer_test():
@@ -2512,10 +2602,12 @@ def register(host):
         return [{"name": r["name"], "pub_key": r["pub_key"]} for r in rows]
 
     def _paired_devices():
-        """! @brief Enabled phones with a pinned key: [{name, pub_key}] (remote_access links to these)."""
-        rows = host.db().execute("SELECT name, pub_key FROM fs_peers WHERE kind='device' AND enabled=1 "
-                                 "AND COALESCE(pub_key, '') != ''").fetchall()
-        return [{"name": r["name"], "pub_key": r["pub_key"]} for r in rows]
+        """! @brief Enabled devices with a pinned key: [{name, pub_key, link_access}] (remote_access
+        links to these; link_access 'full' opens the whole app to that key, behind the login)."""
+        rows = host.db().execute("SELECT name, pub_key, COALESCE(link_access,'') la FROM fs_peers "
+                                 "WHERE kind='device' AND enabled=1 AND COALESCE(pub_key, '') != '' "
+                                 "AND COALESCE(confirmed, 1) = 1").fetchall()
+        return [{"name": r["name"], "pub_key": r["pub_key"], "link_access": r["la"]} for r in rows]
 
     host.provide_service("family_share", {"mark_dirty": mark_dirty, "plan": run_plan,
                                           "claim": _claim, "handle": _handle,
