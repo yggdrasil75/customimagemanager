@@ -298,14 +298,136 @@ def _register_conn(conn):
         except Exception:
             pass
 
+# How each DB file is opened, decided once by the first connection (_sqlite_pick_mode):
+# abs path -> (uri, journal mode). Every later connection to it opens the same way.
+_sqlite_modes = {}
+_sqlite_modes_lock = threading.Lock()
+
+def _sqlite_holders(path):
+    """! @brief Other local processes with `path` (or its -wal / -shm / -journal) open:
+    [(pid, cmdline)]. Linux only (/proc); elsewhere, or for a process on another
+    machine sharing the file, it finds nothing.
+    """
+    names = {path + s for s in ("", "-wal", "-shm", "-journal")}
+    out = []
+    for pid in os.listdir("/proc") if os.path.isdir("/proc") else ():
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"/proc/{pid}/fd/{fd}") in names:
+                    with open(f"/proc/{pid}/cmdline", "rb") as f:
+                        cmd = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
+                    out.append((int(pid), cmd))
+                    break
+            except OSError:
+                continue
+    return out
+
+def _sqlite_fstype(path):
+    """! @brief Filesystem type of the mount holding `path` ("" when unknown)."""
+    try:
+        best, fstype = "", ""
+        target = os.path.realpath(os.path.dirname(path) or ".")
+        with open("/proc/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mnt = parts[1].replace("\\040", " ")
+                if (target == mnt or target.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
+                    best, fstype = mnt, parts[2]
+        return fstype
+    except OSError:
+        return ""
+
+def _sqlite_pick_mode(path):
+    """! @brief Find a way to open `path` that can take write locks.
+    """
+    plain = "file:" + urllib.parse.quote(path)
+    dot = plain + "?vfs=unix-dotfile"
+    tried = []
+    for uri, jm in ((plain, "WAL"), (plain, "DELETE"), (dot, "DELETE")):
+        first = not tried
+        timeout_ms = DB_BUSY_TIMEOUT_MS if first else min(DB_BUSY_TIMEOUT_MS, 2000)
+        if uri == dot and not _sqlite_holders(path):
+            # a dot-file lock left behind by a crash would block every start
+            stale = path + ".lock"
+            if os.path.isdir(stale):
+                shutil.rmtree(stale, ignore_errors=True)
+            elif os.path.exists(stale):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    pass
+        conn = None
+        t0 = time.monotonic()
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=timeout_ms / 1000.0)
+            conn.execute(f"PRAGMA busy_timeout={timeout_ms}")
+            got = conn.execute(f"PRAGMA journal_mode={jm}").fetchone()[0]
+            if got.upper() != jm:
+                raise sqlite3.OperationalError(f"journal_mode={jm} refused (stayed {got})")
+            # probe a write lock: a mount can grant read locks and refuse write ones
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("ROLLBACK")
+            conn.close()
+            if tried:
+                access_logger.warning(
+                    f"db: {path} is on a filesystem ({_sqlite_fstype(path) or 'unknown'}) "
+                    f"that refused {'; '.join(tried)}. Using journal_mode={jm}"
+                    f"{' with dot-file locking' if uri == dot else ''}: it works, but "
+                    f"readers and writers wait on each other more. Put the media folder "
+                    f"on a local disk (or mount SMB/CIFS with 'nobrl') for full speed.")
+            return uri, jm
+        except sqlite3.OperationalError as e:
+            waited = time.monotonic() - t0
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            msg = str(e).lower()
+            if "locked" in msg or "busy" in msg:
+                holders = _sqlite_holders(path)
+                if holders or (first and waited >= timeout_ms / 2000.0):
+                    who = "; ".join(f"pid {p}: {c}" for p, c in holders) or \
+                          "no local process found - maybe another container or machine sharing this folder"
+                    raise RuntimeError(
+                        f"{path} is locked by another program ({who}). Only one copy of "
+                        f"the app may use a library at a time: stop the other one and "
+                        f"start again.") from e
+            tried.append(f"{jm}{' (dot-file locks)' if uri == dot else ''}: {e}")
+    raise RuntimeError(
+        f"can't open {path} for writing on this filesystem "
+        f"({_sqlite_fstype(path) or 'unknown'}): {'; '.join(tried)}. "
+        f"Put the media folder on a local disk.")
+
+def _sqlite_open(path) -> sqlite3.Connection:
+    """! @brief A new connection to `path`, opened the way _sqlite_pick_mode chose,
+    with busy_timeout and journal mode set.
+    """
+    key = os.path.abspath(path)
+    with _sqlite_modes_lock:
+        mode = _sqlite_modes.get(key)
+        if mode is None:
+            mode = _sqlite_modes[key] = _sqlite_pick_mode(key)
+    uri, jm = mode
+    conn = sqlite3.connect(uri, uri=True, check_same_thread=False,
+                           timeout=DB_BUSY_TIMEOUT_MS / 1000.0)
+    # busy_timeout first: changing the journal mode itself needs a lock.
+    conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS}")
+    conn.execute(f"PRAGMA journal_mode={jm}")
+    return conn
+
 def _db() -> sqlite3.Connection:
     conn = getattr(_db_local, 'conn', None)
     if conn is None:
-        conn = sqlite3.connect(DB_PATH, check_same_thread=False,
-                               timeout=DB_BUSY_TIMEOUT_MS / 1000.0)
-        # busy_timeout first: changing the journal mode itself needs a lock.
-        conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = _sqlite_open(DB_PATH)
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA cache_size=-32000")  # 32 MB page cache
         # Map the file instead of read() into the page cache: a gallery COUNT is a
@@ -3996,10 +4118,7 @@ def _thumbdb() -> sqlite3.Connection:
     """! @brief This thread's connection to the thumbnail cache."""
     conn = getattr(_thumbdb_local, 'conn', None)
     if conn is None:
-        conn = sqlite3.connect(THUMB_DB, check_same_thread=False,
-                               timeout=DB_BUSY_TIMEOUT_MS / 1000.0)
-        conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = _sqlite_open(THUMB_DB)
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA cache_size=-32000")
         conn.execute("CREATE TABLE IF NOT EXISTS thumbs("
