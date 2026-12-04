@@ -7,7 +7,7 @@
  * kept exactly as typed. Fields whose token no enabled module registers (read
  * from /api/info) stay hidden. */
 (function () {
-  const T = (k, p) => _t("search_sort.ui.f." + k, p);
+  const T = (k, p) => _t("search.ui.f." + k, p);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const DATE_KEYS = ["date", "datetime", "dateoriginal", "capture_date", "capturedate", "datedigitized", "modified"];

@@ -57,10 +57,13 @@ class Catalog:
         self._cache = {}
 
     def add_module(self, module_id, module_dir):
-        """! @brief Read modules/<id>/locales/ under the "<id>." prefix."""
+        """! @brief Read modules/<folder>/locales/ under the "<id>." prefix, and also under
+        "<folder>." when the folder is named differently from the manifest id
+        (modules/search is "search_sort"): module code names its keys by folder."""
         folder = os.path.join(module_dir, "locales")
         if os.path.isdir(folder):
-            self._dirs.append((module_id + ".", folder))
+            for name in dict.fromkeys((module_id, os.path.basename(os.path.normpath(module_dir)))):
+                self._dirs.append((name + ".", folder))
             self._cache.clear()
 
     def languages(self):
