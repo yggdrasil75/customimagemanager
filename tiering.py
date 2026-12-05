@@ -615,10 +615,23 @@ def _dest_object_path(tier_path, rel, create_id=True):
         except Exception as e:
             # no DocumentID (sidecar not writable): the move still goes ahead under a uuid
             log.warning(f"no DocumentID for {rel}, using a uuid object name: {e}")
-    name = name or uuid.uuid4().hex
-    d = os.path.join(_object_root(tier_path), name[:2])
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, name + ext)
+    # The name is claimed with an exclusive create, so a move never writes over an object
+    # that is already there: two library files can share a DocumentID (a copy with its
+    # sidecar, an edit that kept the embedded id), and replacing the first one's object
+    # would lose its bytes while its link still resolves. A taken name falls back to a
+    # uuid; adopt_ids leaves such an object under the uuid while the id's name is in use.
+    while True:
+        name = name or uuid.uuid4().hex
+        d = os.path.join(_object_root(tier_path), name[:2])
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, name + ext)
+        try:
+            with open(path, "xb"):
+                return path               # an empty placeholder: the move replaces it
+        except FileExistsError:
+            log.warning(f"{rel}: tier object {name + ext} already exists (a shared "
+                        "DocumentID), storing this file under a new name")
+            name = ""
 
 def is_object_path(rel):
     """! @brief True when a library rel_path is inside an object store (a misplaced tier dir)."""
@@ -699,16 +712,18 @@ def repair_dangling(cfg=None):
                 continue                      # not a tier link: not ours to touch
             rel = os.path.relpath(p, media_dir).replace("\\", "/")
             ext = os.path.splitext(n)[1].lower()
-            names_to_try = []
+            # The name it pointed at first: under the DocumentID's name there may be
+            # another file's object (a shared id).
+            names_to_try = [os.path.basename(target)]
             k = _key(read_id(p)) if read_id else ""
-            if k:
+            if k and k + ext not in names_to_try:
                 names_to_try.append(k + ext)
-            names_to_try.append(os.path.basename(target))
             hit = None
             for root in roots:
                 for name in names_to_try:
                     cand = os.path.join(root, name[:2], name)
-                    if os.path.isfile(cand):
+                    # an empty object is a move's placeholder left by a crash, not a file
+                    if os.path.isfile(cand) and os.path.getsize(cand) > 0:
                         hit = cand
                         break
                 if hit:
@@ -825,6 +840,11 @@ def restore_orphans(cfg=None):
     for obj in _store_objects(cfg):
         if os.path.realpath(obj) in referenced:
             continue
+        try:
+            if os.path.getsize(obj) == 0:
+                continue                      # a move's placeholder left by a crash
+        except OSError:
+            continue
         if homes is None:
             homes = _homeless_sidecars(media_dir)
         stem, ext = os.path.splitext(os.path.basename(obj))
@@ -877,6 +897,7 @@ def _execute_move(mv, cfg, mbps=None):
     # two differ for the same file and the new link would be deleted.
     was_link = os.path.islink(link_path)
     dst = tmp = None
+    swapped = False
     try:
         dst = _dest_object_path(cfg["tiers"][mv["to"]]["path"], mv["rel"],
                                 create_id=mv.get("indexed", True))
@@ -887,6 +908,7 @@ def _execute_move(mv, cfg, mbps=None):
         os.replace(tmp, dst)
         # atomic swap: build the new link beside the old one
         _relink(link_path, dst)
+        swapped = True
         if was_link and src_real != dst:
             # other copies of the link (cp -a) follow the object before the old copy goes
             _repoint(src_real, dst, skip=link_path)
@@ -896,7 +918,9 @@ def _execute_move(mv, cfg, mbps=None):
     except Exception as e:
         # one bad file must not end the whole rebalance
         log.error(f"move {mv['rel']} -> tier {mv['to']}: {e}")
-        for p in (tmp, dst):
+        # Once the link points at the new copy it is kept (the old one too, for any
+        # link not repointed yet; gc_orphans removes it once nothing uses it).
+        for p in (tmp, None if swapped else dst):
             if not p or p == src_real:
                 continue
             try: os.remove(p)
