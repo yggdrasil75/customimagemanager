@@ -129,6 +129,22 @@ def test_backfill_gives_old_songs_a_picture(app, client, host, songs):
     _art(client, rel)
 
 
+def test_old_song_gets_its_picture_when_viewed(app, client, host, songs):
+    rel = songs("loose_songs/viewed.mp3", index=False)
+    host.get_service("music")["upsert"](rel, os.path.join(app.MEDIA_DIR, rel))  # indexed before pictures
+    assert _art_row(app, rel) is None
+    im = _art(client, rel)                              # the tile asks: made now
+    row = _art_row(app, rel)
+    assert row["ours"] == 1 and im.size == (row["width"], row["height"])
+
+
+def test_missing_picture_is_made_again_when_viewed(app, client, songs):
+    rel = songs("loose_songs/lost.mp3", (220, 20, 20))
+    os.remove(os.path.join(app.MEDIA_DIR, ".musiccache", _art_row(app, rel)["art"]))
+    im = _art(client, rel)
+    assert im.getpixel((im.width // 2, im.height // 2))[0] > 180, "its red cover again"
+
+
 def test_picture_follows_rename_and_goes_with_the_file(app, client, host, songs):
     rel = songs("loose_songs/a.mp3")
     new = "loose_songs/b.mp3"

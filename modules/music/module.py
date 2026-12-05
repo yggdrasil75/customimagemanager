@@ -1183,15 +1183,28 @@ def register(host):
                 "size": size, "created": created, "song_key": "", "video": None}
 
     def art(filename):
-        """! @brief A song's gallery picture, as made when it was indexed (make_art); never
-        drawn here. 404 when it has none (yet): the tile shows a note instead."""
+        """! @brief A song's gallery picture (make_art). Made here when the song has none
+        yet - already in the library before pictures, or its picture went missing - as
+        image thumbnails are made when first shown. 404 when it can have none (no art,
+        covers off): the tile shows a note instead."""
         if not host.check_path(filename):
             return jsonify({"success": False, "error": "not found"}), 404
-        r = db().execute("SELECT art FROM music_art WHERE rel_path=?", (filename,)).fetchone()
-        if not r or not r["art"]:
-            return jsonify({"success": False, "error": "no picture"}), 404
-        p = os.path.join(_art_dir(), r["art"])
-        if not os.path.exists(p):
+
+        def _pic():
+            r = db().execute("SELECT art FROM music_art WHERE rel_path=?", (filename,)).fetchone()
+            p = os.path.join(_art_dir(), r["art"]) if r and r["art"] else None
+            return r, (p if p and os.path.exists(p) else None)
+
+        r, p = _pic()
+        if p is None:
+            ap = host.safe_path(host.media_dir, filename)
+            if ap and os.path.exists(ap) and _is_audio(ap) and not _is_video(ap):
+                # no row: never made; a row naming a missing file: made again. A row with
+                # no picture for this version of the file is not retried on every view
+                # (make_art skips it; the backfill retries those).
+                _art_safe(filename, ap, force=bool(r and r["art"]))
+                r, p = _pic()
+        if p is None:
             return jsonify({"success": False, "error": "no picture"}), 404
         return send_file(os.path.abspath(p), conditional=True, max_age=3600,
                          mimetype="image/webp" if p.endswith(".webp") else "image/jpeg")

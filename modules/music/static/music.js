@@ -1494,11 +1494,12 @@ window.musicGalleryTile = function (item) {
   div.dataset.kind = 'audio';
   div.dataset.filename = item.rel_path;
   div.title = `${item.title}${item.artist ? ' - ' + item.artist : ''}${item.album ? ' (' + item.album + ')' : ''}`;
-  // the song's picture made when it was indexed: its cover art, or a short waveform
-  // strip when it has none (the tile takes its shape); none yet: the tinted note
+  // the song's picture: its cover art, or a short waveform strip when it has none (the
+  // tile takes its shape). Asked for even when the list knows of none: the server makes
+  // it on first view for songs that were in the library before pictures. None: the note.
   const a = item.art;
   div.style.aspectRatio = a && a.w && a.h ? `${a.w}/${a.h}` : '1/1';
-  const pic = a ? musicArtUrl(item.rel_path) : (item.has_cover ? musicCoverUrl(item.rel_path) : '');
+  const pic = musicArtUrl(item.rel_path);
   div.innerHTML = `
     <div class="absolute inset-0 flex flex-col items-center justify-center gap-1 p-2 text-center"
          style="background:${musicTint((item.album || '') + (item.artist || ''))}">
@@ -1506,7 +1507,7 @@ window.musicGalleryTile = function (item) {
       ${a ? '' : `<span class="text-[10px] leading-tight text-white/80 break-words">${escHtml(item.title)}</span>`}
     </div>
     ${pic ? `<img alt="" src="${pic}" loading="lazy"
-        class="absolute inset-0" onload="this.classList.add('loaded')" onerror="this.remove()">` : ''}
+        class="absolute inset-0" onload="musicArtLoaded(this)" onerror="this.remove()">` : ''}
     <span class="comic-badge">♪ ${fmtDur(item.duration)}</span>
     ${item.tags && item.tags.length ? `<span class="tag-badge">${item.tags.length}</span>` : ''}
     <span class="label">${escHtml(item.title)}${item.artist ? ' - ' + escHtml(item.artist) : ''}</span>`;
@@ -1514,7 +1515,16 @@ window.musicGalleryTile = function (item) {
   return div;
 };
 
-/** @brief A song's gallery picture (/api/music/art: made when it was indexed). */
+/** @brief A song picture arrived: show it, and give its tile the picture's shape when the
+ *  list did not know it (a picture made on this view). */
+window.musicArtLoaded = function (img) {
+  img.classList.add('loaded');
+  const tile = img.closest('.gallery-item');
+  if (tile && img.naturalWidth && img.naturalHeight)
+    tile.style.aspectRatio = `${img.naturalWidth}/${img.naturalHeight}`;
+};
+
+/** @brief A song's gallery picture (/api/music/art: made on index, or on first view). */
 function musicArtUrl(rel) {
   return '/api/music/art/' + encodeURI(rel) + (window.CIM_THUMB_V ? '?v=' + window.CIM_THUMB_V : '');
 }
@@ -1531,12 +1541,16 @@ function musicSongTileHook(tile, item) {
     tile.dataset.src = musicArtUrl(item.filename);
     return;
   }
+  // no picture known yet: the note, with the picture asked for over it (the server makes
+  // it now for a song that was in the library before pictures; a 404 leaves the note)
   delete tile.dataset.src;
   tile.style.aspectRatio = '1/1';
   tile.querySelector('.skeleton')?.remove();
   tile.querySelector('img')?.remove();
   tile.insertAdjacentHTML('afterbegin', `<div class="absolute inset-0 flex items-center justify-center"
-    style="background:${musicTint(item.filename)}"><span class="text-3xl text-white/70">♪</span></div>`);
+    style="background:${musicTint(item.filename)}"><span class="text-3xl text-white/70">♪</span></div>
+    <img alt="" src="${musicArtUrl(item.filename)}" loading="lazy" class="absolute inset-0"
+      onload="musicArtLoaded(this)" onerror="this.remove()">`);
 }
 if (typeof registerGalleryTileHook === 'function') registerGalleryTileHook(musicSongTileHook);
 
