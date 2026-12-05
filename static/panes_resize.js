@@ -19,6 +19,11 @@
   const KEY_CTRL_H = "cim.pane.controls.height";
 
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  // The CSS min-width (app.css) is the single source of truth for each pane.
+  function minW(el, fallback) {
+    const v = parseFloat(getComputedStyle(el).minWidth);
+    return v > 0 ? v : fallback;
+  }
 
   // -- left column: width --------------------------------------------------
   function initLeft() {
@@ -35,7 +40,7 @@
       document.body.style.cursor = "col-resize";
       document.body.style.userSelect = "none";
       function move(ev) {
-        const w = clamp(startW + (ev.clientX - startX), 300, window.innerWidth * 0.6);
+        const w = clamp(startW + (ev.clientX - startX), minW(pane, 460), window.innerWidth * 0.6);
         pane.style.width = w + "px";
       }
       function up() {
@@ -84,7 +89,7 @@
       function move(ev) {
         if (vertical) {
           // pane is docked on the RIGHT: dragging left grows it.
-          const w = clamp(startW - (ev.clientX - startX), 300, window.innerWidth * 0.6);
+          const w = clamp(startW - (ev.clientX - startX), minW(pane, 360), window.innerWidth * 0.6);
           pane.style.width = w + "px";
         } else {
           // pane is docked at the BOTTOM: dragging up grows it.

@@ -301,13 +301,19 @@ canvas {
   box-shadow: 0 0 18px rgba(0, 0, 0, 0.6);
 }
 
+#left_pane {
+  min-width: 460px;
+  max-width: 60vw;
+  flex-shrink: 0
+}
+
 #controls_pane {
   background: var(--cim-gray-900, #161c27)
 }
 
 #editor_region.vertical #controls_pane {
   width: 420px;
-  min-width: 340px;
+  min-width: 360px;
   max-width: 52%;
   height: 100%;
   border-left: 1px solid var(--cim-gray-700, #374151)
