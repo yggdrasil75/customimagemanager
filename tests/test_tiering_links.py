@@ -148,3 +148,20 @@ def test_a_crashed_moves_empty_placeholder_is_never_relinked(lib):
     os.makedirs(os.path.dirname(side), exist_ok=True)
     open(side, "w").close()
     assert tiering.restore_orphans() == []
+
+
+def test_a_renamed_extension_renames_the_object(lib):
+    """A mislabeled file put right (book.pdf -> book.epub): its tier object takes the new
+    extension, so a lost link would be rebuilt under the right name."""
+    media, t0, _t1, ids = lib
+    obj = _obj(t0, "abcd.pdf", b"epub-bytes")
+    link = _link(media, "books/book.pdf", obj)
+    other = _link(media, "books/copy/book.pdf", obj)          # a copy of the link
+    tiering._links_by_object(str(media))
+    new_link = os.path.join(str(media), "books", "book.epub")
+    os.rename(link, new_link)
+    assert tiering.retarget_ext(new_link)
+    target = os.path.realpath(new_link)
+    assert target.endswith("abcd.epub") and open(target, "rb").read() == b"epub-bytes"
+    assert not os.path.exists(obj) and os.path.realpath(other) == target
+    assert not tiering.retarget_ext(new_link)                   # already right: nothing to do

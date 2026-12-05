@@ -620,9 +620,14 @@ def _dest_object_path(tier_path, rel, create_id=True):
     # sidecar, an edit that kept the embedded id), and replacing the first one's object
     # would lose its bytes while its link still resolves. A taken name falls back to a
     # uuid; adopt_ids leaves such an object under the uuid while the id's name is in use.
+    return _claim(_object_root(tier_path), name, ext, rel)
+
+def _claim(root, name, ext, rel):
+    """! @brief Create <root>/<aa>/<name><ext> exclusively (a uuid name when it is taken)
+    and return its path: an empty placeholder the caller replaces."""
     while True:
         name = name or uuid.uuid4().hex
-        d = os.path.join(_object_root(tier_path), name[:2])
+        d = os.path.join(root, name[:2])
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, name + ext)
         try:
@@ -632,6 +637,26 @@ def _dest_object_path(tier_path, rel, create_id=True):
             log.warning(f"{rel}: tier object {name + ext} already exists (a shared "
                         "DocumentID), storing this file under a new name")
             name = ""
+
+def retarget_ext(link_path):
+    """! @brief After a library link was renamed to another extension (a mislabeled file
+    put right), give its tier object the same extension: restore_orphans rebuilds a lost
+    link from the object's name. @return True when the object was renamed."""
+    if not os.path.islink(link_path):
+        return False
+    obj = os.path.realpath(link_path)
+    cfg = _state["cfg"] or load_cfg()
+    root = next((_object_root(r) for r in _tier_roots(cfg)
+                 if obj.startswith(_object_root(r) + os.sep)), None)
+    want = os.path.splitext(link_path)[1].lower()
+    stem, have = os.path.splitext(os.path.basename(obj))
+    if root is None or have.lower() == want or not os.path.isfile(obj):
+        return False
+    new = _claim(root, stem, want, os.path.relpath(link_path, _state.get("media_dir") or "/"))
+    os.replace(obj, new)
+    _relink(link_path, new)
+    _repoint(obj, new, skip=link_path)      # other copies of the link follow
+    return True
 
 def is_object_path(rel):
     """! @brief True when a library rel_path is inside an object store (a misplaced tier dir)."""

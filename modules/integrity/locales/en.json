@@ -186,7 +186,9 @@
     "no_open_issue": "no open issue for this file",
     "still_wrong": "still wrong: {why}",
     "indexed_again": "indexed again",
-    "no_fix": "no automatic fix for this; Delete or Dismiss it"
+    "no_fix": "no automatic fix for this; Delete or Dismiss it",
+    "ext_unknown": "the content is {fmt}, which has no single extension: rename it yourself",
+    "rename_failed": "could not rename it: {error}"
   },
   "level": {
     "minor": "minor",

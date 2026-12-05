@@ -592,27 +592,34 @@ def _ffmpeg(tmp_path, name, *opts):
 
 
 def test_mislabeled_songs_are_caught_and_put_right(host, client, stray_dir, tmp_path):
-    """A FLAC named .mp3 and an HTML error page saved as .mp3 are mislabeled; a FLAC with
-    an ID3 tag in front (what some taggers write) is no issue. Fix renames to the real
-    extension."""
+    """A FLAC named .mp3 is mislabeled; a FLAC with an ID3 tag in front (what some taggers
+    write) is no issue. Fix renames it to .flac."""
     if not host.media.is_audio("x.mp3") or not host.media.is_audio("x.flac"):
         pytest.skip("music module off")
     flac = _ffmpeg(tmp_path, "s.flac", "-c:a", "flac")
     tag = b"ID3\x04\x00\x00\x00\x00\x00\x10" + b"\x00" * 16
     lie = _put(stray_dir, "song.mp3", flac)
-    page = _put(stray_dir, "download.mp3", b"<!DOCTYPE html><html><body>Rate limited</body></html>")
     ok = [_put(stray_dir, "tagged.flac", tag + flac), _put(stray_dir, "real.flac", flac)]
     _svc(host)["scan"](stray_dir)
-    for rel, real in ((lie, ".flac"), (page, ".html")):
-        i = _issue(host, rel)
-        assert i and i["resolved"] is None and checks.reason_code(i["detail"]) == "mislabeled", (rel, i)
-        assert i["detail"].endswith("content is " + real), i["detail"]
+    i = _issue(host, lie)
+    assert i and i["resolved"] is None and checks.reason_code(i["detail"]) == "mislabeled", i
+    assert i["detail"].endswith("content is .flac"), i["detail"]
     for rel in ok:
         assert _issue(host, rel) is None or _issue(host, rel)["resolved"], (rel, _issue(host, rel))
     r = client.post("/api/integrity/fix", json={"rel_path": lie}).get_json()
     assert r["success"], r
     assert os.path.exists(media_path(stray_dir + "/song.flac")) and not os.path.exists(media_path(lie))
-    # a page is no song: put right, no module keeps a song row for it
+
+
+def test_a_web_page_saved_as_a_song(host, client, stray_dir):
+    """An HTML error page saved as .mp3 (the books module knows HTML) is mislabeled; put
+    right, no module keeps a song row for it."""
+    media = host.media
+    if not media.is_audio("x.mp3") or ".html" not in media.registered_exts("exts"):
+        pytest.skip("music or books module off")
+    page = _put(stray_dir, "download.mp3", b"<!DOCTYPE html><html><body>Rate limited</body></html>")
+    _svc(host)["scan"](stray_dir)
+    assert _issue(host, page)["detail"].endswith("content is .html")
     host.emit("file.index", rel_path=page, abs_path=media_path(page), force=True)
     r = client.post("/api/integrity/fix", json={"rel_path": page}).get_json()
     assert r["success"], r
