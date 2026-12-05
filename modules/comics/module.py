@@ -10,6 +10,7 @@ Two shapes of the same thing:
     panel analysis are owned here (comic_pages.py via the books module's
     'book_archive' service).
 """
+from . import comic_id
 from . import comics_core as cc
 from . import comic_pages as cp
 from . import comicinfo as ci
@@ -61,7 +62,9 @@ def register(host):
     ci.bind_encoding(lambda: host.get_service("encoding"))
     cp.BOOKS = host.get_service("book_archive")
     host.add_table(_DDL, kind="mirrored", check=_migrate)  # source of truth: <folder>/comic.json
-    host.extend_media_type("book", exts=_ARCHIVE_EXTS, mime_map=_MIME, group="comic")
+    # identify: what an archive's bytes are, for checking its name against its content
+    host.extend_media_type("book", exts=_ARCHIVE_EXTS, mime_map=_MIME, group="comic",
+                           identify=comic_id.identify)
     for key, label in (("comics.make", "Make / create comic"), ("comics.edit", "Edit comic pages"),
                        ("comics.delete", "Delete comic")):
         host.register_feature(key, label, section="comics", section_label="Comics", default="write",

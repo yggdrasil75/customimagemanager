@@ -7301,14 +7301,17 @@ def api_upload_session_complete(sid):
     return _ingest_spooled(spool_path, orig_name, folder, row["metadata"], pred,
                            d.get("mode") or row["mode"])
 
-def _move_file(rel_path: str, new_rel: str, content: str | None = None) -> tuple[bool, str]:
+def _move_file(rel_path: str, new_rel: str, content: str | None = None,
+               change_ext: bool = False) -> tuple[bool, str]:
     """! @brief Move a library file to a new rel_path (folder and/or name), taking its
     sidecars and same-stem relatives (mt.related_exts) along, and keep every
     record in step: the files row, album membership, the edit history, the old
     thumbnail, and every module table (file.renamed). The extension never changes,
-    except with `content`.
-    @param content  a file that replaces the media file (a re-encode): new_rel takes
-                    its extension, the old file is removed, sidecars move as usual.
+    except with `content` or `change_ext`.
+    @param content     a file that replaces the media file (a re-encode): new_rel takes
+                       its extension, the old file is removed, sidecars move as usual.
+    @param change_ext  new_rel may have another extension (the same bytes, named for what
+                       they are); everything else moves as usual.
     @return (ok, error) - ok with "" when the paths are the same.
     """
     old_path = get_safe_path(MEDIA_DIR, rel_path)
@@ -7323,7 +7326,7 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None) -> tuple
             return False, "replacement missing"
         if os.path.splitext(content)[1].lower() != os.path.splitext(new_path)[1].lower():
             return False, "replacement extension differs from the target"
-    elif os.path.splitext(old_path)[1].lower() != os.path.splitext(new_path)[1].lower():
+    elif not change_ext and os.path.splitext(old_path)[1].lower() != os.path.splitext(new_path)[1].lower():
         return False, "extension must not change"
     if os.path.normcase(os.path.abspath(old_path)) == os.path.normcase(os.path.abspath(new_path)):
         if content is not None:  # same name: swap the bytes and re-read the file
@@ -7337,6 +7340,9 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None) -> tuple
     os.makedirs(os.path.dirname(new_path), exist_ok=True)
     ob = os.path.splitext(old_path)[0]
     nb = os.path.splitext(new_path)[0]
+    if content is None and os.path.splitext(old_path)[1] != os.path.splitext(new_path)[1]:
+        shutil.move(old_path, new_path)              # the loop below moves stem + old extension
+        tiering.retarget_ext(new_path)               # a tier object takes the new extension
     for ext in mt.related_exts(old_path):
         src, dst = ob + ext, nb + ext
         if content is not None and src == old_path:
@@ -7369,7 +7375,9 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None) -> tuple
     except Exception as e:
         access_logger.debug(f"_move_file row {rel_path}: {e}")
         _delete_file_row(rel_path)
-    if not _index_file(new_rel, force=True):
+    if not mt.is_library_file(new_path):
+        _delete_file_row(new_rel)                    # renamed to a type the library doesn't index
+    elif not _index_file(new_rel, force=True):
         access_logger.warning(f"_move_file: re-index of {new_rel} failed")
     module_host.emit("file.renamed", old_rel=rel_path, new_rel=new_rel)
     return True, ""

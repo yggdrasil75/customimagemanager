@@ -165,6 +165,11 @@ BENIGN_EXTS = {".json", ".txt", ".log", ".ini", ".nfo", ".md5", ".sfv", ".sha1",
                ".cue", ".accurip", ".ffp", ".toc", ".st5", ".crc", ".sha512", ".md5sum",
                ".m3u", ".m3u8", ".pls", ".xspf", ".wpl", ".asx",
                ".srr", ".sfk", ".bak"}
+## @brief Extensions of module kinds (books) whose content the walk checks against the
+# name: their format always opens with its signature, so other bytes there mean another
+# format (an EPUB named .pdf). Not .txt / .html (any text), not audio (an ID3 tag can sit
+# in front of a FLAC), not comic archives (an EPUB-packed comic is a valid .cbz).
+SIGNED_MODULE_EXTS = {".pdf", ".epub"}
 ## @brief Reason codes auto purge may act on (anything else is report + manual purge).
 AUTO_PURGE_CODES = ("temp", "zero_byte")
 ## @brief Days a file must be untouched before auto purge takes it.

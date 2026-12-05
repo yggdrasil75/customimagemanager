@@ -525,3 +525,135 @@ def test_background_pass_waits_for_a_sidecar_being_written(host, stray_dir):
     assert _issue(host, pic) is None
     assert check(pic, _row(host, pic), {}, time.time(), 0) == "sidecar"
     assert _issue(host, pic)["kind"] == "sidecar"
+
+
+def _epub(title="t"):
+    """! @brief A minimal EPUB: its stored "mimetype" first, as the format requires."""
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml",
+                   '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:'
+                   'opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" '
+                   'media-type="application/oebps-package+xml"/></rootfiles></container>')
+        z.writestr("c.opf", '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">'
+                            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>%s'
+                            '</dc:title></metadata><manifest/><spine/></package>' % title)
+    return buf.getvalue()
+
+
+_PDF = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[]/Count 0>>"
+        b"endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+
+
+def test_a_book_named_as_another_book_format_is_mislabeled(host, client, stray_dir):
+    """An EPUB named .pdf (PK..mimetypeapplication/epub+zip in its header) is reported as
+    mislabeled and the fix renames it to .epub; right-named books are no issue."""
+    if ".epub" not in host.media.registered_exts("exts"):
+        pytest.skip("books module off")
+    lie = _put(stray_dir, "book.pdf", _epub())
+    lie2 = _put(stray_dir, "paper.epub", _PDF)
+    ok = [_put(stray_dir, "real.pdf", _PDF), _put(stray_dir, "real.epub", _epub())]
+    _svc(host)["scan"](stray_dir)
+    for rel, real in ((lie, ".epub"), (lie2, ".pdf")):
+        i = _issue(host, rel)
+        assert i is not None and i["resolved"] is None, (rel, i)
+        assert checks.reason_code(i["detail"]) == "mislabeled" and real in i["detail"], i
+    for rel in ok:
+        assert _issue(host, rel) is None, rel
+    # answered "it is a book" in the books triage: it is on the shelf under the old name
+    r = client.post("/api/books/triage/decide", json={"rel_path": lie, "decision": "book"}).get_json()
+    assert r["success"], r
+    shelf = lambda rel: host.db().execute("SELECT fmt FROM books WHERE rel_path=?", (rel,)).fetchone()
+    assert shelf(lie) is not None and shelf(lie)["fmt"] == "epub"
+    r = client.post("/api/integrity/fix", json={"rel_path": lie}).get_json()
+    assert r["success"], r
+    new = stray_dir + "/book.epub"
+    assert not os.path.exists(media_path(lie)) and os.path.exists(media_path(new))
+    assert shelf(lie) is None and shelf(new) is not None        # the shelf followed the rename
+    assert _issue(host, new) is None or _issue(host, new)["resolved"] is not None
+    # a mislabeled report whose file was put right some other way is closed by the next walk
+    with open(media_path(lie2), "wb") as f:
+        f.write(_epub())
+    _svc(host)["scan"](stray_dir)
+    assert _issue(host, lie2)["resolved"] is not None
+
+
+def _ffmpeg(tmp_path, name, *opts):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    p = str(tmp_path / name)
+    import subprocess
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=1", *opts, p], check=True)
+    with open(p, "rb") as f:
+        return f.read()
+
+
+def test_mislabeled_songs_are_caught_and_put_right(host, client, stray_dir, tmp_path):
+    """A FLAC named .mp3 and an HTML error page saved as .mp3 are mislabeled; a FLAC with
+    an ID3 tag in front (what some taggers write) is no issue. Fix renames to the real
+    extension."""
+    if not host.media.is_audio("x.mp3") or not host.media.is_audio("x.flac"):
+        pytest.skip("music module off")
+    flac = _ffmpeg(tmp_path, "s.flac", "-c:a", "flac")
+    tag = b"ID3\x04\x00\x00\x00\x00\x00\x10" + b"\x00" * 16
+    lie = _put(stray_dir, "song.mp3", flac)
+    page = _put(stray_dir, "download.mp3", b"<!DOCTYPE html><html><body>Rate limited</body></html>")
+    ok = [_put(stray_dir, "tagged.flac", tag + flac), _put(stray_dir, "real.flac", flac)]
+    _svc(host)["scan"](stray_dir)
+    for rel, real in ((lie, ".flac"), (page, ".html")):
+        i = _issue(host, rel)
+        assert i and i["resolved"] is None and checks.reason_code(i["detail"]) == "mislabeled", (rel, i)
+        assert i["detail"].endswith("content is " + real), i["detail"]
+    for rel in ok:
+        assert _issue(host, rel) is None or _issue(host, rel)["resolved"], (rel, _issue(host, rel))
+    r = client.post("/api/integrity/fix", json={"rel_path": lie}).get_json()
+    assert r["success"], r
+    assert os.path.exists(media_path(stray_dir + "/song.flac")) and not os.path.exists(media_path(lie))
+    # a page is no song: put right, no module keeps a song row for it
+    host.emit("file.index", rel_path=page, abs_path=media_path(page), force=True)
+    r = client.post("/api/integrity/fix", json={"rel_path": page}).get_json()
+    assert r["success"], r
+    html = stray_dir + "/download.html"
+    assert os.path.exists(media_path(html))
+    for rel in (page, html):
+        assert host.db().execute("SELECT 1 FROM music WHERE rel_path=?", (rel,)).fetchone() is None, rel
+
+
+def test_an_indexed_book_with_another_formats_bytes(host, client, stray_dir, monkeypatch):
+    """A .epub the library already indexed (a sync gives books a stub row) whose bytes are a
+    PDF is reported by the row pass and renamed by Fix; its verdict is read once per change."""
+    if ".epub" not in host.media.registered_exts("exts"):
+        pytest.skip("books module off")
+    rel = _put(stray_dir, "paper.epub", _PDF)
+    host.core.index_file(rel, force=True)
+    assert _row(host, rel) is not None                         # indexed: the walk passes it by
+    calls = []
+    real = host.media.mislabeled
+    monkeypatch.setattr(host.media, "mislabeled", lambda p, e: calls.append(p) or real(p, e))
+    client.post("/api/integrity/recheck", json={"rel_path": rel})
+    i = _issue(host, rel)
+    assert i and i["resolved"] is None and i["detail"].endswith("content is .pdf"), i
+    n = len(calls)
+    client.post("/api/integrity/recheck", json={"rel_path": rel})
+    assert len(calls) == n and _issue(host, rel)["resolved"] is None   # unchanged: not read again
+    r = client.post("/api/integrity/fix", json={"rel_path": rel}).get_json()
+    assert r["success"], r
+    new = stray_dir + "/paper.pdf"
+    assert os.path.exists(media_path(new)) and not os.path.exists(media_path(rel))
+    assert _row(host, new) is None                              # a PDF book has no files row
+    assert "renamed to" in _issue(host, rel)["detail"] and _issue(host, rel)["resolved"]
+    _svc(host)["scan"](stray_dir)
+    assert _issue(host, new) is None or _issue(host, new)["resolved"]
+
+
+def test_a_mislabeled_comic_keeps_a_comic_name(host, client, stray_dir):
+    if ".cbz" not in host.media.registered_exts("exts"):
+        pytest.skip("comics off")
+    rel = _put(stray_dir, "issue1.cbz", b"Rar!\x1a\x07\x01\x00" + b"\x00" * 200)
+    _svc(host)["scan"](stray_dir)
+    assert _issue(host, rel)["detail"].endswith("content is .cbr")
+    assert client.post("/api/integrity/fix", json={"rel_path": rel}).get_json()["success"]
+    assert os.path.exists(media_path(stray_dir + "/issue1.cbr"))

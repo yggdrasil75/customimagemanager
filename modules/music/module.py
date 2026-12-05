@@ -42,6 +42,7 @@ from urllib.parse import quote
 from flask import g, request, jsonify, send_file, has_request_context, redirect
 
 from modules.model_broker import NoProviderError
+from . import audio_id
 from . import music_lib as ml
 from . import music_import
 from . import seasons as seas
@@ -80,7 +81,8 @@ def register(host):
         return host.core.t("music." + key, None, **params)
 
     log = host.logger
-    host.register_media_type("audio", exts=AUDIO_EXTS, mime_map=_MIME)
+    # identify: what a file's bytes are, for checking its name against its content
+    host.register_media_type("audio", exts=AUDIO_EXTS, mime_map=_MIME, identify=audio_id.identify)
     # the folders that hold music: tracks, their art and descriptions
     host.register_library_section("music", label="Music", kinds={"audio", "video", "image", "book"},
                                   sidecars=MUSIC_SIDECARS, gallery="module", gallery_default=True)

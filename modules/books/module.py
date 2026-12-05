@@ -21,6 +21,7 @@ aliased as `book_index` via modules/__init__.py for upload.py / media_types.py
 import logging
 import threading
 
+from . import book_id
 from . import book_routes
 from . import book_index as bi
 import common
@@ -60,7 +61,8 @@ def register(host):
     host.register_media_type(
         "book", exts=bi.BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS,
         unambiguous_exts=bi.UNAMBIGUOUS_BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS,
-        uploadable_exts=bi.UPLOADABLE_BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS, mime_map=_BOOK_MIME)
+        uploadable_exts=bi.UPLOADABLE_BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS, mime_map=_BOOK_MIME,
+        identify=book_id.identify)  # what a file's bytes are, for checking its name
     # calibre's metadata.opf is uploaded with its book folder and kept beside the book,
     # as it is (never converted): it fills in what the book file doesn't say
     host.extend_media_type("book", exts=(".opf",), unambiguous_exts=(), uploadable_exts=(".opf",),

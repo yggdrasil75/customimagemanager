@@ -12,6 +12,7 @@ indexing, dedup, embeddings and thumbnails work on videos unchanged.
 """
 from __future__ import annotations
 
+from collections import namedtuple
 import io
 import json
 import os
@@ -163,8 +164,11 @@ _MEDIA_TYPES = {}
 
 
 def register_media_type(kind, *, exts=(), unambiguous_exts=None,
-                        uploadable_exts=None, mime_map=None, classify=None):
-    """! @brief Register a media kind (called through host.register_media_type)."""
+                        uploadable_exts=None, mime_map=None, classify=None, identify=None):
+    """! @brief Register a media kind (called through host.register_media_type).
+    @param identify  fn(path, declared_ext) -> (fmt, ext, exts) or None: the format a
+                     file's bytes positively are, among those this kind knows, with every
+                     extension that rightly names it (see identify())."""
     ue = set(unambiguous_exts if unambiguous_exts is not None else exts)
     _MEDIA_TYPES[kind] = {
         "exts": set(exts) | ue,
@@ -172,14 +176,16 @@ def register_media_type(kind, *, exts=(), unambiguous_exts=None,
         "uploadable_exts": set(uploadable_exts if uploadable_exts is not None else ue),
         "mime_map": dict(mime_map or {}),
         "classify": classify,
+        "identify": [identify] if identify else [],
     }
     return kind
 
 
 def extend_media_type(kind, *, exts=(), unambiguous_exts=None, uploadable_exts=None,
-                      mime_map=None, group=None):
+                      mime_map=None, group=None, identify=None):
     """! @brief Add extensions to a kind another module registered (no-op when absent).
-    @param group  names this set within the kind, see media_group().
+    @param group     names this set within the kind, see media_group().
+    @param identify  an identify hook for the formats this adds (see register_media_type).
     """
     spec = _MEDIA_TYPES.get(kind)
     if spec is None:
@@ -191,6 +197,8 @@ def extend_media_type(kind, *, exts=(), unambiguous_exts=None, uploadable_exts=N
     spec["mime_map"].update(mime_map or {})
     if group:
         spec.setdefault("groups", {}).setdefault(group, set()).update(set(exts) | ue)
+    if identify:
+        spec.setdefault("identify", []).append(identify)
     return kind
 
 
@@ -977,10 +985,82 @@ def clean_filename(name: str, prefs=None, folder: str = "") -> str:
     return name.strip().lstrip('.').strip()
 
 
+## @brief A positive content match: `fmt` names it, `ext` is the extension to give it
+# (None when no single one fits), `exts` every extension that rightly names it.
+Ident = namedtuple("Ident", "fmt ext exts")
+
+def _core_identify(path: str):
+    """! @brief The core's own kinds (pictures, video) by the signatures sniff_ext knows;
+    `exts` is the alias group the extension is in (a .jpeg is a .jpg)."""
+    ext = _sniff_signature(path)
+    if ext is None or not (ext in IMAGE_EXTS or ext in VIDEO_EXTS):
+        return None                                  # audio / PDF signatures: modules say
+    if ext == '.bmp':                                # "BM" alone is two letters of text
+        try:
+            with open(path, 'rb') as f:
+                head = f.read(10)
+            if struct.unpack('<I', head[2:6])[0] != os.path.getsize(path) or head[6:10] != bytes(4):
+                return None
+        except (OSError, struct.error):
+            return None
+    group = next((g for g in _EXT_ALIASES if ext in g), {ext})
+    return Ident(ext[1:], ext, frozenset(group))
+
+
+def identify(path: str, declared_ext: str = '') -> list:
+    """! @brief Every positive match for the file's bytes: the core's (pictures, video) and
+    each registered kind's identify hook (audio, books, ...). [] when none is sure: an
+    unknown, damaged or truncated file has no verdict. @param declared_ext lets a kind
+    pick the right name (a RAR in a comic's name is a .cbr)."""
+    out = []
+    found = _core_identify(path)
+    if found:
+        out.append(found)
+    for fn in _identify_hooks():
+        try:
+            r = fn(path, declared_ext)
+        except Exception:
+            r = None                                 # one module's bug is no verdict
+        if r:
+            out.append(Ident(r[0], r[1], frozenset(r[2]) | ({r[1]} if r[1] else set())))
+    return out
+
+
+def _identify_hooks():
+    return [fn for spec in list(_MEDIA_TYPES.values()) for fn in spec.get('identify') or ()]
+
+
+def mislabeled(path: str, declared_ext: str):
+    """! @brief The content's Ident when its extension contradicts it, else None (the name
+    fits a match, or nothing could tell)."""
+    found = identify(path, declared_ext)
+    d = (declared_ext or '').lower()
+    if not found or any(d in f.exts for f in found):
+        return None
+    return found[0]
+
+
 def sniff_ext(path: str) -> str | None:
     """! @brief The supported extension the file's first bytes say it is, or None.
     Used when an upload's extension is unknown or wrong.
     """
+    ext = _sniff_signature(path)
+    if ext == '.mp3' and _starts_with(path, b'ID3'):
+        # an ID3 tag sits in front of the sound: a FLAC or an AAC stream can carry one
+        return next((f.ext for f in identify(path) if f.ext), ext)
+    return ext
+
+
+def _starts_with(path, magic):
+    try:
+        with open(path, 'rb') as f:
+            return f.read(len(magic)) == magic
+    except OSError:
+        return False
+
+
+def _sniff_signature(path: str) -> str | None:
+    """! @brief The extension the first bytes' signature names (sniff_ext's table)."""
     try:
         with open(path, 'rb') as f:
             head = f.read(64)

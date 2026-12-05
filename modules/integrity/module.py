@@ -63,6 +63,8 @@ FIX_SECONDS = 20.0
 ROWS_PER_CATEGORY = 300
 ## @brief Owner candidates the orphan sidecar search returns.
 MATCH_MAX = 12
+## @brief Bump to read every file's content type again (the identifier learned formats).
+TYPE_CHECK_VERSION = 1
 ## @brief Adopted files remembered for the tab.
 RECENT_ADOPTED = 20
 
@@ -97,7 +99,9 @@ CREATE TABLE IF NOT EXISTS integrity_seen (
     side_mtime REAL,
     cheap_at   REAL,
     deep_at    REAL,
-    decode_at  REAL
+    decode_at  REAL,
+    type_sig   TEXT,
+    type_real  TEXT
 );
 CREATE TABLE IF NOT EXISTS integrity_meta (
     key   TEXT PRIMARY KEY,
@@ -139,7 +143,15 @@ def register(host):
     health_api = {}  # filled by health.register below (check_deep calls into it)
 
     host.add_table(_DDL_ISSUES, kind="state")
-    host.add_table(_DDL_CACHE, kind="cache")
+    def _migrate_seen(conn):
+        """! @brief The content-type verdict columns (type_sig, type_real) on older DBs."""
+        for col in ("type_sig", "type_real"):
+            try:
+                conn.execute("ALTER TABLE integrity_seen ADD COLUMN %s TEXT" % col)
+                conn.commit()
+            except Exception:
+                pass
+    host.add_table(_DDL_CACHE, kind="cache", check=_migrate_seen)
 
     # -- settings ------------------------------------------------------------------
     host.add_settings_tab(TAB, "Integrity checks", icon="", admin_only=True, group="admin")
@@ -294,6 +306,33 @@ def register(host):
         return host.db().execute("SELECT rel_path, mtime, sha256, width, height, media_kind FROM files "
                                  "WHERE rel_path=?", (rel,)).fetchone()
 
+    # -- the content type of module kinds ----------------------------------------------
+    def is_module_kind(rel):
+        """! @brief A file of a kind a module reads (audio, books, comics), not a picture or video."""
+        media = host.media
+        ext = os.path.splitext(rel)[1].lower()
+        return (ext in media.registered_exts("exts") and not media.is_image(rel)
+                and not media.is_video(rel) and not media.is_raw(rel))
+
+    def type_check(rel, fp, st, seen=None):
+        """! @brief The extension the content has when it contradicts the file's own ("" or
+        None when the name is right or the content can't be told; "fmt:<name>" for a
+        format with no single extension). Read once per size + mtime (integrity_seen)."""
+        sig = "%d:%s:%d:%.3f" % (TYPE_CHECK_VERSION, os.path.splitext(rel)[1].lower(),
+                                 st.st_size, st.st_mtime)
+        seen = seen if seen is not None and "type_sig" in seen else (seen_row(rel) or {})
+        if seen.get("type_sig") == sig:
+            return seen.get("type_real") or None
+        found = host.media.mislabeled(fp, os.path.splitext(rel)[1])
+        real = "" if found is None else (found.ext or "fmt:" + found.fmt)
+        remember(rel, type_sig=sig, type_real=real)
+        return real or None
+
+    def mislabel_text(ext, real):
+        """! @brief The issue detail: what the name says against what the bytes are."""
+        what = real[4:].upper() + " data" if real.startswith("fmt:") else real
+        return "named %s but the content is %s" % (ext or "(no extension)", what)
+
     # -- invalid files and rows --------------------------------------------------------
     def check_row(rel, fp, st, seen, new, now, fresh):
         """! @brief DB-side invalid data of an indexed file: a row whose file is no library
@@ -314,6 +353,9 @@ def register(host):
                 % (ext or "extension-less", " (%s)" % why if why else "")))
         elif st.st_size == 0:
             found = ("invalid", checks.detail("zero_byte", "the file is empty (0 bytes)"))
+        elif is_module_kind(rel) and (real := type_check(rel, fp, st, seen)):
+            # an indexed book / song whose content is another format (a .epub that is a PDF)
+            found = ("invalid", checks.detail("mislabeled", mislabel_text(ext, real)))
         elif ((r["media_kind"] or media.kind(rel)) == "image" and media.is_image(rel)
               and ((r["width"] or 0) <= 0 or (r["height"] or 0) <= 0)):
             if not (fresh or not seen.get("decode_at")):
@@ -447,13 +489,22 @@ def register(host):
             return "indexed"  # rows are the row pass's job
         elif not (ext in media.IMAGE_EXTS or ext in media.VIDEO_EXTS or media.is_raw(name)):
             if ext in media.registered_exts("exts"):
-                return "ignored"  # a module's kind (audio, books): its own scan
-            sid = media.library_section(rel)[0]
-            if sid is not None:
-                # a section stores every file type as sent (another app's library
-                # imports whole): its sidecars and extras are not leftovers
-                return "ignored"
-            code, text = "unsupported", "unsupported extension %s" % (ext or "(none)")
+                # a module's kind (audio, books, comics): its own scan reads it; here only
+                # its name is checked against its content
+                real = type_check(rel, fp, st)
+                if not real:
+                    if host.db().execute("SELECT 1 FROM integrity_issues WHERE rel_path=? AND "
+                                         "kind='invalid' AND resolved IS NULL", (rel,)).fetchone():
+                        clear(rel, ["invalid"], now)  # a mislabeled report fixed since
+                    return "ignored"
+                code, text = "mislabeled", mislabel_text(ext, real)
+            else:
+                sid = media.library_section(rel)[0]
+                if sid is not None:
+                    # a section stores every file type as sent (another app's library
+                    # imports whole): its sidecars and extras are not leftovers
+                    return "ignored"
+                code, text = "unsupported", "unsupported extension %s" % (ext or "(none)")
         elif st.st_size == 0:
             code, text = "zero_byte", "the file is empty (0 bytes)"
         elif media.missing_decoder(name):
@@ -1302,36 +1353,45 @@ def register(host):
         return tr("msg.read_from_file"), ""
 
     def fix_extension(rel):
-        """! @brief Rename a mislabeled file to the extension its content has (its .xmp sidecar
-        goes along when the stem changes), then add it to the library.
+        """! @brief Rename a mislabeled file to the extension its content has, through the
+        core's move: its sidecars go along when the stem changes (and no other file shares
+        it), a tier object follows, the library row and every module's rows (a book's shelf
+        and reading progress, a song's play counts) follow the new name.
         @return (how, error)."""
         media = host.media
         fp = host.safe_path(host.media_dir, rel)
         if not fp or not os.path.isfile(fp):
             return None, core.t("errors.file_not_found", None)
-        if files_row(rel) is not None:
-            return None, tr("msg.in_library")
-        real = media.sniff_ext(fp)
         ext = os.path.splitext(rel)[1].lower()
-        if not real or media.ext_matches(ext, real):
+        if is_module_kind(rel):
+            found = media.mislabeled(fp, ext)
+            if found is not None and not found.ext:
+                return None, tr("msg.ext_unknown", fmt=found.fmt.upper())
+            real = found.ext if found is not None else None
+        else:
+            real = media.sniff_ext(fp)
+            if real and media.ext_matches(ext, real):
+                real = None
+        if not real:
             clear(rel, ["invalid"])
             return tr("msg.ext_right"), ""
         d, stem = os.path.dirname(fp), os.path.splitext(os.path.basename(fp))[0]
         new_stem, n = stem, 1
         while os.path.lexists(os.path.join(d, new_stem + real)):
             new_stem, n = "%s (%d)" % (stem, n), n + 1
-        new_fp = os.path.join(d, new_stem + real)
-        os.rename(fp, new_fp)
-        side, new_side = os.path.join(d, stem + ".xmp"), os.path.join(d, new_stem + ".xmp")
-        if new_stem != stem and os.path.exists(side) and not os.path.lexists(new_side):
-            # the old stem has no other file left (a "photo.png" + "photo.jpg" pair keeps it)
-            if not any(os.path.splitext(x)[0] == stem and not x.lower().endswith(".xmp")
-                       for x in os.listdir(d)):
-                os.rename(side, new_side)
-        new_rel = os.path.relpath(new_fp, host.media_dir).replace(os.sep, "/")
-        host.update_file(rel, table="integrity_issues",
-                         set={"resolved": time.time(), "detail": "mislabeled: renamed to %s" % new_rel},
+        new_rel = os.path.relpath(os.path.join(d, new_stem + real), host.media_dir).replace(os.sep, "/")
+        now = time.time()
+        detail = "mislabeled: renamed to %s" % new_rel
+        host.update_file(rel, table="integrity_issues", set={"resolved": now, "detail": detail},
                          dont_write=True)
+        ok, err = core.move_file(rel, new_rel, change_ext=True)
+        if not ok:
+            host.update_file(rel, table="integrity_issues", set={"resolved": None}, dont_write=True)
+            return None, tr("msg.rename_failed", error=err)
+        # the move took the issue along to the new name; the old name keeps what was done
+        host.update_file(rel, table="integrity_issues",
+                         set={"kind": "invalid", "detail": detail, "first_seen": now, "last_seen": now,
+                              "resolved": now}, dont_write=True)
         core.audit("integrity_fix", f"file={rel!r} renamed to {new_rel!r}")
         issue, _ = recheck_one(new_rel)
         if issue and not issue.get("resolved"):

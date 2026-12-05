@@ -490,6 +490,13 @@ def _index_background(force=False):
                 _record_triage(rel, ap, v)
             except Exception as e:
                 _log().error(f"book triage {rel}: {e}")
+        # an unanswered question about a file that is gone or no longer in doubt (renamed
+        # to its real extension, replaced) is dropped; answers are kept
+        asked = {rel for rel, _, _ in triage}
+        for (rp,) in db.execute("SELECT rel_path FROM book_triage WHERE decision IS NULL").fetchall():
+            if rp not in asked:
+                _uf(rp, table="book_triage", remove=True, commit=False)
+        db.commit()
 
         # books shelved before covers were generated (or while it was off), and
         # covers drawn in an older style

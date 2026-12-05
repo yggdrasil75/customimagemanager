@@ -338,3 +338,39 @@ def test_svg_is_served_as_the_vector(app, client):
             assert r.data == SVG and "sandbox" in r.headers.get("Content-Security-Policy", "")
     finally:
         os.remove(fp)
+
+
+def test_identify_hook(tmp_path, monkeypatch):
+    """A kind's identify hook names formats the core doesn't know: identify() lists every
+    positive match, mislabeled() is None when any of them allows the name, and a hook that
+    raises is no verdict."""
+    def hook(path, declared):
+        with open(path, "rb") as f:
+            return ("zork", ".zork", {".zork", ".zk"}) if f.read(4) == b"ZORK" else None
+
+    def broken(path, declared):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(mt, "_MEDIA_TYPES", {})
+    mt.register_media_type("thing", exts=(".zork",), identify=hook)
+    mt.register_media_type("other", exts=(".bork",), identify=broken)
+    p = tmp_path / "a.bin"
+    p.write_bytes(b"ZORK" + b"\0" * 64)
+    found = mt.identify(str(p))
+    assert [f.fmt for f in found] == ["zork"] and found[0].exts == {".zork", ".zk"}
+    assert mt.mislabeled(str(p), ".zk") is None
+    assert mt.mislabeled(str(p), ".bin").ext == ".zork"
+    q = tmp_path / "pic.dat"
+    q.write_bytes(png_bytes())
+    assert mt.mislabeled(str(q), ".png") is None and mt.mislabeled(str(q), ".zork").ext == ".png"
+    empty = tmp_path / "e.zork"
+    empty.write_bytes(b"")
+    assert mt.identify(str(empty)) == [] and mt.mislabeled(str(empty), ".png") is None
+
+
+def test_extend_media_type_adds_an_identify_hook(tmp_path, monkeypatch):
+    monkeypatch.setattr(mt, "_MEDIA_TYPES", {})
+    mt.register_media_type("book", exts=(".bk",))
+    mt.extend_media_type("book", exts=(".cbz",), identify=lambda p, d: ("x", ".x", {".x"}))
+    p = tmp_path / "a.bk"
+    p.write_bytes(b"anything at all")
+    assert mt.mislabeled(str(p), ".bk").ext == ".x"
