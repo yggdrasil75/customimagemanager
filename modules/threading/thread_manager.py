@@ -94,6 +94,26 @@ def _default_max():
 
 _TLS = threading.local()  # .worker: True on a pool job thread
 
+## @brief fn(error) run on the job's thread after every background job (error: what it
+## raised, or None). The app's DB layer ends a transaction a job left open here, as it
+## does for a web request: pool threads are reused, so a transaction a failed job left
+## open would otherwise go on holding the write lock through every later job.
+_JOB_END_HOOKS = []
+
+
+def on_job_end(fn):
+    """! @brief Run fn(error) on the job's thread after every background job."""
+    if fn not in _JOB_END_HOOKS:
+        _JOB_END_HOOKS.append(fn)
+
+
+def _job_end(error):
+    for fn in list(_JOB_END_HOOKS):
+        try:
+            fn(error)
+        except Exception:
+            pass
+
 
 def _nice_worker(nice=10):
     """! @brief Lower this thread's priority (Linux, per thread) so background jobs yield to requests."""
@@ -382,6 +402,7 @@ class ThreadManager:
                     raise
             finally:
                 _TLS.worker = False
+                _job_end(error)
                 self._record_finish(src_name, box, k, started, error)
                 self._uncommit_mem(c)
                 if k:

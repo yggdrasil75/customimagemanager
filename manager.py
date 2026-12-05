@@ -471,6 +471,25 @@ def _sqlite_pick_mode(path):
         f"({_sqlite_fstype(path) or 'unknown'}): {'; '.join(tried)}. "
         f"Put the media folder on a local disk.")
 
+class _Conn(sqlite3.Connection):
+    """! @brief A connection whose commits can be held back: inside _db_batch() a
+    commit() is a no-op (the batch commits once at its end) and a rollback() undoes
+    only the current savepoint, so code written to commit as it goes runs unchanged
+    as one step of a larger transaction."""
+    _batch = False
+    _sp = None
+
+    def commit(self):
+        if not self._batch:
+            super().commit()
+
+    def rollback(self):
+        if self._batch and self._sp:
+            self.execute(f"ROLLBACK TO {self._sp}")
+        else:
+            super().rollback()
+
+
 def _sqlite_open(path) -> sqlite3.Connection:
     """! @brief A new connection to `path`, opened the way _sqlite_pick_mode chose,
     with busy_timeout and journal mode set.
@@ -482,7 +501,7 @@ def _sqlite_open(path) -> sqlite3.Connection:
             mode = _sqlite_modes[key] = _sqlite_pick_mode(key)
     uri, jm = mode
     conn = sqlite3.connect(uri, uri=True, check_same_thread=False,
-                           timeout=DB_BUSY_TIMEOUT_MS / 1000.0)
+                           timeout=DB_BUSY_TIMEOUT_MS / 1000.0, factory=_Conn)
     # busy_timeout first: changing the journal mode itself needs a lock.
     conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS}")
     conn.execute(f"PRAGMA journal_mode={jm}")
@@ -527,6 +546,66 @@ def _db_retry(fn, *args, attempts=6, **kwargs):
                 raise
             # jittered backoff so contending writers don't collide again
             time.sleep(min(2.0, 0.05 * (2 ** i)) * (1.0 + random.random() * 0.25))
+
+def _db_batch_run(items):
+    """! @brief Run many writers on this thread's connection in ONE write transaction:
+    the write lock is taken once (BEGIN IMMEDIATE) and released once, instead of each
+    writer locking, committing and unlocking in turn while others wait. Each writer
+    runs in a savepoint: one that raises is undone alone, the rest still commit.
+    @param items  [(label, fn)]; fn() writes (its own commits are held back).
+    @return [fn()'s result, or False when it raised], in order.
+    """
+    conn = _db()
+    if conn.in_transaction:
+        conn.commit()
+    _db_retry(conn.execute, "BEGIN IMMEDIATE")
+    out = []
+    conn._batch = True
+    try:
+        for label, fn in items:
+            conn.execute("SAVEPOINT batch_item")
+            conn._sp = "batch_item"
+            try:
+                out.append(fn())
+            except Exception as e:
+                access_logger.error(f"{label}: {e}")
+                conn.execute("ROLLBACK TO batch_item")
+                out.append(False)
+            finally:
+                conn._sp = None
+                conn.execute("RELEASE batch_item")
+    except BaseException:
+        conn._batch = False
+        conn.rollback()
+        raise
+    conn._batch = False
+    conn.commit()
+    return out
+
+def _db_end_job(error=None):
+    """! @brief A background job's end (thread_manager.on_job_end): a transaction it left
+    open is committed (it finished) or rolled back (it raised). Pool threads are reused,
+    so a transaction a job left open - typically after one of its writes timed out on
+    the lock and the error was logged and swallowed - would otherwise stay open into
+    every later job on that thread, holding the write lock for minutes."""
+    conn = getattr(_db_local, 'conn', None)
+    if conn is None or not conn.in_transaction:
+        return
+    try:
+        if error is None:
+            conn.commit()
+            return
+    except Exception as e:
+        access_logger.warning(f"background job left a transaction open; its commit failed: {e}")
+    try:
+        conn.rollback()
+        if error is not None:
+            access_logger.warning(f"rolled back the transaction a failed background job left open "
+                                  f"({type(error).__name__}: {error})")
+    except Exception:
+        pass
+
+thread_manager.on_job_end(_db_end_job)
 
 @app.teardown_request
 def _db_rollback_leaked(exc=None):
@@ -1994,16 +2073,20 @@ def _sha256(path: str) -> str:
     with open(path, 'rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
-def _set_media_kind(rel_path: str) -> None:
-    """! @brief Store media_kind and, for videos, the duration."""
+def _media_kind_of(rel_path: str) -> dict:
+    """! @brief media_kind and, for videos, the duration (reads the file; no DB)."""
+    kind = mt.kind(rel_path)
+    dur = None
+    if kind == 'video':
+        ap = get_safe_path(MEDIA_DIR, rel_path)
+        if ap:
+            dur = mt.video_duration(ap)
+    return {"media_kind": kind, "duration": dur}
+
+def _set_media_kind(rel_path: str, kind: dict | None = None) -> None:
+    """! @brief Store media_kind and, for videos, the duration (`kind`: already read)."""
     try:
-        kind = mt.kind(rel_path)
-        dur = None
-        if kind == 'video':
-            ap = get_safe_path(MEDIA_DIR, rel_path)
-            if ap:
-                dur = mt.video_duration(ap)
-        update_file(rel_path, db={"media_kind": kind, "duration": dur}, dont_write=True)
+        update_file(rel_path, db=kind or _media_kind_of(rel_path), dont_write=True)
     except Exception as e:
         access_logger.warning(f"_set_media_kind {rel_path}: {e}")
 
@@ -2011,8 +2094,70 @@ def _index_file(rel_path: str, force: bool = False,
                 known_sha: str | None = None) -> bool:
     """! @brief Hash, read metadata and update the DB row of one file, unless its mtime
     is unchanged. An undecodable file gets a stub row (no hashes) so it isn't
-    retried every start.
+    retried every start. Many files: _index_files (one write transaction).
     @return True when the row was written.
+    """
+    got = _index_prepare(rel_path, force, known_sha)
+    if not callable(got):
+        return got
+    try:
+        ok = bool(got())
+    except Exception as e:
+        access_logger.error(f"_index_file {rel_path}: {e}")
+        try:
+            _db().rollback()
+        except Exception:
+            pass
+        return False
+    _index_announce(got)
+    return ok
+
+def _index_files(ex, rels, force: bool = False) -> list:
+    """! @brief Index many files: read, hashed and decoded in parallel on the pool `ex`
+    (no DB writes there), then written by this thread in ONE transaction, so the
+    workers never queue on the write lock, nor commit a few times per file.
+    @return [bool] per rel, as _index_file would.
+    """
+    prepared = list(ex.map(lambda r: _index_prepare(r, force), rels))
+    todo = [(r, p) for r, p in zip(rels, prepared) if callable(p)]
+    done = {}
+    if todo:
+        try:
+            res = _db_batch_run([(f"_index_file {r}", p) for r, p in todo])
+        except Exception as e:
+            # the batch could not lock or commit: each file on its own, as before
+            access_logger.error(f"index batch of {len(todo)}: {e}; writing them one by one")
+            res = []
+            for r, p in todo:
+                try:
+                    res.append(bool(p()))
+                except Exception as e1:
+                    access_logger.error(f"_index_file {r}: {e1}")
+                    try:
+                        _db().rollback()
+                    except Exception:
+                        pass
+                    res.append(False)
+        for (r, p), ok in zip(todo, res):
+            done[r] = bool(ok)
+            if ok:
+                _index_announce(p)       # after the commit: modules see the rows
+    return [done[r] if r in done else bool(p) for r, p in zip(rels, prepared)]
+
+def _index_announce(apply) -> None:
+    """! @brief Tell the modules a file was indexed (once its row is committed)."""
+    ann = getattr(apply, "announce", None)
+    if ann:
+        module_host.emit("file.indexed", rel_path=ann[0], abs_path=ann[1])
+
+def _index_prepare(rel_path: str, force: bool = False, known_sha: str | None = None):
+    """! @brief The slow, write-free part of indexing a file: hash, decode, thumbnail,
+    metadata, dates (safe on many threads at once).
+    @return False (nothing to write: gone, unchanged or unreadable), True (handled:
+            a module owns its kind, or it is a stream part), or a function that
+            writes its DB rows (on the calling thread) and returns True; its
+            .announce, when set, is the (rel, abs) to emit "file.indexed" for after
+            the write is committed.
     """
     abs_path = get_safe_path(MEDIA_DIR, rel_path)
     if not abs_path or not os.path.exists(abs_path):
@@ -2036,6 +2181,21 @@ def _index_file(rel_path: str, force: bool = False,
     # kinds a module owns (audio) are indexed by the module
     if module_host.emit("file.index", rel_path=rel_path, abs_path=abs_path, force=force):
         return True
+
+    def _dates(note=""):
+        try:
+            return _resolve_dates(abs_path, mtime)
+        except Exception as e:
+            access_logger.warning(f"date resolve{note} {rel_path}: {e}")
+            return None
+
+    def _kind():
+        try:
+            return _media_kind_of(rel_path)
+        except Exception as e:
+            access_logger.warning(f"_set_media_kind {rel_path}: {e}")
+            return None
+
     try:
         sha = known_sha or _sha256(abs_path)
         img = read_jxl(abs_path)
@@ -2046,19 +2206,25 @@ def _index_file(rel_path: str, force: bool = False,
                 _smeta = read_metadata(abs_path) or {}
             except Exception:
                 _smeta = {}
-            _upsert_file(rel_path, mtime, 0, 0, sha, None, None,
-                         _smeta.get('tags') or [], _smeta.get('description') or '')
-            try:
-                _sync_album_cache(rel_path, _smeta.get('albums') or [])
-                _db().commit()
-            except Exception as e:
-                access_logger.warning(f"album cache (stub) {rel_path}: {e}")
-            try:
-                _store_dates(rel_path, _resolve_dates(abs_path, mtime))
-            except Exception as e:
-                access_logger.warning(f"date resolve (stub) {rel_path}: {e}")
-            _set_media_kind(rel_path)
-            return True
+            dates, kind = _dates(" (stub)"), _kind()
+
+            def apply_stub():
+                _upsert_file(rel_path, mtime, 0, 0, sha, None, None,
+                             _smeta.get('tags') or [], _smeta.get('description') or '')
+                try:
+                    _sync_album_cache(rel_path, _smeta.get('albums') or [])
+                    _db().commit()
+                except Exception as e:
+                    access_logger.warning(f"album cache (stub) {rel_path}: {e}")
+                if dates is not None:
+                    try:
+                        _store_dates(rel_path, dates)
+                    except Exception as e:
+                        access_logger.warning(f"date resolve (stub) {rel_path}: {e}")
+                if kind is not None:
+                    _set_media_kind(rel_path, kind)
+                return True
+            return apply_stub
 
         h, w  = img.shape[:2]
         gray  = _to_gray(img)
@@ -2075,14 +2241,10 @@ def _index_file(rel_path: str, force: bool = False,
                 _thumb_lru_put(rel_path, mtime, _t)
         except Exception as e:
             access_logger.warning(f"thumb at index {rel_path}: {e}")
+        del img, gray
 
         meta  = read_metadata(abs_path)
-        _upsert_file(rel_path, mtime, w, h, sha, ph8, ph32,
-                     meta['tags'], meta['description'])
-        try:
-            _store_dates(rel_path, _resolve_dates(abs_path, mtime))
-        except Exception as e:
-            access_logger.warning(f"date resolve {rel_path}: {e}")
+        dates, kind = _dates(), _kind()
         # analysis and flag come back from the sidecar (a moved library keeps them)
         _an = meta.get('analysis')
         _fl = meta.get('flag')
@@ -2105,14 +2267,25 @@ def _index_file(rel_path: str, force: bool = False,
             row["model_age"] = int(meta['model_age'])
         if meta.get('page_count') is not None:
             row["page_count"] = int(meta['page_count'])
-        update_file(rel_path, db=row, dont_write=True, commit=False)
-        # Album membership from the sidecar (empty = no albums): albums survive a
-        # move to another machine.
-        _sync_album_cache(rel_path, meta.get('albums') or [])
-        _db().commit()
-        _set_media_kind(rel_path)
-        module_host.emit("file.indexed", rel_path=rel_path, abs_path=abs_path)
-        return True
+
+        def apply():
+            _upsert_file(rel_path, mtime, w, h, sha, ph8, ph32,
+                         meta['tags'], meta['description'])
+            if dates is not None:
+                try:
+                    _store_dates(rel_path, dates)
+                except Exception as e:
+                    access_logger.warning(f"date resolve {rel_path}: {e}")
+            update_file(rel_path, db=row, dont_write=True, commit=False)
+            # Album membership from the sidecar (empty = no albums): albums survive a
+            # move to another machine.
+            _sync_album_cache(rel_path, meta.get('albums') or [])
+            _db().commit()
+            if kind is not None:
+                _set_media_kind(rel_path, kind)
+            return True
+        apply.announce = (rel_path, abs_path)
+        return apply
     except Exception as e:
         access_logger.error(f"_index_file {rel_path}: {e}")
         return False
@@ -2126,14 +2299,11 @@ def _build_index_background():
         for rel in _enumerate_library():
             batch.append(rel)
             if len(batch) >= 64:
-                for updated in ex.map(_index_file, batch):
-                    if updated:
-                        count += 1
+                count += sum(_index_files(ex, batch))
                 batch = []
                 state["status_text"] = f"Indexing... {count} updated so far"
         if batch:
-            for updated in ex.map(_index_file, batch):
-                if updated: count += 1
+            count += sum(_index_files(ex, batch))
         _db_release_pool(ex, 8)
     # drop rows whose file is gone
     try:
@@ -8498,7 +8668,7 @@ def _sync_pull(full: bool) -> list:
     with thread_manager.pool(want=8, name="sync") as ex:
         for i in range(0, len(rels), 64):
             batch = rels[i:i + 64]
-            for rel, ok in zip(batch, ex.map(lambda r: _index_file(r, force=True), batch)):
+            for rel, ok in zip(batch, _index_files(ex, batch, force=True)):
                 if ok:
                     updated.append(rel)
             done += len(batch)

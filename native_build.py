@@ -181,6 +181,14 @@ def _dotted(rel):
     return os.path.splitext(rel)[0].replace(os.sep, ".").replace("/", ".")
 
 
+def _import_name(rel):
+    """! @brief The name a module is imported by: a package's __init__.py is the package
+    (modules.embedding, not modules.embedding.__init__, which a compiled __init__ can't
+    be loaded as: its init function is named for the package)."""
+    n = _dotted(rel)
+    return n[:-len(".__init__")] if n.endswith(".__init__") else n
+
+
 ## @brief Compiles one file (argv: path, dotted name) in place, quietly.
 _BUILD_ONE = """
 import sys, os
@@ -206,37 +214,65 @@ for name in sys.argv[1:]:
 """
 
 
-def verify(rels):
-    """! @brief Import every freshly built module in a subprocess; one that fails to
-    import (or takes the process down) loses its .so and stays plain Python."""
-    names = [(p, _dotted(p)) for p in rels]
-    if not names:
-        return
-    bad = set()
+def _import_errors(names):
+    """! @brief Import `names` in order in a subprocess. @return {name: error} of those that
+    failed; a name that takes the process down is retried alone and reported "crashed"."""
+    bad = {}
     pending = list(names)
     while pending:
-        r = subprocess.run([sys.executable, "-c", _IMPORT_ALL] + [n for _, n in pending],
+        r = subprocess.run([sys.executable, "-c", _IMPORT_ALL] + pending,
                            cwd=ROOT, capture_output=True, text=True)
         for line in r.stdout.splitlines():
             if line.startswith("IMPORT-FAIL "):
-                bad.add(line.split()[1].rstrip(":"))
+                name, _, err = line[len("IMPORT-FAIL "):].partition(": ")
+                bad[name] = err
         if r.returncode == 0:
             break
         # the process died: import one at a time to find the module and go on after it
-        for i, (p, n) in enumerate(pending):
+        for i, n in enumerate(pending):
             r1 = subprocess.run([sys.executable, "-c", _IMPORT_ALL, n], cwd=ROOT,
                                 capture_output=True, text=True)
             if r1.returncode != 0:
-                bad.add(n)
+                bad[n] = "crashed"
                 pending = pending[i + 1:]
                 break
         else:
             pending = []
-    for p, n in names:
-        if n in bad:
-            for so in _built_for(os.path.join(ROOT, p)):
-                os.remove(so)
-            print(f"native: {p} failed to import compiled, stays plain Python", file=sys.stderr)
+    return bad
+
+
+def verify(rels):
+    """! @brief Import every freshly built module in a subprocess. One that fails is
+    imported again as plain Python (its .so set aside): only when that goes differently -
+    the source imports, or fails another way - is compiling to blame, and the module
+    loses its .so and stays plain Python. One that fails the same way both ways (an
+    optional dependency not installed here, a module only the app's loader can import)
+    keeps its compiled copy: it is as good as the source."""
+    names = {_import_name(p): p for p in rels}
+    if not names:
+        return
+    bad = _import_errors(list(names))
+    if not bad:
+        return
+    aside = []
+    for n in bad:
+        for so in _built_for(os.path.join(ROOT, names[n])):
+            os.rename(so, so + ".off")
+            aside.append(so)
+    try:
+        plain = _import_errors(list(bad))
+    finally:
+        for so in aside:
+            os.rename(so + ".off", so)
+    for n, err in bad.items():
+        p = names[n]
+        # the same exception both ways (compiled code words some messages differently)
+        if n in plain and plain[n].split(":")[0] == err.split(":")[0]:
+            print(f"native: {p} compiled; not import-checked here ({err})", file=sys.stderr)
+            continue
+        for so in _built_for(os.path.join(ROOT, p)):
+            os.remove(so)
+        print(f"native: {p} failed to import compiled ({err}), stays plain Python", file=sys.stderr)
 
 
 def build():

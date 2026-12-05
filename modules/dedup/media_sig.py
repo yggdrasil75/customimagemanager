@@ -156,7 +156,7 @@ def source_frames(path: str, meta: "dict | None" = None) -> int:
     return int(round(d * f)) if d and f else 0
 
 
-def _fit(w: int, h: int, side: int) -> "tuple[int, int]":
+def _fit(w: int, h: int, side: int) -> tuple:
     s = min(1.0, float(side) / max(w, h))
     return max(2, int(round(w * s / 2)) * 2), max(2, int(round(h * s / 2)) * 2)
 
@@ -303,7 +303,7 @@ def _index_steps(h64: np.ndarray) -> np.ndarray:
     return np.asarray(keep, np.int64)
 
 
-def seq_candidates(sigs: "list[dict]", find_pairs, min_shared: int = 2) -> "list[tuple[int, int]]":
+def seq_candidates(sigs: "list[dict]", find_pairs, min_shared: int = 2) -> list:
     """!
     @brief Candidate clip pairs: every indexed step's 64-bit hash goes into
            `find_pairs(blobs, threshold)` (the image multi-index search);
@@ -442,7 +442,7 @@ def audio_offset(fa: np.ndarray, fb: np.ndarray) -> "int | None":
     return int(v2[int(np.argmax(c2))])
 
 
-def audio_block_profile(fa: np.ndarray, fb: np.ndarray, off: int) -> "list[tuple[int, int, float]]":
+def audio_block_profile(fa: np.ndarray, fb: np.ndarray, off: int) -> list:
     """! @brief Per block of A's overlap with B at offset `off`: (start_a, length, BER)."""
     a0, a1 = max(0, -off), min(len(fa), len(fb) - off)
     out = []
@@ -470,7 +470,7 @@ def audio_phash_score(sig_a: dict, sig_b: dict, off: "int | None" = None) -> "tu
     return float(np.clip(best, 0.0, 1.0)), best_off
 
 
-def audio_candidates(fps: "list[np.ndarray]", min_votes: int = 3, max_run: int = 32) -> "list[tuple[int, int]]":
+def audio_candidates(fps: "list[np.ndarray]", min_votes: int = 3, max_run: int = 32) -> list:
     """! @brief Candidate track pairs from exact matches of content-sampled sub-fingerprints
     voting for one offset (bucketed by 4 steps)."""
     vals, own, pos = [], [], []

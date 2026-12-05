@@ -79,6 +79,14 @@ def register(host):
             host.logger.error(f"gdl cookie file write failed for {key}: {e}")
             return ""
 
+    def _cookiestring_to_dict(s):
+        out = {}
+        for pair in s.replace("\n", ";").split(";"):
+            name, eq, value = pair.strip().partition("=")
+            if eq and name.strip():
+                out[name.strip()] = value.strip()
+        return out
+
     def _cookiestring_to_netscape(s):
         lines = ["# Netscape HTTP Cookie File", "# generated from pasted cookie string"]
         for pair in s.replace("\n", ";").split(";"):
@@ -102,10 +110,18 @@ def register(host):
                 opts += [f"{ns}.username={u}", f"{ns}.password={p}"]
         elif method == "cookies_text":
             text = auth.get("cookies_text") or ""
-            if text.strip():
+            if "\t" in text or text.lstrip().startswith("#"):
+                # a cookies.txt export: its lines carry their own domains
                 path = _write_cookie_file(site or "_global", text)
                 if path:
                     opts.append(f"{ns}.cookies={json.dumps(path)}")
+            elif text.strip():
+                # a pasted "name=value; ..." string has no domain: as a dict, gallery-dl
+                # sets the cookies on the site's own domain (a cookies.txt line needs one,
+                # and one for "." is sent to no site at all)
+                jar = _cookiestring_to_dict(text)
+                if jar:
+                    opts.append(f"{ns}.cookies={json.dumps(jar)}")
         elif method == "cookies_browser":
             br = (auth.get("browser") or "").strip()
             if br:
@@ -324,8 +340,11 @@ def register(host):
                 if not isinstance(blob, dict):
                     continue
                 cur = dict(existing.get(s_, {}))
+                # a blank secret is "keep what's on file" (the forms never get the
+                # saved one back to resend), never an erase
                 cur.update({k: v for k, v in blob.items()
-                            if k not in ("has_password", "has_cookies")})
+                            if k not in ("has_password", "has_cookies")
+                            and not (k in ("password", "cookies_text") and not str(v or "").strip())})
                 existing[s_] = cur
             host.set_config("gdl_auth", existing, save=False)
         host.save_config()

@@ -540,7 +540,8 @@ async function gdlSaveAuth() {
     const p = document.getElementById('gdl_auth_pass').value;
     if (p) auth.password = p;          // blank = keep existing on file
   } else if (m === 'cookies_text') {
-    auth.cookies_text = document.getElementById('gdl_auth_cookies_text').value;
+    const t = document.getElementById('gdl_auth_cookies_text').value;
+    if (t.trim()) auth.cookies_text = t;   // blank = keep what's on file (it is never sent back to prefill)
   } else if (m === 'cookies_browser') {
     auth.browser = document.getElementById('gdl_auth_browser_sel').value;
   }

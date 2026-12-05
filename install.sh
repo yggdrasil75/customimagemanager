@@ -11,11 +11,13 @@
 #                                 (shows the command first; sudo asks for your
 #                                 password as usual)
 #   ./install.sh --no-compile     skip the native build of the Python modules
-#   ./install.sh --no-app         skip building the Android app
-#   ./install.sh --app            rebuild the Android app even if unchanged
+#   ./install.sh --app            also build the Android app (skipped when unchanged)
+#   ./install.sh --app-rebuild    build the Android app even if unchanged
 #
-# The Android app (android/) is built into static/app/cim-family.apk whenever
-# its sources changed since the last build. The first build needs a JDK
+# The Android app is built by GitHub Actions (android.yml) and attached to the
+# releases, so it is not built here unless asked for. With --app, android/ is
+# built into static/app/cim-family.apk whenever its sources changed since the
+# last build. The first build needs a JDK
 # (listed with the system packages below) and fetches ~1.5 GB of Android SDK + Gradle
 # into android/.sdk and android/.gradle-dist; later builds reuse them. Keep
 # android/keystore/: phones only update over an APK signed with the same key.
@@ -24,15 +26,16 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-MODE=""; MINIMAL=0; SYSTEM=1; USE_SUDO=0; COMPILE=1; APP=auto
+MODE=""; MINIMAL=0; SYSTEM=1; USE_SUDO=0; COMPILE=1; APP=0
 for a in "$@"; do case "$a" in
     ultralight|cpu|cuda|rocm) MODE="$a" ;;
     --minimal) MINIMAL=1 ;;
     --no-system) SYSTEM=0 ;;
     --sudo) USE_SUDO=1 ;;
     --no-compile) COMPILE=0 ;;
-    --no-app) APP=0 ;;
-    --app) APP=1 ;;
+    --no-app) APP=0 ;;          # the default; kept so older scripts still run
+    --app) APP=auto ;;
+    --app-rebuild) APP=1 ;;
     -h|--help) sed -n '2,${/^#/!q; s/^# \{0,1\}//p;}' "$0"; exit 0 ;;
     *) echo "unknown arg '$a' (--help)" >&2; exit 1 ;;
 esac; done
@@ -173,7 +176,7 @@ if [ "$COMPILE" = 1 ]; then
     venv/bin/python native_build.py || echo "warn: native build failed; helper modules stay plain Python" >&2
 fi
 
-# -- Android app (rebuilt only when android/ changed; best effort) ------------
+# -- Android app (--app only: rebuilt when android/ changed; best effort) -----
 # Same build as the docker image's BUILD_ANDROID=1 stage: android/build.sh
 # fetches the SDK + Gradle on first use and writes static/app/cim-family.apk,
 # which the server offers at /static/app/cim-family.apk.
@@ -192,7 +195,7 @@ if [ "$APP" != 0 ]; then
         if OUT="$PWD/$APK" bash android/build.sh; then
             echo "$want_app" > "$APP_STAMP"
         else
-            echo "warn: the Android app build failed; the server runs without a fresh APK (--no-app skips it)" >&2
+            echo "warn: the Android app build failed; the server runs without a fresh APK (drop --app to skip it)" >&2
         fi
     fi
 fi

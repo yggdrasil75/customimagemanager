@@ -222,7 +222,18 @@ def register(host):
                 "WHERE COALESCE(media_kind,'image') IN ('image','video')").fetchall()]
             known = {r[0]: r[1] for r in db.execute("SELECT rel_path, src_mtime FROM geo")}
             scan["total"] = len(rels)
-            pending = 0
+            # Positions are read with no transaction open and written in short bursts:
+            # the write lock is held for a few hundred quick UPDATEs, never across the
+            # file reads (a video's position needs ffprobe), which would make every
+            # other writer in the app wait.
+            pending, last = [], time.monotonic()
+
+            def flush():
+                for args in pending:
+                    _store(db, *args)
+                db.commit()
+                pending.clear()
+
             for rel in rels:
                 scan["done"] += 1
                 fp = _abs(rel)
@@ -236,18 +247,22 @@ def register(host):
                 except Exception as e:
                     host.logger.warning(f"map: reading location of {rel}: {e}")
                     pos = None
-                _store(db, rel, pos, mtime)
+                pending.append((rel, pos, mtime))
                 if pos:
                     scan["found"] += 1
-                pending += 1
-                if pending >= 200:
-                    db.commit()
-                    pending = 0
+                if len(pending) >= 200 or time.monotonic() - last > 5:
+                    flush()
+                    last = time.monotonic()
+            flush()
             for t in ("geo", "geo_approx"):
                 host.update_file(table=t, where=("rel_path NOT IN (SELECT rel_path FROM files)", ()),
                                  remove=True, dont_write=True)
         except Exception as e:
             host.logger.error(f"map: location scan failed: {e}")
+            try:
+                host.db().rollback()     # never leave this thread's transaction open
+            except Exception:
+                pass
         finally:
             scan["running"] = False
             scan["finished"] = time.time()

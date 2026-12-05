@@ -46,7 +46,7 @@ def dtw_score(cost: np.ndarray) -> float:
     return float(np.clip(1.0 - d / max(c.shape), 0.0, 1.0))
 
 
-def dtw_path(cost: np.ndarray) -> "list[tuple[int, int]]":
+def dtw_path(cost: np.ndarray) -> list:
     """! @brief Optimal closed-end path [(i, j), ...] from (0, 0) to (n-1, m-1)."""
     c = np.asarray(cost, np.float64)
     if c.ndim != 2 or 0 in c.shape:
