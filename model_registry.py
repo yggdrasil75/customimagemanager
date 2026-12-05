@@ -321,6 +321,15 @@ def onnx_provider():
 _ONNX_STD = {"installed": False}
 
 
+def _usable_cpus():
+    """! @brief The CPUs this process may run on (a container's cpuset, taskset,
+    systemd AllowedCPUs), not every CPU in the machine."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):       # no sched_getaffinity (Windows, macOS)
+        return max(1, os.cpu_count() or 1)
+
+
 def standardize_onnx(log=None):
     """! @brief Wrap InferenceSession once so a request for a provider this wheel lacks
     (rtmlib asks for ROCm on a MIGraphX build and drops to CPU) gets the app's
@@ -346,6 +355,10 @@ def standardize_onnx(log=None):
                        f"({', '.join(sorted(avail))}); using {std[0]}")
                 (log.info if log else lambda m: print(m, file=sys.stderr))(msg)
             providers, provider_options = std, None
+        if sess_options is None:
+            sess_options = ort.SessionOptions()
+        if not sess_options.intra_op_num_threads:
+            sess_options.intra_op_num_threads = _usable_cpus()
         return orig(self, path_or_bytes, sess_options, providers, provider_options, **kw)
     ort.InferenceSession.__init__ = _init
     _ONNX_STD["installed"] = True
