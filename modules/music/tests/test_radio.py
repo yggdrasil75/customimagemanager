@@ -7,6 +7,7 @@ music table, so this runs on any machine.
 """
 import json
 import time
+import zlib
 
 import numpy as np
 import pytest
@@ -29,7 +30,7 @@ _GENRES = {g: _unit(_RNG.normal(size=32)) for g in
 
 def _vec(rel):
     g = rel.split("/")[0]
-    r = np.random.default_rng(abs(hash(rel)) % (1 << 31))
+    r = np.random.default_rng(zlib.crc32(rel.encode()))
     return _unit(_GENRES[g] + 0.15 * r.normal(size=32))
 
 
