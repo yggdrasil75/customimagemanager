@@ -507,6 +507,7 @@ canvas {
   display: flex; gap: 8px; align-items: center;
   font: 12px system-ui; color: var(--cim-gray-300, #cbd5e1);
 }
+#cim-user-badge { display: flex; gap: 8px; align-items: center; flex: none; white-space: nowrap; }
 .cim-corner-clear { padding-right: calc(var(--cim-corner-w, 0px) + 20px) !important; }
 /* a row too full to sit beside the corner goes under it (corner.js fit) */
 .cim-corner-below { padding-top: var(--cim-corner-h, 0px) !important; }

@@ -55,7 +55,6 @@
     if (document.getElementById('cim-user-badge')) return;
     const b = document.createElement('div');
     b.id = 'cim-user-badge';
-    b.style.cssText = 'display:flex;gap:8px;align-items:center';
     const admin = '';
     b.innerHTML =
       '<span title="' + _t('users.account_source', { source: state.user.source || '' }) + '">' +
