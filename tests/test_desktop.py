@@ -427,3 +427,70 @@ def test_callback_defaults_survive_dispatch():
         (None, "x", 1, 2),
     ])
     assert got == [7, "music", "text", 3, "none"]
+
+
+# -- pairing: never over plain HTTP ----------------------------------------------------------
+@pytest.fixture
+def plain_remote(window, monkeypatch):
+    """! @brief Make the test server look like another machine on plain HTTP, with one-click
+    pairing stubbed (the real exchange needs a second machine)."""
+    import upload as upload_mod
+    from desktop import route
+    calls = []
+    state = {"plain": True}
+    monkeypatch.setattr(upload_mod, "plain_http_warning", lambda url: "plain" if state["plain"] else "")
+    monkeypatch.setattr(route, "pair_with_server",
+                        lambda client, path, name="": calls.append(client) or {"note": ""})
+    monkeypatch.setattr(window, "show_check_words", lambda note="": None)
+    return calls, state
+
+
+def _confirm_button(label):
+    import dearpygui.dearpygui as dpg
+    for child in dpg.get_item_children("confirm_win", 1) or []:
+        for item in dpg.get_item_children(child, 1) or [child]:
+            if dpg.get_item_label(item) == label:
+                return dpg.get_item_callback(item)
+    raise AssertionError("no button " + label)
+
+
+def test_plain_http_asks_before_the_password_is_sent(window, plain_remote):
+    import dearpygui.dearpygui as dpg
+    d = window
+    dpg.set_value("lg_pass", "secret")
+    d.start()
+    assert _until(d, lambda: dpg.does_item_exist("confirm_win")), "asked before signing in"
+    assert d.client is None, "the password was not sent"
+    _confirm_button("Pair by code")()
+    assert dpg.get_value("lg_code_node") and dpg.is_item_shown("lg_link_mine")
+    assert dpg.get_value("lg_link_mine").startswith("fs1."), "this app's code, to paste in the web app"
+    assert d.client is None and not plain_remote[0], "no pairing over the plain-HTTP connection"
+
+
+def test_sign_in_anyway_is_remembered(window, plain_remote):
+    import dearpygui.dearpygui as dpg
+    d = window
+    dpg.set_value("lg_pass", "secret")
+    d.start()
+    assert _until(d, lambda: dpg.does_item_exist("confirm_win"))
+    _confirm_button("Sign in anyway")()
+    assert _until(d, lambda: d.client is not None and not dpg.is_item_shown("login"))
+    assert d.url in d.cfg["plain_http_ok"]
+
+
+def test_one_click_pairing_is_refused_over_plain_http(window, plain_remote):
+    import dearpygui.dearpygui as dpg
+    d = window
+    calls, state = plain_remote
+    d.cfg["plain_http_ok"] = [dpg.get_value("lg_url").strip().rstrip("/")]
+    d.start()
+    assert _until(d, lambda: d.client is not None and not dpg.is_item_shown("login"))
+    d.pair_from_app()
+    for _ in range(20):
+        d.pump(); time.sleep(0.02)
+    assert not calls, "plain HTTP: pair by code instead"
+    state["plain"] = False                     # HTTPS, the link, or this machine
+    d.modules = {}                             # the library's list not (yet) there: asked fresh
+    d.pair_from_app()
+    assert _until(d, lambda: bool(calls)), "paired: the server said both modules are on"
+    assert d.url in d.cfg["link_always"]

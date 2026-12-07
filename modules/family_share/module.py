@@ -2020,6 +2020,13 @@ def register(host):
             user_id, scope, owner_auto, link_access = 0, "", 0, ""
         key_out = d.get("key_out")
         enabled = 1 if d.get("enabled", True) else 0
+        # A device whose key waits for its check words is OFF, not just held: it is saved
+        # disabled, can't be switched on until the words are confirmed, and confirming
+        # switches it on (api_device_confirm). The row then shows what the server does.
+        waiting = bool(cur) and _kind(cur) == "device" and cur.get("confirmed") is not None \
+            and not int(cur["confirmed"])
+        if kind == "device" and (hold or waiting):
+            enabled = 0
         def _do():
             db = host.db()
             if pid:
@@ -2411,11 +2418,18 @@ def register(host):
         if p is None:
             return jsonify({"ok": False, "error": tr("msg.no_device")}), 404
         if not _protected():
+            # HTTPS through a reverse proxy that is not trusted arrives as plain HTTP from the
+            # proxy: name it, rather than say "use HTTPS" to someone who is
+            t = host.get_service("transport")
+            proxy = t["untrusted_proxy"]() if t is not None and "untrusted_proxy" in t else None
+            if proxy:
+                return jsonify({"ok": False, "error": tr("msg.confirm_untrusted_proxy", proxy=proxy),
+                                "untrusted_proxy": proxy, "can_trust": bool(host.is_admin())}), 403
             return jsonify({"ok": False, "error": tr("msg.confirm_unprotected")}), 403
 
         def _do():
             db = host.db()
-            db.execute("UPDATE fs_peers SET confirmed=1 WHERE id=?", (p["id"],))
+            db.execute("UPDATE fs_peers SET confirmed=1, enabled=1 WHERE id=?", (p["id"],))
             db.commit()
         _write(_do)
         _keys_changed()

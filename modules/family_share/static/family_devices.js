@@ -24,8 +24,33 @@
     const r = await fetch(API + path, { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
+    if (!r.ok || d.ok === false) {
+      const e = new Error(d.error || ("HTTP " + r.status));
+      e.data = d;                       // the rest of the answer (confirm: untrusted_proxy)
+      throw e;
+    }
     return d;
+  }
+
+  /** @brief "They match": let the key in. Refused because the request came through a reverse
+   *  proxy the server doesn't trust yet (so HTTPS looks like plain HTTP): an admin may trust
+   *  that proxy - the one this very request came through - and the confirm is retried. */
+  async function confirmDevice(id) {
+    const go = async () => { await post("/confirm", { id }); toast(T("confirmed")); await load(); };
+    try { await go(); return; } catch (e) {
+      const d = e.data || {};
+      if (!(d.untrusted_proxy && d.can_trust && confirm(T("trust_proxy", { proxy: d.untrusted_proxy })))) {
+        toast(e.message);
+        return;
+      }
+    }
+    try {
+      const r = await fetch("/api/transport/trust_proxy", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: "{}" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || ("HTTP " + r.status));
+      await go();
+    } catch (e) { toast(e.message); }
   }
 
   const pane = () => document.getElementById("settings_pane_module_" + TAB);
@@ -56,7 +81,8 @@
       <td><input class="fd-folder" value="${esc(dv.folder || "")}" placeholder="${esc(T("folder_ph", { name: dv.name }))}"></td>
       <td>${scopeSel(dv.scope)}</td>
       <td><input class="fd-full" type="checkbox" title="${esc(T("full_title"))}" ${dv.link_access === "full" ? "checked" : ""}></td>
-      <td><input class="fd-en" type="checkbox" ${dv.enabled ? "checked" : ""}></td>
+      <td><input class="fd-en" type="checkbox" ${dv.enabled ? "checked" : ""}
+        ${dv.confirmed === false ? `disabled title="${esc(T("held_off"))}"` : ""}></td>
       <td><input class="fd-code" placeholder="${esc(dv.paired ? T("code_ph_paired") : T("code_ph"))}">
           <div class="fs-why">${status}${dv.fingerprint ? esc(T("key", { fp: dv.fingerprint })) : ""}</div>${waiting(dv)}</td>
       <td class="fs-actions">
@@ -249,7 +275,7 @@
         try { await post("/save", { ...body(), rotate_key_in: true }); toast(_t("family_share.ui.rotated")); await load(); } catch (e) { toast(e.message); }
       });
       const ok = q(".fd-confirm"); if (ok) ok.addEventListener("click", async () => {
-        try { await post("/confirm", { id }); toast(T("confirmed")); await load(); } catch (e) { toast(e.message); }
+        await confirmDevice(id);
       });
       const del = q(".fd-del"); if (del) del.addEventListener("click", async () => {
         if (!confirm(T("remove_confirm", { name: q(".fd-name").value }))) return;

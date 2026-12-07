@@ -988,6 +988,9 @@ def test_a_key_with_check_words_is_held_until_they_are_confirmed(client, host):
         server_pub = client.post("/api/family_share/devices/key", json={"id": pid}).get_json()["pairing_code"]
         srv = up.parse_pairing_code(server_pub)
         assert row["confirmed"] is False and row["words"] == up.check_words(srv["pub"], pub)
+        assert not row["enabled"], "a held device is off, not just held"
+        j2 = client.post("/api/family_share/devices/save", json={"id": pid, "name": "held1", "enabled": True}).get_json()
+        assert j2["ok"] and not j2["peer"]["enabled"], "and can't be switched on before the words match"
         assert "held1" not in {x["name"] for x in host.get_service("family_share")["devices"]()}
         key_in = host.db().execute("SELECT key_in FROM fs_peers WHERE id=?", (pid,)).fetchone()["key_in"]
         hdr = {"X-Family-Peer": "held1", "X-Family-Key": key_in}
@@ -995,8 +998,41 @@ def test_a_key_with_check_words_is_held_until_they_are_confirmed(client, host):
         r = client.post("/api/family_share/devices/confirm", json={"id": pid},
                         environ_base={"REMOTE_ADDR": "10.0.0.9"})
         assert r.status_code == 403
-        assert client.post("/api/family_share/devices/confirm", json={"id": pid}).get_json()["ok"]
+        c = client.post("/api/family_share/devices/confirm", json={"id": pid}).get_json()
+        assert c["ok"] and c["peer"]["enabled"], "confirming switches it on"
         assert "held1" in {x["name"] for x in host.get_service("family_share")["devices"]()}
         assert client.get("/api/family_share/inbound/caps", headers=hdr).status_code == 200
     finally:
+        client.post("/api/family_share/devices/delete", json={"id": pid})
+
+def test_confirm_through_an_untrusted_proxy_names_it(client, host):
+    """! @brief HTTPS through a reverse proxy left out of Trusted proxies reaches the app as
+    plain HTTP from the proxy: "They match" is still refused (its forwarded headers can't be
+    believed), but the answer names the proxy to add instead of telling an HTTPS user to
+    use HTTPS. A trusted proxy's HTTPS passes."""
+    if host.get_service("transport") is None:
+        pytest.skip("transport module off")
+    priv = fc.generate_private_key()
+    pub, secret = fc.public_key(priv), fc.b64e(os.urandom(32))
+    j = client.post("/api/family_share/devices/save", json={
+        "name": "held2", "pairing_code": _device_code("held2", "desktop", sas=True, pub=pub, key=secret)}).get_json()
+    pid = j["id"]
+    via = {"REMOTE_ADDR": "172.18.0.5"}
+    https = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "10.0.0.9"}
+    before = host.config.get("trusted_proxies")
+    try:
+        r = client.post("/api/family_share/devices/confirm", json={"id": pid}, environ_base=via, headers=https)
+        e = r.get_json()
+        assert r.status_code == 403 and "172.18.0.5" in e["error"]
+        assert e["untrusted_proxy"] == "172.18.0.5" and e["can_trust"] is True
+        # one click: the admin trusts the proxy their own request came through - not any address
+        d = client.post("/api/transport/trust_proxy", json={}).get_json()
+        assert d["ok"] and d["proxy"] is None, "came direct: nothing to trust, nothing to report"
+        t = client.post("/api/transport/trust_proxy", json={"proxy": "6.6.6.6"}, environ_base=via, headers=https)
+        assert t.get_json()["ok"] and "172.18.0.5" in t.get_json()["trusted_proxies"]
+        assert "6.6.6.6" not in t.get_json()["trusted_proxies"]
+        r = client.post("/api/family_share/devices/confirm", json={"id": pid}, environ_base=via, headers=https)
+        assert r.get_json()["ok"], r.get_json()
+    finally:
+        host.set_config("trusted_proxies", before, save=False)
         client.post("/api/family_share/devices/delete", json={"id": pid})

@@ -214,8 +214,8 @@ class Desktop:
                 self.notify("{} failed: {}".format(label or path, r.get("error", "")), ERR)
         self.bg(work, done)
 
-    def confirm(self, text, on_yes):
-        """! @brief A small yes / no dialog."""
+    def confirm(self, text, on_yes, on_no=None, yes="Yes", no="Cancel"):
+        """! @brief A small yes / no dialog (on_no: run on the second button too)."""
         if dpg.does_item_exist("confirm_win"):
             dpg.delete_item("confirm_win")
         vw, vh = self._viewport_size()
@@ -223,9 +223,10 @@ class Desktop:
                         width=420, pos=(vw // 2 - 210, vh // 2 - 80)):
             dpg.add_text(text, wrap=400)
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Yes", width=80,
+                dpg.add_button(label=yes, width=max(80, 9 * len(yes)),
                                callback=lambda: (dpg.delete_item("confirm_win"), on_yes()))
-                dpg.add_button(label="Cancel", width=80, callback=lambda: dpg.delete_item("confirm_win"))
+                dpg.add_button(label=no, width=max(80, 9 * len(no)),
+                               callback=lambda: (dpg.delete_item("confirm_win"), on_no and on_no()))
 
     # -- window --------------------------------------------------------------------
     def build(self, viewport=True):
@@ -452,9 +453,10 @@ class Desktop:
                 dpg.add_combo(list(route.LABELS), tag="lg_link", label="Use", width=360,
                               default_value=route.label_of(self.link_mode), callback=self._link_mode_changed)
                 dpg.add_text(route.status(self.link_path), tag="lg_link_state", wrap=450, color=MUTED)
-                with dpg.tree_node(label="Pair without signing in here (swap codes by hand)"):
-                    dpg.add_text("Only needed when this server can't be signed in to directly; "
-                                 "otherwise sign in and use Server > Pair this app.", wrap=430, color=MUTED)
+                with dpg.tree_node(label="Pair by code", tag="lg_code_node"):
+                    dpg.add_text("1. Copy this app's code.\n2. In the web app, over HTTPS: Settings > "
+                                 "My devices > Add, paste it.\n3. Paste the server's \"Code for the "
+                                 "app\" below and press Pair.", wrap=430, color=MUTED)
                     with dpg.group(horizontal=True):
                         dpg.add_button(label="Show this app's code", callback=self.show_link_code)
                         dpg.add_button(label="Copy", tag="lg_link_copy", show=False,
@@ -521,6 +523,8 @@ class Desktop:
         the encrypted link, as the link setting and the server's answer decide - then run `then`."""
         url = dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL
         mode = route.mode_of(dpg.get_value("lg_link"))
+        if mode == "auto" and url in self.cfg.get("link_always", []):
+            mode = "on"                          # paired from here: _use_link_for
         if url != self.server.url:
             if self.server.owned and not self.keep_server:
                 self.server.stop()
@@ -584,6 +588,13 @@ class Desktop:
         if self.client is None:
             self.server.state = "idle"      # Connect re-routes with the new choice
 
+    def start_code_pairing(self):
+        """! @brief Open "Pair by code" in the sign-in window with this app's code showing."""
+        dpg.set_value("lg_link_hdr", True)
+        dpg.set_value("lg_code_node", True)
+        self.show_link_code()
+        dpg.focus_item("lg_link_code")
+
     def show_link_code(self, *_):
         """! @brief Show (making it on first use) this app's pairing code for My devices."""
         try:
@@ -603,19 +614,32 @@ class Desktop:
         if not self.client:
             self.notify("sign in first", WARN)
             return
-        if not (self.enabled("family_share") and self.enabled("remote_access")):
-            self.notify("the server needs the Peer share and Remote access modules on for the link", WARN)
-            return
         if self.client.api_key:
             self.notify("signed in with an API key: sign in with your password to pair this app", WARN)
+            return
+        if self.tunnel is None and upload.plain_http_warning(self.url):
+            # the keys would travel over the very connection the link is meant to replace
+            self.notify("Not over plain HTTP. Pair by code: sign out, then Encrypted link > "
+                        "Pair by code.", WARN)
             return
         c = self.client
 
         def done(cfg):
+            self._use_link_for(self.url)
             dpg.set_value("lg_link_state", route.status(self.link_path))
             self.show_check_words(cfg.get("note"))
-        self.bg(lambda: route.pair_with_server(c, self.link_path), done,
-                lambda e: self.notify("pairing failed: {}".format(e), ERR))
+
+        def check(mods):
+            # asked now: the list the library loaded with may be missing (a reload that
+            # failed, or one still running) or out of date (modules switched on since)
+            self.modules = {m["id"]: m for m in mods.get("modules", [])}
+            if not (self.enabled("family_share") and self.enabled("remote_access")):
+                self.notify("the server needs the Peer share and Remote access modules on for the link", WARN)
+                return
+            self.bg(lambda: route.pair_with_server(c, self.link_path), done,
+                    lambda e: self.notify("pairing failed: {}".format(e), ERR))
+        self.bg(lambda: c.get("/api/modules"), check,
+                lambda e: self.notify("could not ask the server which modules are on: {}".format(e), ERR))
 
     def show_check_words(self, note=""):
         """! @brief The pairing's four check words, and what to do with them: the server holds
@@ -628,24 +652,23 @@ class Desktop:
         vw, vh = self._viewport_size()
         with dpg.window(tag="check_words_win", label="Check words", modal=True, no_resize=True,
                         width=520, pos=(vw // 2 - 260, vh // 2 - 140)):
-            dpg.add_text("Paired. One step left: the server holds this app's key until you confirm "
-                         "these words.", wrap=500)
+            dpg.add_text("Paired. This app stays off until you confirm these words:", wrap=500)
             dpg.add_text("   ".join(w.upper() for w in ws), tag="check_words_text", color=OK)
-            dpg.add_text("In the web app, Settings > My devices: this app's row must show exactly these "
-                         "four words. Press \"They match\" there - over HTTPS, on the server itself, or from "
-                         "a network your admin treats as local. Different words: remove the device there, "
-                         "someone on the network swapped a key.", wrap=500, color=MUTED)
+            dpg.add_text("In the web app (over HTTPS): Settings > My devices. Same words? Press "
+                         "\"They match\". Different words? Remove the device: someone swapped a key.",
+                         wrap=500, color=MUTED)
             if note:
                 dpg.add_text(note, wrap=500, color=WARN)
             dpg.add_button(label="OK", width=80, callback=lambda: dpg.delete_item("check_words_win"))
         self.notify("check words: " + " ".join(ws), WARN)
 
-    def _offer_pairing(self):
-        """! @brief Signed in over plain HTTP to another machine and not paired: say once how
-        to make it private."""
-        if self.tunnel is None and upload.plain_http_warning(self.url) and not route.paired(self.link_path) \
-                and self.enabled("remote_access") and self.enabled("family_share"):
-            self.notify("plain HTTP to {}: Server > Pair this app for the encrypted link".format(self.url), WARN)
+    def _use_link_for(self, url):
+        """! @brief This server was paired from here: "auto" uses the link for it from now on
+        (it would otherwise keep using plain HTTP, which the server still accepts)."""
+        self.cfg.setdefault("link_always", [])
+        if url not in self.cfg["link_always"]:
+            self.cfg["link_always"].append(url)
+        save_config(self.cfg)
 
     def pair_link(self, *_):
         """! @brief Store the server's "Code for the app": this app is paired."""
@@ -655,8 +678,9 @@ class Desktop:
             self._login_msg(str(e), ERR)
             return
         dpg.set_value("lg_link_code", "")
+        self._use_link_for(dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL)
         dpg.set_value("lg_link_state", route.status(self.link_path))
-        self._login_msg("paired: confirm the check words, then the link is used as set above", WARN)
+        self._login_msg("Paired. Confirm the words in the web app, then press Connect.", WARN)
         self.server.state = "idle"          # the next Connect may route over it
         self.show_check_words()
 
@@ -695,9 +719,13 @@ class Desktop:
         key, totp = dpg.get_value("lg_key").strip(), dpg.get_value("lg_totp").strip()
         warn = upload.plain_http_warning(url) if self.tunnel is None and (pw or key) else ""
         if warn and not confirmed and url not in self.cfg.get("plain_http_ok", []):
-            self.confirm(warn.replace("(--pair)", "(Encrypted link, below)").replace(" (--link on)", "")
-                         + "\n\nSign in over plain HTTP anyway? (Asked once for this server.)",
-                         lambda: self._plain_http_ok(url))
+            # asked before the password is sent. Pairing here is by code: the codes go through
+            # the web app over HTTPS, never over this plain-HTTP connection.
+            self.confirm("{} is not encrypted: anyone on the network can read your password "
+                         "and photos.\n\nPair this app first. You copy its code into the web app "
+                         "(over HTTPS) and paste the server's code back here.".format(url),
+                         self.start_code_pairing, on_no=lambda: self._plain_http_ok(url),
+                         yes="Pair by code", no="Sign in anyway")
             return
         client = Client(self.api_url, user, pw, api_key=key, totp=totp)
         self._login_msg("signing in...", MUTED)
@@ -706,9 +734,9 @@ class Desktop:
             self.client, self.user = client, u
             self.cfg.update(url=url, username=user, start_local=dpg.get_value("lg_local"))
             save_config(self.cfg)
-            dpg.set_value("lg_pass", "")
             dpg.set_value("lg_totp", "")
             dpg.configure_item("lg_totp", show=False)
+            dpg.set_value("lg_pass", "")
             dpg.hide_item("login")
             self._server_label()
             self.reload_all()
@@ -836,7 +864,6 @@ class Desktop:
             self.viewer.declared()
             self.controls.declared()
             self.gallery.load()
-            self._offer_pairing()
         self.bg(work, done)
 
     def enabled(self, mid):

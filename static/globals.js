@@ -486,12 +486,30 @@ function showToast(msg){
   if(!t){
     t=document.createElement('div');
     t.id='toast';
-    t.className='fixed bottom-6 left-1/2 -translate-x-1/2 bg-gray-700 border border-gray-500 text-white text-sm px-5 py-2 rounded-full shadow-xl z-[100] transition-opacity';
+    t.className='fixed bottom-6 left-1/2 -translate-x-1/2 bg-gray-700 border border-gray-500 text-white text-sm px-5 py-2 shadow-xl z-[100] transition-opacity text-center';
+    t.style.maxWidth='min(90vw, 40rem)';
+    t.style.cursor='pointer'; t.style.userSelect='text';
+    // text selected in it: being copied
+    const selected=()=>{ const sel=window.getSelection();
+      return !!(sel && !sel.isCollapsed && t.contains(sel.anchorNode)); };
+    const hide=()=>{ t.style.opacity='0'; t.style.pointerEvents='none'; };
+    // never while the pointer is on it or its text is selected (checked again later),
+    // also when a new message comes in meanwhile
+    const timeout=()=>{ if(selected()){ t._to=setTimeout(timeout, 1500); return; } hide(); };
+    const later=()=>{ clearTimeout(t._to); if(!t._hover) t._to=setTimeout(timeout, t._ms); };
+    t.addEventListener('mouseenter', ()=>{ t._hover=true; clearTimeout(t._to); });
+    t.addEventListener('mouseleave', ()=>{ t._hover=false; later(); });
+    t.addEventListener('click', ()=>{ if(selected()) return;   // the end of a drag-select
+      clearTimeout(t._to); t._hover=false; hide(); });
+    t._later=later;
     document.body.appendChild(t);
   }
-  t.innerText=msg; t.style.opacity='1';
-  clearTimeout(t._to);
-  t._to=setTimeout(()=>t.style.opacity='0', 2500);
+  const text=String(msg==null?'':msg);
+  t.innerText=text;
+  t.style.borderRadius = text.length>60 ? '0.75rem' : '9999px';
+  t.style.opacity='1'; t.style.pointerEvents='';
+  t._ms=Math.min(20000, Math.max(2500, 1000+60*text.length));
+  t._later();
 }
 
 // -- Background bulk jobs ------------------------------------------------------

@@ -188,11 +188,17 @@ class ProxyHeaders:
     itself a trusted proxy (entries further left are whatever the client sent) and the
     scheme is the last X-Forwarded-Proto value. REMOTE_ADDR and wsgi.url_scheme are
     rewritten before Flask builds the request, so request.remote_addr / is_secure are
-    right everywhere. The proxy's own address stays in environ["cim.peer"]."""
+    right everywhere. The proxy's own address stays in environ["cim.peer"].
 
-    def __init__(self, app, proxies):
+    Forwarded headers from an address that is not trusted are dropped, and that address
+    is kept in environ["cim.untrusted_proxy"]: a reverse proxy left out of "Trusted
+    proxies" makes HTTPS look like plain HTTP, so steps that need a protected connection
+    can say which address to add (and on_untrusted logs it once per address)."""
+
+    def __init__(self, app, proxies, on_untrusted=None):
         self.app = app
         self.proxies = proxies         # fn() -> [ip_network]
+        self.on_untrusted = on_untrusted
 
     def __call__(self, environ, start_response):
         peer = environ.get("REMOTE_ADDR", "")
@@ -212,6 +218,10 @@ class ProxyHeaders:
                 environ["wsgi.url_scheme"] = proto
             environ["cim.proxied"] = bool(hops) or bool(proto)
         else:
+            if environ.get("HTTP_X_FORWARDED_PROTO") or environ.get("HTTP_X_FORWARDED_FOR"):
+                environ["cim.untrusted_proxy"] = peer
+                if self.on_untrusted is not None:
+                    self.on_untrusted(peer, environ.get("HTTP_X_FORWARDED_PROTO", ""))
             for k in _FORWARDED:
                 environ.pop(k, None)
         return self.app(environ, start_response)
@@ -276,7 +286,22 @@ def register(host):
         p = host.config.get(POLICY_KEY, "allow")
         return p if p in POLICIES else "allow"
 
-    host.app.wsgi_app = ProxyHeaders(host.app.wsgi_app, lambda: nets(PROXIES_KEY))
+    warned = set()
+
+    def untrusted(peer, proto):
+        if peer not in warned and len(warned) < 64:
+            warned.add(peer)
+            log.warning("transport: X-Forwarded headers%s from %s ignored: it is not in Trusted "
+                        "proxies, so requests through it count as plain HTTP from the proxy. A "
+                        "reverse proxy of yours: add it there (Settings)."
+                        % (" (%s)" % proto if proto else "", peer))
+
+    host.app.wsgi_app = ProxyHeaders(host.app.wsgi_app, lambda: nets(PROXIES_KEY), untrusted)
+
+    def untrusted_proxy():
+        """! @brief The current request came through an address that sent forwarded headers
+        but is not a trusted proxy: that address, else None."""
+        return request.environ.get("cim.untrusted_proxy") or None
 
     def verdict():
         """! @brief (accepted, secure, local) for the current request."""
@@ -324,10 +349,25 @@ def register(host):
         return jsonify({"ok": True, "policy": policy(), "secure": secure, "local": local,
                         "accepted": ok})
 
+    def api_trust_proxy():
+        """! @brief Admin: add the reverse proxy THIS request came through to Trusted proxies.
+        Only that address - the one that just sent forwarded headers and was not believed -
+        never one from the body, so it is the admin's own proxy that gets trusted. Not
+        through an untrusted proxy (already trusted meanwhile): nothing to do, ok."""
+        proxy = untrusted_proxy()
+        if not proxy:
+            return jsonify({"ok": True, "proxy": None})
+        cur = host.config.get(PROXIES_KEY, DEFAULTS[PROXIES_KEY]) or ""
+        new = clean_networks(", ".join(x for x in (cur, proxy) if x))
+        host.set_config(PROXIES_KEY, new)
+        log.info("transport: %s added to Trusted proxies by an admin" % proxy)
+        return jsonify({"ok": True, "proxy": proxy, "trusted_proxies": new})
+    host.add_route("/api/transport/trust_proxy", api_trust_proxy, methods=["POST"], admin=True)
+
     host.add_public_prefix(PUB_PREFIX)
     host.add_route(PUB_PREFIX + "policy", api_policy, methods=["GET"])
     host.provide_service("transport", {"policy": policy, "verdict": verdict, "exempt": add_exempt,
-                                       "protected": protected})
+                                       "protected": protected, "untrusted_proxy": untrusted_proxy})
 
 
 def _policy_validator(host, tr):
