@@ -442,6 +442,13 @@ async function fetchState(){
     document.getElementById('status_text').innerText=s.status_text;
     applyBranding(s);
     if(s.thumb_v) window.CIM_THUMB_V=s.thumb_v;  // thumbnail settings version (Settings > Media)
+    // the library's version: files added, removed or moved - here, by a background job
+    // (queued uploads, sync, downloads) or by someone else. The gallery catches up.
+    if(s.lib_v!==undefined){
+      if(window._libV!==undefined && s.lib_v!==window._libV && typeof window.onLibraryChanged==='function')
+        window.onLibraryChanged(s.lib_v);
+      window._libV=s.lib_v;
+    }
     // While the settings modal is open we FREEZE its working copy: the 2.5s poll
     // must not touch the quick-filter cache/editor or re-render anything the user
     // is editing - not even if another user saves settings meanwhile. The modal

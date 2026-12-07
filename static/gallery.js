@@ -451,9 +451,48 @@ async function loadGallery(){
     return;
   }
   totalFiles=data.total;
+  _listSig=_sigOf(data);
   renderGallery(data.files);
+  _gridIsListing=true;      // renderGallery alone (similar, clusters...) clears it
   updatePager();
   if(searchChanged) _autoSelectAfterSearch(prevFile, data);
+}
+
+let _gridIsListing=false, _listSig='', _libTimer=null, _libLast=0, _libPending=false;
+const LIB_REFRESH_GAP=5000;
+function _sigOf(data){ return JSON.stringify([data.total, data.files]); }
+function onLibraryChanged(){
+  if(document.hidden){ _libPending=true; return; }
+  clearTimeout(_libTimer);
+  _libTimer=setTimeout(_libCatchUp, Math.max(0, LIB_REFRESH_GAP-(Date.now()-_libLast)));
+}
+window.onLibraryChanged=onLibraryChanged;
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden && _libPending){ _libPending=false; onLibraryChanged(); }
+});
+let _pointerDown=false;
+document.addEventListener('pointerdown', ()=>{ _pointerDown=true; }, true);
+document.addEventListener('pointerup', ()=>{ _pointerDown=false; }, true);
+async function _libCatchUp(){
+  if(_pointerDown){ _libTimer=setTimeout(_libCatchUp, 1000); return; }  // mid-click/drag: soon
+  _libLast=Date.now();
+  if(typeof loadFolders==='function') loadFolders();
+  if(galleryView!=='grid' || !_gridIsListing) return;
+  const params=new URLSearchParams({page:currentPage,q:currentSearch,folder:currentFolder});
+  if(currentFolder && currentFolderRecursive) params.set('recursive','1');
+  if(typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum) params.set('album', currentAlbum);
+  let data;
+  try{ data=await fetch('/api/list?'+params).then(r=>r.json()); }catch(e){ return; }
+  if(!data || data.success===false || !_gridIsListing) return;
+  const sig=_sigOf(data);
+  if(sig===_listSig) return;                 // the change was elsewhere
+  _listSig=sig;
+  const sc=document.getElementById('gallery_scroll'), top=sc?sc.scrollTop:0;
+  totalFiles=data.total;
+  renderGallery(data.files);
+  _gridIsListing=true;
+  updatePager();
+  if(sc) sc.scrollTop=top;
 }
 
 /** @brief After a search: keep the open image if the results still include it,
@@ -470,6 +509,7 @@ function _autoSelectAfterSearch(prevFile, data){
 
 /** @brief Render a fixed result set (cluster members / similar / outliers) in the grid. */
 function renderGallery(files){
+  _gridIsListing=false;     // loadGallery sets it again after a regular listing
   // Books and comics are not part of the image multi-select / bulk-op set:
   // "confirm all boxes" or "run pose" over an epub is meaningless, and letting
   // them into galleryFiles would put them in range of every bulk action.
@@ -945,8 +985,9 @@ async function moveCurrentFolder(){
   if(skipped.length) alert(_tn('gallery.moved_some',r.moved,{skipped:skipped.length,folder:from})+'\n'
     +skipped.slice(0,10).map(s=>`${s.rel_path}: ${s.error}`).join('\n')+(skipped.length>10?'\n...':''));
   else if(typeof showToast==='function') showToast(_tn('gallery.moved',r.moved,{folder:r.folder}));
-  await loadFolders();
+  // show the folder at once; the folder tree follows in the background
   setFolder(r.folder);
+  loadFolders();
 }
 window.moveCurrentFolder=moveCurrentFolder;
 

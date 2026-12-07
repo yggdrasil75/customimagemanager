@@ -773,6 +773,22 @@ def _init_db():
         );
     """)
     db.commit()
+    # The library's version: one number that every change of the file list bumps - a
+    # file added, removed, renamed or moved, or re-indexed after it changed - whichever
+    # code (core, module, sync, another process) made it. /api/state carries it, so a
+    # page refreshes what it shows when it moves; /api/folders caches per version.
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS lib_version (id INTEGER PRIMARY KEY CHECK (id = 1), v INTEGER NOT NULL);
+        INSERT OR IGNORE INTO lib_version(id, v) VALUES (1, 0);
+        CREATE TRIGGER IF NOT EXISTS lib_v_ins AFTER INSERT ON files
+            BEGIN UPDATE lib_version SET v = v + 1 WHERE id = 1; END;
+        CREATE TRIGGER IF NOT EXISTS lib_v_del AFTER DELETE ON files
+            BEGIN UPDATE lib_version SET v = v + 1 WHERE id = 1; END;
+        CREATE TRIGGER IF NOT EXISTS lib_v_upd AFTER UPDATE OF rel_path, mtime ON files
+            WHEN OLD.rel_path IS NOT NEW.rel_path OR OLD.mtime IS NOT NEW.mtime
+            BEGIN UPDATE lib_version SET v = v + 1 WHERE id = 1; END;
+    """)
+    db.commit()
     # Migrations for existing DBs
     for ddl in [
         "ALTER TABLE files ADD COLUMN unconfirmed_count INTEGER DEFAULT 0",
@@ -5056,6 +5072,14 @@ def api_raw_keep():
         save_config()
     return jsonify({"success": True, "enabled": bool(state.get("keep_raws"))})
 
+def _lib_version() -> int:
+    """! @brief The library's version (lib_version, bumped by triggers on files)."""
+    try:
+        r = _db().execute("SELECT v FROM lib_version WHERE id=1").fetchone()
+        return int(r[0]) if r else 0
+    except Exception:
+        return 0
+
 @app.route("/api/state")
 def api_state():
     # state.get(): one missing setting must not break the whole UI bootstrap
@@ -5068,6 +5092,7 @@ def api_state():
     # per user: their own chips, else the admin default
     out["search_quick_filters"] = _user_setting("search_quick_filters") or []
     out["boot_id"] = BOOT_ID          # changes when the server restarts
+    out["lib_v"] = _lib_version()     # changes when files are added, removed, moved
     return jsonify(out)
 
 @app.route("/api/workers")
@@ -5479,17 +5504,40 @@ def api_sections():
     user (the page's tabs and upload.py --dest use it)."""
     return jsonify({"success": True, "sections": _sections_reply()})
 
+## @brief /api/folders' counts per (library version, filter): counting reads every file
+## row, so it is done once per change of the library (or of what this user sees), not
+## on every page load, move and refresh. A filter that changes without changing its SQL
+## (a table it reads) is caught by the age limit.
+_FOLDER_COUNTS = {}
+_FOLDER_COUNTS_TTL = 60.0
+_folder_counts_lock = threading.Lock()
+
+def _folder_counts(where: str, params) -> dict:
+    """! @brief {folder: number of files directly in it} for the files `where` lets through."""
+    key = (_lib_version(), where, tuple(params))
+    now = time.monotonic()
+    with _folder_counts_lock:
+        hit = _FOLDER_COUNTS.get(key)
+        if hit and now - hit[0] < _FOLDER_COUNTS_TTL:
+            return hit[1]
+    counts = {}
+    for (rp,) in _db().execute(f"SELECT rel_path FROM files{where}", params):
+        folder = rp.rsplit('/', 1)[0] if '/' in rp else '/'
+        counts[folder] = counts.get(folder, 0) + 1
+    with _folder_counts_lock:
+        for k in [k for k, (t, _c) in _FOLDER_COUNTS.items() if k[0] != key[0] or now - t >= _FOLDER_COUNTS_TTL]:
+            del _FOLDER_COUNTS[k]                 # older versions, expired
+        if len(_FOLDER_COUNTS) < 64:
+            _FOLDER_COUNTS[key] = (now, counts)
+    return counts
+
 @app.route("/api/folders")
 @_auth.require_feature("tab.gallery")
 def api_folders():
     clauses, p = module_host.files_clause("rel_path")
     clauses = list(module_host.gallery_clauses()) + clauses
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = _db().execute(f"SELECT rel_path FROM files{where}", p).fetchall()
-    counts = {}
-    for (rp,) in rows:
-        folder = rp.rsplit('/', 1)[0] if '/' in rp else '/'
-        counts[folder] = counts.get(folder, 0) + 1
+    counts = _folder_counts(where, p)
     folders = [{"path": k, "count": v} for k, v in sorted(counts.items())]
     if request.args.get("tree", "") in ("1", "true", "yes"):
         return jsonify({"success": True, "folders": folders, "tree": _folder_tree(counts)})
@@ -9516,6 +9564,7 @@ for _t, _k in (
         ("album_members", "mirrored"),
         ("raws", "state"),                  # the hidden raw store's index
         ("upload_queue", "state"),          # ingest jobs in flight
+        ("lib_version", "cache"),
         ("cim_meta", "state")):
     module_host.declare_table(_t, _k)
 for _t in ("auth_users", "auth_groups", "auth_user_groups", "auth_sessions"):

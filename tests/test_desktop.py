@@ -492,5 +492,7 @@ def test_one_click_pairing_is_refused_over_plain_http(window, plain_remote):
     state["plain"] = False                     # HTTPS, the link, or this machine
     d.modules = {}                             # the library's list not (yet) there: asked fresh
     d.pair_from_app()
-    assert _until(d, lambda: bool(calls)), "paired: the server said both modules are on"
-    assert d.url in d.cfg["link_always"]
+    # the stub runs on the worker; what pairing saves happens after, on the window's loop
+    assert _until(d, lambda: d.url in d.cfg.get("link_always", [])), \
+        "paired (the server said both modules are on): this server uses the link from now on"
+    assert calls
