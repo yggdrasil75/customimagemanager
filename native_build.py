@@ -167,8 +167,7 @@ def check():
         if m:
             m["sources"] = hashes
             _save(m)
-        print(f"native: {stale} compiled module(s) no longer match their source and were removed; "
-              f"run native_build.py to rebuild", file=sys.stderr)
+        print(f"native: {stale} compiled module(s) no longer match their source and were removed, rebuilding", file=sys.stderr)
 
 
 def status():
