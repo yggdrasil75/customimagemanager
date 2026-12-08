@@ -81,8 +81,24 @@ def register(host):
         return host.core.t("music." + key, None, **params)
 
     log = host.logger
-    # identify: what a file's bytes are, for checking its name against its content
-    host.register_media_type("audio", exts=AUDIO_EXTS, mime_map=_MIME, identify=audio_id.identify)
+    def _tier_hint(rels):
+        """! @brief {rel: {"mbps": x}} of the indexed tracks among `rels`: the bitrate their
+        tags give, else size over duration (storage tiers place songs by it, as videos)."""
+        out = {}
+        for i in range(0, len(rels), 500):
+            part = rels[i:i + 500]
+            for r in host.db().execute(
+                    "SELECT rel_path, bitrate, size, duration FROM music WHERE rel_path IN (%s)"
+                    % ",".join("?" * len(part)), part):
+                bps = r["bitrate"] or ((r["size"] or 0) * 8 / r["duration"] if r["duration"] else 0)
+                if bps:
+                    out[r["rel_path"]] = {"mbps": bps / 1e6}
+        return out
+
+    # identify: what a file's bytes are, for checking its name against its content;
+    # tier_hint: how dense each track is, for the storage tiers
+    host.register_media_type("audio", exts=AUDIO_EXTS, mime_map=_MIME, identify=audio_id.identify,
+                             tier_hint=_tier_hint)
     # the folders that hold music: tracks, their art and descriptions
     host.register_library_section("music", label="Music", kinds={"audio", "video", "image", "book"},
                                   sidecars=MUSIC_SIDECARS, gallery="module", gallery_default=True)

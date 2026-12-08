@@ -349,7 +349,7 @@ def test_source_reads_once_for_bytes_and_hash(tmp_path, monkeypatch):
 
 def test_source_feed_hashes_what_it_streams(tmp_path):
     f = tmp_path / "a.mkv"
-    data = b"z" * (3 * checks.CHUNK + 17)
+    data = b"\x1aE\xdf\xa3" + b"z" * (3 * checks.CHUNK + 17)
     f.write_bytes(data)
     got = bytearray()
 
@@ -393,8 +393,10 @@ def test_pipeable_mp4_only_with_its_index_first(tmp_path):
     last.write_bytes(_box(b"ftyp", b"isom") + _box(b"mdat", b"y" * 50) + _box(b"moov", b"x" * 10))
     assert checks.pipeable(str(first))
     assert not checks.pipeable(str(last))
-    assert checks.pipeable(str(tmp_path / "c.mkv"))
-    assert not checks.pipeable(str(tmp_path / "d.avi"))
+    mkv = tmp_path / "c.mkv"
+    mkv.write_bytes(b"\x1aE\xdf\xa3" + b"\0" * 60)              # Matroska: read in order
+    assert checks.pipeable(str(mkv))
+    assert not checks.pipeable(str(tmp_path / "missing.mp4"))
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")

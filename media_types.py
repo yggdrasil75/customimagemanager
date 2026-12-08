@@ -164,11 +164,14 @@ _MEDIA_TYPES = {}
 
 
 def register_media_type(kind, *, exts=(), unambiguous_exts=None,
-                        uploadable_exts=None, mime_map=None, classify=None, identify=None):
+                        uploadable_exts=None, mime_map=None, classify=None, identify=None,
+                        tier_hint=None):
     """! @brief Register a media kind (called through host.register_media_type).
-    @param identify  fn(path, declared_ext) -> (fmt, ext, exts) or None: the format a
-                     file's bytes positively are, among those this kind knows, with every
-                     extension that rightly names it (see identify())."""
+    @param identify      fn(path, declared_ext) -> (fmt, ext, exts) or None: the format a
+                         file's bytes positively are, among those this kind knows, with every
+                         extension that rightly names it (see identify()).
+    @param tier_hint     fn([rel]) -> {rel: hint}: how the storage tiers should weigh this
+                         kind's files, see tier_hints()."""
     ue = set(unambiguous_exts if unambiguous_exts is not None else exts)
     _MEDIA_TYPES[kind] = {
         "exts": set(exts) | ue,
@@ -177,15 +180,35 @@ def register_media_type(kind, *, exts=(), unambiguous_exts=None,
         "mime_map": dict(mime_map or {}),
         "classify": classify,
         "identify": [identify] if identify else [],
+        "tier_hint": [tier_hint] if tier_hint else [],
     }
     return kind
 
 
+def tier_hints(kind, rels):
+    """! @brief {rel: hint} from the module that owns `kind`, for the storage tiers:
+    {"mbps": x} for a file that is streamed (a song's bitrate: placed with the videos,
+    densest first) or {"view_bytes": n} for one read a page at a time (a book: size over
+    pages, so a text book goes ahead of a comic). A file with no hint is placed by its
+    size. Every module with a hook on the kind answers for the files it owns (books for
+    books, comics for comic archives). {} when none does, or a hook fails."""
+    out = {}
+    if not rels:
+        return out
+    for fn in (_MEDIA_TYPES.get(kind) or {}).get("tier_hint") or ():
+        try:
+            out.update(fn(list(rels)) or {})
+        except Exception:
+            pass
+    return out
+
+
 def extend_media_type(kind, *, exts=(), unambiguous_exts=None, uploadable_exts=None,
-                      mime_map=None, group=None, identify=None):
+                      mime_map=None, group=None, identify=None, tier_hint=None):
     """! @brief Add extensions to a kind another module registered (no-op when absent).
-    @param group     names this set within the kind, see media_group().
-    @param identify  an identify hook for the formats this adds (see register_media_type).
+    @param group      names this set within the kind, see media_group().
+    @param identify   an identify hook for the formats this adds (see register_media_type).
+    @param tier_hint  a tier_hint hook for the files this module owns (see tier_hints()).
     """
     spec = _MEDIA_TYPES.get(kind)
     if spec is None:
@@ -199,6 +222,8 @@ def extend_media_type(kind, *, exts=(), unambiguous_exts=None, uploadable_exts=N
         spec.setdefault("groups", {}).setdefault(group, set()).update(set(exts) | ue)
     if identify:
         spec.setdefault("identify", []).append(identify)
+    if tier_hint:
+        spec.setdefault("tier_hint", []).append(tier_hint)
     return kind
 
 

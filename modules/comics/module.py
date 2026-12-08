@@ -62,9 +62,25 @@ def register(host):
     ci.bind_encoding(lambda: host.get_service("encoding"))
     cp.BOOKS = host.get_service("book_archive")
     host.add_table(_DDL, kind="mirrored", check=_migrate)  # source of truth: <folder>/comic.json
-    # identify: what an archive's bytes are, for checking its name against its content
+    def _tier_hint(rels):
+        """! @brief {rel: {"view_bytes": size / pages}} of the comic archives among `rels`
+        (the books module shelves them, with their page count): a comic page is a whole
+        picture, so archives go to slower storage than text books. A comic kept as a folder
+        of pictures needs nothing: each page is placed by its own size."""
+        out = {}
+        for i in range(0, len(rels), 500):
+            part = rels[i:i + 500]
+            for r in host.db().execute(
+                    "SELECT rel_path, size, page_count FROM books WHERE kind = 'comic' "
+                    "AND page_count > 0 AND size > 0 AND rel_path IN (%s)" % ",".join("?" * len(part)),
+                    part):
+                out[r["rel_path"]] = {"view_bytes": r["size"] / r["page_count"]}
+        return out
+
+    # identify: what an archive's bytes are, for checking its name against its content;
+    # tier_hint: bytes per page, for the storage tiers
     host.extend_media_type("book", exts=_ARCHIVE_EXTS, mime_map=_MIME, group="comic",
-                           identify=comic_id.identify)
+                           identify=comic_id.identify, tier_hint=_tier_hint)
     for key, label in (("comics.make", "Make / create comic"), ("comics.edit", "Edit comic pages"),
                        ("comics.delete", "Delete comic")):
         host.register_feature(key, label, section="comics", section_label="Comics", default="write",

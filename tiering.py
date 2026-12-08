@@ -4,10 +4,20 @@
 A tiered file is a symlink at its usual rel_path pointing at
 <tier>/cim-objects/<aa>/<DocumentID><ext>; everything that opens it follows
 the link. Each tier has a path, a share of the library (ratio) and a read
-speed. Videos sit on the slowest tier fast enough for their bitrate times
-`video_headroom`, promoted only when that tier is over budget. Images fill the
-remaining budget best first (IQA stars, then bytes per pixel). A hysteresis
-margin stops small imbalances from moving files.
+speed; what a tier takes is capped by its share and by the free space on its
+disk. The tiers fill fastest first; files the user rated higher go first (an AI
+quality score does not count), then:
+  1. files that are looked at (pictures, books, the files beside them), fewest bytes
+     per view first: a picture's size, a book's bytes per page (its module's
+     media_types.tier_hints) - small pictures and text books on the fastest tier,
+     larger pictures and comics on the next;
+  2. then streamed files, densest (highest bitrate) first: videos (bitrate from the
+     indexed duration) and any kind whose module gives one through
+     media_types.tier_hints (songs). A UHD Blu-ray rip lands on a faster tier
+     than a DVD rip, a FLAC album ahead of MP3s.
+No file takes more than MAX_FILE_SHARE of a tier: one Blu-ray never fills the
+NVMe, it goes to a slower tier instead (even one slower than its bitrate wants).
+A hysteresis margin stops small imbalances from moving files.
 
 The sidecar keeps the file's DocumentID, which names the object, so lost
 symlinks are rebuilt by restore_orphans(). Moves run in a daemon thread while
@@ -218,14 +228,14 @@ def _unindexed_files(media_dir, cfg, known):
 
 def _collect_files(db, media_dir, cfg):
     """! @brief One record per library file (every kind: images, video, music, books,
-    comics, and files on disk the index has no row for): size, bitrate, quality."""
+    comics, and files on disk the index has no row for): size, bitrate, user rating."""
     out = []
     rows = [dict(r) for r in db.execute(
-        "SELECT rel_path, media_kind, duration, iqa_score, width, height FROM files"
+        "SELECT rel_path, media_kind, duration, "
+        "CASE WHEN COALESCE(rating_user, 0) = 1 THEN rating END AS stars FROM files"
     ).fetchall()]
     known = {r["rel_path"] for r in rows}
-    rows += [{"rel_path": rel, "media_kind": k, "duration": None, "iqa_score": None,
-              "width": None, "height": None, "unindexed": True}
+    rows += [{"rel_path": rel, "media_kind": k, "duration": None, "stars": None, "unindexed": True}
              for rel, k in _unindexed_files(media_dir, cfg, known)]
     for r in rows:
         rel = r["rel_path"]
@@ -240,25 +250,53 @@ def _collect_files(db, media_dir, cfg):
         bitrate_mbps = None
         if kind == "video" and dur and dur > 0:
             bitrate_mbps = size * 8 / dur / 1e6
-        px = (r["width"] or 0) * (r["height"] or 0)
         out.append({
             "rel": rel, "abs": ap, "size": size, "kind": kind,
             "bitrate": bitrate_mbps,
-            "iqa": r["iqa_score"] if r["iqa_score"] is not None else 2.5,
-            "bpp": (size / px) if px else 1e9,
+            # the user's own stars (a rating they set); unrated sits in the middle
+            "stars": r["stars"] if r["stars"] is not None else UNRATED_STARS,
             "cur": current_tier_of(ap, cfg),
             "indexed": not r.get("unindexed"),
+            "streamed": kind == "video",
+            "view": size,       # bytes to show it once: the whole file, or a page of a book
         })
+    # the kinds modules own: a song's bitrate, a book's bytes per page (media_types)
+    by_kind = {}
+    for f in out:
+        if f["kind"] != "video":
+            by_kind.setdefault(f["kind"], []).append(f)
+    for kind, fs in by_kind.items():
+        hints = mt.tier_hints(kind, [f["rel"] for f in fs]) if mt is not None else {}
+        for f in fs:
+            h = hints.get(f["rel"]) or {}
+            if h.get("mbps"):
+                f["bitrate"], f["streamed"] = h["mbps"], True
+            elif h.get("view_bytes"):
+                f["view"] = h["view_bytes"]
     return out
+
+## @brief Stars an unrated file counts as when ordering (rated 3+ go ahead of it, 2- after).
+UNRATED_STARS = 2.5
+## @brief The largest share of a tier's room one file may take.
+MAX_FILE_SHARE = 0.25
+## @brief Free space left on a tier's disk when its capacity is worked out.
+DISK_RESERVE = 0.05
+
+def _tier_capacity(i, cfg, files):
+    """! @brief Bytes tier `i` can hold for the library: what library files use there now
+    plus the disk's free space, less DISK_RESERVE of the disk. None when unknown."""
+    path = cfg["tiers"][i]["path"]
+    try:
+        du = shutil.disk_usage(path if os.path.exists(path) else os.path.dirname(path) or ".")
+    except OSError:
+        return None
+    here = sum(f["size"] for f in files if f["cur"] == i)
+    return max(0.0, here + du.free - du.total * DISK_RESERVE)
 
 def _video_floor_tier(bitrate_mbps, cfg):
     """! @brief The slowest tier fast enough to stream this video."""
     tiers = cfg["tiers"]
     need = (bitrate_mbps or 8.0) * cfg["video_headroom"] / 8.0  # MB/s
-    floor = 0
-    for i, t in enumerate(tiers):
-        if t["speed_mbps"] >= need:
-            floor = i
     # if even the fastest tier is too slow, use it anyway
     for i in range(len(tiers) - 1, -1, -1):
         if tiers[i]["speed_mbps"] >= need:
@@ -281,40 +319,32 @@ def plan(db=None, aggressive=False):
     total = sum(f["size"] for f in files) or 1
     rsum  = sum(t["ratio"] for t in tiers) or 1
     budget = [total * t["ratio"] / rsum for t in tiers]
+    for i in range(len(tiers)):          # never more than the disk can take
+        cap = _tier_capacity(i, cfg, files)
+        if cap is not None:
+            budget[i] = min(budget[i], cap)
     used   = [0.0] * len(tiers)  # bytes planned per tier
+    slowest = len(tiers) - 1
+
+    def fits(t, f):
+        return used[t] + f["size"] <= budget[t] and f["size"] <= budget[t] * MAX_FILE_SHARE
+
+    def place(f):
+        """! @brief The fastest tier with room for f; none: the slowest (budgets are soft)."""
+        t = next((c for c in range(len(tiers)) if fits(c, f)), slowest)
+        assign[f["rel"]] = t
+        used[t] += f["size"]
 
     assign = {}  # rel -> target tier
-
-    # 1) videos to their floor tier
-    videos = [f for f in files if f["kind"] == "video"]
-    images = [f for f in files if f["kind"] != "video"]
-    for v in videos:
-        v["floor"] = _video_floor_tier(v["bitrate"], cfg)
-    by_tier = {}
-    for v in videos:
-        by_tier.setdefault(v["floor"], []).append(v)
-    for i in sorted(by_tier.keys(), reverse=True):  # slowest first
-        vs = sorted(by_tier[i], key=lambda v: (v["bitrate"] or 0))
-        for v in vs:
-            # Over budget: promote to the slowest faster tier with room, else overflow
-            # at the floor. Ratios are soft; "won't buffer" is hard.
-            t = i
-            if used[t] + v["size"] > budget[t]:
-                for cand in range(i - 1, -1, -1):
-                    if used[cand] + v["size"] <= budget[cand]:
-                        t = cand
-                        break
-            assign[v["rel"]] = t
-            used[t] += v["size"]
-
-    # 2) images best first into the remaining budget
-    images.sort(key=lambda f: (-f["iqa"], f["bpp"]))
-    ti = 0
-    for f in images:
-        while ti < len(tiers) - 1 and used[ti] + f["size"] > budget[ti]:
-            ti += 1
-        assign[f["rel"]] = ti
-        used[ti] += f["size"]
+    # 1) files that are looked at (pictures, books, ...): higher user rating first, then
+    #    the fewest bytes per view (a picture's size, a book's bytes per page)
+    for f in sorted((f for f in files if not f["streamed"]), key=lambda f: (-f["stars"], f["view"])):
+        place(f)
+    # 2) streamed files (videos, songs): higher user rating first, then densest (no
+    #    bitrate known: by size)
+    for v in sorted((f for f in files if f["streamed"]),
+                    key=lambda f: (-f["stars"], -(f["bitrate"] or 0), -f["size"])):
+        place(v)
 
     # 3) compare with where files are, with hysteresis
     hyst = cfg["hysteresis"]
@@ -327,7 +357,7 @@ def plan(db=None, aggressive=False):
         # An untiered file is always placed; a tiered one moves only when its tier is
         # meaningfully off budget or too slow for it.
         if cur is not None and not aggressive:
-            too_slow = (f["kind"] == "video" and cur > _video_floor_tier(f["bitrate"], cfg))
+            too_slow = (f["streamed"] and cur > _video_floor_tier(f["bitrate"], cfg))
             if cur not in tier_actual:
                 tier_actual[cur] = _tier_usage_bytes(cur, cfg)
             actual_used = tier_actual[cur]

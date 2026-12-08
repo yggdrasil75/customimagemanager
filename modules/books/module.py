@@ -56,13 +56,29 @@ def register(host):
         '.lrx': 'application/x-sony-bbeb', '.rtf': 'application/rtf',
         '.txt': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8',
     }
+    def _tier_hint(rels):
+        """! @brief {rel: {"view_bytes": size / pages}} of the shelved books among `rels`
+        (comic archives are the comics module's): a text book is a few KB a page and goes
+        to faster storage than a scanned one. A book with no page count yet (its text not
+        extracted) gets no hint and is placed by its size."""
+        out = {}
+        for i in range(0, len(rels), 500):
+            part = rels[i:i + 500]
+            for r in host.db().execute(
+                    "SELECT rel_path, size, page_count FROM books WHERE COALESCE(kind, '') != 'comic' "
+                    "AND page_count > 0 AND size > 0 AND rel_path IN (%s)" % ",".join("?" * len(part)),
+                    part):
+                out[r["rel_path"]] = {"view_bytes": r["size"] / r["page_count"]}
+        return out
+
     # Comic archives (cbz/cbr/cb7...) are books too, but the comics module owns
     # them: it extends this kind with its extensions and page renderer.
     host.register_media_type(
         "book", exts=bi.BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS,
         unambiguous_exts=bi.UNAMBIGUOUS_BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS,
         uploadable_exts=bi.UPLOADABLE_BOOK_EXTS - bi.COMIC_ARCHIVE_EXTS, mime_map=_BOOK_MIME,
-        identify=book_id.identify)  # what a file's bytes are, for checking its name
+        identify=book_id.identify,  # what a file's bytes are, for checking its name
+        tier_hint=_tier_hint)       # bytes per page, for the storage tiers
     # calibre's metadata.opf is uploaded with its book folder and kept beside the book,
     # as it is (never converted): it fills in what the book file doesn't say
     host.extend_media_type("book", exts=(".opf",), unambiguous_exts=(), uploadable_exts=(".opf",),
