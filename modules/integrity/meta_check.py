@@ -10,6 +10,7 @@ stored pixels, before the Orientation turn). A fix rewrites only the tags found
 wrong, where they are: in the file when exiv2 can write it, in the sidecar for a
 JXL (exiv2 cannot write one; the sidecar wins when the app reads metadata).
 """
+import io
 import os
 from PIL import Image
 
@@ -17,6 +18,15 @@ try:
     import pyexiv2
 except Exception:  # pragma: no cover
     pyexiv2 = None
+try:
+    import file_session            # the deep pass's one read of the file
+except Exception:  # pragma: no cover
+    file_session = None
+
+
+def _read_already(path):
+    """! @brief The bytes of `path` the deep pass read already, or None."""
+    return file_session.data(path) if file_session is not None else None
 
 ## @brief host.get_service (the metadata module's "exif" service: JXL Exif boxes, where a
 ## JXL's edit goes), bound by health.register(); None until then.
@@ -58,7 +68,8 @@ def pixel_size(path, read_image=None):
     ext = os.path.splitext(path)[1].lower()
     if ext in HEADER_EXTS:
         try:
-            with Image.open(path) as im:
+            got = _read_already(path)
+            with Image.open(io.BytesIO(got) if got is not None else path) as im:
                 return int(im.size[0]), int(im.size[1])
         except Exception:
             return None
@@ -103,7 +114,8 @@ def read_size_tags(path):
     for p in candidates(path):
         exif, xmp = {}, {}
         try:
-            with pyexiv2.Image(p) as img:
+            got = _read_already(p)
+            with (pyexiv2.ImageData(got) if got else pyexiv2.Image(p)) as img:
                 if not p.lower().endswith(".xmp"):
                     exif = img.read_exif() or {}
                 xmp = img.read_xmp() or {}

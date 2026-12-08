@@ -6,10 +6,15 @@ and the scheduler rule."""
 import hashlib
 import os
 import time
+import shutil
+import struct
+import subprocess
+
+import pytest
 
 from cimtest import media_path
-
-from modules.integrity import checks
+import file_session
+from modules.integrity import checks, damage
 
 
 def _svc(host):
@@ -300,3 +305,105 @@ def test_cheap_pass_cursor_resumes(host, upload):
         assert not st["cheap"]["in_cycle"] and st["cheap"]["finished"]
     finally:
         host.set_config("integrity_cheap_batch", old or 200, save=False)
+
+def test_read_debt():
+    mb = 1_000_000
+    assert checks.read_debt(100 * mb, 20) == 5.0
+    assert checks.read_debt(10 ** 9, 0) == 0.0
+    assert checks.read_debt(0, 20) == 0.0
+
+
+def test_drop_cache_never_raises(tmp_path):
+    f = tmp_path / "a.bin"
+    f.write_bytes(b"x" * 4096)
+    checks.drop_cache(str(f))
+    checks.drop_cache(str(tmp_path / "missing.bin"))
+
+
+def test_hash_file_still_hashes(tmp_path):
+    f = tmp_path / "a.bin"
+    data = b"abc" * 100000
+    f.write_bytes(data)
+    assert checks.hash_file(str(f)) == hashlib.sha256(data).hexdigest()
+
+
+def test_source_reads_once_for_bytes_and_hash(tmp_path, monkeypatch):
+    f = tmp_path / "a.jpg"
+    data = bytes(range(256)) * 5000
+    f.write_bytes(data)
+    opens = []
+    real_open = open
+
+    def counting_open(p, *a, **k):
+        if str(p) == str(f):
+            opens.append(p)
+        return real_open(p, *a, **k)
+    monkeypatch.setattr("builtins.open", counting_open)
+    src = checks.Source(str(f), 0, kind="image")
+    with file_session.session(str(f)):
+        assert src.bytes() == data
+        assert file_session.data(str(f)) == data      # the core's decoder sees it too
+    assert src.hash() == hashlib.sha256(data).hexdigest()
+    assert len(opens) == 1
+
+
+def test_source_feed_hashes_what_it_streams(tmp_path):
+    f = tmp_path / "a.mkv"
+    data = b"z" * (3 * checks.CHUNK + 17)
+    f.write_bytes(data)
+    got = bytearray()
+
+    class Sink:
+        def write(self, b):
+            got.extend(b)
+
+        def close(self):
+            pass
+    src = checks.Source(str(f), 0, kind="video")
+    assert src.pipeable and not src.keep
+    src.feed(Sink())
+    assert bytes(got) == data
+    assert src.hash() == hashlib.sha256(data).hexdigest()
+
+
+def test_source_survives_a_checker_that_stops_early(tmp_path):
+    f = tmp_path / "a.mkv"
+    data = b"q" * (2 * checks.CHUNK)
+    f.write_bytes(data)
+
+    class Broken:
+        def write(self, b):
+            raise BrokenPipeError
+
+        def close(self):
+            pass
+    src = checks.Source(str(f), 0, kind="video")
+    src.feed(Broken())
+    assert src.hash() == hashlib.sha256(data).hexdigest()
+
+
+def _box(kind, body=b""):
+    return struct.pack(">I4s", 8 + len(body), kind) + body
+
+
+def test_pipeable_mp4_only_with_its_index_first(tmp_path):
+    first = tmp_path / "a.mp4"
+    first.write_bytes(_box(b"ftyp", b"isom") + _box(b"moov", b"x" * 10) + _box(b"mdat", b"y" * 50))
+    last = tmp_path / "b.mp4"
+    last.write_bytes(_box(b"ftyp", b"isom") + _box(b"mdat", b"y" * 50) + _box(b"moov", b"x" * 10))
+    assert checks.pipeable(str(first))
+    assert not checks.pipeable(str(last))
+    assert checks.pipeable(str(tmp_path / "c.mkv"))
+    assert not checks.pipeable(str(tmp_path / "d.avi"))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+def test_video_check_fed_from_the_hashing_read(tmp_path):
+    v = tmp_path / "v.mkv"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc=duration=2:size=160x120:rate=10", "-c:v", "libx264", str(v)], check=True)
+    src = checks.Source(str(v), 0, kind="video")
+    res = damage.video_damage(str(v), source=src)
+    assert res["damage"] == 0.0, res
+    assert src.digest == hashlib.sha256(v.read_bytes()).hexdigest()   # hashed on the way
+    assert damage.video_damage(str(v))["damage"] == 0.0               # by path, as before

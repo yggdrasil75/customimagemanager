@@ -13,6 +13,7 @@ Such a file is read from a cleaned copy instead; reading never modifies it
 """
 
 import codecs
+import copy
 import os
 import logging
 import re
@@ -24,6 +25,10 @@ try:
     import pyexiv2
 except Exception:  # pragma: no cover
     pyexiv2 = None
+try:
+    import file_session          # one read of a file shared by a whole step (indexing)
+except Exception:  # pragma: no cover
+    file_session = None
 
 from . import xmp_fields as xfields
 from . import iptc_fields as ifields
@@ -146,15 +151,17 @@ class _LenientImage:
                     pass
 
 
-def _lenient_image(path):
-    """! @brief A _LenientImage for `path`, or None when nothing in it can be read."""
-    try:
-        if os.path.getsize(path) > _LENIENT_MAX:
+def _lenient_image(path, data=None):
+    """! @brief A _LenientImage for `path`, or None when nothing in it can be read.
+    @param data  the file's bytes when they were already read."""
+    if data is None:
+        try:
+            if os.path.getsize(path) > _LENIENT_MAX:
+                return None
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
             return None
-        with open(path, "rb") as fh:
-            data = fh.read()
-    except OSError:
-        return None
     is_side = path.lower().endswith(".xmp")
     m = None if is_side else _PACKET.search(data)
     packet = clean_xmp_text(data) if is_side else (clean_xmp_text(m.group(0)) if m else None)
@@ -178,21 +185,88 @@ def _lenient_image(path):
     return _LenientImage(path, body, xmp)
 
 
-@contextmanager
-def open_image(path):
-    """! @brief `with open_image(p) as img:` - pyexiv2.Image(p) for reading, surviving
-    malformed XMP (read from a cleaned copy; the file is not modified, and writing
-    through the handle raises). Other errors propagate."""
+def _open(path, data=None):
+    """! @brief pyexiv2.Image(path) - or pyexiv2.ImageData(data) when its bytes were read
+    already - surviving malformed XMP (see open_image)."""
     try:
-        img = pyexiv2.Image(path)
+        img = pyexiv2.ImageData(data) if data else pyexiv2.Image(path)
     except Exception as e:
         if "XMP Toolkit" not in str(e):
             raise
-        img = _lenient_image(path)
+        img = _lenient_image(path, data or None)
         if img is None:
             warn_once(path, f"malformed XMP in {path} ({str(e).strip()}); unreadable")
             raise
         warn_once(path, f"malformed XMP in {path} ({str(e).strip()}); read from a cleaned copy")
+    return img
+
+
+class _Shared:
+    """! @brief One exiv2 handle for every reader in a file_session: each read_* call is
+    made once and its result handed out as a copy (a reader may change what it got).
+    Read-only: writing through it raises. The session closes it."""
+
+    def __init__(self, img):
+        self._img = img
+        self._memo = {}
+
+    def __getattr__(self, name):
+        if name.startswith(("modify_", "clear_", "copy_to")):
+            raise RuntimeError("open_image: a shared read handle cannot write")
+        attr = getattr(self._img, name)
+        if not (callable(attr) and name.startswith("read_")):
+            return attr
+
+        def call(*a, **k):
+            try:
+                mk = (name, a, tuple(sorted(k.items())))
+                hash(mk)
+            except TypeError:
+                return attr(*a, **k)
+            if mk not in self._memo:
+                self._memo[mk] = attr(*a, **k)
+            return copy.deepcopy(self._memo[mk])
+        return call
+
+    def close(self):
+        pass                                  # shared: the session closes it
+
+    def close_now(self):
+        self._img.close()
+
+
+def _shared_handle(s, path):
+    """! @brief The session's handle for `path`: opened on first use, again when the file
+    changed since (a sidecar written meanwhile). An open that failed fails the same way
+    for the rest of the session without reading the file again."""
+    k, sig = file_session.key(path), file_session.stat_sig(path)
+    got = s["handles"].get(k)
+    if got is not None and got[0] == sig:
+        if isinstance(got[1], BaseException):
+            raise got[1]
+        return got[1]
+    if got is not None and not isinstance(got[1], BaseException):
+        got[1].close_now()
+    try:
+        h = _Shared(_open(path, file_session.data(path)))
+    except Exception as e:
+        s["handles"][k] = (sig, e)
+        raise
+    s["handles"][k] = (sig, h)
+    return h
+
+
+@contextmanager
+def open_image(path):
+    """! @brief `with open_image(p) as img:` - pyexiv2.Image(p) for reading, surviving
+    malformed XMP (read from a cleaned copy; the file is not modified, and writing
+    through the handle raises). Other errors propagate. Inside a file_session (indexing
+    one file) the file and its sidecar are each opened once and shared."""
+    s = file_session.current(path) if file_session is not None else None
+    if s is not None:
+        yield _shared_handle(s, path)
+        return
+    img = _open(path)
     try:
         yield img
     finally:

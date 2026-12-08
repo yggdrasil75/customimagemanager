@@ -32,6 +32,7 @@ Image, _HAVE_PIL = optional_import("PIL.Image")
 ImageOps, _ = optional_import("PIL.ImageOps")
 import object_grouping as og
 import common
+import file_session
 import media_types as mt
 # Settings > Media: filename cleanup (the storage format per kind, media_storage,
 # is declared by the encoding module).
@@ -44,6 +45,9 @@ import assets as _assets
 import i18n
 
 def _read_bytes_loose(path):
+    got = file_session.data(path)        # read once already by this step (indexing)
+    if got is not None:
+        return got
     try:
         with open(path, "rb") as f:
             return f.read()
@@ -2086,6 +2090,9 @@ def _ahash_bytes(gray: np.ndarray, size: int) -> bytes:
 
 def _sha256(path: str) -> str:
     """! @brief SHA-256 hex digest of a file (streamed)."""
+    got = file_session.data(path)
+    if got is not None:
+        return hashlib.sha256(got).hexdigest()
     with open(path, 'rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
@@ -2197,7 +2204,29 @@ def _index_prepare(rel_path: str, force: bool = False, known_sha: str | None = N
     # kinds a module owns (audio) are indexed by the module
     if module_host.emit("file.index", rel_path=rel_path, abs_path=abs_path, force=force):
         return True
+    # One read of the file for everything below: the hash, the decode and the metadata
+    # (one exiv2 open of the file and one of its sidecar instead of eight).
+    with file_session.session(abs_path, _index_bytes(abs_path)):
+        return _index_read(rel_path, abs_path, mtime, known_sha)
 
+## @brief Files up to this size are read into memory once when indexed (hash, decode and
+## metadata from the same bytes); bigger ones and videos are streamed for the hash.
+INDEX_READ_ONCE_MAX = 256 * 1024 * 1024
+
+def _index_bytes(abs_path: str):
+    """! @brief The whole file for _index_read, or None (a video, or too big to hold)."""
+    if mt.is_video(abs_path):
+        return None              # only the hash reads all of it: poster and duration seek
+    try:
+        if os.path.getsize(abs_path) > INDEX_READ_ONCE_MAX:
+            return None
+    except OSError:
+        return None
+    return _read_bytes_loose(abs_path)
+
+def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | None = None):
+    """! @brief _index_prepare's reading part (inside its file_session): hash, decode,
+    thumbnail, metadata, dates. @return as _index_prepare."""
     def _dates(note=""):
         try:
             return _resolve_dates(abs_path, mtime)

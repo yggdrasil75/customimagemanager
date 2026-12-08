@@ -19,6 +19,7 @@ fills missing groups in at low detail. An image that decodes but ends in a band 
 exactly mid-grey rows (8 or more) is a truncated JPEG saved as a whole file (a
 conversion on import keeps the grey), and that band is its damage.
 """
+import io
 import os
 import re
 import shutil
@@ -195,12 +196,13 @@ def jxl_strict_ok(path, timeout=300):
             pass
 
 
-def image_damage(path, read_image=None, can_decode=True):
+def image_damage(path, read_image=None, can_decode=True, data=None):
     """! @brief Damage of an image file.
     @param read_image  fallback reader fn(path) -> array or None for formats Pillow
                        does not know (the app's core.read_image).
     @param can_decode  False when this install lacks the decoder for the format (the
                        file is then skipped, never reported as unreadable).
+    @param data        the file's bytes when the caller read them already.
     """
     ext = os.path.splitext(path)[1].lower()
     if ext not in PIL_EXTS:
@@ -228,7 +230,7 @@ def image_damage(path, read_image=None, can_decode=True):
         return invalid("the reader returned no image; it cannot tell whether the file or the "
                        "reader is at fault" + (" (%s)" % err[:160] if err else ""))
     try:
-        with Image.open(path) as im:
+        with Image.open(_src(path, data)) as im:
             im.load()
             frames = getattr(im, "n_frames", 1) or 1
             first = im.convert("RGB") if frames == 1 else None
@@ -247,7 +249,7 @@ def image_damage(path, read_image=None, can_decode=True):
         old = ImageFile.LOAD_TRUNCATED_IMAGES
         ImageFile.LOAD_TRUNCATED_IMAGES = True
         try:
-            with Image.open(path) as im:
+            with Image.open(_src(path, data)) as im:
                 im.load()
                 h = im.height
                 arr = im.convert("RGB")
@@ -263,12 +265,40 @@ def image_damage(path, read_image=None, can_decode=True):
                   rows_lost=rows, rows=h)
 
 
+def _src(path, data=None):
+    """! @brief What a reader opens: the bytes the deep pass already read, else the path."""
+    return io.BytesIO(data) if data is not None else path
+
+
 # -- videos ----------------------------------------------------------------------------
-def _run(cmd, timeout, abort=None, poll=1.0):
-    """! @brief Run a command; (rc, stdout, stderr), rc None on timeout, "aborted" on abort."""
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         errors="replace")
+def _run(cmd, timeout, abort=None, poll=1.0, feed=None):
+    """! @brief Run a command; (rc, stdout, stderr), rc None on timeout, "aborted" on abort.
+    Background checks: the command runs at the lowest CPU priority and, where `ionice`
+    exists, in the idle I/O class, so a whole-file read yields the disk to everything else."""
+    if os.name == "posix":
+        if shutil.which("ionice"):
+            cmd = ["ionice", "-c", "3"] + list(cmd)
+        if shutil.which("nice"):
+            cmd = ["nice", "-n", "19"] + list(cmd)
+    rfd = wfd = None
+    if feed is not None:
+        rfd, wfd = os.pipe()
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             errors="replace", stdin=rfd)
+    except BaseException:
+        if wfd is not None:
+            os.close(wfd)
+        raise
+    finally:
+        if rfd is not None:
+            os.close(rfd)
     out, err = [], []
+    feeder = None
+    if feed is not None:
+        # the file goes in on stdin from the caller's own (hashing) read: one read of it
+        feeder = threading.Thread(target=feed, args=(os.fdopen(wfd, "wb"),), daemon=True)
+        feeder.start()
 
     def pump(src, dst):
         for line in src:
@@ -295,6 +325,8 @@ def _run(cmd, timeout, abort=None, poll=1.0):
                 break
     for t in ts:
         t.join(5)
+    if feeder is not None:
+        feeder.join()       # it finishes the caller's hash even when the command ended early
     return rc, "".join(out), "".join(err)
 
 
@@ -395,9 +427,29 @@ def score_video(packets, decoded_pos, expected, conceal_mbs=0, mbs_per_frame=0):
             "concealed": round(concealed, 2), "expected": expected, "truncated": missing_tail}
 
 
-def video_damage(path, abort=None):
+def _probe_once(path, stream, entries, timeout, abort, source):
+    """! @brief One ffprobe run over the whole stream listing its packets and its decoded
+    frames together (one read of the file; it used to be two runs). Fed on stdin from
+    `source` (the deep pass's hashing read) when the container can be read as a stream.
+    @return (rc, {"packet": [{key: value}], "frame": [...]}, stderr)."""
+    piped = source is not None and getattr(source, "pipeable", False)
+    if piped:
+        timeout += source.seconds          # its read is throttled to the pass's MB/s
+    rc, out, err = _run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries",
+                         entries, "-of", "compact=p=1:nk=0", "-" if piped else path],
+                        timeout, abort, feed=source.feed if piped else None)
+    rows = {"packet": [], "frame": []}
+    for line in out.splitlines():
+        sect, _, rest = line.strip().partition("|")
+        if sect in rows:
+            rows[sect].append(dict(x.split("=", 1) for x in rest.split("|") if "=" in x))
+    return rc, rows, err
+
+
+def video_damage(path, abort=None, source=None):
     """! @brief Damage of a video's first video stream (decodes the whole stream).
-    @param abort  fn() -> True stops the decode (the result then has aborted=True).
+    @param abort   fn() -> True stops the decode (the result then has aborted=True).
+    @param source  the deep pass's read of the file (checks.Source), fed to ffprobe.
     """
     if shutil.which("ffprobe") is None:
         return result(None, "ffprobe not installed", skipped=True)
@@ -410,21 +462,8 @@ def video_damage(path, abort=None):
     if not expected and info["duration"] and info["fps"]:
         expected = int(round(info["duration"] * info["fps"]))
     timeout = TIMEOUT_FLOOR + TIMEOUT_PER_SECOND * (info["duration"] or 0)
-    rc, out, _ = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                       "packet=pos,flags", "-of", "csv=p=0", path], timeout, abort)
-    if rc == "aborted":
-        return result(None, "aborted", aborted=True)
-    if rc is None:
-        return invalid("reading the packet list timed out")
-    if rc < 0:
-        return invalid("ffprobe was killed while reading packets (signal %d)" % -rc)
-    packets = []
-    for line in out.splitlines():
-        parts = line.strip().split(",")
-        if len(parts) >= 2 and parts[0] not in ("", "N/A"):
-            packets.append((parts[0], "K" in parts[1]))
-    rc, out, errtext = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                             "frame=pkt_pos", "-of", "csv=p=0", path], timeout, abort)
+    rc, rows, errtext = _probe_once(path, "v:0", "packet=pos,flags:frame=pkt_pos", timeout,
+                                    abort, source)
     if rc == "aborted":
         return result(None, "aborted", aborted=True)
     if rc is None:
@@ -434,7 +473,9 @@ def video_damage(path, abort=None):
         # out of memory, a crash) means the frame list is incomplete, not the file
         why = ("ffprobe was killed (signal %d)" % -rc) if rc < 0 else ("ffprobe exited with %d" % rc)
         return invalid(why + " part-way through the decode")
-    decoded = {ln.strip().split(",")[0] for ln in out.splitlines() if ln.strip()}
+    packets = [(r["pos"], "K" in r.get("flags", "")) for r in rows["packet"]
+               if r.get("pos") not in (None, "", "N/A")]
+    decoded = {r.get("pkt_pos", "") for r in rows["frame"] if r.get("pkt_pos")}
     conceal = sum(int(m.group(1)) for m in _CONCEAL.finditer(errtext))
     mbs = ((info["width"] + 15) // 16) * ((info["height"] + 15) // 16)
     errors, audio_errors = split_errors(errtext, _audio_codecs(path))
@@ -636,7 +677,7 @@ def ogg_ends_cleanly(path):
     return False
 
 
-def audio_damage(path, abort=None):
+def audio_damage(path, abort=None, source=None):
     """! @brief Damage of a track's first audio stream, as the share of its promised length
     that does not decode (decodes the whole stream; audio is cheap to decode)."""
     if shutil.which("ffprobe") is None:
@@ -648,26 +689,8 @@ def audio_damage(path, abort=None):
         return result(1.0, "does not open: %s" % err)
     timeout = TIMEOUT_FLOOR + 0.5 * (info["duration"] or 0)
     # keyed output: ffprobe prints fields in its own order, not the order asked for
-    rc, out, _ = _run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                       "packet=pos,duration_time", "-of", "compact=p=0:nk=0", path], timeout, abort)
-    if rc == "aborted":
-        return result(None, "aborted", aborted=True)
-    if rc is None:
-        return invalid("reading the packet list timed out")
-    if rc < 0:
-        return invalid("ffprobe was killed while reading packets (signal %d)" % -rc)
-    packets = []
-    for line in out.splitlines():
-        kv = dict(x.split("=", 1) for x in line.strip().split("|") if "=" in x)
-        if "pos" not in kv:
-            continue
-        try:
-            d = float(kv.get("duration_time")) if kv.get("duration_time") not in (None, "", "N/A") else None
-        except ValueError:
-            d = None
-        packets.append((kv["pos"], d))
-    rc, out, errtext = _run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
-                             "frame=pkt_pos", "-of", "csv=p=0", path], timeout, abort)
+    rc, rows, errtext = _probe_once(path, "a:0", "packet=pos,duration_time:frame=pkt_pos", timeout,
+                                    abort, source)
     if rc == "aborted":
         return result(None, "aborted", aborted=True)
     if rc is None:
@@ -675,6 +698,16 @@ def audio_damage(path, abort=None):
     if rc != 0:
         why = ("ffprobe was killed (signal %d)" % -rc) if rc < 0 else ("ffprobe exited with %d" % rc)
         return invalid(why + " part-way through the decode")
+    packets = []
+    for kv in rows["packet"]:
+        if "pos" not in kv:
+            continue
+        try:
+            d = float(kv.get("duration_time")) if kv.get("duration_time") not in (None, "", "N/A") else None
+        except ValueError:
+            d = None
+        packets.append((kv["pos"], d))
+    out = "\n".join(r.get("pkt_pos", "") for r in rows["frame"])
     if not packets:
         return result(1.0, "no audio could be read")
     known = [d for _p, d in packets if d]
@@ -744,10 +777,10 @@ BOOK_FORMATS_CHECKED = {"epub", "cbz", "docx", "zip", "pdf", "cbt", "cb7", "cbr"
 PDF_REPAIRED_DAMAGE = 0.005
 
 
-def _zip_damage(path, fmt):
+def _zip_damage(path, fmt, data=None):
     import zipfile
     try:
-        z = zipfile.ZipFile(path)
+        z = zipfile.ZipFile(_src(path, data))
     except zipfile.BadZipFile as e:
         return result(1.0, "the archive does not open (%s): its directory is missing, the file "
                            "was cut short or overwritten" % e)
@@ -820,7 +853,7 @@ def _epub_missing(z, names):
     return [gone, len(gone), len(spine)] if gone else []
 
 
-def _pdf_damage(path, abort=None):
+def _pdf_damage(path, abort=None, data=None):
     try:
         import pymupdf as fitz
     except ImportError:
@@ -829,7 +862,7 @@ def _pdf_damage(path, abort=None):
         except ImportError:
             return result(None, "PyMuPDF not installed", skipped=True)
     try:
-        doc = fitz.open(path)
+        doc = fitz.open(stream=data, filetype="pdf") if data is not None else fitz.open(path)
     except Exception as e:
         return result(1.0, "does not open as a PDF: %s" % str(e)[:200])
     try:
@@ -911,10 +944,10 @@ def _palm_damage(path):
     return result(min(1.0, (past + out_of_order) / float(n)), "; ".join(bits), records=n)
 
 
-def _tar_damage(path):
+def _tar_damage(path, data=None):
     import tarfile
     try:
-        t = tarfile.open(path)
+        t = tarfile.open(fileobj=io.BytesIO(data)) if data is not None else tarfile.open(path)
     except (tarfile.TarError, OSError) as e:
         return result(1.0, "the archive does not open: %s" % e)
     bad, total = 0, 0
@@ -966,25 +999,26 @@ def _test_archive(path, fmt):
         return result(1.0, "the archive fails its test: %s" % msg[:200])
 
 
-def book_damage(path, fmt, abort=None):
-    """! @brief Damage of a book file by its canonical format (the books table's `fmt`)."""
+def book_damage(path, fmt, abort=None, data=None):
+    """! @brief Damage of a book file by its canonical format (the books table's `fmt`).
+    @param data  the file's bytes when the caller read them already (cb7 / cbr read the path)."""
     fmt = (fmt or "").lower()
     if fmt not in BOOK_FORMATS_CHECKED:
         return result(None, "%s books are not checked" % (fmt or "these"), skipped=True)
     if fmt in ("epub", "cbz", "docx", "zip"):
-        return _zip_damage(path, fmt)
+        return _zip_damage(path, fmt, data)
     if fmt == "pdf":
-        return _pdf_damage(path, abort)
+        return _pdf_damage(path, abort, data)
     if fmt in ("mobi", "azw3", "palmdoc"):
-        return _palm_damage(path)
+        return _palm_damage(path)          # its header only: not a whole read
     if fmt == "cbt":
-        return _tar_damage(path)
+        return _tar_damage(path, data)
     if fmt in ("cb7", "cbr"):
         return _test_archive(path, fmt)
     if fmt == "fb2":
         import xml.etree.ElementTree as ET
         try:
-            ET.parse(path)
+            ET.parse(_src(path, data))
             return result(0.0, "")
         except ET.ParseError as e:
             return result(1.0, "the XML does not parse (%s): the reader cannot open it" % e)

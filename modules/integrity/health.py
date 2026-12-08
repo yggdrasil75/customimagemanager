@@ -217,14 +217,17 @@ def register(host, tab, deep):
         return best
 
     # -- checking ----------------------------------------------------------------------
-    def measure(rel, fp, kind, abort=None):
-        """! @brief The damage result of one file (damage None = not measured)."""
+    def measure(rel, fp, kind, abort=None, source=None):
+        """! @brief The damage result of one file (damage None = not measured).
+        @param source  the deep pass's read of the file (checks.Source): the check reads
+                       from it instead of opening the file again."""
         if kind == "video":
-            return damage.video_damage(fp, abort=abort)
+            return damage.video_damage(fp, abort=abort, source=source)
         if kind == "audio":
-            return damage.audio_damage(fp, abort=abort)
+            return damage.audio_damage(fp, abort=abort, source=source)
         if kind == "book":
-            return damage.book_damage(fp, _book_fmt(rel), abort=abort)
+            return damage.book_damage(fp, _book_fmt(rel), abort=abort,
+                                      data=source.bytes() if source is not None else None)
         if host.media.is_raw(rel):
             return damage.result(None, "raw files are not checked", skipped=True)
         media = host.media
@@ -232,7 +235,8 @@ def register(host, tab, deep):
         can = not media.missing_decoder(rel)
         if ext == ".jxl":
             can = can and bool(getattr(media, "_HAVE_IMAGECODECS", True))
-        return damage.image_damage(fp, read_image=getattr(core, "read_image", None), can_decode=can)
+        return damage.image_damage(fp, read_image=getattr(core, "read_image", None), can_decode=can,
+                                   data=source.bytes() if source is not None else None)
 
     def checkable(rel, kind):
         """! @brief The file is a picture or a video this module decodes (not a document,
@@ -526,10 +530,11 @@ def register(host, tab, deep):
         d.commit()
         return out
 
-    def check_file(rel, abort=None, stale_only=False):
+    def check_file(rel, abort=None, stale_only=False, source=None):
         """! @brief Check one indexed file (damage, then size metadata) and store the results.
         @param stale_only  the background pass: run only the steps not done since the
                            file last changed.
+        @param source      the deep pass's read of the file (checks.Source), see measure().
         @return the damage result dict (with "meta" when that step ran), or None when the
                 file has no row / is no image or video.
         """
@@ -547,7 +552,7 @@ def register(host, tab, deep):
             want_damage = True
         res = None
         if want_damage:
-            res = check_damage(rel, row, kind, abort)
+            res = check_damage(rel, row, kind, abort, source)
             if res is None or res.get("aborted") or res.get("converted"):
                 if res is None:
                     _mark_meta_seen(rel, row)
@@ -574,7 +579,7 @@ def register(host, tab, deep):
                   (rel, row["mtime"], time.time()))
         d.commit()
 
-    def check_damage(rel, row, kind, abort=None):
+    def check_damage(rel, row, kind, abort=None, source=None):
         """! @brief The damage step of check_file (see the module notes).
         @return the result dict, or None when the file is no image or video / missing."""
         d = host.db()
@@ -606,7 +611,7 @@ def register(host, tab, deep):
                 d.commit()
                 return res
         try:
-            res = measure(rel, fp, kind, abort)
+            res = measure(rel, fp, kind, abort, source)
         except Exception as e:
             log.warning(f"integrity: {rel}: {e}")
             res = damage.invalid("%s: %s" % (type(e).__name__, e))

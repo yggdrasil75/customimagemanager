@@ -20,6 +20,8 @@ from types import SimpleNamespace
 
 from flask import jsonify, request
 
+import file_session                # one read of a file shared by the checks on it
+
 from . import checks, health
 
 MANIFEST = {
@@ -65,6 +67,8 @@ ROWS_PER_CATEGORY = 300
 MATCH_MAX = 12
 ## @brief Bump to read every file's content type again (the identifier learned formats).
 TYPE_CHECK_VERSION = 1
+## @brief Times in a row the deep pass may be interrupted on one file before it moves on.
+ABORTS_MAX = 3
 ## @brief Adopted files remembered for the tab.
 RECENT_ADOPTED = 20
 
@@ -139,7 +143,10 @@ def register(host):
     log = host.logger
     tm = host.thread_manager
     boot = {"at": time.time()}  # when this process registered; the first pass waits FIRST_DELAY
-    run = {"running": None, "lock": threading.Lock(), "last": {}}
+    # deep_rest_until: no deep job before then (its reads are paced); aborted: the file the
+    # deep pass was interrupted on, and how many times in a row
+    run = {"running": None, "lock": threading.Lock(), "last": {}, "deep_rest_until": 0.0,
+           "aborted": {}}
     health_api = {}  # filled by health.register below (check_deep calls into it)
 
     host.add_table(_DDL_ISSUES, kind="state")
@@ -754,11 +761,14 @@ def register(host):
             log.warning(f"integrity: row check {rel}: {e}")
         return result
 
-    def check_deep(rel, new, now, mb_per_s=None, abort=None, decode=None, settle=False):
-        """! @brief Re-hash one file against files.sha256; decode / probe it at a lower rate;
-        parse its sidecar.
+    def check_deep(rel, new, now, mb_per_s=None, abort=None, decode=None, settle=False, paced=None):
+        """! @brief Re-hash one file against files.sha256 and decode / probe it, from ONE read
+        of the file (checks.Source: the damage check decodes the bytes it holds, or ffprobe
+        gets them on stdin, and the hash is taken on the way); parse its sidecar.
         @param decode  force (True) or skip (False) the decode; None = when due.
         @param settle  as check_cheap's.
+        @param paced   a dict: its "rest" grows by the seconds the background pass owes for
+                       reads a check made at full speed itself (see checks.read_debt).
         @return "aborted" | "skipped" | "corrupt" | "ok" (sidecar / decode issues are
                 recorded but still return "ok" for the hash).
         """
@@ -772,44 +782,55 @@ def register(host):
             return "skipped"  # the cheap pass reports missing files
         result = "ok"
         rate = cfg("integrity_deep_mb_per_s") if mb_per_s is None else mb_per_s
-        if row["sha256"] and row["mtime"] is not None and abs(float(row["mtime"]) - st.st_mtime) < 0.01:
-            try:
-                digest = checks.hash_file(fp, rate, abort)
-            except OSError as e:
-                digest = ""
-                log.warning(f"integrity: reading {rel}: {e}")
-            if digest is None:
-                return "aborted"
-            try:
-                st2 = os.stat(fp)
-            except OSError:
-                return "skipped"
-            row = files_row(rel)  # re-indexed meanwhile?
-            if row is None or (st2.st_mtime, st2.st_size) != (st.st_mtime, st.st_size) \
-                    or abs(float(row["mtime"] or 0) - st2.st_mtime) >= 0.01:
-                return "skipped"
-            if digest and digest != row["sha256"]:
-                detail = ("content differs from the indexed hash while size and date are unchanged "
-                          "(indexed %s..., now %s...)" % (row["sha256"][:12], digest[:12]))
-                if flag(rel, "corrupt", detail, now):
-                    new.setdefault("corrupt", []).append(rel)
-                result = "corrupt"
-            elif digest:
-                clear(rel, ["corrupt"], now)
+        kind = row["media_kind"] or host.media.kind(rel)
+        src = checks.Source(fp, rate, abort, kind=kind)
+        hashable = bool(row["sha256"]) and row["mtime"] is not None \
+            and abs(float(row["mtime"]) - st.st_mtime) < 0.01
         cols = {"deep_at": now}
-        if decode is not False and (abort is None or not abort()):
-            # damage / size metadata / audio-only (health.py): decode=None runs only the
-            # steps not done since the file last changed, True runs them all now
-            try:
-                hres = health_api["check_file"](rel, abort=abort, stale_only=decode is None)
-            except Exception as e:
-                log.warning(f"integrity: health check {rel}: {e}")
-                hres = None
-            if hres and hres.get("aborted"):
-                return "aborted"
-            if hres and hres.get("converted"):
-                return result  # now an audio file under another name; its sidecar moved with it
-            cols["decode_at"] = now
+        with file_session.session(fp):
+            if decode is not False and (abort is None or not abort()):
+                # damage / size metadata / audio-only (health.py): decode=None runs only the
+                # steps not done since the file last changed, True runs them all now
+                try:
+                    hres = health_api["check_file"](rel, abort=abort, stale_only=decode is None,
+                                                    source=src)
+                except Exception as e:
+                    log.warning(f"integrity: health check {rel}: {e}")
+                    hres = None
+                if hres is not None and not src.used:
+                    # the check read the file itself, at full speed: owe it back
+                    checks.drop_cache(fp)
+                    if paced is not None:
+                        paced["rest"] = paced.get("rest", 0.0) + checks.read_debt(st.st_size, rate)
+                if src.aborted or (hres and hres.get("aborted")):
+                    return "aborted"
+                if hres and hres.get("converted"):
+                    return result  # now an audio file under another name; its sidecar moved with it
+                cols["decode_at"] = now
+            if hashable:
+                try:
+                    digest = src.hash()       # taken already when the check read the file
+                except OSError as e:
+                    digest = ""
+                    log.warning(f"integrity: reading {rel}: {e}")
+                if digest is None:
+                    return "aborted"
+                try:
+                    st2 = os.stat(fp)
+                except OSError:
+                    return "skipped"
+                row = files_row(rel)  # re-indexed meanwhile?
+                if row is None or (st2.st_mtime, st2.st_size) != (st.st_mtime, st.st_size) \
+                        or abs(float(row["mtime"] or 0) - st2.st_mtime) >= 0.01:
+                    return "skipped"
+                if digest and digest != row["sha256"]:
+                    detail = ("content differs from the indexed hash while size and date are unchanged "
+                              "(indexed %s..., now %s...)" % (row["sha256"][:12], digest[:12]))
+                    if flag(rel, "corrupt", detail, now):
+                        new.setdefault("corrupt", []).append(rel)
+                    result = "corrupt"
+                elif digest:
+                    clear(rel, ["corrupt"], now)
         side = checks.sidecar_path(fp)
         err = checks.sidecar_error(side)
         if err:
@@ -875,17 +896,36 @@ def register(host):
             return False
 
     def run_deep(new_cycle):
-        """! @brief Deep-pass files after the cursor until the job's time is up or activity resumes."""
+        """! @brief Deep-pass files after the cursor until the job's time is up, activity
+        resumes, or a damage check read a file at full speed: then the pass rests (no job
+        is claimed) long enough to bring its average back to integrity_deep_mb_per_s."""
         now = time.time()
         if new_cycle:
             meta_set({"deep_cursor": "", "deep_started": now})
         cursor = meta_get("deep_cursor") or ""
         stop_at = time.time() + DEEP_JOB_SECONDS
+        rate = cfg("integrity_deep_mb_per_s")
+        paced = {"rest": 0.0}
 
         def abort():
             """! @brief Stop on user activity, a tier move, a disabled pass."""
             return (not idle_now() or tier_moving()["active"] or not cfg("integrity_enabled")
                     or not cfg("integrity_deep_enabled"))
+
+        def aborted_on(rel):
+            """! @brief Note an aborted check. True when `rel` was aborted ABORTS_MAX times in a
+            row: the pass then moves on (the next cycle checks it) instead of starting the
+            same large file from its first byte every time the server goes idle."""
+            last = run["aborted"]
+            last["n"] = last["n"] + 1 if last.get("rel") == rel else 1
+            last["rel"] = rel
+            if last["n"] >= ABORTS_MAX:
+                log.warning(f"integrity: {rel}: its check was interrupted {last['n']} times; "
+                            "skipped until the next cycle")
+                run["aborted"] = {}
+                return True
+            return False
+
         new = {}
         try:
             while time.time() < stop_at and not abort():
@@ -896,15 +936,27 @@ def register(host):
                     if rel is None:
                         meta_set({"deep_cursor": None, "deep_finished": time.time()})
                         return
+                    fp = host.safe_path(host.media_dir, rel)
+                    src = checks.Source(fp, rate, abort, kind=host.media.kind(rel)) if fp else None
                     try:
-                        hres = health_api["check_file"](rel, abort=abort, stale_only=True)
+                        with file_session.session(fp or rel):
+                            hres = health_api["check_file"](rel, abort=abort, stale_only=True,
+                                                            source=src)
                     except Exception as e:
                         log.warning(f"integrity: health check {rel}: {e}")
                         hres = None
-                    if hres and hres.get("aborted"):
+                    if hres is not None and src is not None and not src.used:
+                        # read at full speed by the check itself (an MP4 / M4A with its
+                        # index at the end cannot be fed in order): owe it back
+                        checks.drop_cache(fp)
+                        paced["rest"] += checks.read_debt(src.size, rate)
+                    if ((hres and hres.get("aborted")) or (src is not None and src.aborted)) \
+                            and not aborted_on(rel):
                         break
                     cursor = MEDIA_PHASE + rel
                     meta_set({"deep_cursor": cursor})
+                    if paced["rest"] > 0:
+                        break
                     continue
                 r = host.db().execute("SELECT rel_path FROM files WHERE rel_path > ? ORDER BY rel_path "
                                       "LIMIT 1", (cursor,)).fetchone()
@@ -913,15 +965,20 @@ def register(host):
                     meta_set({"deep_cursor": cursor})
                     continue
                 try:
-                    res = check_deep(r["rel_path"], new, time.time(), abort=abort, settle=True)
+                    res = check_deep(r["rel_path"], new, time.time(), mb_per_s=rate, abort=abort,
+                                     settle=True, paced=paced)
                 except Exception as e:
                     log.warning(f"integrity: deep check {r['rel_path']}: {e}")
                     res = "skipped"
-                if res == "aborted":
+                if res == "aborted" and not aborted_on(r["rel_path"]):
                     break
                 cursor = r["rel_path"]
                 meta_set({"deep_cursor": cursor})
+                if paced["rest"] > 0:
+                    break
         finally:
+            if paced["rest"] > 0:
+                run["deep_rest_until"] = time.time() + paced["rest"]
             notify(new)
 
     def prune_resolved():
@@ -970,7 +1027,7 @@ def register(host):
             except Exception as e:
                 log.warning(f"integrity: scheduling: {e}")
                 return None
-            if which is None:
+            if which is None or (which == "deep" and now < run["deep_rest_until"]):
                 return None
             run["running"] = which
         return {"pass": which, "new_cycle": fresh}

@@ -7,10 +7,16 @@ Nothing here touches the app; module.py wires them to the DB and the host.
 """
 import hashlib
 import os
+import struct
 import shutil
 import subprocess
 import time
 import xml.etree.ElementTree as ET
+
+try:
+    import file_session            # the deep pass's read, shared with the core's decoder
+except Exception:  # pragma: no cover
+    file_session = None
 
 ## @brief Issue kinds, most severe first: a file keeps only its worst open issue.
 KINDS = ("missing", "corrupt", "invalid", "sidecar", "decode", "invalid_row")
@@ -64,19 +70,180 @@ def hash_file(path, mb_per_s=0.0, abort=None, sleep=time.sleep):
     rate = float(mb_per_s or 0) * 1e6
     t0, done = time.monotonic(), 0
     with open(path, "rb") as f:
-        while True:
-            buf = f.read(CHUNK)
-            if not buf:
-                break
-            h.update(buf)
-            done += len(buf)
-            if abort is not None and abort():
-                return None
-            if rate > 0:
-                ahead = done / rate - (time.monotonic() - t0)
-                if ahead > 0:
-                    sleep(ahead)
+        try:
+            while True:
+                buf = f.read(CHUNK)
+                if not buf:
+                    break
+                h.update(buf)
+                done += len(buf)
+                if abort is not None and abort():
+                    return None
+                if rate > 0:
+                    ahead = done / rate - (time.monotonic() - t0)
+                    if ahead > 0:
+                        sleep(ahead)
+        finally:
+            _drop_cache_fd(f.fileno())
     return h.hexdigest()
+
+
+def _drop_cache_fd(fd):
+    """! @brief Tell the OS this file's cached pages are not needed again (Linux; a no-op
+    elsewhere)."""
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        pass
+
+
+def drop_cache(path):
+    """! @brief Drop a file the background check has finished reading from the page cache.
+    The deep pass reads the whole library: without this, every file it reads pushes
+    something the system and the users need (the DB, programs, thumbnails) out of RAM,
+    and the machine pages it all back in from disk."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        _drop_cache_fd(fd)
+    finally:
+        os.close(fd)
+
+
+def read_debt(size, mb_per_s):
+    """! @brief Seconds the deep pass must rest after a damage check read a file of `size`
+    bytes at full speed itself (not through its Source), so its average stays at
+    `mb_per_s` (0 = no rest)."""
+    rate = float(mb_per_s or 0) * 1e6
+    if rate <= 0 or not size:
+        return 0.0
+    return size / rate
+
+
+## @brief Files up to this size are held in memory for the deep pass's checks (hash and
+# decode / unpack from one read); bigger ones are streamed.
+KEEP_MAX = 256 * 1024 * 1024
+## @brief Top-level box types an ISO media file (MP4 / MOV / M4A / 3GP ...) starts with.
+_ISO_BOXES = {b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot"}
+
+
+def pipeable(path):
+    """! @brief ffprobe can check the file from its bytes in order, on stdin (no seeks).
+    Told from the content, not the name: every container reads front to back except ISO
+    media whose index (the moov box) comes after its media data (mdat)."""
+    try:
+        with open(path, "rb") as f:
+            size = os.fstat(f.fileno()).st_size
+            h = f.read(16)
+            if len(h) < 8 or h[4:8] not in _ISO_BOXES:
+                return len(h) > 0
+            off = 0
+            for _ in range(64):                  # top-level boxes: moov before mdat?
+                f.seek(off)
+                h = f.read(16)
+                if len(h) < 8:
+                    return False
+                n, kind = struct.unpack(">I4s", h[:8])
+                if n == 1 and len(h) >= 16:
+                    n = struct.unpack(">Q", h[8:16])[0]
+                if kind == b"moov":
+                    return True
+                if kind == b"mdat" or n < 8 or off + n >= size:
+                    return False
+                off += n
+    except (OSError, struct.error):
+        pass
+    return False
+
+
+class Source:
+    """! @brief The deep pass's one read of a file: hashed as it streams (at `mb_per_s`),
+    and either kept in memory for the checks that decode or unpack it (pictures, books)
+    or fed to ffprobe's stdin (video and audio in a container it can read in order).
+    Whatever reads it first pays for the read; hash() then costs nothing."""
+
+    def __init__(self, path, mb_per_s=0.0, abort=None, kind=""):
+        self.path, self.rate, self.abort = path, float(mb_per_s or 0), abort
+        try:
+            self.size = os.path.getsize(path)
+        except OSError:
+            self.size = 0
+        av = kind in ("video", "audio")
+        self.keep = not av and self.size <= KEEP_MAX
+        self.pipeable = av and pipeable(path)
+        self.digest = self.data = None
+        self.aborted = False
+
+    @property
+    def used(self):
+        """! @brief The file was read through this Source (its reads were paced)."""
+        return self.digest is not None or self.aborted
+
+    @property
+    def seconds(self):
+        """! @brief How long a paced read of the whole file takes."""
+        return self.size / (self.rate * 1e6) if self.rate > 0 else 0.0
+
+    def _read(self, sink=None, keep=False):
+        h, parts = hashlib.sha256(), []
+        rate, t0, done = self.rate * 1e6, time.monotonic(), 0
+        with open(self.path, "rb") as f:
+            try:
+                while True:
+                    buf = f.read(CHUNK)
+                    if not buf:
+                        break
+                    h.update(buf)
+                    if keep:
+                        parts.append(buf)
+                    if sink is not None:
+                        try:
+                            sink.write(buf)
+                        except (BrokenPipeError, OSError, ValueError):
+                            sink = None          # the checker stopped early: hash on
+                    done += len(buf)
+                    if self.abort is not None and self.abort():
+                        self.aborted = True
+                        return
+                    if rate > 0:
+                        ahead = done / rate - (time.monotonic() - t0)
+                        if ahead > 0:
+                            time.sleep(ahead)
+            finally:
+                _drop_cache_fd(f.fileno())
+                if sink is not None:
+                    try:
+                        sink.close()
+                    except OSError:
+                        pass
+        self.digest = h.hexdigest()
+        if keep:
+            self.data = b"".join(parts)
+            if file_session is not None:
+                file_session.set_data(self.path, self.data)
+
+    def bytes(self):
+        """! @brief The whole file (read now, hashed on the way), or None: too big to hold,
+        a video / song, or the read was aborted."""
+        if self.data is None and self.digest is None and self.keep and not self.aborted:
+            self._read(keep=True)
+        return self.data
+
+    def feed(self, sink):
+        """! @brief Stream the file into `sink` (ffprobe's stdin), hashing it, then close it."""
+        if self.digest is not None or self.aborted:
+            sink.close()
+            return
+        self._read(sink=sink)
+
+    def hash(self):
+        """! @brief The file's SHA-256 (read now unless a check read it already), None when
+        the read was aborted."""
+        if self.digest is None and not self.aborted:
+            self._read()
+        return None if self.aborted else self.digest
 
 
 def sidecar_path(path):

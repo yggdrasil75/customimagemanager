@@ -257,13 +257,15 @@ def _fake_video(monkeypatch, frames_rc, errtext=""):
     monkeypatch.setattr(damage, "_stream_info", lambda p: (info, ""))
     monkeypatch.setattr(damage, "_audio_codecs", lambda p: {"aac"})
     monkeypatch.setattr(damage.shutil, "which", lambda n: "/usr/bin/" + n)
-    pk = "\n".join("%d,%s" % (i, "K_" if i == 0 else "__") for i in range(10))
-    fr = "\n".join(str(i) for i in range(10))
+    # one ffprobe run lists the packets and the decoded frames together
+    pk = ["packet|pos=%d|flags=%s" % (i, "K_" if i == 0 else "__") for i in range(10)]
+    fr = ["frame|pkt_pos=%d" % i for i in range(10)]
 
-    def run(cmd, timeout, abort=None, poll=1.0):
-        if "packet=pos,flags" in cmd:
-            return 0, pk, ""
-        return frames_rc, (fr if frames_rc == 0 else fr.split("\n")[0]), errtext
+    def run(cmd, timeout, abort=None, poll=1.0, feed=None):
+        assert "packet=pos,flags:frame=pkt_pos" in cmd
+        if frames_rc == 0:
+            return 0, "\n".join(pk + fr), errtext
+        return frames_rc, "\n".join(pk + fr[:1]), errtext
     monkeypatch.setattr(damage, "_run", run)
     return damage.video_damage("x.mp4")
 
