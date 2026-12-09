@@ -52,6 +52,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         ["mayaku"],
     "assets":      [],
+    "default_enabled": False,
 }
 
 _SIZES = ["n", "s", "m", "l", "xl", "xxl"]

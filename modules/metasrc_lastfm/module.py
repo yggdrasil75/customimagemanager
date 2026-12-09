@@ -5,6 +5,7 @@ MANIFEST = {
     "description": "Track metadata from last.fm: title, artist, album, top tags as genre. "
                    "Needs a Last.fm API key.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 _API = "https://ws.audioscrobbler.com/2.0/"
 

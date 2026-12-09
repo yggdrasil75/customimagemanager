@@ -38,6 +38,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],
     "assets":      ["tv.js"],
+    "default_enabled": False,
 }
 
 SECTION = "tv"

@@ -5,6 +5,7 @@ MANIFEST = {
     "description": "Tags and source URL for an image found on gelbooru.com by md5; the "
                    "search box doubles as a tag query. API key + user id optional.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 _API = "https://gelbooru.com/index.php"
 

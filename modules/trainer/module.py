@@ -22,6 +22,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],
     "assets":      ["trainer.js", "trainer.css"],
+    "default_enabled": False,
 }
 
 _DDL = """

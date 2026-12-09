@@ -26,6 +26,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],  # zxing-cpp decodes more formats; the OpenCV path always works
     "pip_optional": ["zxing-cpp:zxingcpp"],
+    "default_enabled": False,
 }
 
 

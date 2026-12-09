@@ -39,6 +39,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],
     "assets":      ["movies.js"],
+    "default_enabled": False,
 }
 
 SECTION = "movies"

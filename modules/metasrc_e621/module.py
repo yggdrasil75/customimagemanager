@@ -5,6 +5,7 @@ MANIFEST = {
     "description": "Tags, artist and source URL for an image found on e621.net by md5; "
                    "the search box doubles as a tag query.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 _API = "https://e621.net"
 

@@ -4,6 +4,7 @@ MANIFEST = {
     "id": "metasrc_isbndb", "name": "ISBNdb (books)", "version": "1.0.0",
     "description": "Book metadata from isbndb.com. Needs an ISBNdb API key.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 
 

@@ -27,6 +27,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         ["opencv-contrib-python:cv2"],
     "assets":      [],
+    "default_enabled": False,
 }
 
 _DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")

@@ -7,6 +7,7 @@ MANIFEST = {
     "description": "Comic volume metadata from comicvine.gamespot.com (publisher, year, "
                    "description). Needs a Comic Vine API key.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 _TAGS = re.compile(r"<[^>]+>")
 

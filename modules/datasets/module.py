@@ -32,6 +32,7 @@ MANIFEST = {
     "pip":         [],
     "pip_optional": ["pyarrow"],
     "assets":      ["datasets.js"],
+    "default_enabled": False,
 }
 
 

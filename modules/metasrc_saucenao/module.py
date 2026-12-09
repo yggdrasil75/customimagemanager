@@ -5,6 +5,7 @@ MANIFEST = {
     "description": "Reverse image search: finds where an image came from (Pixiv, Danbooru, "
                    "Twitter, ...) and fills artist / source / title. Needs a SauceNAO API key.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 
 

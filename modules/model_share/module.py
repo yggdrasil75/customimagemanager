@@ -47,6 +47,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],
     "pip_optional": ["ultralytics"],
+    "default_enabled": False,
 }
 
 FEATURE = "model_share"

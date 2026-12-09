@@ -36,6 +36,7 @@ MANIFEST = {
     "core":        False,
     "requires":    ["fetch"],
     "pip":         ["pyicloud", "rich"],
+    "default_enabled": False,
 }
 
 

@@ -40,6 +40,7 @@ MANIFEST = {
     "requires":    ["auth"],
     "pip":         ["pyftpdlib"],
     "pip_optional": ["pyOpenSSL:OpenSSL", "cryptography"],
+    "default_enabled": False,
 }
 
 TAB = "ftp"

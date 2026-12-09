@@ -5,6 +5,7 @@ MANIFEST = {
     "description": "Release metadata from discogs.com: album, artist, year, genre, label. "
                    "Needs a Discogs personal access token.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "default_enabled": False,
 }
 
 
