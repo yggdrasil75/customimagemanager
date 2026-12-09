@@ -13,9 +13,9 @@ With it, the operating system enforces the same rules:
     nfs4_setfacl) is read back into the app, per object or for the library
     (optionally on every "Sync with disk").
 
-Active only when LDAP is enabled and configured (auth mode ldap or both, with a
-server and base DN): only directory accounts and directory groups exist on both
-sides. Local-only accounts and groups without an LDAP DN can't be written to
+Active only when LDAP is enabled and configured, as the ldap module's "ldap"
+service says (auth mode ldap or both, with a server and base DN): only directory
+accounts and directory groups exist on both sides. Local-only accounts and groups without an LDAP DN can't be written to
 disk; they stay app-only and the push reports them.
 
 Mapping (app -> host):
@@ -48,6 +48,7 @@ nfs4_getfacl / nfs4_setfacl on an NFSv4 mount). Owners are set where the server
 account may (Windows: SeRestorePrivilege; NFSv4: root); otherwise the push says so.
 """
 import importlib
+import json
 import os
 import re
 import shutil
@@ -429,16 +430,20 @@ class HostAcl:
         return self.host.config.get(self.s[key], default)
 
     def ldap(self):
+        """! @brief The directory settings from the ldap module's service ({} without it)."""
+        svc = self.host.get_service("ldap")
         try:
-            return self.host.core.authmgr.cfg()
+            return dict(svc["settings"]()) if svc else {}
         except Exception:
             return {}
 
     def ldap_active(self):
-        c = self.ldap()
-        lc = c.get("ldap") or {}
-        return bool(c.get("enabled", True) and c.get("mode") in ("ldap", "both")
-                    and lc.get("server") and lc.get("base_dn"))
+        """! @brief The ldap module is on, the auth mode uses it, and a directory is set."""
+        svc = self.host.get_service("ldap")
+        try:
+            return bool(svc and svc["active"]())
+        except Exception:
+            return False
 
     def backend(self):
         want = str(self.cfg("backend", "auto") or "auto")
@@ -462,7 +467,7 @@ class HostAcl:
             out["reason"] = "turned off"
             return out
         if not out["ldap"]:
-            out["reason"] = "LDAP is not enabled and configured (Settings -> Users / app_config auth.ldap)"
+            out["reason"] = "LDAP is not enabled and configured (the ldap module, Settings > LDAP and auth.mode)"
             return out
         b = self.backend()
         now = time.time()
@@ -482,7 +487,7 @@ class HostAcl:
         d = str(self.cfg("domain", "") or "").strip()
         if d:
             return d
-        base = (self.ldap().get("ldap") or {}).get("base_dn", "")
+        base = self.ldap().get("base_dn", "")
         if kind == "nfs4":
             try:
                 with open("/etc/idmapd.conf") as fh:
@@ -505,8 +510,15 @@ class HostAcl:
         return self.host.db().execute("SELECT username, source FROM auth_users WHERE id=?", (uid,)).fetchone()
 
     def _group_cn(self, gid):
-        r = self.host.db().execute("SELECT ldap_dn FROM auth_groups WHERE id=?", (gid,)).fetchone()
-        return cn_of(r["ldap_dn"]) if r else ""
+        """! @brief The CN of the group's LDAP DN: its "LDAP group DN" field (modules/ldap)."""
+        r = self.host.db().execute("SELECT extra FROM auth_groups WHERE id=?", (gid,)).fetchone()
+        if r is None:
+            return ""
+        try:
+            extra = json.loads(r["extra"] or "{}")
+        except Exception:
+            extra = {}
+        return cn_of((extra if isinstance(extra, dict) else {}).get("ldap_dn") or "")
 
     def is_group(self, e):
         return str(e.get("who", "")).startswith("group:") or bool(e.get("group")) or e.get("who") == INFRA_ADMINS
@@ -526,7 +538,7 @@ class HostAcl:
             return ""
 
     def admin_group(self, kind):
-        cn = cn_of((self.ldap().get("ldap") or {}).get("admin_group_dn", ""))
+        cn = cn_of(self.ldap().get("admin_group_dn", ""))
         return self._account(cn, kind) if cn else ""
 
     def host_principal(self, e, kind, owner):
@@ -599,8 +611,9 @@ class HostAcl:
             r = db.execute("SELECT id FROM auth_users WHERE username=?", (name,)).fetchone()
             if r is not None:
                 return f"user:{r['id']}"
-        for r in db.execute("SELECT id, ldap_dn FROM auth_groups WHERE ldap_dn IS NOT NULL AND ldap_dn<>''"):
-            if cn_of(r["ldap_dn"]).lower() == name.lower():
+        for r in db.execute("SELECT id FROM auth_groups ORDER BY id"):
+            cn = self._group_cn(r["id"])
+            if cn and cn.lower() == name.lower():
                 return f"group:{r['id']}"
         if not is_group and kind == "windows":
             r = db.execute("SELECT id FROM auth_groups WHERE name=?", (name,)).fetchone()

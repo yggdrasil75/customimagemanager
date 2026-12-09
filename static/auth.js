@@ -149,8 +149,7 @@
     const t = document.getElementById('cim-grp-table');
     if (!t) return;
     t.innerHTML = '<tr style="text-align:left;color:var(--cim-gray-400, #9ca3af)"><th>' + _t('users.col.group') + '</th><th>' + _t('users.col.members') + '</th><th>' + _t('users.col.role') + '</th>' +
-      '<th title="' + _t('users.col.ldap_dn_title') + '">' + _t('users.col.ldap_dn') + '</th>' +
-      xfFor('group').map(f => '<th>' + esc(f.label) + '</th>').join('') + '<th></th></tr>';
+      xfFor('group').map(f => '<th title="' + esc(f.help || '') + '">' + esc(f.label) + '</th>').join('') + '<th></th></tr>';
     _groups.forEach(g => {
       const tr = document.createElement('tr');
       tr.style.borderTop = '1px solid var(--cim-gray-700, #374151)';
@@ -159,10 +158,7 @@
         '<td>' + (g.member_count != null ? g.member_count : '') + '</td>' +
         '<td><select data-grole="' + g.id + '" style="background:var(--cim-gray-900, #111827);color:var(--cim-gray-200, #e5e7eb);' +
         'border:1px solid var(--cim-gray-700, #374151);border-radius:5px;padding:2px">' + roleOptions(g.role) + '</select></td>' +
-        '<td><input data-gdn="' + g.id + '" value="' + esc(g.ldap_dn || '') + '" placeholder="CN=...,OU=..." ' +
-        'style="width:100%;min-width:90px;background:var(--cim-gray-900, #111827);color:var(--cim-gray-200, #e5e7eb);' +
-        'border:1px solid var(--cim-gray-700, #374151);border-radius:5px;padding:2px"></td>' +
-        xfFor('group').map(f => '<td>' + xfSelect(f, (g.extra || {})[f.key], 'data-gxf="' + f.key + '" data-gid="' + g.id + '"') + '</td>').join('') +
+                xfFor('group').map(f => '<td>' + xfSelect(f, (g.extra || {})[f.key], 'data-gxf="' + f.key + '" data-gid="' + g.id + '"') + '</td>').join('') +
         '<td style="text-align:right;white-space:nowrap">' +
         '<button data-gfeat="' + g.id + '" style="background:var(--cim-accent2-800, #3730a3);color:var(--cim-accent2-100, #e0e7ff);border:0;' +
         'border-radius:5px;padding:3px 8px;cursor:pointer;margin-right:4px">' + _t('users.features') + '</button>' +
@@ -174,11 +170,6 @@
       const r2 = await post('/api/auth/groups/update', { id: +s.dataset.grole, role: s.value });
       if (!r2.ok) err((await r2.json()).error || _t('users.update_failed'));
       refreshGroups(); refreshUsers();
-    });
-    t.querySelectorAll('[data-gdn]').forEach(s => s.onchange = async () => {
-      const r2 = await post('/api/auth/groups/update', { id: +s.dataset.gdn, ldap_dn: s.value });
-      if (!r2.ok) err((await r2.json()).error || _t('users.update_failed'));
-      refreshGroups();
     });
     t.querySelectorAll('[data-gxf]').forEach(s => s.onchange = async () => {
       const r2 = await post('/api/auth/groups/update', { id: +s.dataset.gid, extra: { [s.dataset.gxf]: s.value } });
@@ -257,7 +248,14 @@
     return opts.map(o => '<option value="' + esc(o.value) + '"' + ((o.value || '') === (sel || '') ? ' selected' : '') +
       '>' + esc(o.label) + '</option>').join('');
   }
+  /** @brief The editor for one account field: a select, or a text box for kind "text"
+   *  (a directory group name a sign-in module maps onto the group). */
   function xfSelect(f, sel, attrs) {
+    if (f.kind === 'text') {
+      return '<input ' + attrs + ' value="' + esc(sel || '') + '" title="' + esc(f.help || f.label) + '" placeholder="' +
+        esc(f.label) + '" style="width:100%;min-width:90px;background:var(--cim-gray-900, #111827);color:var(--cim-gray-200, #e5e7eb);' +
+        'border:1px solid var(--cim-gray-700, #374151);border-radius:5px;padding:2px">';
+    }
     return '<select ' + attrs + ' title="' + esc(f.help || f.label) + '" style="background:var(--cim-gray-900, #111827);color:var(--cim-gray-200, #e5e7eb);border:1px solid var(--cim-gray-700, #374151);border-radius:5px;padding:2px">' +
       xfOptions(f, sel) + '</select>';
   }

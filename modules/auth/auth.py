@@ -1,8 +1,19 @@
 """! @file
-@brief Authentication: local (SQLite, pbkdf2) and/or LDAP / AD accounts,
-server-side cookie sessions, CSRF and per-feature permission gates.
-Configured under "auth" in app_config.json (enabled, mode local | ldap | both,
-session_days, ldap).
+@brief Authentication: local (SQLite, pbkdf2) accounts, server-side cookie
+sessions, CSRF and per-feature permission gates.
+Configured under "auth" in app_config.json (enabled, mode, session_days).
+
+Other account sources are modules, on equal terms; the core names none of them:
+  * a password backend (host.register_password_backend) checks a username and
+    password against something else (a directory); `mode` picks which run:
+    "local", a backend's name for that backend only, or "both" for every backend
+    and then the local accounts. A mode naming a backend that is not loaded
+    falls back to local accounts, so turning a module off never locks the
+    local admin out.
+  * a login provider (host.register_login_provider) puts a button on the login
+    page that starts its own flow (OIDC / OAuth2) and ends in start_session().
+Both create their users with upsert_external_user() and map their directory
+groups onto local groups with sync_external_groups().
 """
 
 import json
@@ -19,8 +30,6 @@ from werkzeug.security import generate_password_hash, check_password_hash
 import features
 import capabilities
 from cimlogger import audit
-from optional_deps import optional_import
-ldap3, _HAVE_LDAP3 = optional_import("ldap3")
 
 log = logging.getLogger("auth")
 if not log.handlers:
@@ -28,7 +37,8 @@ if not log.handlers:
 log.setLevel(logging.INFO)
 
 COOKIE_NAME = "cim_session"
-# Usernames reach LDAP DN templates and filters: this allowlist is the injection defence.
+# Usernames reach password backends' queries (directory DN templates and filters): this
+# allowlist is the injection defence; external_username() applies it to names from elsewhere.
 _USERNAME_RE = re.compile(r"^[\w.@+-]{1,128}$")
 # (ip, username) -> [failures, first failure time]
 _LOGIN_FAILS = {}
@@ -123,19 +133,45 @@ def add_public_prefix(prefix):
         _PUBLIC_PREFIXES.append(prefix)
 
 # Per-account fields modules add (host.add_account_field):
-# key -> {label, options, scopes, help}. Stored in the `extra` JSON of
+# key -> {label, options, scopes, help, kind, module_id}. Stored in the `extra` JSON of
 # auth_users / auth_groups; a user's value beats the group's.
 _ACCOUNT_FIELDS = {}
+## @brief fn(key, default) -> text in the request's language (set by the app, as features').
+_TRANSLATE = None
 
 
-def register_account_field(key, label, *, options=None, scopes=("user", "group"), help=None):
-    """! @brief Add a field to the user / group editor."""
+def set_translator(fn):
+    """! @brief How account field texts are translated: fn(catalog key, default)."""
+    global _TRANSLATE
+    _TRANSLATE = fn
+
+
+def _tr(key, default):
+    """! @brief `key` through the translator, else `default`."""
+    if _TRANSLATE is None:
+        return default
+    try:
+        return _TRANSLATE(key, default)
+    except Exception:
+        return default
+
+
+def register_account_field(key, label, *, options=None, scopes=("user", "group"), help=None,
+                           kind="select", module_id=None):
+    """! @brief Add a field to the user / group editor.
+    @param kind       "select" (a choice from `options`) or "text" (free text, e.g. a
+                      directory group name a sign-in module maps onto the group).
+    @param module_id  whose catalog has its texts: <module>.account_fields.<key>.label,
+                      .help and .options.<value>; `label` / `help` are the fallback.
+    """
     key = str(key or "").strip()
     if not key or not key.replace("_", "").isalnum():
         raise ValueError("account field key: letters, digits and _ only")
+    if kind not in ("select", "text"):
+        raise ValueError("account field kind: select or text")
     _ACCOUNT_FIELDS[key] = {"key": key, "label": label or key, "options": options,
                             "scopes": tuple(s for s in scopes if s in ("user", "group")),
-                            "help": help or ""}
+                            "help": help or "", "kind": kind, "module_id": module_id}
     return key
 
 
@@ -149,8 +185,12 @@ def account_fields():
                 opts = opts()
             except Exception:
                 opts = []
-        out.append({"key": f["key"], "label": f["label"], "options": opts or [],
-                    "scopes": list(f["scopes"]), "help": f["help"]})
+        ns = (f"{f['module_id']}." if f["module_id"] else "") + f"account_fields.{f['key']}."
+        opts = [dict(o, label=_tr(f"{ns}options.{o.get('value')}", o.get("label")))
+                if isinstance(o, dict) else o for o in (opts or [])]
+        out.append({"key": f["key"], "label": _tr(ns + "label", f["label"]), "options": opts,
+                    "scopes": list(f["scopes"]),
+                    "help": _tr(ns + "help", f["help"]) if f["help"] else "", "kind": f["kind"]})
     return out
 
 
@@ -166,34 +206,17 @@ def _clean_extra(raw, scope):
         f = allowed.get(k)
         if f is None:
             raise ValueError(f"unknown account field {k!r}")
-        v = "" if v is None else str(v)
-        if v and f["options"] and v not in {str(o.get("value")) for o in f["options"]}:
+        v = "" if v is None else str(v).strip()[:1024]
+        if v and f["kind"] == "select" and f["options"] and v not in {str(o.get("value")) for o in f["options"]}:
             raise ValueError(f"invalid value for {k!r}")
         out[k] = v
     return out
 
 
-_DEFAULT_LDAP = {
-    "server": "",
-    "use_ssl": False,
-    "start_tls": True,
-    "base_dn": "",
-    "user_dn_template": "",
-    "bind_dn": "",
-    "bind_password": "",
-    "user_search_filter": "(&(objectClass=user)(sAMAccountName={username}))",
-    "attr_username": "sAMAccountName",
-    "attr_email": "mail",
-    "attr_display_name": "displayName",
-    "admin_group_dn": "",
-    "member_attr": "memberOf",
-}
-
 _DEFAULT_CFG = {
     "enabled": True,
-    "mode": "local",  # local | ldap | both
+    "mode": "local",  # local | <a password backend's name> | both
     "session_days": 14,
-    "ldap": dict(_DEFAULT_LDAP),
 }
 
 class Auth:
@@ -213,14 +236,15 @@ class Auth:
         # fn(user_row, login_data) -> None to allow, or (json_dict, status) to stop the
         # login (a second factor the module asks for; see host.register_login_check)
         self.login_checks = []
+        # name -> fn(username, password) -> user row or None (host.register_password_backend)
+        self.password_backends = {}
+        # fn() -> [{id, label, url}]: buttons on the login page (host.register_login_provider)
+        self.login_providers = []
 
     def cfg(self):
         raw = self._get_cfg() or {}
         merged = dict(_DEFAULT_CFG)
-        merged.update({k: v for k, v in raw.items() if k != "ldap"})
-        ldap = dict(_DEFAULT_LDAP)
-        ldap.update(raw.get("ldap") or {})
-        merged["ldap"] = ldap
+        merged.update(raw)
         return merged
 
     def enabled(self):
@@ -232,8 +256,8 @@ class Auth:
         CREATE TABLE IF NOT EXISTS auth_users (
             id            INTEGER PRIMARY KEY AUTOINCREMENT,
             username      TEXT UNIQUE NOT NULL COLLATE NOCASE,
-            source        TEXT NOT NULL DEFAULT 'local',   -- local | ldap
-            password_hash TEXT,                            -- null for ldap users
+            source        TEXT NOT NULL DEFAULT 'local',   -- local, or the source a sign-in module gave it
+            password_hash TEXT,                            -- null for external users
             display_name  TEXT,
             email         TEXT,
             is_admin      INTEGER NOT NULL DEFAULT 0,
@@ -272,8 +296,6 @@ class Auth:
         have_g = {row[1] for row in db.execute("PRAGMA table_info(auth_groups)")}
         if "extra" not in have_g:
             db.execute("ALTER TABLE auth_groups ADD COLUMN extra TEXT")
-        if "ldap_dn" not in have_g:
-            db.execute("ALTER TABLE auth_groups ADD COLUMN ldap_dn TEXT")
         # A user belongs to any number of groups. auth_users.group_id stays as the
         # first one, for readers that predate the list; the single value it held
         # becomes the first membership.
@@ -281,7 +303,7 @@ class Auth:
         CREATE TABLE IF NOT EXISTS auth_user_groups (
             user_id   INTEGER NOT NULL,
             group_id  INTEGER NOT NULL,
-            source    TEXT NOT NULL DEFAULT 'local',   -- local | ldap (synced at sign-in)
+            source    TEXT NOT NULL DEFAULT 'local',   -- local, or a module's source (synced at sign-in)
             PRIMARY KEY (user_id, group_id)
         );
         CREATE INDEX IF NOT EXISTS idx_aug_group ON auth_user_groups(group_id);
@@ -310,8 +332,7 @@ class Auth:
         keys = r.keys()
         d = {"id": r["id"], "name": r["name"], "role": r["role"],
              "perms": self._load_perms(r["perms"]),
-             "extra": self._load_perms(r["extra"] if "extra" in keys else None),
-             "ldap_dn": (r["ldap_dn"] if "ldap_dn" in keys else None) or ""}
+             "extra": self._load_perms(r["extra"] if "extra" in keys else None)}
         if members is not None:
             d["member_count"] = members
         return d
@@ -467,29 +488,59 @@ class Auth:
             self.set_user_groups(self.get_user(username)["id"], group_ids)
         return self._row_to_user(self.get_user(username))
 
-    def sync_ldap_groups(self, user_id, member_of):
-        """! @brief Make the user's LDAP-sourced memberships the local groups whose
-        ldap_dn is in `member_of` (case-insensitive). Memberships set by hand stay."""
-        dns = {str(d or "").strip().lower() for d in member_of or () if d}
-        rows = self._db().execute(
-            "SELECT id, ldap_dn FROM auth_groups WHERE ldap_dn IS NOT NULL AND ldap_dn<>''").fetchall()
-        self.set_user_groups(user_id, [r["id"] for r in rows if r["ldap_dn"].strip().lower() in dns],
-                             source="ldap")
+    def group_ids_matching(self, field_key, values):
+        """! @brief Ids of the groups whose account field `field_key` (a group extra a
+        module registered, such as a directory group name) is one of `values`, compared
+        case-insensitively. Groups with the field empty never match."""
+        want = {str(v or "").strip().lower() for v in values or () if v}
+        if not want:
+            return []
+        out = []
+        for r in self._db().execute("SELECT id, extra FROM auth_groups ORDER BY id"):
+            v = str(self._load_perms(r["extra"]).get(field_key) or "").strip().lower()
+            if v and v in want:
+                out.append(r["id"])
+        return out
 
-    def _upsert_ldap_user(self, username, display_name, email, is_admin):
+    def sync_external_groups(self, user_id, source, group_ids):
+        """! @brief Make the user's `source` memberships (a sign-in module's) exactly
+        `group_ids`; memberships set by hand or by another source stay."""
+        self.set_user_groups(user_id, group_ids, source=source)
+
+    @staticmethod
+    def external_username(name):
+        """! @brief `name` as a username when it is a valid one, else None."""
+        name = str(name or "").strip()
+        return name if _USERNAME_RE.match(name) else None
+
+    def upsert_external_user(self, username, source, display_name=None, email=None, is_admin=None):
+        """! @brief Create or refresh an account another system vouches for, and stamp
+        last_login. A new account is `source`; an existing one keeps its source (the
+        caller decides whether a name collision is acceptable).
+        @param is_admin  True / False sets the flag (a directory admin group); None
+                         leaves an existing account's flag alone (new accounts: off).
+        @return the user row.
+        """
+        username = self.external_username(username)
+        if username is None:
+            raise ValueError("invalid username")
         db = self._db()
         existing = self.get_user(username)
         now = datetime.utcnow().isoformat()
         if existing:
-            db.execute(
-                "UPDATE auth_users SET display_name=?, email=?, is_admin=?, "
-                "last_login=? WHERE id=?",
-                (display_name, email, 1 if is_admin else 0, now, existing["id"]))
+            sets, vals = ["last_login=?"], [now]
+            if display_name:
+                sets.append("display_name=?"); vals.append(display_name)
+            if email:
+                sets.append("email=?"); vals.append(email)
+            if is_admin is not None:
+                sets.append("is_admin=?"); vals.append(1 if is_admin else 0)
+            db.execute(f"UPDATE auth_users SET {','.join(sets)} WHERE id=?", (*vals, existing["id"]))
         else:
             db.execute(
                 "INSERT INTO auth_users(username,source,display_name,email,"
                 "is_admin,created_at,last_login) VALUES(?,?,?,?,?,?,?)",
-                (username, "ldap", display_name, email,
+                (username, source, display_name or username, email,
                  1 if is_admin else 0, now, now))
         db.commit()
         return self.get_user(username)
@@ -529,27 +580,24 @@ class Auth:
             f"UPDATE auth_users SET {','.join(sets)} WHERE id=?", vals)
         self._db().commit()
 
-    def create_group(self, name, role="custom", perms=None, extra=None, ldap_dn=None):
+    def create_group(self, name, role="custom", perms=None, extra=None):
         name = (name or "").strip()
         if not name:
             raise ValueError("group name required")
         db = self._db()
         db.execute(
-            "INSERT INTO auth_groups(name,role,perms,created_at,extra,ldap_dn) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO auth_groups(name,role,perms,created_at,extra) VALUES(?,?,?,?,?)",
             (name, role or "custom", json.dumps(perms or {}),
              datetime.utcnow().isoformat(),
-             json.dumps({k: v for k, v in _clean_extra(extra or {}, "group").items() if v}),
-             (ldap_dn or "").strip() or None))
+             json.dumps({k: v for k, v in _clean_extra(extra or {}, "group").items() if v})))
         db.commit()
         r = db.execute("SELECT * FROM auth_groups WHERE name=?", (name,)).fetchone()
         return self._group_dict(r, 0)
 
     def update_group(self, group_id, name=None, role=None, perms=None, extra=None,
-                     ldap_dn=None, members=None):
+                     members=None):
         """! @brief Change a group; `members` (user ids) replaces its hand-set members."""
         sets, vals = [], []
-        if ldap_dn is not None:
-            sets.append("ldap_dn=?"); vals.append(str(ldap_dn).strip() or None)
         if members is not None:
             db = self._db()
             ids = []
@@ -617,22 +665,50 @@ class Auth:
                 log.error("user hook user.deleted failed: %s", e)
 
     def authenticate(self, username, password):
-        """! @brief Check credentials against the configured mode.
+        """! @brief Check credentials against the configured mode: "local", one
+        password backend by name, or "both" (every backend, then local accounts).
         @return the user row, or None.
         """
-        mode = self.cfg().get("mode", "local")
+        mode = str(self.cfg().get("mode") or "local")
         username = (username or "").strip()
         if not _USERNAME_RE.match(username) or password is None:
             return None
-
-        if mode in ("ldap", "both"):
-            u = self._auth_ldap(username, password)
-            if u:
-                return u
-            if mode == "ldap":
-                return None
-        # local, or the fallback of "both"
+        if mode == "both":
+            for name, backend in list(self.password_backends.items()):
+                u = self._try_backend(name, backend, username, password)
+                if u:
+                    return u
+        elif mode != "local":
+            backend = self.password_backends.get(mode)
+            if backend is not None:
+                return self._try_backend(mode, backend, username, password)
+            # the module is off or failed to load: local accounts still work, so the
+            # local admin can sign in and fix it
+            log.error("auth mode %r: no such sign-in module is loaded; "
+                      "using local accounts only", mode)
         return self._auth_local(username, password)
+
+    def _try_backend(self, name, backend, username, password):
+        """! @brief One password backend; an exception counts as a refusal. A
+        disabled account is refused whatever the backend says."""
+        try:
+            u = backend(username, password)
+        except Exception as e:
+            log.error("password backend %s failed: %s", name, e)
+            return None
+        if u is None or u["disabled"]:
+            return None
+        return u
+
+    def local_accounts_on(self):
+        """! @brief True when password sign-in reaches the local accounts: mode local
+        or both, or a mode whose backend is not loaded (the fallback)."""
+        mode = str(self.cfg().get("mode") or "local")
+        return mode in ("local", "both") or mode not in self.password_backends
+
+    def password_modes(self):
+        """! @brief The values `mode` can take on this server."""
+        return ["local", *sorted(self.password_backends), "both"]
 
     def _auth_local(self, username, password):
         r = self.get_user(username)
@@ -645,138 +721,6 @@ class Auth:
                            (datetime.utcnow().isoformat(), r["id"]))
         self._db().commit()
         return self.get_user(username)
-
-    def _auth_ldap(self, username, password):
-        if not _HAVE_LDAP3:
-            log.error("ldap mode configured but ldap3 is not installed "
-                      "(pip install ldap3)")
-            return None
-        c = self.cfg()["ldap"]
-        if not c.get("server") or not c.get("base_dn"):
-            log.error("ldap mode configured but server/base_dn missing")
-            return None
-
-        server = ldap3.Server(
-            c["server"], use_ssl=bool(c.get("use_ssl")),
-            get_info=ldap3.NONE)
-
-        user_dn = None
-        display_name = username
-        email = None
-        member_of = []
-
-        if c.get("user_dn_template"):
-            bind_id = c["user_dn_template"].format(username=username)
-            try:
-                conn = ldap3.Connection(
-                    server, user=bind_id, password=password,
-                    auto_bind=self._autobind(c))
-            except Exception as e:
-                log.info("ldap direct bind failed for %s: %s", username, e)
-                return None
-            info = self._ldap_lookup(conn, c, username)
-            if info:
-                display_name = info.get("display_name") or display_name
-                email = info.get("email")
-                member_of = info.get("member_of", [])
-            conn.unbind()
-        else:
-            if not c.get("bind_dn"):
-                log.error("ldap: need either user_dn_template or a bind_dn "
-                          "service account")
-                return None
-            try:
-                svc = ldap3.Connection(
-                    server, user=c["bind_dn"], password=c.get("bind_password"),
-                    auto_bind=self._autobind(c))
-            except Exception as e:
-                log.error("ldap service bind failed: %s", e)
-                return None
-            filt = c["user_search_filter"].format(
-                username=ldap3.utils.conv.escape_filter_chars(username))
-            attrs = [a for a in (c.get("attr_email"),
-                                 c.get("attr_display_name"),
-                                 c.get("member_attr")) if a]
-            svc.search(c["base_dn"], filt, attributes=attrs)
-            if not svc.entries:
-                svc.unbind()
-                log.info("ldap: user %s not found", username)
-                return None
-            entry = svc.entries[0]
-            user_dn = entry.entry_dn
-            display_name = self._attr(entry, c.get("attr_display_name")) or username
-            email = self._attr(entry, c.get("attr_email"))
-            member_of = self._attr_list(entry, c.get("member_attr"))
-            svc.unbind()
-            try:
-                uc = ldap3.Connection(server, user=user_dn, password=password,
-                                      auto_bind=self._autobind(c))
-                uc.unbind()
-            except Exception as e:
-                log.info("ldap user bind failed for %s: %s", username, e)
-                return None
-
-        admin_dn = (c.get("admin_group_dn") or "").lower()
-        is_admin = bool(admin_dn) and any(
-            admin_dn == (g or "").lower() for g in member_of)
-
-        self._upsert_ldap_user(username, display_name, email, is_admin)
-        r = self.get_user(username)
-        if r:
-            try:
-                self.sync_ldap_groups(r["id"], member_of)
-            except Exception as e:  # a group sync problem never blocks the sign-in
-                log.error("ldap group sync for %s failed: %s", username, e)
-        if r and r["disabled"]:
-            return None
-        return r
-
-    @staticmethod
-    def _autobind(c):
-        return ldap3.AUTO_BIND_TLS_BEFORE_BIND if c.get("start_tls") \
-            else ldap3.AUTO_BIND_NO_TLS
-
-    def _ldap_lookup(self, conn, c, username):
-        try:
-            filt = c["user_search_filter"].format(username=username)
-            attrs = [a for a in (c.get("attr_email"),
-                                 c.get("attr_display_name"),
-                                 c.get("member_attr")) if a]
-            conn.search(c["base_dn"], filt, attributes=attrs)
-            if not conn.entries:
-                return None
-            e = conn.entries[0]
-            return {
-                "display_name": self._attr(e, c.get("attr_display_name")),
-                "email": self._attr(e, c.get("attr_email")),
-                "member_of": self._attr_list(e, c.get("member_attr")),
-            }
-        except Exception:
-            return None
-
-    @staticmethod
-    def _attr(entry, name):
-        if not name:
-            return None
-        try:
-            v = entry[name].value
-            if isinstance(v, list):
-                return v[0] if v else None
-            return v
-        except Exception:
-            return None
-
-    @staticmethod
-    def _attr_list(entry, name):
-        if not name:
-            return []
-        try:
-            v = entry[name].value
-            if v is None:
-                return []
-            return v if isinstance(v, list) else [v]
-        except Exception:
-            return []
 
     def _new_session(self, user_id):
         token = secrets.token_urlsafe(32)
@@ -804,6 +748,41 @@ class Auth:
             self._db().commit()
             return None
         return r
+
+    def start_session(self, resp, user_row):
+        """! @brief Sign `user_row` in on this browser: a new session, its cookie set
+        on `resp`, last_login stamped. For login providers (OIDC) that have proved
+        who the user is themselves; the password route uses it too.
+        @return the CSRF token of the new session.
+        """
+        token, csrf = self._open_session(user_row)
+        self._set_session_cookie(resp, token)
+        return csrf
+
+    def _open_session(self, user_row):
+        """! @brief A new session for the user, last_login stamped; (token, csrf)."""
+        token, csrf = self._new_session(user_row["id"])
+        self._db().execute("UPDATE auth_users SET last_login=? WHERE id=?",
+                           (datetime.utcnow().isoformat(), user_row["id"]))
+        self._db().commit()
+        return token, csrf
+
+    def _set_session_cookie(self, resp, token):
+        secure = (request.is_secure or
+                  request.headers.get("X-Forwarded-Proto", "").lower() == "https")
+        resp.set_cookie(
+            COOKIE_NAME, token, httponly=True, samesite="Lax",
+            secure=secure, max_age=self.cfg().get("session_days", 14) * 86400)
+
+    def providers(self):
+        """! @brief The login page's provider buttons, [{id, label, url}]."""
+        out = []
+        for fn in self.login_providers:
+            try:
+                out.extend(p for p in (fn() or []) if p.get("id") and p.get("url"))
+            except Exception as e:
+                log.error("login provider failed: %s", e)
+        return out
 
     def revoke(self, token):
         self._db().execute("DELETE FROM auth_sessions WHERE token=?", (token,))
@@ -883,7 +862,10 @@ class Auth:
             return jsonify({
                 "enabled": c.get("enabled", True),
                 "mode": c.get("mode", "local"),
-                "needs_bootstrap": self.enabled() and self.user_count() == 0,
+                "needs_bootstrap": self.enabled() and self.user_count() == 0 and self.local_accounts_on(),
+                # sign-in buttons modules add (OIDC / OAuth2): label + where to go
+                "providers": [{"id": p["id"], "label": p.get("label") or p["id"], "url": p["url"]}
+                              for p in self.providers()],
             })
 
         @app.route("/api/auth/login", methods=["POST"])
@@ -901,8 +883,7 @@ class Auth:
             if (fails and fails[0] >= _LOGIN_MAX) or _client_blocked(client, now):
                 return jsonify({"error": "too many failed attempts, try later"}), 429
 
-            if (self.enabled() and self.user_count() == 0
-                    and self.cfg().get("mode") in ("local", "both")):
+            if self.enabled() and self.user_count() == 0 and self.local_accounts_on():
                 try:
                     self.create_local_user(username, password, is_admin=True)
                     log.info("bootstrap: created initial admin %r", username)
@@ -925,17 +906,9 @@ class Auth:
                         _note_failure(client, username, now)
                     return jsonify(body), status
             _LOGIN_FAILS.pop(key, None)
-            token, csrf = self._new_session(u["id"])
-            resp = jsonify({
-                "ok": True,
-                "user": self._row_to_user(u),
-                "csrf": csrf,
-            })
-            secure = (request.is_secure or
-                      request.headers.get("X-Forwarded-Proto", "").lower() == "https")
-            resp.set_cookie(
-                COOKIE_NAME, token, httponly=True, samesite="Lax",
-                secure=secure, max_age=self.cfg().get("session_days", 14) * 86400)
+            token, csrf = self._open_session(u)
+            resp = jsonify({"ok": True, "user": self._row_to_user(u), "csrf": csrf})
+            self._set_session_cookie(resp, token)
             return resp
 
         @app.route("/api/auth/logout", methods=["POST"])
@@ -961,7 +934,7 @@ class Auth:
             if not g.get("user"):
                 return jsonify({"error": "not logged in"}), 401
             if g.user["source"] != "local":
-                return jsonify({"error": "password managed by LDAP"}), 400
+                return jsonify({"error": f"password managed by {g.user['source']}"}), 400
             data = request.get_json(silent=True) or {}
             old = data.get("old_password", "")
             new = data.get("new_password", "")
@@ -1013,7 +986,8 @@ class Auth:
             return jsonify({"users": self.list_users(),
                             "groups": self.list_groups(),
                             "account_fields": account_fields(),
-                            "mode": self.cfg().get("mode")})
+                            "mode": self.cfg().get("mode"),
+                            "modes": self.password_modes()})
 
         @app.route("/api/auth/users/create", methods=["POST"])
         @require_admin
@@ -1106,8 +1080,7 @@ class Auth:
                     return jsonify({"error": "unknown role"}), 400
                 grp = self.create_group(
                     d.get("name"), role=d.get("role") or "custom",
-                    perms=d.get("perms") or {}, extra=d.get("extra"),
-                    ldap_dn=d.get("ldap_dn"))
+                    perms=d.get("perms") or {}, extra=d.get("extra"))
                 if isinstance(d.get("members"), list):
                     self.update_group(grp["id"], members=d["members"])
             except Exception as e:
@@ -1130,7 +1103,7 @@ class Auth:
             try:
                 self.update_group(gid, name=d.get("name"), role=d.get("role"),
                                   perms=d.get("perms"), extra=d.get("extra"),
-                                  ldap_dn=d.get("ldap_dn"), members=d.get("members"))
+                                  members=d.get("members"))
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
             return jsonify({"ok": True})

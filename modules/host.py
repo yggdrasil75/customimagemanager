@@ -283,13 +283,19 @@ class Host:
         """! @brief A user's value for a per-user setting, else its default."""
         return self.core.user_setting(key, username)
 
-    def add_account_field(self, key, label, *, options=None, scopes=("user", "group"), help=None):
+    def add_account_field(self, key, label, *, options=None, scopes=("user", "group"), help=None,
+                          kind="select"):
         """! @brief Add a field an admin sets per account and/or group in Settings > Users.
         A user's value beats the group's; read it from g.user["account"][key].
         @param options  [{value, label}] or a callable returning them ("" = unset).
+        @param kind     "select" (from options) or "text" (free text, such as the
+                        directory group a sign-in module maps onto a local group).
+        Texts: account_fields.<key>.label / .help / .options.<value> in the module's
+        locales, `label` / `help` being the fallback.
         """
         return self.core.auth.register_account_field(key, label, options=options,
-                                                      scopes=scopes, help=help)
+                                                      scopes=scopes, help=help, kind=kind,
+                                                      module_id=self._current_module)
 
     def update_file(self, target=None, **kw):
         """! @brief Write file metadata or a per-file DB row (core update_file).
@@ -842,6 +848,28 @@ class Host:
                    answer the login request instead; a 4xx counts as a failed attempt.
         """
         self.core.authmgr.login_checks.append(fn)
+
+    def register_password_backend(self, name, fn):
+        """! @brief Add a place usernames and passwords are checked (a directory).
+        The auth "mode" setting picks it by `name` ("both" runs every backend, then
+        the local accounts).
+        @param fn  fn(username, password) -> the user row (create or refresh it with
+                   core.authmgr.upsert_external_user), or None to refuse. Disabled
+                   accounts are refused by the core whatever fn returns.
+        """
+        name = str(name or "").strip().lower()
+        if not name or name in ("local", "both") or not name.replace("_", "").isalnum():
+            raise ValueError("password backend name: letters, digits and _, not local / both")
+        self.core.authmgr.password_backends[name] = fn
+
+    def register_login_provider(self, fn):
+        """! @brief Add sign-in buttons to the login page (OIDC / OAuth2 and the like).
+        @param fn  fn() -> [{id, label, url}]: the button opens `url`, a route of the
+                   module under a public prefix, which runs the flow and ends with
+                   core.authmgr.start_session(resp, user_row). Return [] while the
+                   provider is not configured.
+        """
+        self.core.authmgr.login_providers.append(fn)
 
     def register_access_policy(self, policy):
         """! @brief Add a per-request access policy (all methods optional):

@@ -1,0 +1,82 @@
+{
+  "module": {
+    "name": "LDAP / Active Directory sign-in",
+    "description": "Sign in with LDAP / AD accounts (auth mode ldap or both); directory groups map onto local groups."
+  },
+  "tabs": {
+    "ldap": "LDAP"
+  },
+  "fields": {
+    "ldap_server": {
+      "label": "Server",
+      "help": "ldap://dc.example.com or ldaps://dc.example.com:636"
+    },
+    "ldap_use_ssl": {
+      "label": "Use SSL (ldaps)"
+    },
+    "ldap_start_tls": {
+      "label": "StartTLS before binding"
+    },
+    "ldap_base_dn": {
+      "label": "Base DN",
+      "help": "Where users are searched, e.g. DC=example,DC=com"
+    },
+    "ldap_user_dn_template": {
+      "label": "User DN template",
+      "help": "Bind as the user directly, e.g. uid={username},ou=people,dc=example,dc=com. Empty: search with the service account below."
+    },
+    "ldap_bind_dn": {
+      "label": "Service account DN"
+    },
+    "ldap_bind_password": {
+      "label": "Service account password"
+    },
+    "ldap_user_search_filter": {
+      "label": "User search filter",
+      "help": "{username} is replaced by the escaped username."
+    },
+    "ldap_attr_email": {
+      "label": "Email attribute"
+    },
+    "ldap_attr_display_name": {
+      "label": "Display name attribute"
+    },
+    "ldap_member_attr": {
+      "label": "Group membership attribute"
+    },
+    "ldap_admin_group_dn": {
+      "label": "Admin group DN",
+      "help": "Members are admins and others are not; empty leaves the admin flag to Settings > Users."
+    }
+  },
+  "account_fields": {
+    "ldap_dn": {
+      "label": "LDAP group DN",
+      "help": "Members of this LDAP / AD group join it at sign-in"
+    }
+  },
+  "sections": {
+    "status": {
+      "title": "Directory",
+      "text": "Password sign-in goes to LDAP when auth.mode in app_config.json is ldap (directory only) or both (directory, then local accounts).",
+      "actions": {
+        "test": {
+          "label": "Test connection",
+          "title": "Bind with the saved service account (save first)"
+        }
+      }
+    }
+  },
+  "ui": {
+    "mode": "Auth mode",
+    "status": "Status",
+    "in_use": "in use",
+    "not_in_use": "not in use (auth mode or server / base DN not set)"
+  },
+  "msg": {
+    "not_set": "Set the server and base DN first.",
+    "no_service_account": "No service account set: the directory is only contacted when a user signs in.",
+    "bind_failed": "Bind failed: {error}",
+    "bind_ok": "Connected and bound as the service account."
+  }
+}

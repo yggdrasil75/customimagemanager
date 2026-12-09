@@ -193,6 +193,9 @@ touching `media_types.py`.
 | `host.register_controls_pane(tab_id, template, feature=, label=, mode_tab=, loader=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=)` / `register_centre_pane` / `register_app_modal` | server-rendered UI partials from your `templates/`; with a label / tab_id the tab that shows the pane is declared too |
 | `host.provide_service(name, obj, priority=0)` / `get_service(name)` | publish / consume module-to-module APIs |
 | `host.register_login_check(fn)` | a step between a correct password and the session: `fn(user_row, login_data)` -> None, or `(json, status)` to answer the login instead (2FA) |
+| `host.register_password_backend(name, fn)` | another place passwords are checked (`ldap`): `fn(username, password)` -> user row or None; the auth `mode` setting picks it by name, `both` runs every backend then the local accounts. Create the account with `core.authmgr.upsert_external_user(...)` |
+| `host.register_login_provider(fn)` | sign-in buttons on the login page (`oidc`): `fn()` -> `[{id, label, url}]`; the url is the module's own public route, which ends with `core.authmgr.start_session(resp, user_row)` |
+| `host.add_account_field(key, label, kind="text", scopes=("group",))` | a free-text group field; sign-in modules map directory groups onto local groups through it with `core.authmgr.group_ids_matching(key, names)` + `sync_external_groups(user_id, source, ids)` |
 | `host.on(event, fn)` / `host.emit(event, **kw)` | subscribe to / raise core events |
 | `host.on_startup(fn)` | run once after the server is up |
 | `host.update_file(target, set=, add=, remove=, exif=, xmp=, db=, table=, key=, where=, dont_write=)` | THE write path for file metadata and per-file DB rows (below) |
@@ -233,7 +236,7 @@ Settings tabs sit in collapsible groups in the rail - You, Server, Admin, Module
 
 `host.add_user_setting(key, label=, kind=, default=, validate=, options=, columns=, feature=, help=)` adds a setting each user saves for themselves in Settings -> User settings, with no `settings.*` permission involved. `default` may be a callable `default(user)` (an admin's default, a role's); `validate(value)` raises `ValueError` to reject; `feature` names a permission the user needs at write to change it (they see it read-only otherwise, and the server refuses it). `host.user_setting(key)` returns the current user's value, theirs if set, else the default. Saving fires `cim:user-settings` on `window` with `{keys}`.
 
-`host.add_account_field(key, label, options=, scopes=("user", "group"))` adds a select to the user and group rows in Settings -> Users, for things an admin decides per account (the layout a new account starts on). A user's value wins over their groups' (an account may be in several; a later group's value wins over an earlier one's); read it as `g.user["account"].get(key)`. `g.user["group_ids"]` lists the account's groups.
+`host.add_account_field(key, label, options=, scopes=("user", "group"), kind="select")` adds a select to the user and group rows in Settings -> Users, for things an admin decides per account (the layout a new account starts on); `kind="text"` makes it a free-text box (the directory group a sign-in module maps onto a local group). A user's value wins over their groups' (an account may be in several; a later group's value wins over an earlier one's); read it as `g.user["account"].get(key)`. `g.user["group_ids"]` lists the account's groups.
 
 ### Core events
 
@@ -792,6 +795,8 @@ fills in any key a language leaves out. `{name}` is replaced by a parameter.
 ```
 
 - `module.name` / `module.description` replace the MANIFEST's in Settings > Modules.
+- `account_fields.<key>` (`label`, `help`, `options.<value>`) replaces what
+  `add_account_field` passed.
 - `fields.<key>` and `user_fields.<key>` (`label`, `help`, `columns.<col>`,
   `options.<value>`) replace what `add_settings_field` / `add_user_setting` passed;
   `tabs.<id>` replaces an `add_settings_tab` label. The literals in code stay as the

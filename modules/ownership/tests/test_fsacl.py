@@ -54,8 +54,8 @@ def test_push_and_import_round_trip(client, host, upload, disk):
     db.execute("INSERT OR IGNORE INTO auth_users(username, source, display_name) VALUES ('fs_ann','ldap','Ann')")
     db.commit()
     ann = db.execute("SELECT id FROM auth_users WHERE username='fs_ann'").fetchone()["id"]
-    g = client.post("/api/auth/groups/create", json={"name": "fs_proj",
-                                                     "ldap_dn": "CN=Proj,OU=Groups,DC=corp,DC=example"}).get_json()["group"]
+    g = client.post("/api/auth/groups/create", json={"name": "fs_proj", "extra": {
+        "ldap_dn": "CN=Proj,OU=Groups,DC=corp,DC=example"}}).get_json()["group"]
     loc = client.post("/api/auth/users/create", json={"username": "fs_local", "password": "pw"}).get_json()["user"]
     rel = upload("fs_a.png", seed=9101, folder="fs_proj/sub")
     try:

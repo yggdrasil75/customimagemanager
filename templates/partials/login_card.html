@@ -1,9 +1,18 @@
-{# Sign-in card. Talks to /api/auth/config and /api/auth/login.
+{# Sign-in card. Talks to /api/auth/config and /api/auth/login; provider buttons
+   (OIDC / OAuth2 modules) lead to the module's own route.
    On first run (no accounts yet) the first credentials entered create the
    initial administrator; the copy switches to reflect that. #}
 <div class="bg-gray-800 p-8 rounded-lg border border-gray-600 w-[340px] max-w-[92vw] shadow-2xl">
   <h1 class="font-bold text-lg text-indigo-400 mb-1">{{ t('common.app_name') }}</h1>
   <p id="login_sub" class="text-sm text-gray-400 mb-5">{{ t('login.sign_in_to_continue') }}</p>
+
+  {# Sign-in buttons of login-provider modules (OIDC / OAuth2), from /api/auth/config #}
+  <div id="login_providers" class="hidden">
+    <div id="login_provider_buttons" class="flex flex-col gap-2"></div>
+    <div class="flex items-center gap-2 my-4 text-xs text-gray-500">
+      <span class="flex-1 border-t border-gray-600"></span>{{ t('login.or') }}<span class="flex-1 border-t border-gray-600"></span>
+    </div>
+  </div>
 
   <label class="text-xs text-gray-400 block mb-1" for="login_user">{{ t('login.username') }}</label>
   <input id="login_user" autocomplete="username" autofocus

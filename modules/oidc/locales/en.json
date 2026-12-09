@@ -1,0 +1,135 @@
+{
+  "module": {
+    "name": "Single sign-on (OIDC / OAuth2)",
+    "description": "Sign in with an OpenID Connect or OAuth2 provider (Keycloak, Authentik, Entra ID, Google, GitHub, ...)."
+  },
+  "tabs": {
+    "oidc": "Single sign-on"
+  },
+  "fields": {
+    "oidc_enabled": {
+      "label": "Enable single sign-on",
+      "help": "Shows the sign-in button on the login page."
+    },
+    "oidc_label": {
+      "label": "Button text",
+      "help": "Empty: \"Sign in with SSO\" in each user's language."
+    },
+    "oidc_issuer": {
+      "label": "Issuer URL",
+      "help": "e.g. https://auth.example.com/realms/home; its /.well-known/openid-configuration supplies the endpoints. Leave empty for plain OAuth2 and fill in the URLs below."
+    },
+    "oidc_client_id": {
+      "label": "Client ID"
+    },
+    "oidc_client_secret": {
+      "label": "Client secret",
+      "help": "Empty for a public client (PKCE only)."
+    },
+    "oidc_scopes": {
+      "label": "Scopes",
+      "help": "Add \"groups\" when the provider only sends groups for that scope."
+    },
+    "oidc_redirect_base": {
+      "label": "Public URL of this server",
+      "help": "e.g. https://photos.example.com. Empty: taken from the request (behind a proxy, set it)."
+    },
+    "oidc_authorize_url": {
+      "label": "Authorize URL (optional)",
+      "help": "Overrides discovery."
+    },
+    "oidc_token_url": {
+      "label": "Token URL (optional)",
+      "help": "Overrides discovery."
+    },
+    "oidc_userinfo_url": {
+      "label": "Userinfo URL (optional)",
+      "help": "Overrides discovery."
+    },
+    "oidc_token_auth": {
+      "label": "Client authentication",
+      "help": "How the secret is sent to the token endpoint; auto uses basic when the provider lists it.",
+      "options": {
+        "auto": "auto",
+        "basic": "basic",
+        "post": "post"
+      }
+    },
+    "oidc_subject_claim": {
+      "label": "Subject claim",
+      "help": "The provider's stable user id (GitHub: id)."
+    },
+    "oidc_username_claim": {
+      "label": "Username claim",
+      "help": "GitHub: login. Falls back to the email when it is not a valid username."
+    },
+    "oidc_name_claim": {
+      "label": "Display name claim"
+    },
+    "oidc_email_claim": {
+      "label": "Email claim"
+    },
+    "oidc_groups_claim": {
+      "label": "Groups claim",
+      "help": "A dotted path works for nested claims (Keycloak roles: realm_access.roles)."
+    },
+    "oidc_allowed_groups": {
+      "label": "Allowed groups",
+      "help": "Comma-separated; when set, only members of one of them may sign in."
+    },
+    "oidc_admin_group": {
+      "label": "Admin group",
+      "help": "Members are admins and others are not; empty leaves the admin flag to Settings > Users."
+    },
+    "oidc_auto_create": {
+      "label": "Create accounts on first sign-in",
+      "help": "Off: only accounts already linked (or linked by name, below) may sign in."
+    },
+    "oidc_link_existing": {
+      "label": "Link existing accounts by username",
+      "help": "The first SSO sign-in takes over the account with the same username. Only with a provider that controls usernames (your own Keycloak / Authentik), never a public one."
+    }
+  },
+  "sections": {
+    "status": {
+      "title": "Provider",
+      "actions": {
+        "test": {
+          "label": "Check provider",
+          "title": "Read the provider's endpoints with the saved settings (save first)"
+        }
+      }
+    }
+  },
+  "account_fields": {
+    "oidc_group": {
+      "label": "SSO group",
+      "help": "Members of this provider group (the groups claim) join it at SSO sign-in"
+    }
+  },
+  "ui": {
+    "button": "Sign in with SSO",
+    "callback_url": "Callback URL to register",
+    "status": "Status",
+    "on": "on",
+    "off": "off (enable it and set a client id and issuer)",
+    "linked": "Linked accounts",
+    "none": "none"
+  },
+  "msg": {
+    "not_set": "Single sign-on is not set up.",
+    "unreachable": "The sign-in provider can not be reached.",
+    "expired": "This sign-in expired or was started elsewhere; try again.",
+    "refused": "The provider refused the sign-in.",
+    "no_code": "The provider sent no authorization code.",
+    "incomplete": "The sign-in could not be completed.",
+    "no_subject": "The provider sent no subject.",
+    "not_allowed": "Your account is not allowed to sign in here.",
+    "disabled": "This account is disabled.",
+    "no_username": "The provider sent no usable username.",
+    "name_taken": "An account named {username} already exists here; ask an admin to link it.",
+    "no_account": "There is no account for you here; ask an admin.",
+    "check_failed": "Provider check failed: {error}",
+    "check_ok": "Provider found: authorize {authorize}, token {token}, userinfo {userinfo}"
+  }
+}

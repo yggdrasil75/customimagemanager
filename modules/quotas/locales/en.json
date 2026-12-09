@@ -17,5 +17,11 @@
     "storage": "Storage",
     "files": "{n} file(s)",
     "admin_used": "{used} (admin)"
+  },
+  "account_fields": {
+    "quota_gb": {
+      "label": "Storage quota (GB)",
+      "help": "Files under the account's personal tree count; admins are never limited."
+    }
   }
 }

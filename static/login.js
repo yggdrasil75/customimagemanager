@@ -10,9 +10,29 @@
   const totpBox = document.getElementById('login_totp_box');
   const totp = document.getElementById('login_totp');
 
+  // a provider flow (OIDC) that failed comes back here as /login?error=...
+  const back = new URLSearchParams(location.search).get('error');
+  if (back) err.textContent = back;
+
+  /** @brief One button per login provider; the provider's route runs the flow. */
+  function renderProviders(list) {
+    const box = document.getElementById('login_providers');
+    const btns = document.getElementById('login_provider_buttons');
+    if (!box || !btns || !list || !list.length) return;
+    for (const p of list) {
+      const a = document.createElement('a');
+      a.className = 'block w-full py-2 text-center bg-gray-700 hover:bg-gray-600 border border-gray-600 rounded font-bold text-sm';
+      a.textContent = p.label;
+      a.href = p.url;
+      btns.appendChild(a);
+    }
+    box.classList.remove('hidden');
+  }
+
   fetch('/api/auth/config')
     .then(r => r.json())
     .then(c => {
+      renderProviders(c.providers);
       if (c.needs_bootstrap) {
         sub.textContent = _t('login.first_run');
         hint.textContent = _t('login.first_run_hint');

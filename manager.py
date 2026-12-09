@@ -109,7 +109,6 @@ state = {
         "enabled": True,
         "mode": "local",
         "session_days": 14,
-        "ldap": {},
     },
     "brand_name": "Media Library",
     "brand_logo": "",  # URL under /media, or ''
@@ -5410,6 +5409,8 @@ def _module_ns(module_id):
 app.jinja_env.globals["t"] = _tr
 # the permission catalog (Users, API keys) in the request's language
 features.set_translator(lambda key, default: _tr(key, default) if has_request_context() else default)
+# account field texts (Settings > Users) likewise
+_auth.set_translator(lambda key, default: _tr(key, default) if has_request_context() else default)
 
 @app.context_processor
 def _inject_i18n():

@@ -236,6 +236,7 @@
     "save_failed": "Your settings failed to save."
   },
   "login": {
+    "or": "or",
     "sign_in": "Sign in",
     "sign_in_to_continue": "Sign in to continue",
     "username": "Username",
@@ -592,8 +593,6 @@
       "group": "Group",
       "members": "Members",
       "role": "Role",
-      "ldap_dn": "LDAP group DN",
-      "ldap_dn_title": "Members of this LDAP / AD group join it at sign-in",
       "user": "User",
       "source": "Source",
       "admin": "Admin",
