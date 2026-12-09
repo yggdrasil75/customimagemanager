@@ -153,6 +153,8 @@ call :get https://unpkg.com/three@0.137.5/examples/js/loaders/OBJLoader.js stati
 call :get https://unpkg.com/three@0.137.5/examples/js/controls/OrbitControls.js static\vendor\OrbitControls.js
 call :get https://unpkg.com/drawflow@0.0.60/dist/drawflow.min.js static\vendor\drawflow.min.js
 call :get https://unpkg.com/drawflow@0.0.60/dist/drawflow.min.css static\vendor\drawflow.min.css
+call :get https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js static\vendor\swagger-ui-bundle.js
+call :get https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css static\vendor\swagger-ui.css
 
 rem -- native build of the Python modules (optional; needs the MSVC Build Tools) --
 if "%COMPILE%"=="1" (

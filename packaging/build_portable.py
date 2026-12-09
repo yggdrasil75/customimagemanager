@@ -60,7 +60,8 @@ TOOLS = ("cjxl", "djxl", "jxlinfo", "ffmpeg", "ffprobe")
 ## @brief Vendored front-end files (install.sh fetches them from unpkg; npm has the same files).
 VENDOR = [("three", "0.137.5", ["build/three.min.js", "examples/js/loaders/OBJLoader.js",
                                 "examples/js/controls/OrbitControls.js"]),
-          ("drawflow", "0.0.60", ["dist/drawflow.min.js", "dist/drawflow.min.css"])]
+          ("drawflow", "0.0.60", ["dist/drawflow.min.js", "dist/drawflow.min.css"]),
+          ("swagger-ui-dist", "5.36.0", ["swagger-ui-bundle.js", "swagger-ui.css"])]
 ## @brief Left out of the staged app tree, at its top (data, dev and build files).
 SKIP_TOP = {"media", "data", "models", "logs", "app_config.json", "tools", "venv", "python", "python.new",
             ".git", ".github", "build", "dist", "android", "tests", "gitpics", "packaging", "imports",

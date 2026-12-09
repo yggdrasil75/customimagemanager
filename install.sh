@@ -164,6 +164,9 @@ done
 for f in drawflow.min.js drawflow.min.css; do      # pipeline_graph module (MIT)
     get "https://unpkg.com/drawflow@0.0.60/dist/$f" "static/vendor/$f"
 done
+for f in swagger-ui-bundle.js swagger-ui.css; do   # api_docs module (Apache-2.0)
+    get "https://unpkg.com/swagger-ui-dist@5.36.0/$f" "static/vendor/$f"
+done
 
 # -- native build of the pure-Python helper modules (best effort) ------------
 # Cython compiles common.py, media_types.py, ... to extension modules next to

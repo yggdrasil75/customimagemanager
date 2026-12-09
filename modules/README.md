@@ -610,6 +610,27 @@ filled from that key's `[{"value", "label"}]` and posts its value as `option`.
 and the three library importers are written this way. The descriptors are inlined in the
 page (`window.CIM_MODULE_UI`, also `/api/module_ui`); only enabled modules' are.
 
+## API documentation
+
+The `api_docs` module publishes an OpenAPI 3.1 document of every `/api/` route at
+`/api/openapi.json` and Swagger UI over it at `/docs`. Nothing is written by hand;
+your routes are documented by what they already are:
+
+- the view's doxygen docstring: `@brief` is the summary (its first sentence), the
+  rest the description, `@param name` describes a path / query / body parameter of
+  that name, `@return` the 200 reply;
+- what the view's code reads: `request.args.get("page", type=int)` (a typed query
+  parameter), `d.get("name")` / `d["name"]` / `"name" in d` on the JSON body
+  (`request.json`, `request.get_json()`, a `body()` helper, the `body` a `run=fn(body)`
+  route receives), `int(d.get("n"))` (typed), `request.form` / `request.files`, and
+  the same in helpers of the same file the view calls (two levels);
+- the `fields=` of `require_feature(..., fields=(...))`, the feature gate itself (the
+  permission the operation needs), `admin=True` and public prefixes;
+- the module that registered the route (its tag, named by `module.name`).
+
+So: give routes a `"""! @brief ..."""` docstring and read the body with plain
+`.get("key")` calls, and they document themselves.
+
 ## Front-end
 
 Assets are served at `/modules/<id>/static/<file>` and injected on page load.

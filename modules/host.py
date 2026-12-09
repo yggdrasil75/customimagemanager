@@ -118,6 +118,9 @@ class Host:
         # these; a module needs no JS of its own for them
         self.ui = {"buttons": [], "sections": [], "left_tabs": [], "controls_tabs": [],
                    "tile_badges": [], "import_tabs": []}
+        # every route added through add_route: {"rule", "endpoint", "module_id"}
+        # (the API documentation groups endpoints by the module that owns them)
+        self.routes = []
         # the module being registered, so contributions are attributed to it
         self._current_module = None
 
@@ -140,6 +143,7 @@ class Host:
                 if not self.is_admin():
                     return jsonify({"success": False, "error": "admin only"}), 403
                 return inner(*a, **kw)
+            view_func._cim_admin = True       # read by the API documentation
         if feature:
             view_func = self.require_feature(feature, action=action,
                                              fields=fields, level=level)(view_func)
@@ -150,6 +154,7 @@ class Host:
             mod = self._current_module or "mod"
             endpoint = f"module_{mod}_{view_func.__name__}"
         self.app.add_url_rule(rule, endpoint, view_func, **options)
+        self.routes.append({"rule": rule, "endpoint": endpoint, "module_id": self._current_module})
 
     def route(self, rule, **options):
         """! @brief Decorator form of add_route:

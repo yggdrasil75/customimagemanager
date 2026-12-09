@@ -115,7 +115,11 @@ RUN mkdir -p static/vendor && \
     curl -fsSL https://unpkg.com/drawflow@0.0.60/dist/drawflow.min.js \
         -o static/vendor/drawflow.min.js && \
     curl -fsSL https://unpkg.com/drawflow@0.0.60/dist/drawflow.min.css \
-        -o static/vendor/drawflow.min.css
+        -o static/vendor/drawflow.min.css && \
+    curl -fsSL https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js \
+        -o static/vendor/swagger-ui-bundle.js && \
+    curl -fsSL https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css \
+        -o static/vendor/swagger-ui.css
 
 EXPOSE 8000
 

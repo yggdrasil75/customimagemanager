@@ -1,0 +1,24 @@
+{
+  "module": {
+    "name": "API documentation (OpenAPI)",
+    "description": "An OpenAPI document of every API route on this server, browsable with Swagger UI at /docs."
+  },
+  "doc": {
+    "description": "Every API route of this server, generated from the running app: enabled modules only. Sign in first (POST /api/auth/login) or send an API key; requests that change something also need the session's X-CSRF-Token header. Query, body and form fields are read from each route's code, so a field only a helper reads may be missing."
+  },
+  "sections": {
+    "api_docs": {
+      "title": "API documentation",
+      "text": "Every API route on this server, with what it reads and the permission it needs. Try it out with your own session."
+    }
+  },
+  "ui": {
+    "title": "API documentation",
+    "raw": "OpenAPI JSON",
+    "back": "Back to the app",
+    "open": "Open the API documentation",
+    "page": "Swagger UI",
+    "document": "OpenAPI document",
+    "missing": "Swagger UI is not installed on this server (run install.sh / install.bat again, or rebuild the image). The OpenAPI document itself is here:"
+  }
+}

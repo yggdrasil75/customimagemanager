@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ t('api_docs.ui.title') }}</title>
+{% if vendored %}<link rel="stylesheet" href="/static/vendor/swagger-ui.css">{% endif %}
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #fff; }
+  .cim-bar { display: flex; gap: 16px; align-items: center; padding: 10px 20px; background: #1f2937; color: #e5e7eb; }
+  .cim-bar a { color: #93c5fd; text-decoration: none; }
+  .cim-bar .grow { flex: 1; font-weight: 600; }
+  .cim-missing { max-width: 640px; margin: 40px auto; padding: 0 20px; color: #374151; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="cim-bar">
+  <span class="grow">{{ t('api_docs.ui.title') }}</span>
+  <a href="{{ doc_url }}" target="_blank" rel="noopener">{{ t('api_docs.ui.raw') }}</a>
+  <a href="/">{{ t('api_docs.ui.back') }}</a>
+</div>
+{% if vendored %}
+<div id="swagger" data-doc-url="{{ doc_url }}"></div>
+<script src="/static/vendor/swagger-ui-bundle.js"></script>
+<script src="/modules/api_docs/static/api_docs_page.js"></script>
+{% else %}
+<div class="cim-missing">
+  <p>{{ t('api_docs.ui.missing') }}</p>
+  <p><a href="{{ doc_url }}">{{ doc_url }}</a></p>
+</div>
+{% endif %}
+</body>
+</html>

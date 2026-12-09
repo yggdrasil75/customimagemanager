@@ -132,6 +132,12 @@ def add_public_prefix(prefix):
     if prefix not in _PUBLIC_PREFIXES:
         _PUBLIC_PREFIXES.append(prefix)
 
+def is_public(path):
+    """! @brief True when `path` passes the login gate without a session (the login
+    page and its API, /static/, and prefixes modules opened with add_public_prefix)."""
+    return path in _PUBLIC_PATHS or any(path.startswith(p) for p in _PUBLIC_PREFIXES)
+
+
 # Per-account fields modules add (host.add_account_field):
 # key -> {label, options, scopes, help, kind, module_id}. Stored in the `extra` JSON of
 # auth_users / auth_groups; a user's value beats the group's.
@@ -816,9 +822,7 @@ class Auth:
         g.user = self._row_to_user(r)
 
     def _is_public(self, path):
-        if path in _PUBLIC_PATHS:
-            return True
-        return any(path.startswith(p) for p in _PUBLIC_PREFIXES)
+        return is_public(path)
 
     def _gate(self):
         """! @brief before_request: require login and CSRF on protected paths."""
