@@ -1,0 +1,105 @@
+# The docker images, one per GPU_BACKEND, pushed to ghcr.io/<owner>/customimagemanager
+# on every v* tag:
+#
+#   cpu         :<tag>  :latest  :<tag>-cpu  :cpu
+#   ultralight  :<tag>-ultralight  :ultralight   (viewer only, no ML stack)
+#   cuda        :<tag>-cuda  :cuda               (needs the NVIDIA Container Toolkit)
+#   rocm        :<tag>-rocm  :rocm               (needs /dev/kfd + /dev/dri, see docker-compose.yml)
+#
+# A push to main/dev that touches the Dockerfile, the requirements or this file
+# builds every variant WITHOUT pushing, so a broken Dockerfile shows up there and
+# not at release time. By hand from the Actions tab: build one variant or all;
+# it pushes only when run on a tag.
+# The portable releases (every platform, with their own Python and tools) are portable.yml's.
+name: docker
+on:
+  push:
+    tags: ["v*"]
+    branches: [main, dev]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "requirements*.txt"
+      - "entrypoint.sh"
+      - ".github/workflows/docker.yml"
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Image variant to build"
+        type: choice
+        default: all
+        options: [all, cpu, ultralight, cuda, rocm]
+permissions:
+  contents: write
+  packages: write
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+jobs:
+  docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [cpu, ultralight, cuda, rocm]
+    name: docker (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: skip variants not asked for
+        id: want
+        run: |
+          v="${{ inputs.variant }}"
+          if [ -z "$v" ] || [ "$v" = all ] || [ "$v" = "${{ matrix.variant }}" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=false" >> "$GITHUB_OUTPUT"; echo "skipping ${{ matrix.variant }} (asked for $v)"
+          fi
+      # torch for CUDA / ROCm unpacks to well over the ~20 GB a runner has free:
+      # drop the preinstalled SDKs the build doesn't use (~30 GB more).
+      - name: free disk space
+        if: steps.want.outputs.go == 'true' && (matrix.variant == 'cuda' || matrix.variant == 'rocm')
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
+                      /usr/local/share/powershell /usr/local/lib/node_modules
+          sudo docker image prune -af > /dev/null
+          df -h /
+      - uses: actions/checkout@v7
+        if: steps.want.outputs.go == 'true'
+      - uses: docker/setup-buildx-action@v4
+        if: steps.want.outputs.go == 'true'
+      - uses: docker/login-action@v4
+        if: steps.want.outputs.go == 'true' && github.ref_type == 'tag'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: image name + tags
+        id: img
+        if: steps.want.outputs.go == 'true'
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY,,}"
+          ref="${GITHUB_REF_NAME//\//-}"     # a branch like feature/x is not a valid tag
+          v="${{ matrix.variant }}"
+          tags="$name:$ref-$v,$name:$v"
+          [ "$v" = cpu ] && tags="$name:$ref,$name:latest,$tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          # The GitHub Actions cache holds 10 GB per repo: the CUDA / ROCm layers
+          # alone would evict everything else, so only the small variants write to it.
+          if [ "$v" = cpu ] || [ "$v" = ultralight ]; then
+            echo "cache_to=type=gha,mode=max,scope=docker-$v" >> "$GITHUB_OUTPUT"
+          else
+            echo "cache_to=" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/build-push-action@v7
+        if: steps.want.outputs.go == 'true'
+        with:
+          context: .
+          push: ${{ github.ref_type == 'tag' }}
+          build-args: |
+            GPU_BACKEND=${{ matrix.variant }}
+            NATIVE_BUILD=0
+          tags: ${{ steps.img.outputs.tags }}
+          cache-from: type=gha,scope=docker-${{ matrix.variant }}
+          cache-to: ${{ steps.img.outputs.cache_to }}

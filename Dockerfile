@@ -75,11 +75,15 @@ RUN echo "Installing backend: ${GPU_BACKEND}" \
         && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache ; \
     fi
 
-RUN if [ "${GPU_BACKEND}" = "rocm" ]; then \
-        apt install migraphx half \
-        && pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-rocm onnxruntime-migraphx || true \
-        && pip install onnxruntime-migraphx \
-            -f https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.0/ \
+RUN case "${GPU_BACKEND}" in \
+        cuda) ORT="onnxruntime-gpu"; FIND="" ;; \
+        rocm) ORT="onnxruntime-migraphx"; FIND="https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/" ;; \
+        *)    ORT="" ;; \
+    esac \
+    && if [ -n "$ORT" ]; then \
+        pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-rocm onnxruntime-migraphx \
+        && pip install --force-reinstall --no-deps "$ORT" ${FIND:+-f "$FIND"} \
+        && rm -rf /root/.cache ; \
     fi
 
 COPY . .

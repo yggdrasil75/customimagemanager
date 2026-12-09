@@ -58,6 +58,15 @@ with future runs just needing (outside of major updates):
 docker compose up
 ```
 
+or a prebuilt image (each release publishes one per backend):
+
+```
+docker run -p 8000:8000 -v ./data:/app/data -v ./media:/app/media ghcr.io/yggdrasil75/customimagemanager:latest       # cpu
+docker run -p 8000:8000 -v ./data:/app/data -v ./media:/app/media ghcr.io/yggdrasil75/customimagemanager:ultralight   # viewer only
+docker run --gpus all -p 8000:8000 -v ./data:/app/data -v ./media:/app/media ghcr.io/yggdrasil75/customimagemanager:cuda
+docker run --device /dev/kfd --device /dev/dri -p 8000:8000 -v ./data:/app/data -v ./media:/app/media ghcr.io/yggdrasil75/customimagemanager:rocm
+```
+
 ## For windows users:
 
 ```
