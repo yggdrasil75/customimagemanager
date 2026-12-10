@@ -40,7 +40,7 @@ MANIFEST = {
 `requires` controls load order and gating: a missing or disabled dependency
 means your module is skipped, with the reason shown in the Modules tab.
 
-## Availability: a module loads whole, or not at all
+## Availability:
 
 Either everything in `pip` works, or the module is off with a reason; only a
 feature declared through `pip_optional` may be missing while the module runs:
@@ -81,25 +81,19 @@ Symbols are documented doxygen-style so tools can work symbol by symbol:
   ... */` block) directly above the function or class.
 - Use `@param name`, `@return`, `@note` where they help. Comments inside a
   function body stay ordinary `#` / `//` comments.
+- Use `@property name` for standalone variables.
 - Plain text in comments: no emoji, typographic dashes or arrows. In the UI a
   standard icon that means what it shows (close, play, delete, folder,
   settings, warning, star...) is fine; a decorative one is not.
 
-## Import hygiene (enforced by review)
+## Import hygiene
 
 - No imports inside functions. No duplicate imports. No unused imports.
-- No `import manager`, `media_types`, `auth`, `features`, `faces`, ... from a
-  plugin. Everything a module needs from the app is handed over on `host`
-  (below). If something is missing there, add it to `_core_api` in
-  `manager.py` - don't reach in.
+- No `import manager`, `media_types`, `auth`, `features`, `faces`, ... from a plugin. Everything a module needs from the app is handed over on `host` (below). If something is missing there, add it to `_core_api` in `manager.py` - don't reach in.
 - Files inside your package import each other relatively (`from . import x`).
-- Shared library code the core exposes as plain libraries (`common` - pure
-  string/box/date helpers such as `tag_name`, `clamp_box`, `norm_date_literal`;
-  `model_registry`, `optional_deps`, `object_grouping`) may be imported
-  directly; none of them import the app.
-- Two modules that need the same helper each ship a copy and publish it with a
-  `priority` (see services) so the newest copy wins - nothing shared lives in
-  the core. The four SAM modules do this with `sam_common.py`.
+- Shared library code the core exposes as plain libraries (`common` - pure string/box/date helpers such as `tag_name`, `clamp_box`, `norm_date_literal`;  `model_registry`, `optional_deps`, `object_grouping`) may be imported directly; none of them import the app.
+- Two modules that need the same helper each ship a copy and publish it with a `priority` (see services) so the newest copy wins - nothing shared lives in the core. The four SAM modules do this with `sam_common.py`.
+- Alternatively, a parent module can be used. Gallery-dl, yt-dlp, and webcomic require the fetch module.
 
 ## register(host)
 
@@ -129,7 +123,8 @@ request and while auth is off - the one admin check, never roll your own).
 
 `host.core` - a namespace of core helpers the app hands over before any
 module registers: `read_image`,
-`to_bgr`, `resolve_media`, `rel`, `read_metadata`, `update_file` (below),
+`to_bgr`, `resolve_media`, `rel`, `read_metadata`, `read_raw_xmp(abs)` (the raw XMP dict,
+sidecar first), `update_file` (below),
 `parse_mwg_regions`, `history_record`, `index_file`, `enumerate_library`,
 `thumb_drop`, `delete_file_row`, `purge_file_everywhere`, `audit`, `tiering`,
 `detect_boxes`, `merge_regions`, `folder_scope_clause`, `save_classes`,
@@ -200,6 +195,9 @@ touching `media_types.py`.
 | `host.on_startup(fn)` | run once after the server is up |
 | `host.update_file(target, set=, add=, remove=, exif=, xmp=, db=, table=, key=, where=, dont_write=)` | THE write path for file metadata and per-file DB rows (below) |
 | `host.register_metadata_writer(kind, fn)` | own how `update_file(set=...)` reaches files of a media kind you registered |
+| `host.register_file_field(name, read=, xml=, merge=, store=, after_write=, load=, owns=, empty=, feature=)` | own a per-file field end to end (the tagging module's `tags`): `update_file(set/add/remove={name: ...})`, `read_metadata()[name]`, the editor's write and a sync's push go through it. `read(abs, ctx)` -> value (`ctx["raw"]` is the raw XMP); `xml(abs, value, raw)` -> the XMP properties written with the sidecar, `owns` the `(namespace URI, property)` pairs those are, so the core stops carrying its old copy; `merge(cur, set, add, remove, has_set)`; `store(rel, value)` mirrors it into your table on a DB-only write, `after_write(rel, abs, value)` after a file write; `load(rel)` -> what your table holds; `feature` the permission an editor write needs. Without the module the name is not a file field: `update_file` raises `ValueError` on it, a read has no such key, and a write carries the file's copy across untouched |
+| `host.register_text_match(fn)` | match the gallery's free text in a field of your own: `fn(text)` -> `(sql over files, params)`, OR'ed with the file name and description |
+| `host.register_review_queue(key, where)` | a queue in the Review tab: the files matching `where` (SQL over `files`); its page comes from `/api/review_list?queue=<key>`, its group is drawn by `registerReviewGroup` in your JS |
 | `host.set_config(key, value, save=True)` | change a setting from code, through its validator / change hook |
 | `host.persist_model_selection(save=True)` | store the broker's picks after you called `broker.select` |
 | `host.set_status(text)` | the header status line for a long job |
@@ -327,9 +325,6 @@ later registration. Consumers `get_service(name)` and must handle `None` (the
 provider is off). Current services (`comicinfo` - ComicInfo.xml read / write from the comics
 module - is used by books for comic archives; the metadata ones - `metadata_write`, `exif.write`, `xmp.write`,
 `music.write_meta`, `books.update_meta` - are thin wrappers over `update_file`;
-
-
-Hierarchical tags are import-only: the flat `tags` (dc:subject) hold each keyword's leaf; the path is read from `lr:hierarchicalSubject` ("A|B|C", also `digiKam:TagsList` and `mwg-kw`) when a file comes in. A tag typed in the app is never split, so `AC/DC` stays one tag; inside a stored path a `/` or `\` in a name is escaped with a backslash (`modules/metadata/hierarchy.py`). The `tag_tree(path, rel_path)` table (mirrored) indexes the paths, `tagpath:a/b` searches a node and everything below it.
 
 ### Writing metadata and per-file rows: `update_file`
 
@@ -526,6 +521,9 @@ host.provide_model(
   "segment everything" in the background.
 - `request(cap, provider=id)` bypasses the selection when a consumer needs a
   specific kind (SAM 2 borrows a prompted detector for seed boxes).
+- A contract with `"needs": "<module>"` (`tag` needs `tagging`) makes every
+  provider of it unavailable, reason "needs the <module> module", while that
+  module is off; `broker.needs_of(cap)` reads it.
 - `host.broker.on_select(fn)` runs after any selection change.
 - **Weights** live under `models/<backend>/<chore>/` via
   `model_registry.model_dir(backend, cap)` / `list_weights(...)`; nothing
@@ -680,6 +678,15 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
 - **Per-file state**: `registerFileMetaHook((meta, filename) => ...)` runs
   every time the viewer loads a file - keep your state in your own module
   (the pose overlay does this) rather than in core globals.
+- **A file field in the editor's save**: `registerMetaSaveField(name, () => value)`
+  adds `name` to the write packet `saveMetadata` POSTs (the tagging module's
+  `tags`; the server side is `host.register_file_field`). `notifyRegionTags()`
+  fires `cim:region-tags` after the region editor changes a region's tags, and
+  an AI / module result fires `cim:ai-result` on `window` with
+  `{result, applied}`: apply your fields from `result` and set
+  `e.detail.applied = true` so the editor autosaves.
+- **Review groups**: `registerReviewGroup({key, title, hint, open, accent, border,
+  badge(item)})` draws the queue you declared with `host.register_review_queue`.
 - **Settings tab**: fields render automatically; for custom UI listen for the
   `module-settings-tab` event with `ev.detail === "<id>"`. Buffer edits and
   register `persist()` returning `{ok, error}` with
@@ -689,7 +696,9 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   `/api/update_settings`; a pane with no buffer of its own hands single values
   to `queueSetting(key, value)` and the core writes them on Save.
 - **Ext areas** for injected controls: `ai_tools`, `viewer_toggles`,
-  `gallery_bulk`, `gallery_tools` (the gallery toolbar's "more" menu: every
+  `editor_fields` (the editor's field column, above the description: the tag
+  box), `bulk_primary` (the bulk bar itself: bulk tag) and `bulk_more_top` (the
+  top of its "more" popup: bulk untag), `gallery_bulk`, `gallery_tools` (the gallery toolbar's "more" menu: every
   registration is a menu row, so the toolbar never grows), `search_tools`
   (small icon buttons inside the search box; the sort picker, the filter
   builder - which writes tokens into the box and parses them back - and
