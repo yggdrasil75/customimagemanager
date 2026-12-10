@@ -174,7 +174,9 @@ touching `media_types.py`.
 | `host.add_tile_badge(field, text, tone=)` | a badge on gallery tiles from a file enricher's field |
 | `host.add_user_setting(key, label=, kind=, default=, validate=, options=, feature=)` / `host.user_setting(key)` | a per-user setting in Settings -> User settings / its value for the current user |
 | `host.add_account_field(key, label, options=, scopes=)` | a field an admin sets per account / group in Settings -> Users (`g.user["account"][key]`) |
-| `host.register_feature(key, label, section=, default=, role_defaults=)` | an auth permission; gate routes with `host.require_feature` / `core.auth.require_feature` |
+| `host.register_feature(key, label, section=, default=, role_defaults=, available=, reason=, actions=)` | a feature: an auth permission (see "Features and services"), its machine availability and the actions other modules may call; gate routes with `add_route(feature=)` |
+| `host.can(key, level="read")` | the one permission check: may the requester use a feature at `level` (False when it can't run here; True for admins and outside a request) - never read `g.user["features"]` yourself |
+| `host.feature_api(key)` / `host.call_feature(key, action, ...)` / `host.feature_actions_for(key=None)` | run another module's feature action as the requester (`FeatureDenied` when they may not); list the actions they may run |
 | `host.add_table(ddl, kind=, check=)` | own DB tables (created after all modules load; `check(db)` runs once); `kind` is `"cache"`, `"mirrored"` or `"state"` (see "Where data lives") |
 | `host.table_kinds()` | `{table: {"kind", "module_id"}}` for the core tables and every `add_table` table |
 | `host.register_file_enricher(fn)` | attach per-file fields to gallery/list/detail rows |
@@ -195,9 +197,9 @@ touching `media_types.py`.
 | `host.on_startup(fn)` | run once after the server is up |
 | `host.update_file(target, set=, add=, remove=, exif=, xmp=, db=, table=, key=, where=, dont_write=)` | THE write path for file metadata and per-file DB rows (below) |
 | `host.register_metadata_writer(kind, fn)` | own how `update_file(set=...)` reaches files of a media kind you registered |
-| `host.register_file_field(name, read=, xml=, merge=, store=, after_write=, load=, owns=, empty=, feature=)` | own a per-file field end to end (the tagging module's `tags`): `update_file(set/add/remove={name: ...})`, `read_metadata()[name]`, the editor's write and a sync's push go through it. `read(abs, ctx)` -> value (`ctx["raw"]` is the raw XMP); `xml(abs, value, raw)` -> the XMP properties written with the sidecar, `owns` the `(namespace URI, property)` pairs those are, so the core stops carrying its old copy; `merge(cur, set, add, remove, has_set)`; `store(rel, value)` mirrors it into your table on a DB-only write, `after_write(rel, abs, value)` after a file write; `load(rel)` -> what your table holds; `feature` the permission an editor write needs. Without the module the name is not a file field: `update_file` raises `ValueError` on it, a read has no such key, and a write carries the file's copy across untouched |
-| `host.register_text_match(fn)` | match the gallery's free text in a field of your own: `fn(text)` -> `(sql over files, params)`, OR'ed with the file name and description |
-| `host.register_review_queue(key, where)` | a queue in the Review tab: the files matching `where` (SQL over `files`); its page comes from `/api/review_list?queue=<key>`, its group is drawn by `registerReviewGroup` in your JS |
+| *(planned, not in host.py yet)* `host.register_file_field(name, read=, xml=, merge=, store=, after_write=, load=, owns=, empty=, feature=)` | own a per-file field end to end (the tagging module's `tags`): `update_file(set/add/remove={name: ...})`, `read_metadata()[name]`, the editor's write and a sync's push go through it. `read(abs, ctx)` -> value (`ctx["raw"]` is the raw XMP); `xml(abs, value, raw)` -> the XMP properties written with the sidecar, `owns` the `(namespace URI, property)` pairs those are, so the core stops carrying its old copy; `merge(cur, set, add, remove, has_set)`; `store(rel, value)` mirrors it into your table on a DB-only write, `after_write(rel, abs, value)` after a file write; `load(rel)` -> what your table holds; `feature` the permission an editor write needs. Without the module the name is not a file field: `update_file` raises `ValueError` on it, a read has no such key, and a write carries the file's copy across untouched |
+| *(planned)* `host.register_text_match(fn)` | match the gallery's free text in a field of your own: `fn(text)` -> `(sql over files, params)`, OR'ed with the file name and description |
+| *(planned)* `host.register_review_queue(key, where)` | a queue in the Review tab: the files matching `where` (SQL over `files`); its page comes from `/api/review_list?queue=<key>`, its group is drawn by `registerReviewGroup` in your JS |
 | `host.set_config(key, value, save=True)` | change a setting from code, through its validator / change hook |
 | `host.persist_model_selection(save=True)` | store the broker's picks after you called `broker.select` |
 | `host.set_status(text)` | the header status line for a long job |
@@ -318,13 +320,98 @@ exposed on `/api/music/albums` (`folder`, `art_rel`, `description_rel`,
 `description_rel`, `description`). Movies and TV are laid out the same way
 (`Title (Year)/Title (Year).mkv`, `Show (Year)/Season 01/Show - s01e01 - Title.mkv`).
 
-### Services
+### Features and services
 
-`provide_service(name, obj, priority=0)`: highest priority wins, ties go to the
-later registration. Consumers `get_service(name)` and must handle `None` (the
-provider is off). Current services (`comicinfo` - ComicInfo.xml read / write from the comics
-module - is used by books for comic archives; the metadata ones - `metadata_write`, `exif.write`, `xmp.write`,
-`music.write_meta`, `books.update_meta` - are thin wrappers over `update_file`;
+Both let one module use what another provides; they differ in who is asking.
+
+A **feature** is something a user may or may not do. `host.register_feature` is all
+it takes to make one usable:
+
+- a permission with block / read / write levels per user, group and role, listed in
+  Settings -> Users under `section` with its owning module;
+- `available=` (a bool, or a cheap `fn() -> bool | reason`) says whether this machine
+  can run it at all; when it can't, every route, button and pane gated on it answers
+  503 / hides for everyone, admins included (no edit of `capabilities.py` needed);
+- `actions={name: fn | {"fn", "level", "description", "params"}}` are the operations
+  other modules may run *for the requester*: `host.feature_api("rating").set(rel, 4)`
+  checks the requester's level first and raises `FeatureDenied` otherwise; outside a
+  request (a worker) it runs. `host.feature_actions_for()` lists what the requester
+  may run, with `params` as a JSON schema, for callers that build calls from data
+  (the chat tools, the API docs);
+- `host.can(key, level)` is the check for everything else.
+
+Gate on keys someone registers: `tests/test_feature_registry.py` fails for every route,
+button, pane or search provider gated on a key no loaded module registered (it would
+refuse every non-admin; `host.unregistered_features()` lists them). To use another module's feature, gate on yours and call theirs through
+`feature_api` (None while that module is off).
+
+A **service** is trusted plumbing between modules, with no user in it:
+`provide_service(name, obj, priority=0)` (highest priority wins, ties go to the later
+registration; consumers `get_service(name)` and handle `None`). The caller is
+responsible for permissions. Rule of thumb: if the operation acts on a user's behalf
+(changes their files, reveals what they may not see), make it a feature action; if
+it is a library (encoders, readers, a shared helper copy), a service. A module may
+offer both: a service for other modules' internals, a feature action for anything a
+user triggers.
+
+Current services include `comicinfo` (ComicInfo.xml read / write from the comics
+module, used by books for comic archives), `metadata` (custom fields, below, and the
+date helpers) and the format readers `exif`, `xmp`, `metadata_readers`, `exiv2`,
+`metadata_schema`; `metadata_write`, `exif.write`, `xmp.write`, `music.write_meta`,
+`books.update_meta` are thin wrappers over `update_file`.
+
+### Custom metadata fields: the `metadata` service
+
+A module keeps its own data in any metadata container without a change to the core
+or the metadata module. The metadata module only makes sure a write cannot corrupt
+the file and that a read returns exactly what was asked for, as JSON; what the
+values mean (a tag hierarchy, a rating scale, a character card) is the declaring
+module's business.
+
+```python
+meta = host.get_service("metadata")
+# container keys: "<container>:<key>"
+meta.read(rel, ["xmp:dc:title", "exif:Artist", "iptc:Keywords", "png:parameters", "png:*"])
+#   -> {"xmp:dc:title": "...", "exif:Artist": None, ..., "png:parameters": "...", "png:<every keyword>": ...}
+meta.write(rel, {"png:parameters": "steps: 20", "xmp:dc:title": None})   # None deletes
+
+# make your own keys writable (the editors list them too)
+meta.declare_xmp_namespace("chara", "https://example.org/ns/chara/1.0/", fields=[{"name": "Card"}],
+                           open=True)          # open: any property / struct path under chara:
+meta.declare_exif_tag("Image", 0xC7A0, "MyTag", "string")
+meta.declare_iptc_dataset("Headline")
+
+# one logical value, several homes (MWG-style): read takes the first home holding it
+# (or merge=fn({ref: value})), write fills every home this file can hold
+meta.declare_field("character_card", ["png:chara", "xmp:chara:Card"], codec="base64json",
+                   feature="chara.cards", index=lambda v: {"name": v["data"]["name"]})
+meta.write(rel, {"character_card": card})       # a JXL gets the XMP home, a PNG both
+meta.read(rel, ["character_card"])               # -> {"character_card": {...}}
+
+# a container of your own (the music module registers "audio": ID3 / Vorbis / MP4 tags)
+meta.register_container("audio", read=fn(abs, keys|None), write=fn(abs, patch),
+                        applies=fn(abs), feature="tab.music")
+```
+
+| container | keys | writes |
+|---|---|---|
+| `xmp` | `prefix:Prop`, struct paths `prefix:Prop/ns:Sub[1]`; read from the sidecar, else the embedded packet | schema and declared properties; into the sidecar (created first, so a later core rewrite carries them) |
+| `exif` | schema tag names (`Artist`), or exiv2 keys (`Exif.Image.0xc7a0`) to read any tag | writable schema and declared tags, validated |
+| `iptc` | dataset names (`Keywords` = `Iptc.Application2.Keywords`) | declared datasets only, into the media file |
+| `png` | text chunk keywords (`chara`, `parameters`, `workflow`) | any valid keyword; tEXt, iTXt when not Latin-1 |
+| `audio` (music module) | ID3 frame keys (`TIT2`, `TXXX:mood`), Vorbis names, MP4 atoms (`----:com.apple.iTunes:mood`) | text frames / comments / atoms |
+
+Codecs for declared fields: `text`, `int`, `float`, `bool`, `json`, `base64json`
+(`meta.codecs`), or your own `decode=` / `encode=` (per home: `{"key": ..., "codec": ...}`).
+Writes go through `update_file(patch={container: {key: value}})`, so history, caches,
+`file.metadata_changed` and the search index follow: short PNG text chunks index as
+`meta:<keyword>:<value>`, a declared field with `index` as `meta:<field>[.<sub>]:<value>`.
+A container writer must leave the file intact when it fails: the built-in ones write a
+copy beside the file, read it back, and only then replace the original (a damaged PNG
+is refused rather than written over). HTTP: `GET /api/metadata/fields` (containers and
+declared fields), `POST /api/metadata/fields/read {filename, fields}` and
+`/write {filename, values}`, each key checked against its container's feature
+(`meta.xmp`, `meta.exif`, `meta.iptc`, `meta.png`, ...) or the field's own.
 
 ### Writing metadata and per-file rows: `update_file`
 
@@ -344,6 +431,7 @@ host.update_file(rel, add={"regions": new, "description": "Detected text: ..."})
 host.update_file(rel, remove={"regions": lambda r: r.get("debug"), "pose": True})
 host.update_file(rel, set={"flag": {"delete": True, "reason": "blurry"}})
 host.update_file(rel, exif={"Rating": 8}, xmp={"dc.source": url})
+host.update_file(rel, patch={"png": {"chara": b64}, "xmp": {"chara:Card": b64}})  # any container
 host.update_file(rel, db={"face_done": 1}, dont_write=True)      # a files column that is not in the file
 host.update_file(where=("comic_folder=?", (f,)), db={"comic_folder": ""}, dont_write=True)
 ```

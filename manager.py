@@ -3935,6 +3935,7 @@ FILE_FIELDS = ("tags", "description", "regions", "analysis", "flag", "pose",
                "page_count", "albums", "anim_delays")
 _FILE_LIST_FIELDS = ("tags", "regions", "albums")
 _metadata_writers = {}  # media kind -> (writer, owned field names, claims)
+_container_writers = {}  # container name -> fn(abs_path, {key: value | None}) -> result
 _files_columns_cache = set()
 _IDENT_OK = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -3947,6 +3948,18 @@ def register_metadata_writer(kind: str, fn, fields=(), claims=None) -> None:
     @param claims  fn(rel) -> bool for files the extension can't place (a .txt book).
     """
     _metadata_writers[kind] = (fn, frozenset(fields), claims)
+
+
+def register_container_writer(name: str, fn) -> None:
+    """! @brief Route update_file(patch={name: {...}}) to a writer (the metadata module
+    registers png / iptc, a module its own container: audio tags).
+    @param fn  fn(abs_path, {key: value | None}) -> {"success", "written", "deleted",
+               "skipped", "error"?}; None deletes a key. It must leave the file intact
+               when it fails (write a copy, check it, then replace).
+    """
+    if name in ("exif", "xmp"):
+        raise ValueError(f"container {name!r} is the core's own (exif= / xmp=)")
+    _container_writers[name] = fn
 
 
 def _metadata_writer_for(rel):
@@ -4126,8 +4139,8 @@ def _plain(v):
     return v
 
 def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=None,
-                db=None, table="files", key=None, where=None, defaults=None, dont_write=False,
-                history=True, meta=None, force=False, commit=True) -> dict:
+                patch=None, db=None, table="files", key=None, where=None, defaults=None,
+                dont_write=False, history=True, meta=None, force=False, commit=True) -> dict:
     """! @brief The one write path for file metadata and per-file DB rows.
     @param target      rel or abs path, or a list of them.
     @param set         {field: value} replacing file fields; the columns to upsert
@@ -4139,6 +4152,9 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
                        anim_delays (True clears); True deletes a module-table row.
     @param exif        {Tag: value}; None deletes the tag.
     @param xmp         {"ns.Prop": value}.
+    @param patch       {container: {key: value}} for any registered container: "exif" and
+                       "xmp" merge into exif= / xmp=, others ("png", "iptc", a module's
+                       "audio") go to the writer registered for them; None deletes a key.
     @param db          {column: value} on the files row (never in the file).
     @param table       "files" or a module table keyed by rel_path.
     @param key         extra key columns for a module table.
@@ -4155,12 +4171,23 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
     set, add = (_plain(set) if isinstance(set, dict) else set), (_plain(add) if isinstance(add, dict) else add)
     if isinstance(target, (list, tuple)):
         results = {t: update_file(t, set=set, add=add, remove=remove, exif=exif, xmp=xmp,
-                                  db=db, table=table, key=key, dont_write=dont_write,
+                                  patch=patch, db=db, table=table, key=key, dont_write=dont_write,
                                   history=history, force=force, commit=commit) for t in target}
         return {"success": all(r.get("success") for r in results.values()),
                 "changed": sorted({c for r in results.values() for c in r.get("changed", [])}),
                 "results": results}
+    patch = {c: dict(v or {}) for c, v in (patch or {}).items()}
+    if "exif" in patch:
+        exif = {**(exif or {}), **patch.pop("exif")} or None
+    if "xmp" in patch:
+        xmp = {**(xmp or {}), **patch.pop("xmp")} or None
+    patch = {c: v for c, v in patch.items() if v}
     try:
+        if patch and (table != "files" or where is not None or dont_write):
+            raise ValueError("update_file: patch= is a file write (no table / where / dont_write)")
+        unknown_c = [c for c in patch if c not in _container_writers]
+        if unknown_c:
+            raise ValueError(f"update_file: no writer for container(s) {unknown_c}")
         if table != "files":
             if not dont_write:
                 raise ValueError(f"update_file: table {table!r} is DB-only; pass dont_write=True")
@@ -4326,6 +4353,26 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
                 return result
             changed += [f"xmp:{k}" for k in xmp]
 
+        for cname, cpatch in patch.items():
+            if not _present(fp):
+                return {"success": False, "changed": changed, "error": _tr("errors.file_not_found")}
+            try:
+                res = _container_writers[cname](fp, cpatch) or {}
+            except Exception as e:
+                access_logger.error(f"update_file {rel}: {cname} writer: {type(e).__name__}: {e}",
+                                    exc_info=True)
+                res = {"success": False, "error": f"{type(e).__name__}: {e}"}
+            result[cname] = res
+            done = [f"{cname}:{k}" for k in list(res.get("written") or []) + list(res.get("deleted") or [])]
+            changed += done
+            if not res.get("success"):
+                result.update(success=False, error=res.get("error") or f"{cname} write failed")
+                if done and 'module_host' in globals():
+                    _meta_cache_drop(rel)
+                    module_host.emit("file.metadata_changed", rel_path=rel, abs_path=fp,
+                                     fields=list(changed))
+                return result
+
         if db:
             cols = [_ident(c) for c in db]
             bad = [c for c in cols if c not in _files_columns()
@@ -4340,7 +4387,7 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
             _db().commit()
         if changed:
             _meta_cache_drop(rel)
-            if (exif or xmp or fields) and not dont_write and 'module_host' in globals():
+            if (exif or xmp or patch or fields) and not dont_write and 'module_host' in globals():
                 module_host.emit("file.metadata_changed", rel_path=rel, abs_path=fp,
                                  fields=list(changed))
         return result
@@ -9418,6 +9465,7 @@ _core_api = SimpleNamespace(
     db_retry=_db_retry, db_close=_db_close, db_release_pool=_db_release_pool,
     read_metadata=read_metadata,
     update_file=update_file, register_metadata_writer=register_metadata_writer,
+    register_container_writer=register_container_writer,
     FILE_FIELDS=FILE_FIELDS,
     parse_mwg_regions=_parse_mwg_regions, EXIF_DB_COLUMNS=_EXIF_DB_COLUMNS,
     history_record=_history_record, history_as_imagehistory=_history_as_imagehistory,

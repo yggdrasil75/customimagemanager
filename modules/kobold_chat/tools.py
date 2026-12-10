@@ -144,12 +144,7 @@ class ChatTools:
 
     def has(self, feature, level):
         """! @brief The requester holds `level` on `feature` (admins always do)."""
-        u = self.user()
-        if not u:
-            return False
-        if u.get("is_admin"):
-            return True
-        return self.core.features.has_level(u.get("features") or {}, feature, level)
+        return bool(self.user()) and self.host.can(feature, level)
 
     def allowed(self, spec):
         """! @brief The requester may call this tool."""

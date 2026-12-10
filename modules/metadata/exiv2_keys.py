@@ -82,6 +82,13 @@ def _probe_names():
         _names, _ids = names, ids
 
 
+def reset_names():
+    """! @brief Forget the learned names (a module declared a tag after the first probe)."""
+    global _names, _ids
+    with _lock:
+        _names = _ids = None
+
+
 def exiv2_key(group, field):
     """! @brief The exiv2 key that addresses a schema field: exiv2's own name for its
     tag id, else the hex form exiv2 accepts for any tag."""

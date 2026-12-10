@@ -11,6 +11,8 @@ import re
 import struct
 import unicodedata
 import base64
+import shutil
+import tempfile
 import numpy as np
 from optional_deps import optional_import
 
@@ -25,6 +27,8 @@ COMM, _ = optional_import("mutagen.id3", attr="COMM", quiet=True)
 EasyID3, _ = optional_import("mutagen.easyid3", attr="EasyID3", quiet=True)
 EasyMP4Tags, _ = optional_import("mutagen.easymp4", attr="EasyMP4Tags", quiet=True)
 AAC, _ = optional_import("mutagen.aac", attr="AAC", quiet=True)
+ID3Frames, _ = optional_import("mutagen.id3", attr="Frames", quiet=True)
+TXXX, _ = optional_import("mutagen.id3", attr="TXXX", quiet=True)
 librosa, HAVE_LIBROSA = optional_import("librosa")
 KMeans, HAVE_SKLEARN = optional_import("sklearn.cluster", attr="KMeans", quiet=True)
 
@@ -202,6 +206,136 @@ def _drop(tags, key):
             del tags[key]
     except KeyError:
         pass
+
+
+# -- raw tags: the "audio" metadata container -------------------------------------
+# Keys are the format's own: ID3 frame keys ("TIT2", "TXXX:mood"), Vorbis comment
+# names (FLAC / Ogg / Opus, case-insensitive), MP4 atoms ("\xa9nam",
+# "----:com.apple.iTunes:mood"). Values are text or lists of text; binary frames
+# (pictures) read as bytes and are not written here.
+def _raw_open(abs_path):
+    """! @brief (tags, save fn) of a file's own tag block (not the easy view), creating
+    an empty block when it has none; (None, None) for a file mutagen can't open."""
+    if os.path.splitext(abs_path)[1].lower() == ".aac" and ID3 is not None:
+        try:
+            id3 = ID3(abs_path)
+        except Exception:
+            id3 = ID3()
+        return id3, lambda: id3.save(abs_path)
+    mf = MutagenFile(abs_path)
+    if mf is None:
+        return None, None
+    if mf.tags is None:
+        mf.add_tags()
+    return mf.tags, mf.save
+
+
+def _raw_value(v):
+    """! @brief A tag value as text / a list of text (an MP4 freeform atom's bytes
+    decoded; other bytes, a picture, kept as bytes)."""
+    text = getattr(v, "text", None)
+    if text is not None:  # an ID3 text frame
+        v = list(text)
+    if not isinstance(v, (list, tuple)):
+        return v
+    out = []
+    for x in v:
+        if MP4FreeForm is not None and isinstance(x, MP4FreeForm):
+            out.append(bytes(x).decode("utf-8", "replace"))
+        elif isinstance(x, (bytes, bytearray)):
+            out.append(bytes(x))
+        else:
+            out.append(str(x))
+    return out[0] if len(out) == 1 else out
+
+
+def read_raw_tags(abs_path, keys=None):
+    """! @brief {key: value} of a file's own tags; only `keys` when given."""
+    if not HAVE_MUTAGEN:
+        return {}
+    tags, _save = _raw_open(abs_path)
+    if tags is None:
+        return {}
+    have = {str(k): k for k in tags.keys()}
+    lower = {k.lower(): k for k in have}
+    out = {}
+    for k in (keys if keys is not None else list(have)):
+        real = have.get(k) or lower.get(str(k).lower())
+        if real is not None:
+            out[k] = _raw_value(tags[have[real]])
+    return out
+
+
+def _raw_set(tags, key, value):
+    """! @brief Put one value in a tag block, in the shape its format wants."""
+    vals = [str(x) for x in (value if isinstance(value, (list, tuple)) else [value])]
+    if ID3 is not None and isinstance(tags, ID3):
+        if key.startswith("TXXX:"):
+            tags.delall(key)
+            tags.add(TXXX(encoding=3, desc=key[5:], text=vals))
+            return
+        frame = (ID3Frames or {}).get(key)
+        if frame is None or not key.startswith("T"):
+            raise ValueError(f"only text frames (T***, TXXX:<desc>) can be written, not {key!r}")
+        tags.delall(key)
+        tags.add(frame(encoding=3, text=vals))
+        return
+    if key.startswith("----:") and MP4FreeForm is not None:
+        tags[key] = [MP4FreeForm(v.encode("utf-8")) for v in vals]
+        return
+    tags[key] = vals
+
+
+def write_raw_tags(abs_path, patch):
+    """! @brief Set / delete (None) raw tags, on a copy that is read back before it
+    replaces the file. @return {"success", "written", "deleted", "skipped", "error"?}."""
+    result = {"success": False, "written": [], "deleted": [], "skipped": []}
+    if not HAVE_MUTAGEN:
+        result["error"] = "mutagen not installed"
+        return result
+    folder = os.path.dirname(os.path.abspath(abs_path))
+    fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(abs_path)[1], dir=folder)
+    os.close(fd)
+    try:
+        shutil.copy2(abs_path, tmp)
+        tags, save = _raw_open(tmp)
+        if tags is None:
+            result["error"] = "not a tagged audio file"
+            return result
+        sets, dels = {}, []
+        for key, value in (patch or {}).items():
+            try:
+                if value is None:
+                    if key in tags:
+                        del tags[key]
+                        dels.append(key)
+                else:
+                    _raw_set(tags, key, value)
+                    sets[key] = value
+            except (ValueError, KeyError, TypeError) as e:
+                result["skipped"].append({"key": key, "reason": str(e)})
+        if not sets and not dels:
+            result["success"] = True
+            return result
+        save()
+        back = read_raw_tags(tmp, list(sets) + dels)
+        norm = lambda v: [str(x) for x in (v if isinstance(v, list) else [v])]
+        if any(norm(back.get(k)) != norm(v) for k, v in sets.items()) or any(k in back for k in dels):
+            result["error"] = "verification failed: the tags did not read back"
+            return result
+        os.replace(tmp, abs_path)
+        tmp = None
+        result.update(success=True, written=sorted(sets), deleted=sorted(dels))
+        return result
+    except Exception as e:
+        result["error"] = f"{type(e).__name__}: {e}"
+        return result
+    finally:
+        if tmp and os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def read_audio_metadata(abs_path: str) -> dict:

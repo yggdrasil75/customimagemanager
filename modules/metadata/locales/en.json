@@ -136,7 +136,10 @@
     "from_to_same": "from and to are the same",
     "rename_running": "a tag rename is already running",
     "no_files_carry": "no files carry {tag}",
-    "no_write_access": "no write access to this file"
+    "no_write_access": "no write access to this file",
+    "fields_list": "fields must be a list of keys",
+    "values_object": "values must be an object of key: value",
+    "fields_denied": "not permitted to write some of these keys"
   },
   "controls_tabs": {
     "exif": "EXIF",

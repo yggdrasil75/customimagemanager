@@ -265,10 +265,7 @@ def register(host):
         return (g.get("user") or {}).get("username", "")
 
     def _has(feature, level="write"):
-        if host.is_admin():
-            return True
-        feats = (g.get("user") or {}).get("features") or {}
-        return core.features.has_level(feats, feature, level)
+        return host.can(feature, level)
 
     def _check_file(rel, mode):
         """! @brief Why `rel` can't be upscaled this way (None when it can)."""

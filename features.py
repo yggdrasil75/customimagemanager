@@ -89,9 +89,69 @@ def register_section(section_key, label):
     return section_key
 
 
+## @brief feature key -> the module id that registered it (None: the core).
+FEATURE_OWNERS = {}
+## @brief feature key -> fn() -> None when it can run on this machine, else a reason.
+FEATURE_AVAILABILITY = {}
+
+
+def _availability_fn(available, reason):
+    """! @brief available (bool / fn() -> bool / fn() -> reason str) as fn() -> reason or None."""
+    if available is None:
+        return None
+    msg = reason or "not available on this server"
+    if not callable(available):
+        return (lambda: None) if available else (lambda: msg)
+
+    def check():
+        try:
+            r = available()
+        except Exception as e:
+            return f"{msg} ({type(e).__name__}: {e})"
+        if isinstance(r, str):
+            return r or None
+        return None if r else msg
+    return check
+
+
+def unavailable_reason(key):
+    """! @brief Why a registered feature cannot run on this machine, or None when it can
+    (no availability declared counts as available)."""
+    fn = FEATURE_AVAILABILITY.get(key)
+    return fn() if fn else None
+
+
+def denials():
+    """! @brief {feature: False} for every feature whose declared availability says no."""
+    return {k: False for k in list(FEATURE_AVAILABILITY) if unavailable_reason(k)}
+
+
+def owner(key):
+    """! @brief The module id that registered `key` (None for the core or an unknown key)."""
+    return FEATURE_OWNERS.get(key)
+
+
+def is_registered(key):
+    """! @brief True when `key` is a feature or section key someone registered."""
+    return key in FEATURE_DEFAULTS
+
+
 def register_feature(key, label, *, section="modules", section_label="Modules",
-                     default="write", role_defaults=None):
+                     default="write", role_defaults=None, module_id=None,
+                     available=None, reason=None):
+    """! @brief Register a permission feature.
+    @param module_id  the owning module (None: the core); shown in the catalog.
+    @param available  bool or fn() -> bool / reason string: can this feature run on this
+                      machine. A feature that can't is refused (503) on every route gated
+                      on it and hidden in the UI, for admins too, like a missing capability.
+                      A callable runs on every gated request: keep it cheap.
+    @param reason     the text shown when `available` says no.
+    """
     register_section(section, section_label)
+    FEATURE_OWNERS[key] = module_id
+    fn = _availability_fn(available, reason)
+    if fn is not None:
+        FEATURE_AVAILABILITY[key] = fn
     feats = FEATURE_SECTIONS[section]["features"]
     dflt = level_of(default, WRITE)
     for i, (k, _lbl, _d) in enumerate(feats):
@@ -128,14 +188,16 @@ _TAB_ROLE_DEFAULTS = {
 }
 
 
-def register_settings_tab(tab_id, label, *, admin_only=False, public=False, default="read"):
+def register_settings_tab(tab_id, label, *, admin_only=False, public=False, default="read",
+                          module_id=None):
     """! @brief Register the permission of one Settings tab (core or module).
     read shows the tab; write lets its settings be saved.
     """
     kind = "admin_only" if admin_only else ("public" if public else "normal")
     return register_feature(settings_tab_feature(tab_id), f"Settings: {label} tab",
                             section="settings", section_label="Settings",
-                            default=default, role_defaults=_TAB_ROLE_DEFAULTS[kind])
+                            default=default, role_defaults=_TAB_ROLE_DEFAULTS[kind],
+                            module_id=module_id)
 
 
 def registered_keys():
@@ -282,7 +344,9 @@ def catalog():
         "sections": [
             {"key": skey, "label": _t("feature_sections." + kid(skey), s["label"]),
              "features": [{"key": k, "label": _t("features." + kid(k), lbl),
-                           "default": LEVEL_NAMES.get(dflt, "read")}
+                           "default": LEVEL_NAMES.get(dflt, "read"),
+                           "module": FEATURE_OWNERS.get(k),
+                           "unavailable": unavailable_reason(k)}
                           for k, lbl, dflt in s["features"]]}
             for skey, s in FEATURE_SECTIONS.items()
         ],

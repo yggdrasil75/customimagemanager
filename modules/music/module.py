@@ -1328,6 +1328,17 @@ def register(host):
         return {"file_written": bool(wrote)}
     host.register_metadata_writer("audio", write_meta, fields=_TAG_KEYS + _SHARED_KEYS)
 
+    # the file's raw tags as a metadata container, so any module can read and write its
+    # own keys ("audio:TXXX:mood", "audio:----:com.apple.iTunes:mood", "audio:MOOD")
+    meta_svc = host.get_service("metadata")
+    if meta_svc is not None and hasattr(meta_svc, "register_container"):
+        meta_svc.register_container(
+            "audio", read=ml.read_raw_tags, write=ml.write_raw_tags,
+            applies=lambda p: os.path.splitext(p)[1].lower() in ml.MUSIC_EXTS,
+            feature="tab.music", label="Audio tags",
+            description="ID3 frames (TIT2, TXXX:<desc>), Vorbis comments, MP4 atoms "
+                        "(----:com.apple.iTunes:<name>)")
+
     def meta():
         d = request.json or {}
         if not host.check_path(d.get("rel_path", ""), write=True):

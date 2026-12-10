@@ -1393,7 +1393,7 @@ def register(host):
 
     # the buttons, declared so every front end draws them (texts: buttons.<id> in locales/)
     host.add_button("gallery_bulk", "embed", "Embed selected", url="/api/embedding/bulk",
-                    needs="selection", feature="ai.embedding", on_done="reload",
+                    needs="selection", feature="tab.review", on_done="reload",
                     busy="Embedding...",
                     title="Generate/regenerate embeddings for every selected image "
                           "(OAI endpoint if configured, else local)")

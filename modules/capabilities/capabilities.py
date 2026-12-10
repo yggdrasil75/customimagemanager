@@ -10,6 +10,8 @@ CIM_FORCE_CAPS=a,b forces capabilities on, for UI testing.
 import importlib.util
 import functools
 
+import features
+
 
 def _installed(module_name):
     """! @brief True when the package is installed (not imported)."""
@@ -79,14 +81,24 @@ def probe():
 
 
 @functools.lru_cache(maxsize=1)
-def capability_denials():
-    """! @brief {feature_key: False} for every feature a missing capability gates."""
+def _machine_denials():
+    """! @brief {feature_key: False} for every feature a missing capability gates (cached:
+    the probes are)."""
     caps = probe()
     denied = {}
     for cap, keys in CAPABILITY_FEATURES.items():
         if not caps.get(cap, False):
             for k in keys:
                 denied[k] = False
+    return denied
+
+
+def capability_denials():
+    """! @brief {feature_key: False} for every feature a missing capability gates, and
+    every feature whose module declared it unavailable (register_feature(available=)),
+    asked each time so a module's answer can change (weights downloaded later)."""
+    denied = dict(_machine_denials())
+    denied.update(features.denials())
     return denied
 
 

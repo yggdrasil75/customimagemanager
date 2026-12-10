@@ -114,6 +114,11 @@ class Host:
         self.sort_keys = {}
         # {name: {"obj", "module_id", "priority"}}
         self.services = {}
+        # feature key -> {action: {"fn", "level", "description", "params", "module_id"}}
+        self.feature_actions = {}
+        # (feature key, module_id, where) for every gate a module declared (see
+        # unregistered_features)
+        self.feature_refs = []
         # declarative UI (see "Declared UI" below): the core's module_ui.js renders
         # these; a module needs no JS of its own for them
         self.ui = {"buttons": [], "sections": [], "left_tabs": [], "controls_tabs": [],
@@ -194,7 +199,8 @@ class Host:
         """
         if any(t["id"] == tab_id for t in self.settings_tabs):
             return
-        feature = self.core.features.register_settings_tab(tab_id, label, admin_only=admin_only)
+        feature = self.core.features.register_settings_tab(tab_id, label, admin_only=admin_only,
+                                                           module_id=self._current_module)
         self.settings_tabs.append({
             "id": tab_id, "label": label, "icon": icon,
             "admin_only": bool(admin_only), "group": group or "modules",
@@ -348,19 +354,133 @@ class Host:
 
     def register_feature(self, key, label, *, section="modules",
                          section_label="Modules", default="write",
-                         role_defaults=None):
-        """! @brief Register a permission feature this module owns.
+                         role_defaults=None, available=None, reason=None, actions=None):
+        """! @brief Register a feature this module owns: a permission every user, group and
+        role has a level on (block / read / write), and optionally the operations other
+        modules may run through it. Registering is all a feature needs to be usable:
+        Settings -> Users lists it under `section`, routes / buttons / panes gate on it,
+        `host.can` checks it, and its actions are reachable through `host.feature_api`.
         @param default        the level an "inherit" user gets.
         @param role_defaults  {role: level}, e.g. {"viewer": "block"}.
+        @param available      bool or fn() -> bool / reason string: whether it can run on
+                              this machine (a missing package, no model). When it can't,
+                              every route gated on it answers 503 and the UI hides it, for
+                              admins too. Replaces editing capabilities.py for a module.
+                              A callable runs on every gated request: keep it cheap.
+        @param reason         the text shown when `available` says no.
+        @param actions        {name: fn | {"fn", "level"="write", "description", "params"}}:
+                              operations other modules (chat tools, pipelines, buttons of
+                              another module) call through feature_api(key) / call_feature,
+                              which check the requester's level first.
         """
-        return self.core.features.register_feature(
+        self.core.features.register_feature(
             key, label, section=section, section_label=section_label,
-            default=default, role_defaults=role_defaults)
+            default=default, role_defaults=role_defaults, module_id=self._current_module,
+            available=available, reason=reason)
+        if actions:
+            self.add_feature_actions(key, actions)
+        return key
+
+    def add_feature_actions(self, key, actions):
+        """! @brief Attach operations to a registered feature (see register_feature).
+        @param actions  {name: fn | {"fn", "level", "description", "params"}}; `level` is
+                        what the requester needs on the feature ("read" or "write",
+                        default "write"); `params` a JSON schema of the keyword arguments
+                        (for callers that build calls from data: chat tools, the API docs).
+        """
+        if not self.core.features.is_registered(key):
+            raise ValueError(f"add_feature_actions: {key!r} is not a registered feature")
+        table = self.feature_actions.setdefault(key, {})
+        for name, spec in (actions or {}).items():
+            if callable(spec):
+                spec = {"fn": spec}
+            if not callable(spec.get("fn")):
+                raise ValueError(f"feature action {key}.{name}: fn must be callable")
+            level = spec.get("level", "write")
+            if level not in ("read", "write"):
+                raise ValueError(f"feature action {key}.{name}: level must be read or write")
+            table[name] = {"fn": spec["fn"], "level": level,
+                           "description": spec.get("description", ""),
+                           "params": spec.get("params"), "module_id": self._current_module}
+
+    def can(self, feature_key, level="read"):
+        """! @brief The permission check every module uses: may the requester use
+        `feature_key` at `level`? False when the feature can't run on this machine (for
+        admins too, as the route gate answers 503); otherwise True for an admin, outside
+        a request (a worker acts for the server) and while auth is off.
+        """
+        if self.core.capability_denials().get(feature_key) is False:
+            return False
+        if not has_request_context():
+            return True
+        u = g.get("user")
+        if not u:
+            return False
+        if u.get("is_admin"):
+            return True
+        return self.core.features.has_level(u.get("features") or {}, feature_key, level)
+
+    def call_feature(self, feature_key, action, *args, **kwargs):
+        """! @brief Run a feature's action as the requester.
+        @throws FeatureDenied when the requester lacks the action's level (or the feature
+                can't run here); LookupError when no enabled module provides it.
+        """
+        spec = self.feature_actions.get(feature_key, {}).get(action)
+        if spec is None:
+            raise LookupError(f"no action {action!r} on feature {feature_key!r}")
+        if not self.can(feature_key, spec["level"]):
+            raise FeatureDenied(feature_key, spec["level"],
+                                self.core.features.unavailable_reason(feature_key))
+        return spec["fn"](*args, **kwargs)
+
+    def feature_api(self, feature_key):
+        """! @brief The actions of a feature as an object: feature_api("rating").set(rel, 4)
+        runs call_feature("rating", "set", rel, 4). None when no enabled module gives the
+        feature any action (handle it like get_service returning None).
+        """
+        if not self.feature_actions.get(feature_key):
+            return None
+        return _FeatureAPI(self, feature_key)
+
+    def feature_actions_for(self, feature_key=None, *, allowed_only=True):
+        """! @brief Every declared action (of one feature, or all) as data:
+        [{"feature", "action", "level", "description", "params", "module_id"}], only those
+        the requester may run unless allowed_only=False. Callers that offer actions to a
+        user or a model (chat tools, the API docs) list them from here."""
+        out = []
+        for key, acts in self.feature_actions.items():
+            if feature_key is not None and key != feature_key:
+                continue
+            for name, spec in acts.items():
+                if allowed_only and not self.can(key, spec["level"]):
+                    continue
+                out.append({"feature": key, "action": name, "level": spec["level"],
+                            "description": spec["description"], "params": spec["params"],
+                            "module_id": spec["module_id"]})
+        return out
 
     def require_feature(self, feature_key, action=None, fields=(), level="read"):
         """! @brief Decorator: require `level` on a feature for the current user."""
+        self._ref_feature(feature_key, "route")
         return self.core.auth.require_feature(feature_key, action=action, fields=fields,
                                     level=level)
+
+    def _ref_feature(self, feature_key, where):
+        """! @brief Note that this module gates something on `feature_key`, so a key nobody
+        registers (a typo, a feature of a module that is off) fails the test suite."""
+        if feature_key:
+            self.feature_refs.append((feature_key, self._current_module, where))
+
+    def unregistered_features(self):
+        """! @brief [(key, module_id, where)] for every gate on a feature nobody registered:
+        such a gate refuses every non-admin, which is never what the module meant."""
+        seen, out = set(), []
+        for key, mod, where in self.feature_refs:
+            if (key, mod) in seen or self.core.features.is_registered(key):
+                continue
+            seen.add((key, mod))
+            out.append((key, mod, where))
+        return out
 
     def register_centre_pane(self, template):
         """! @brief Add a centre-pane partial (pair with registerMediaMode in JS)."""
@@ -381,6 +501,7 @@ class Host:
                         checked against the access policies, whatever fn returns.
         """
         self.search_providers.append(fn)
+        self._ref_feature(feature, "search provider")
         if feature:
             self.search_provider_features[id(fn)] = feature
 
@@ -416,6 +537,7 @@ class Host:
         @param group        "tools" puts the tab under the bar's More menu always (training
                             and admin panes); None takes a bar slot while one fits."""
         self.left_panes.append({"template": template, "module_id": self._current_module})
+        self._ref_feature(feature, f"left tab {tab_id}")
         if tab_id:
             self.ui["left_tabs"].append({"id": tab_id, "label": label or tab_id, "feature": feature,
                                          "pane_id": pane_id, "controls_tab": controls_tab,
@@ -432,6 +554,7 @@ class Host:
         @param loader    name of a page global whose .load(filename) fills the pane when
                          the tab shows (the metadata editors: "exifEditor").
         """
+        self._ref_feature(feature, f"controls tab {tab_id}")
         self.controls_panes.append({
             "tab_id": tab_id, "template": template, "feature": feature,
             "module_id": self._current_module})
@@ -496,6 +619,7 @@ class Host:
         @param confirm  a question asked before running.
         @param busy     the label while running (default: label + "...").
         """
+        self._ref_feature(feature, f"button {uid}")
         if url is None and web_call is None:
             url = self._ui_route("button", uid, "run", run, feature=feature, level=level)
         self.ui["buttons"].append({
@@ -573,6 +697,7 @@ class Host:
     def add_tile_badge(self, field, text, *, title=None, tone="accent", feature=None, when=None):
         """! @brief A badge on every gallery tile whose row has `field` (a file enricher's
         field) truthy, or equal to `when`. `text` may hold {value}."""
+        self._ref_feature(feature, f"tile badge {field}")
         self.ui["tile_badges"].append({"field": field, "text": text, "title": title,
                                        "tone": tone, "feature": feature, "when": when,
                                        "module_id": self._current_module})
@@ -1211,3 +1336,26 @@ class Host:
                 except Exception as e:
                     self.logger.error(
                         f"module '{t['module_id']}' table check failed: {e}")
+
+
+class FeatureDenied(PermissionError):
+    """! @brief A feature action the requester may not run (or this machine can't)."""
+
+    def __init__(self, feature, level, reason=None):
+        self.feature, self.level, self.reason = feature, level, reason
+        super().__init__(reason or f"{level} on {feature!r} not permitted")
+
+
+class _FeatureAPI:
+    """! @brief A feature's actions as methods; each call goes through Host.call_feature."""
+
+    def __init__(self, host, key):
+        self._host, self._key = host, key
+
+    def __getattr__(self, action):
+        if action.startswith("_") or action not in self._host.feature_actions.get(self._key, {}):
+            raise AttributeError(f"feature {self._key!r} has no action {action!r}")
+        return functools.partial(self._host.call_feature, self._key, action)
+
+    def __dir__(self):
+        return sorted(self._host.feature_actions.get(self._key, {}))

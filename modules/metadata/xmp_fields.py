@@ -1269,6 +1269,39 @@ XMP_NAMESPACES = [
 ]
 
 NS_BY_TOKEN = {n.ns: n for n in XMP_NAMESPACES}
+## @brief Namespaces a module declared whose properties are all writable, struct paths
+# below them included (declare_namespace(open=True)).
+OPEN_NAMESPACES = set()
+
+
+def declare_namespace(ns, uri, *, title=None, description="", fields=(), open=False):
+    """! @brief Add (or extend) a namespace at runtime, for a module's own properties.
+    The editors list it, the search index reads it and xmp_export writes its fields.
+    @param ns      the prefix (Xmp.<ns>.<prop>).
+    @param uri     its namespace URI; a prefix already bound to another URI is refused.
+    @param fields  XMPField objects (writable ones can be written).
+    @param open    every property under the prefix is writable, declared or not
+                   (struct paths included): for a module that owns the whole namespace.
+    @return the XMPNamespace.
+    @throws ValueError when `ns` is taken by another URI.
+    """
+    cur = NS_BY_TOKEN.get(ns)
+    if cur is not None and cur.uri and uri and cur.uri != uri:
+        raise ValueError(f"XMP prefix {ns!r} is already {cur.uri}, not {uri}")
+    if cur is None:
+        cur = XMPNamespace(ns, title or ns, description, uri=uri, fields=[], mapped=True)
+        XMP_NAMESPACES.append(cur)
+        NS_BY_TOKEN[ns] = cur
+    names = {f.name for f in cur.fields}
+    for f in fields:
+        if f.name in names:
+            cur.fields[:] = [f if x.name == f.name else x for x in cur.fields]
+        else:
+            cur.fields.append(f)
+    if open:
+        OPEN_NAMESPACES.add(ns)
+    return cur
+
 
 def field_lookup(ns_token, prop_name):
     """! @brief The field for (namespace, property), or None."""

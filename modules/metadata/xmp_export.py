@@ -46,6 +46,13 @@ def _schema():
                 _SCHEMA[token] = (f.get("dtype"), bool(f.get("is_list")))
     return _SCHEMA
 
+def declare_namespace(ns, uri, **kw):
+    """! @brief xmp_fields.declare_namespace, then refresh the writable schema."""
+    global _SCHEMA
+    out = xfields.declare_namespace(ns, uri, **kw)
+    _SCHEMA = None
+    return out
+
 def ensure_namespaces():
     """! @brief Register the schema's namespaces with exiv2 now (before a read that needs them)."""
     _schema()
@@ -58,10 +65,25 @@ def _normalize_token(tok):
     """! @brief A token in pyexiv2 form 'Xmp.ns.Name', or None when not in the schema."""
     if not tok:
         return None
-    t = tok.replace(":", ".").strip()
-    if not t.startswith("Xmp."):
-        t = "Xmp." + t
-    return t if t in _schema() else None
+    t = tok.strip()
+    if t[:4] in ("Xmp.", "Xmp:"):
+        t = t[4:]
+    cut = min((i for i in (t.find("."), t.find(":")) if i >= 0), default=-1)
+    if cut <= 0:
+        return None
+    head, path = t[:cut], t[cut + 1:]
+    if not path:
+        return None
+    if "/" not in path and "[" not in path:
+        path = path.replace(":", ".")
+    t = f"Xmp.{head}.{path}"
+    if t in _schema():
+        return t
+    # a module's open namespace: any property or struct path below it
+    if head in xfields.OPEN_NAMESPACES:
+        _schema()
+        return t
+    return None
 
 def _backup_path(path):
     """! @brief Where a sidecar's original goes before it's repaired or rewritten:
@@ -159,7 +181,7 @@ def write_xmp(filepath, patch):
         if full is None:
             result["skipped"].append({"token": tok, "reason": "unknown token"})
             continue
-        dtype, is_list = _schema()[full]
+        dtype, is_list = _schema().get(full, ("string", False))
         if value is None:
             # None deletes the property
             to_del.append(full)

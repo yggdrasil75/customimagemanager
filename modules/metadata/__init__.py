@@ -3,16 +3,20 @@
 editors and their controls tabs, the meta.* permissions, the schema / read
 endpoints and the metadata search index, the taken-date editor (dates.py) and
 the hierarchical tags with their tag browser (tag_tree.py, hierarchy.py).
-Writes go through core update_file.
+Custom fields (custom_fields.py): any module reads and writes its own keys in
+XMP / EXIF / IPTC / PNG text / a container it registers through the `metadata`
+service. Writes go through core update_file.
 """
 
+import os
 import threading
+from types import SimpleNamespace
 
-from flask import request, jsonify
+from flask import g, request, jsonify
 
 from . import (exif_fields, iptc_fields, xmp_fields,
                exif_import, iptc_import, xmp_import, exif_export, xmp_export)
-from . import dates, tag_tree
+from . import custom_fields, dates, png_text, tag_tree
 
 
 def register(host):
@@ -32,6 +36,10 @@ def register(host):
                               default="read",
                               role_defaults={"viewer": "read", "uploader": "block"})
 
+    host.register_feature("meta.png", "PNG text chunks (read=view, write=edit)",
+                          section="metadata_tabs", section_label="Metadata editors",
+                          default="read", role_defaults={"viewer": "read", "uploader": "block"})
+
     for name in ("exif_editor", "iptc_editor", "xmp_editor"):
         host.add_asset(f"{name}.css", kind="css", module_id="metadata")
         host.add_asset(f"{name}.js", kind="js", module_id="metadata")
@@ -41,6 +49,9 @@ def register(host):
     host.register_controls_pane("xmp",  "xmp_editor.html",  feature="meta.xmp",  label="XMP",  loader="xmpEditor")
 
     m = host.core
+    registry = custom_fields.Registry(update_file=m.update_file, logger=host.logger)
+    for _cname in ("png", "iptc"):
+        m.register_container_writer(_cname, registry.containers[_cname].write)
 
     # MWG: a description / keyword edit also updates the copies already inside the
     # media file (EXIF ImageDescription, IPTC Caption-Abstract / Keywords, Windows
@@ -179,6 +190,10 @@ def register(host):
                     v = u.get("raw")
                     if v not in (None, ""):
                         rows.append((ns, pre + str(u.get("name")), str(v)[:2000]))
+        try:
+            rows += registry.index_rows(fp)
+        except Exception as e:
+            host.logger.warning(f"metadata index custom fields {fp}: {e}")
         return rows
 
     def index_file(rel_path, abs_path=None):
@@ -257,5 +272,105 @@ def register(host):
     # hierarchical tags (tag_tree index, tagpath:, tag browser view)
     dates.register(host)
     tag_tree.register(host)
+    _custom_fields(host, registry, host.get_service("metadata"), tr)
 
     host.logger.info("metadata module: features + tabs + read/schema/write + search types registered")
+
+def _custom_fields(host, registry, dates_api, tr):
+    """! @brief The `metadata` service (custom fields + the date helpers) and its HTTP API:
+    GET /api/metadata/fields, POST /api/metadata/fields/read and /write."""
+    m = host.core
+
+    def _paths(target):
+        """! @brief (update_file target, absolute path) for a rel or absolute path."""
+        if os.path.isabs(target):
+            return m.rel(target), target
+        return target, host.safe_path(host.media_dir, target)
+
+    def read(target, keys):
+        """! @brief {key: value} of one file for exactly `keys` (see custom_fields.Registry.read).
+        No permission check: a module reading for a user checks host.can itself, or uses
+        the HTTP API."""
+        _rel, fp = _paths(target)
+        if not fp or not os.path.exists(fp):
+            raise FileNotFoundError(target)
+        return registry.read(fp, list(keys))["values"]
+
+    def write(target, values, **kw):
+        """! @brief Write {key: value} (None deletes) through update_file; returns its result
+        plus "skipped" for keys that could not go into this file."""
+        rel, fp = _paths(target)
+        if not fp:
+            raise FileNotFoundError(target)
+        return registry.write(rel, fp, values, **kw)
+
+    def _mod():
+        return host._current_module
+
+    api = SimpleNamespace(
+        read=read, write=write,
+        declare_field=lambda name, homes, **kw: registry.declare_field(
+            name, homes, module_id=kw.pop("module_id", _mod()), **kw),
+        declare_xmp_namespace=registry.declare_xmp_namespace,
+        declare_exif_tag=registry.declare_exif_tag,
+        declare_iptc_dataset=registry.declare_iptc_dataset,
+        register_container=lambda name, **kw: registry.register_container(
+            name, module_id=kw.pop("module_id", _mod()),
+            register_writer=m.register_container_writer, **kw),
+        catalog=registry.catalog, codecs=custom_fields.CODECS,
+        png_text=SimpleNamespace(read=png_text.read_text, write=png_text.write_text,
+                                 is_png=png_text.is_png),
+        # the taken-date helpers (dates.py) keep their place on this service
+        set_date=getattr(dates_api, "set_date", None), read_date=getattr(dates_api, "read_date", None),
+        date_fields=getattr(dates_api, "date_fields", None),
+        default_date_fields=getattr(dates_api, "default_date_fields", None),
+        registry=registry,
+    )
+    host.provide_service("metadata", api)
+
+    def _denied(keys, level):
+        return [k for k in keys if not all(host.can(f, level) for f in registry.features_for(k))]
+
+    def api_fields_catalog():
+        return jsonify({"success": True, **registry.catalog()})
+
+    def api_fields_read():
+        data = request.get_json(force=True, silent=True) or {}
+        keys = data.get("fields") or data.get("keys") or []
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            return jsonify({"success": False, "error": tr("msg.fields_list")}), 400
+        fp = host.safe_path(host.media_dir, data.get("filename") or "")
+        if not fp or not os.path.exists(fp):
+            return jsonify({"success": False, "error": m.t("errors.file_not_found", None)}), 404
+        denied = _denied(keys, "read")
+        out = registry.read(fp, [k for k in keys if k not in denied])
+        return jsonify({"success": True, "values": out["values"], "unknown": out["unknown"],
+                        "denied": denied})
+
+    def api_fields_write():
+        data = request.get_json(force=True, silent=True) or {}
+        values = data.get("values")
+        if not isinstance(values, dict):
+            return jsonify({"success": False, "error": tr("msg.values_object")}), 400
+        g.cim_write = True  # the access policies check the path for writing
+        rel = data.get("filename") or ""
+        fp = host.safe_path(host.media_dir, rel)
+        if not fp or not os.path.exists(fp):
+            return jsonify({"success": False, "error": m.t("errors.file_not_found", None)}), 404
+        denied = _denied(list(values), "write")
+        if denied:
+            return jsonify({"success": False, "error": tr("msg.fields_denied"),
+                            "denied": denied}), 403
+        try:
+            out = registry.write(m.rel(fp), fp, values)
+        except ValueError as e:
+            return jsonify({"success": False, "error": str(e)}), 400
+        m.audit("metadata_fields_write", f"{m.rel(fp)} {sorted(values)}")
+        return jsonify({k: v for k, v in out.items() if k in ("success", "changed", "skipped", "error")}), \
+            (200 if out.get("success") else 422)
+
+    host.add_route("/api/metadata/fields", api_fields_catalog, endpoint="meta_fields_catalog")
+    host.add_route("/api/metadata/fields/read", api_fields_read, methods=["POST"],
+                   endpoint="meta_fields_read")
+    host.add_route("/api/metadata/fields/write", api_fields_write, methods=["POST"],
+                   endpoint="meta_fields_write")

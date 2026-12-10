@@ -1672,6 +1672,24 @@ EXIV2_GROUP_ALIASES = {
     "GPSInfo":       "GPSInfo",
 }
 
+def declare_tag(group_name, fld):
+    """! @brief Add a tag to a group at runtime (a module's private or vendor tag), so the
+    editor lists it and write_exif validates and writes it like a built-in one. A tag id
+    the group already has is replaced only when the name matches.
+    @throws ValueError for an unknown group, or a tag id / name another tag holds."""
+    grp = GROUP_BY_NAME.get(group_name)
+    if grp is None:
+        raise ValueError(f"unknown EXIF group {group_name!r}")
+    for i, f in enumerate(grp.fields):
+        if f.tag_id == fld.tag_id or f.name == fld.name:
+            if (f.tag_id, f.name) != (fld.tag_id, fld.name):
+                raise ValueError(f"EXIF {group_name} 0x{fld.tag_id:04x} / {fld.name!r} "
+                                 f"clashes with {f.name!r} (0x{f.tag_id:04x})")
+            grp.fields[i] = fld
+            return fld
+    grp.fields.append(fld)
+    return fld
+
 def field_lookup(group_name, tag_name):
     """! @brief The field for (group, tag), or None."""
     grp = GROUP_BY_NAME.get(group_name)
