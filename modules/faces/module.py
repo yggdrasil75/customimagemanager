@@ -290,6 +290,7 @@ def register(host):
         "cheetah_registry_key": lambda: cheetah.KEY,
         "insight_registry_key": facelib.insight_registry_key,
         "have_identity_embedder": facelib.have_identity_embedder,
+        "identity_available": facelib.identity_available,   # status probe: loads nothing
         "recognition_model": facelib.recognition_model,
         "face_model_error": facelib.face_model_error,
         "device_desc": facelib.device_desc,

@@ -245,7 +245,21 @@ def insight_registry_key():
     return INSIGHT_KEY
 
 def have_identity_embedder():
+    """! @brief Load the recognition pack (downloading it on first use) and say whether it
+    came up. For the code that is about to embed: status checks use identity_available()."""
     return _load_insight() is not None
+
+def identity_available():
+    """! @brief Status probe for the UI: the pack is loaded and good, or (not loaded yet)
+    insightface is installed so it can be. Never loads or downloads anything: the People
+    tab asks this when it opens, and answering it used to fetch buffalo_l (~300 MB) and
+    bring it onto the GPU with the People pipeline switched off. A pack that then fails
+    to load says so when it is used (face_model_error)."""
+    for key, loaded, _cost, _gpu in model_registry.status():
+        if key == INSIGHT_KEY and loaded:
+            with model_registry.no_load():
+                return _load_insight() is not None
+    return bool(_HAVE_INSIGHT_APP)
 
 _as_bgr = og.as_bgr   # shared coercion (object_grouping)
 

@@ -1306,7 +1306,8 @@ def api_face_clusters():
                     "unknown": unknown_n,
                     "hidden_people": hidden_n,
                     "bodies": _body_on(),
-                    "identity": bool(_faces() and _faces()["have_identity_embedder"]())})
+                    # a probe: answering it must not download / load the recognition pack
+                    "identity": bool(_faces() and _faces()["identity_available"]())})
 
 def _body_cluster_ids_for_face_cluster(db, face_cid: int) -> list:
     """! @brief Body clusters bound to a face cluster: any body row holding one of its
@@ -1725,15 +1726,21 @@ def api_face_progress():
     total = db.execute("SELECT COUNT(*) FROM files").fetchone()[0]
     cached = db.execute("SELECT COUNT(*) FROM face_regions").fetchone()[0]
     forced = bool(_face_force["v"])
+    # Something works the queue only when the People pipeline's background switch is
+    # on (its sweep) or a "Scan faces" run was forced; otherwise unscanned images just
+    # wait, and the pane must not say a scan is in progress.
+    enabled = "people.pipeline" in HOST.broker.background_capabilities()
+    running = forced or enabled
     # idle_wait is only meaningful for the opportunistic scanner; a forced run
     # never waits, so report 0 rather than a countdown the UI would show as a
     # delay that isn't happening.
-    idle_wait = 0 if forced else max(0, int(60 - (time.time() - _last_activity())))
+    idle_wait = 0 if (forced or not enabled) else max(0, int(60 - (time.time() - _last_activity())))
     return jsonify({"success": True, "pending": pending, "total": total,
                     "faces": cached, "done": total - pending,
-                    "enabled": bool(HOST.broker.variant("people.pipeline")["background"]),
+                    "enabled": enabled, "running": running,
                     "forced": forced, "idle_wait": idle_wait,
-                    "identity": bool(fs and fs["have_identity_embedder"]()),
+                    # a probe: polling it must not download / load the recognition pack
+                    "identity": bool(fs and fs["identity_available"]()),
                     # '' when healthy. Non-empty means the detector never loaded,
                     # so every image will scan clean with zero faces -- the pane
                     # must say so rather than report a cheerful "all caught up".

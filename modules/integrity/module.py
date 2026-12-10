@@ -44,6 +44,12 @@ FEATURE = "settings." + TAB
 FIRST_DELAY = 300.0
 ## @brief Seconds a deep-pass job may run before it hands its slot back.
 DEEP_JOB_SECONDS = 20.0
+## @brief Thread-manager source name and the serialisation key every pass (and a manual
+# scan) holds: one integrity pass at a time, visible in the thread manager's stats.
+SOURCE = "integrity"
+PASS_KEY = "integrity:pass"
+## @brief Seconds a manual scan waits for a running pass to hand the key back.
+SCAN_WAIT = 60.0
 ## @brief Resolved issues older than this many days are deleted.
 KEEP_RESOLVED_DAYS = 30
 ## @brief Directory entries the media walk looks at per tick.
@@ -143,10 +149,12 @@ def register(host):
     log = host.logger
     tm = host.thread_manager
     boot = {"at": time.time()}  # when this process registered; the first pass waits FIRST_DELAY
+    # running: the pass now holding PASS_KEY (status only; the key is the lock);
     # deep_rest_until: no deep job before then (its reads are paced); aborted: the file the
-    # deep pass was interrupted on, and how many times in a row
-    run = {"running": None, "lock": threading.Lock(), "last": {}, "deep_rest_until": 0.0,
-           "aborted": {}}
+    # deep pass was interrupted on, and how many times in a row; yield: a manual scan is
+    # waiting for the key, so a running pass stops at its next check
+    run = {"running": None, "last": {}, "deep_rest_until": 0.0, "aborted": {},
+           "yield": threading.Event()}
     health_api = {}  # filled by health.register below (check_deep calls into it)
 
     host.add_table(_DDL_ISSUES, kind="state")
@@ -682,6 +690,8 @@ def register(host):
 
     def scan(folder="", min_age=0.0):
         """! @brief Walk the tree under `folder` to the end now (tests, the Scan button).
+        Callers outside the worker hold PASS_KEY around it (locked_scan), so it never
+        walks beside a background pass.
         @return the walk's counts {adopted, invalid, auto_purged, recent}.
         """
         ws, new = walk_new(str(folder or "").strip("/")), {}
@@ -908,9 +918,11 @@ def register(host):
         paced = {"rest": 0.0}
 
         def abort():
-            """! @brief Stop on user activity, a tier move, a disabled pass."""
+            """! @brief Stop on user activity, a tier move, a disabled pass, or when the
+            thread manager wants the slot back (source paused, another source promoted
+            to foreground, a manual scan waiting for the key)."""
             return (not idle_now() or tier_moving()["active"] or not cfg("integrity_enabled")
-                    or not cfg("integrity_deep_enabled"))
+                    or not cfg("integrity_deep_enabled") or yield_wanted())
 
         def aborted_on(rel):
             """! @brief Note an aborted check. True when `rel` was aborted ABORTS_MAX times in a
@@ -1013,27 +1025,42 @@ def register(host):
         return {"enabled": cfg("integrity_enabled"), "cheap_minutes": cfg("integrity_cheap_minutes"),
                 "deep_enabled": cfg("integrity_deep_enabled"), "deep_days": cfg("integrity_deep_days")}
 
+    def yield_wanted():
+        """! @brief The thread manager (or a manual scan) wants this pass to stop early."""
+        if run["yield"].is_set():
+            return True
+        try:
+            if SOURCE in tm.paused_sources():
+                return True
+            fg = tm.foreground()
+            return fg is not None and fg != SOURCE
+        except Exception:
+            return False
+
     def _claim():
-        """! @brief Thread-manager claim: at most one pass at a time, per plan_tick."""
+        """! @brief Thread-manager claim: one pass tick per plan_tick. At most one pass at a
+        time is the thread manager's PASS_KEY (released by it when the job ends, see
+        key_of), not a lock of our own beside it."""
         now = time.time()
-        if now < boot["at"] + FIRST_DELAY:
+        if now < boot["at"] + FIRST_DELAY or run["yield"].is_set():
             return None
-        with run["lock"]:
-            if run["running"]:
-                return None
-            try:
-                which, fresh = checks.plan_tick(now, sched_state(), settings_view(), idle_now(),
-                                                tier_moving()["active"])
-            except Exception as e:
-                log.warning(f"integrity: scheduling: {e}")
-                return None
-            if which is None or (which == "deep" and now < run["deep_rest_until"]):
-                return None
-            run["running"] = which
-        return {"pass": which, "new_cycle": fresh}
+        if not tm.key_free(PASS_KEY):
+            return None
+        try:
+            which, fresh = checks.plan_tick(now, sched_state(), settings_view(), idle_now(),
+                                            tier_moving()["active"])
+        except Exception as e:
+            log.warning(f"integrity: scheduling: {e}")
+            return None
+        if which is None or (which == "deep" and now < run["deep_rest_until"]):
+            return None
+        if not tm.try_acquire_key(PASS_KEY):
+            return None                      # a manual scan took it meanwhile
+        run["running"] = which
+        return {"pass": which, "new_cycle": fresh, "key": PASS_KEY}
 
     def _handle(job):
-        """! @brief Run one claimed pass tick."""
+        """! @brief Run one claimed pass tick (the thread manager releases its key after)."""
         try:
             if job["pass"] == "cheap":
                 run_cheap(job["new_cycle"])
@@ -1042,8 +1069,7 @@ def register(host):
         except Exception as e:
             log.error(f"integrity: {job['pass']} pass failed: {e}")
         finally:
-            with run["lock"]:
-                run["running"] = None
+            run["running"] = None
 
     def _startup():
         """! @brief The worker source; one-time cleanups. The old shallow decode probe is
@@ -1056,7 +1082,7 @@ def register(host):
         except Exception as e:
             log.warning(f"integrity: resolving old decode issues: {e}")
         health_api["startup"]()
-        host.add_worker_source("integrity", _claim, _handle)
+        host.add_worker_source(SOURCE, _claim, _handle, key_of=lambda job: job["key"])
 
     host.on_startup(_startup)
 
@@ -1626,13 +1652,37 @@ def register(host):
         core.audit("integrity_attach", f"sidecar={rel!r} file={target!r}")
         return jsonify({"success": True, "sidecar": os.path.relpath(dest, host.media_dir).replace(os.sep, "/")})
 
+    def locked_scan(folder="", min_age=0.0):
+        """! @brief scan() under PASS_KEY: ask a running pass to stop (a cheap tick ends
+        within WALK_SECONDS, a deep one at its next abort check) and wait for the key.
+        @return scan()'s counts, or None when the key did not come free in SCAN_WAIT."""
+        run["yield"].set()
+        try:
+            stop_at = time.time() + SCAN_WAIT
+            while not tm.try_acquire_key(PASS_KEY):
+                if time.time() > stop_at:
+                    return None
+                time.sleep(0.2)
+        finally:
+            run["yield"].clear()
+        run["running"] = "scan"
+        try:
+            return scan(folder, min_age=min_age)
+        finally:
+            run["running"] = None
+            tm.release_key(PASS_KEY)
+            tm.wake()
+
     def api_scan():
         """! @brief POST /api/integrity/scan {folder}: walk a folder (or everything) now."""
         body = request.get_json(silent=True) or {}
         folder = str(body.get("folder") or "").strip().strip("/")
         if folder and not host.safe_path(host.media_dir, folder):
             return jsonify({"success": False, "error": "bad folder"}), 400
-        s = scan(folder, min_age=WALK_MIN_AGE)
+        s = locked_scan(folder, min_age=WALK_MIN_AGE)
+        if s is None:
+            return jsonify({"success": False, "error": "an integrity pass is still running; "
+                            "try again shortly"}), 409
         return jsonify({"success": True, "adopted": s.get("adopted", 0), "invalid": s.get("invalid", 0),
                         "auto_purged": s.get("auto_purged", 0), "recent": s.get("recent", [])})
 

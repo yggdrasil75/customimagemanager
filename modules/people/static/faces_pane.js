@@ -446,10 +446,15 @@ async function loadFaces() {
       // previously both showed the same dead-end message.
       let p = null;
       try { p = await (await fetch('/api/faces/progress')).json(); } catch (e) {}
-      if (p && p.pending > 0) {
+      if (p && p.pending > 0 && p.running) {
         el.innerHTML = `<div class="text-xs text-gray-500 p-3">
           ${_facesH('scan_progress', { done: p.done, total: p.total })}</div>`;
         if (!_facePoll) _facePoll = setInterval(pollFaceProgress, 2000);
+      } else if (p && p.pending > 0 && !p.model_error) {
+        // Unscanned images, but nothing is working the queue (background switch off,
+        // no forced run): say so instead of a "scan in progress" that never moves.
+        el.innerHTML = `<div class="text-xs text-gray-500 p-3">
+          ${_facesT('scan_paused', { pending: p.pending, total: p.total, rescan: '<b>' + _facesH('rescan_all') + '</b>' })}</div>`;
       } else if (p && p.faces > 0) {
         el.innerHTML = `<div class="text-xs text-gray-500 p-3">
           ${_facesT('no_cluster', { n: p.faces, recluster: '<b>' + _facesH('recluster') + '</b>', eps: '<b>face_cluster_eps</b>' })}</div>`;
@@ -1048,7 +1053,13 @@ async function pollFaceProgress() {
   const app = document.getElementById('status_text');
   if (!st) { stopFacePoll(); return; }
 
-  if (d.pending > 0) {
+  if (d.pending > 0 && d.running === false) {
+    // the forced run finished or was never on, and the background switch is off:
+    // nothing will move the count, so stop polling rather than show a frozen "Scanning"
+    stopFacePoll();
+    st.textContent = _facesT('scan_paused', { pending: d.pending, total: d.total, rescan: _facesT('rescan_all') });
+    loadFaces();
+  } else if (d.pending > 0) {
     let msg = _facesT('scanning', { done: d.done, total: d.total, faces: d.faces });
     // Only the opportunistic scanner waits for idle. A forced run (Rescan all)
     // never does, so never tell the user we're waiting when we aren't.

@@ -209,6 +209,7 @@
       "status": "{n} cluster(s) | {u} unclustered",
       "show_hidden": "Show hidden people ({n})",
       "scan_progress": "Scan in progress - {done}/{total} image(s) done.",
+      "scan_paused": "{pending} of {total} image(s) not scanned yet. The People pipeline isn't set to run in the background (Settings > Models), so nothing scans them until you hit {rescan}.",
       "no_cluster": "{n} face(s) cached but no cluster formed yet. A cluster needs at least 2 similar faces - hit {recluster}, or loosen {eps} in Settings.",
       "recluster": "Recluster",
       "detector_down": "Face detector unavailable.",

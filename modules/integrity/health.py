@@ -38,12 +38,12 @@ POST /api/corrupt/check {filenames}, POST /api/corrupt/ignore {filename, ignored
 POST /api/corrupt/scan (admin: start a deep cycle now), GET /api/corrupt/meta,
 POST /api/corrupt/meta/fix {filenames | all}, POST /api/corrupt/meta/ignore.
 """
+import collections
 import json
 import os
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 
 from flask import jsonify, request
@@ -322,6 +322,7 @@ def register(host, tab, deep):
 
     # -- repair --------------------------------------------------------------------------
     repairs = {}  # rel -> {"state": running|done|failed, "detail", "at"}
+    tm = host.thread_manager
 
     def _backup(rel, fp):
         """! @brief Keep the original before a repair replaces it (media/.cim/repaired/<rel>)."""
@@ -464,21 +465,44 @@ def register(host, tab, deep):
     def _pct(x):
         return "%.2f%%" % (100 * x) if x is not None else "?"
 
+    # Repairs run as thread-manager jobs (a video re-encode takes a while), not on a
+    # thread of their own beside the pool: queued here, claimed by the processor.
+    repair_queue = collections.deque()
+    repair_src = {"registered": False}
+
+    def _repair_claim():
+        try:
+            rel = repair_queue.popleft()
+        except IndexError:
+            return None
+        key = "integrity:repair:" + rel
+        if not tm.try_acquire_key(key):
+            repair_queue.append(rel)          # one repair per file at a time
+            return None
+        return {"rel": rel, "key": key}
+
+    def _repair_handle(job):
+        rel = job["rel"]
+        try:
+            r = repair(rel)
+            repairs[rel] = {"state": "done" if r.get("repaired") else "failed",
+                            "detail": r.get("detail", ""), "at": time.time(), "new_rel": r.get("new_rel")}
+        except Exception as e:
+            log.warning(f"integrity: repair of {rel} failed: {e}")
+            repairs[rel] = {"state": "failed", "detail": str(e)[:300], "at": time.time()}
+
     def repair_async(rel):
-        """! @brief Run repair(rel) in a thread (a video re-encode takes a while)."""
+        """! @brief Queue repair(rel) on the thread manager; the list shows it as running
+        until it is done."""
         if (repairs.get(rel) or {}).get("state") == "running":
             return False
         repairs[rel] = {"state": "running", "detail": "", "at": time.time()}
-
-        def run():
-            try:
-                r = repair(rel)
-                repairs[rel] = {"state": "done" if r.get("repaired") else "failed",
-                                "detail": r.get("detail", ""), "at": time.time(), "new_rel": r.get("new_rel")}
-            except Exception as e:
-                log.warning(f"integrity: repair of {rel} failed: {e}")
-                repairs[rel] = {"state": "failed", "detail": str(e)[:300], "at": time.time()}
-        threading.Thread(target=run, name="integrity-repair", daemon=True).start()
+        if not repair_src["registered"]:
+            host.add_worker_source("integrity-repair", _repair_claim, _repair_handle,
+                                   key_of=lambda job: job["key"])
+            repair_src["registered"] = True
+        repair_queue.append(rel)
+        tm.wake()
         return True
 
     def _rel_of(path):
