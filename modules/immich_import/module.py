@@ -322,7 +322,7 @@ def register(host):
         """! @brief This module's text `key` ("immich_import.<key>" in locales/)."""
         return host.core.t("immich_import." + key, None, **params)
 
-    host.add_import_tab(
+    fetch.add_import_tab(
         "immich_import", "Immich import", fetcher="immich", title="Import from Immich",
         sources_label="Immich accounts", add_label="Add an Immich account",
         intro="Copies an Immich library here: originals (checked against Immich's own checksums), albums, tags, "

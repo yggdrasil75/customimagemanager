@@ -57,6 +57,7 @@ provider modules find it via host.get_service("fetch").
 import os
 import re
 import time
+from types import SimpleNamespace
 import json
 import shutil
 import inspect
@@ -67,6 +68,8 @@ from werkzeug.utils import secure_filename
 
 import common
 from common import disk_low
+
+from . import panels
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS fetch_queue (
@@ -121,7 +124,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["fetch.js"],
+    "assets":      [],
 }
 _WATCH_TICK = 60.0        # how often _claim looks for due watches
 
@@ -212,8 +215,23 @@ def clean_options(schema, values):
 
 class FetchRegistry:
     """! @brief Holds registered fetchers and dispatches a target to the right one."""
-    def __init__(self):
+    def __init__(self, host=None):
         self._fetchers = {}          # id -> fetcher
+        self._host = host
+        self.import_specs = {}       # fetcher id -> {fields, common, tab} (add_import_tab)
+
+    def add_import_tab(self, tab_id, label, **kw):
+        """! @brief A library importer's Settings tab (Immich, Takeout, iCloud...), declared as a
+        panel every front end draws: the importer's sources with their schedule, last run and
+        progress, and a form to add or edit one. Call it from the importer's register().
+        @param fetcher  the fetch source id (/api/import/<fetcher>/...; see importing.Importer).
+        @param fields   [{"key", "label", "kind": text|number|toggle|select|path, "default"?,
+                         "help"?, "secret"?, "placeholder"?, "options"?: [[value, label]]}].
+        @param intro    help shown above the sources (simple HTML is reduced to text).
+        @param common   add the shared schedule and tagging fields.
+        Other keywords: title, sources_label, add_label, icon, admin_only.
+        """
+        return panels.add_import_tab(self._host, self.import_specs, tab_id, label, **kw)
 
     def register(self, fetcher):
         fid = fetcher["id"] if isinstance(fetcher, dict) else fetcher.id
@@ -392,9 +410,8 @@ def reconcile(host):
 
 
 def register(host):
-    registry = FetchRegistry()
+    registry = FetchRegistry(host)
     host.provide_service("fetch", registry)      # fetchers find it via get_service
-    host.add_asset("fetch.js")
     def _migrate(db):
         cols = {r["name"] for r in db.execute("PRAGMA table_info(fetch_queue)").fetchall()}
         if "message" not in cols:
@@ -406,21 +423,14 @@ def register(host):
                 db.execute(f"ALTER TABLE {table} ADD COLUMN options TEXT NOT NULL DEFAULT ''")
                 db.commit()
     host.add_table(_DDL, kind="state", check=_migrate)  # fetch jobs, item ledger and watches
-    host.add_asset("fetch_importers.js")
-    host.register_app_modal("fetch_modal.html")   # the Fetch dialog, for every URL fetcher
-    # the header's Fetch button opens the dialog above (texts: buttons.fetch in locales/)
-    host.add_button("header_tools", "fetch", "\u2b07 Fetch", web_call="gdlOpen()", needs=None,
-                    feature="fetch", variant="ok", title="Download from a URL")
     def tr(key, **params):
         """! @brief This module's text `key` ("fetch.<key>" in locales/) in the request's language."""
         return host.core.t("fetch." + key, None, **params)
 
-    host.add_settings_tab("fetch_watch", "Watched fetches", icon="\u23f0")
     # each fetcher's default download options ({fetcher id: {key: value}}), edited in
     # Settings > Fetch defaults; a download's own choices overlay them
     host.add_config_key("fetch_defaults", default={}, tab="fetch_defaults",
                         validate=lambda v: v if isinstance(v, dict) else None)
-    host.add_settings_tab("fetch_defaults", "Fetch defaults", icon="\u2b07")
 
     # Feature: read = view the queue, write = enqueue/cancel/clear downloads.
     host.register_feature("fetch", "Fetch / downloads (read=view, write=queue)",
@@ -822,20 +832,21 @@ def register(host):
 
     # -- endpoints ---------------------------------------------------------
 
-    def api_fetch_add():
-        d = request.get_json(force=True, silent=True) or {}
+    def _add(d):
+        """! @brief Queue targets ({targets, folder, fetcher, options} or {retry_id}).
+        @return (reply, status)."""
         targets = d.get("targets") or ([d["target"]] if d.get("target") else [])
         folder = (d.get("folder") or "").strip()
         # a fetcher picked in the dialog (none: each target goes to whichever handles it)
         fid_fixed = (d.get("fetcher") or "").strip() or None
         if fid_fixed and registry.get(fid_fixed) is None:
-            return jsonify({"success": False, "error": tr("msg.no_fetcher", name=repr(fid_fixed))}), 400
+            return {"success": False, "error": tr("msg.no_fetcher", name=repr(fid_fixed))}, 400
         options = d.get("options") if isinstance(d.get("options"), dict) else {}
         if d.get("retry_id") is not None:       # re-run a row with its own folder/fetcher/options
             old = host.db().execute("SELECT * FROM fetch_queue WHERE id=?",
                                     (int(d["retry_id"]),)).fetchone()
             if old is None:
-                return jsonify({"success": False, "error": tr("msg.no_such_job")}), 404
+                return {"success": False, "error": tr("msg.no_such_job")}, 404
             targets, folder, fid_fixed = [old["target"]], old["folder"], old["fetcher"] or None
             options = _loads(old["options"])
         if options:
@@ -848,7 +859,7 @@ def register(host):
                 seen_ids.add(_attr(f, "id"))
                 err = _check(f, _job_options(f, options))
                 if err:
-                    return jsonify({"success": False, "error": err}), 400
+                    return {"success": False, "error": err}, 400
         # which fetcher takes each target (None: nothing on this server handles it)
         who = {}
         for t in targets:
@@ -856,8 +867,12 @@ def register(host):
             if t:
                 f = registry.get(fid_fixed) if fid_fixed else registry.for_target(t)
                 who[t] = (_attr(f, "label") or _attr(f, "id")) if f else None
-        return jsonify({"success": True, "added": _enqueue(targets, folder, fid_fixed, options),
-                        "fetchers": who})
+        return {"success": True, "added": _enqueue(targets, folder, fid_fixed, options),
+                "fetchers": who}, 200
+
+    def api_fetch_add():
+        out, code = _add(request.get_json(force=True, silent=True) or {})
+        return jsonify(out), code
 
     def _check(f, values):
         chk = _attr(f, "check_options")
@@ -912,10 +927,13 @@ def register(host):
     def api_defaults():
         """! @brief POST {fetcher, values}: save that fetcher's default download options
         ({fetcher, reset: true} goes back to the built-in defaults)."""
-        d = request.get_json(force=True, silent=True) or {}
+        out, code = _defaults(request.get_json(force=True, silent=True) or {})
+        return jsonify(out), code
+
+    def _defaults(d):
         f = registry.get((d.get("fetcher") or "").strip())
         if f is None:
-            return jsonify({"success": False, "error": tr("msg.unknown_fetcher")}), 400
+            return {"success": False, "error": tr("msg.unknown_fetcher")}, 400
         allv = dict(host.config.get("fetch_defaults") or {})
         fid = _attr(f, "id")
         if d.get("reset"):
@@ -925,12 +943,12 @@ def register(host):
             base = option_defaults(sc)
             err = _check(f, {**base, **clean_options(sc, d.get("values") or {})})
             if err:
-                return jsonify({"success": False, "error": err}), 400
+                return {"success": False, "error": err}, 400
             # store only what differs from the built-in default
             allv[fid] = {k: v for k, v in clean_options(sc, d.get("values") or {}).items()
                          if base.get(k) != v}
         host.set_config("fetch_defaults", allv)
-        return jsonify({"success": True, "fetcher": _fetcher_public(f)})
+        return {"success": True, "fetcher": _fetcher_public(f)}, 200
 
     def api_fetch_which():
         """! @brief POST {target}: the fetcher that would take it (no download)."""
@@ -979,7 +997,11 @@ def register(host):
         if request.method == "GET":
             rows = host.db().execute("SELECT * FROM fetch_watch ORDER BY id").fetchall()
             return jsonify({"success": True, "watches": [dict(r) for r in rows]})
-        d = request.get_json(force=True, silent=True) or {}
+        return jsonify(_watch_post(request.get_json(force=True, silent=True) or {}))
+
+    def _watch_post(d):
+        """! @brief Edit a watch ({id, folder?, every_h?, enabled?}) or add some ({targets,
+        folder, every_h, fetcher, options, queued_now})."""
         now = time.time(); db = host.db()
         if d.get("id") is not None:            # edit
             cols = {k: d[k] for k in ("folder", "every_h", "enabled") if k in d}
@@ -992,7 +1014,7 @@ def register(host):
                 db.execute(f"UPDATE fetch_watch SET {sets} WHERE id=?",
                            list(cols.values()) + [int(d["id"])])
             db.commit()
-            return jsonify({"success": True})
+            return {"success": True}
         targets = d.get("targets") or ([d["target"]] if d.get("target") else [])
         folder = (d.get("folder") or "").strip()
         every_h = max(1.0, float(d.get("every_h") or 24))
@@ -1014,7 +1036,7 @@ def register(host):
                         json.dumps(opts) if opts else "", now))
             added += 1
         db.commit()
-        return jsonify({"success": True, "added": added})
+        return {"success": True, "added": added}
 
     def api_watch_delete():
         d = request.get_json(force=True, silent=True) or {}
@@ -1047,4 +1069,8 @@ def register(host):
     host.add_route("/api/fetch/clear", api_fetch_clear, methods=["POST"], endpoint="fetch_clear",
                    feature="fetch", level="write")
 
+    # the Fetch dialog, Settings > Watched fetches and Fetch defaults, as declared panels
+    panels.register(host, SimpleNamespace(
+        registry=registry, attr=_attr, schema=_schema, fetcher_public=_fetcher_public, add=_add,
+        defaults=_defaults, watch_post=_watch_post, paused=lambda: _paused["why"]))
     host.logger.info("fetch module: registry + queue + worker + endpoints registered")

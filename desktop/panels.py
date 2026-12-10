@@ -1,0 +1,555 @@
+"""! @file
+@brief Declared panels (host.add_panel, modules/ui_kit.py) drawn with DearPyGui.
+
+A module describes its UI as blocks - text, a status view its route answers, forms
+with actions - and a place; the web page draws it with static/module_panels.js and
+this file draws the same declaration here. Nothing in it knows a module: the panel,
+its routes and what their replies mean all come from /api/module_ui.
+
+The GUI-free half (form state, view blocks, conditions, bodies) is in schema.py.
+"""
+import urllib.parse
+import webbrowser
+
+import dearpygui.dearpygui as dpg
+
+from . import schema
+
+MUTED, WARN, ERR, OK = (140, 146, 158), (252, 211, 77), (248, 113, 113), (74, 222, 128)
+COLORS = ((96, 165, 250), (244, 114, 182), (52, 211, 153), (251, 191, 36), (167, 139, 250), (248, 113, 113))
+_seq = [0]
+
+
+def _tag(prefix):
+    _seq[0] += 1
+    return "{}_{}".format(prefix, _seq[0])
+
+
+def tone(t):
+    return schema.TONES.get(t, schema.TONES[None])
+
+
+class PanelView:
+    """! @brief One panel drawn into `parent`: its blocks, its status views re-read after
+    every action (and polled while busy / live), its forms and their actions.
+    @param with_file  send the open file (controls / area panels, dialogs they open).
+    @param extra      context an opener gave (a row action's open / context).
+    @param compact    an area strip: the view's lines and buttons on one row.
+    @param close      fn() that closes the panel's window (a dialog).
+    """
+
+    def __init__(self, app, spec, parent, with_file=False, extra=None, compact=False, close=None, width=700):
+        self.app, self.spec, self.parent = app, spec, parent
+        self.with_file, self.extra, self.compact = with_file, dict(extra or {}), compact
+        self.close = close
+        self.width = width
+        self.forms = {}         # block id -> (FormState, group tag)
+        self.keys = {}          # an area strip's shortcuts: letter -> row action
+        if compact:
+            _STRIPS.append(self)
+        self.status = []        # (block, group tag)
+        self.root = _tag("panel_" + spec["id"])
+        self.polling = False
+        self._typing = {}
+        with dpg.group(parent=parent, tag=self.root, horizontal=compact):
+            for b in spec.get("blocks") or []:
+                if compact and b["type"] != "status":
+                    continue
+                if b["type"] == "text":
+                    dpg.add_text(schema.plain(b.get("text", "")), wrap=width, color=tone(b.get("tone") or "muted"))
+                elif b["type"] == "status":
+                    g = dpg.add_group(horizontal=compact)
+                    if not compact:
+                        dpg.add_text("loading...", parent=g, color=MUTED)
+                    self.status.append((b, g))
+                elif b["type"] == "form":
+                    g = dpg.add_group()
+                    self.forms[b["id"]] = (schema.FormState(b), g)
+                    self.draw_form(b["id"])
+                    if b.get("fields_url"):
+                        self.ask_fields(b["id"], None)
+                if not compact:
+                    dpg.add_spacer(height=6)
+
+    def alive(self):
+        return dpg.does_item_exist(self.root)
+
+    # -- status views ---------------------------------------------------------------------
+    def context(self):
+        """! @brief What this window has open, sent with every request (ui_kit: Context)."""
+        return schema.panel_context(self.extra, self.app.current if self.with_file else None,
+                                    getattr(self.app.gallery, "album", ""))
+
+    def refresh(self):
+        """! @brief Re-read every status view (and keep polling while one is busy / live)."""
+        if not self.alive() or not self.app.client:
+            return
+        c, qs = self.app.client, schema.context_query(self.context())
+        for b, g in self.status:
+            url = b["url"] + (("&" if "?" in b["url"] else "?") + qs if qs else "")
+            self.app.bg(lambda u=url: c.get(u), lambda v, b=b, g=g: self.show_view(b, g, v),
+                        lambda e, g=g: self.show_view(None, g, {"success": False, "error": str(e)}))
+
+    def show_view(self, block, g, view):
+        if not dpg.does_item_exist(g):
+            return
+        v = schema.view_blocks(view)
+        dpg.delete_item(g, children_only=True)
+        if self.compact:
+            # an area strip: short lines and the view's buttons; hidden when it says so
+            dpg.configure_item(self.root, show=not v["hidden"])
+            for blk in v["blocks"]:
+                if blk[0] == "text":
+                    dpg.add_text(blk[1], parent=g, color=MUTED)
+            self.keys = {a["key"]: a for a in v["actions"] if a.get("key")}
+            for a in v["actions"]:
+                dpg.add_button(label=schema.plain(a.get("label", "?")), parent=g, small=True,
+                               callback=lambda s, x, u=a: self.row_action(u))
+            return
+        if v["state"]:
+            dpg.add_text(v["state"], parent=g, color=tone(v["state_tone"]))
+        if v["actions"]:
+            row = dpg.add_group(horizontal=True, parent=g)
+            for a in v["actions"]:
+                dpg.add_button(label=schema.plain(a.get("label", "?")), parent=row, small=True,
+                               callback=lambda s, x, u=a: self.row_action(u))
+        draw_blocks(self.app, g, v["blocks"], self.row_action, self.width)
+        for fid, (st, _g) in self.forms.items():
+            redraw = st.set_options(v["options"])
+            fd = v["forms"].get(fid)
+            dpg.configure_item(_g, show=not (fd or {}).get("hidden"))
+            if fd:
+                if fd.get("fields"):
+                    st.apply({"fields": fd["fields"]})
+                    redraw = True
+                redraw = st.fill(fd.get("values") or {}) or redraw
+            if redraw:
+                self.draw_form(fid)
+            self.disable(fid, set(v["disabled"]))
+        if block is not None and block.get("poll") and (v["busy"] or v["live"]) and not self.polling:
+            self.polling = True
+
+            def again():
+                self.polling = False
+                self.refresh()
+            self.app.after(float(block["poll"]), again)
+
+    # -- forms ----------------------------------------------------------------------------
+    def draw_form(self, fid):
+        st, g = self.forms[fid]
+        if not dpg.does_item_exist(g):
+            return
+        dpg.delete_item(g, children_only=True)
+        spec = st.spec
+        if spec.get("title"):
+            dpg.add_text(schema.plain(spec["title"]), parent=g, color=WARN)
+        group = None
+        for f in st.fields():
+            if not st.shown(f):
+                continue
+            if (f.get("group") or "") != group:
+                group = f.get("group") or ""
+                if group:
+                    dpg.add_text(group.upper(), parent=g, color=MUTED)
+            self.draw_field(fid, st, f, g)
+        if st.note:
+            dpg.add_text(st.note, parent=g, wrap=self.width, color=MUTED)
+        if spec.get("actions"):
+            row = dpg.add_group(horizontal=True, parent=g)
+            for a in spec["actions"]:
+                b = dpg.add_button(label=schema.plain(a.get("label", a["id"])), parent=row,
+                                   tag=_tag("act_{}_{}".format(fid, a["id"])), user_data=a["id"],
+                                   callback=lambda s, x, u=(fid, a): self.run_action(*u, s))
+                if a.get("title"):
+                    with dpg.tooltip(b):
+                        dpg.add_text(a["title"], wrap=360)
+
+    def disable(self, fid, off):
+        st, g = self.forms[fid]
+        if not dpg.does_item_exist(g):
+            return
+        for row in dpg.get_item_children(g, 1) or []:
+            if dpg.get_item_type(row).endswith("mvGroup"):
+                for b in dpg.get_item_children(row, 1) or []:
+                    aid = dpg.get_item_user_data(b)
+                    if isinstance(aid, str) and dpg.get_item_type(b).endswith("mvButton"):
+                        dpg.configure_item(b, enabled=aid not in off)
+
+    def draw_field(self, fid, st, f, g):
+        key, kind, val = f["key"], f["kind"], st.vals.get(f["key"])
+
+        def changed(_s, a, _u=None, key=key):
+            self.changed(fid, key, a)
+        with dpg.group(parent=g):
+            label = schema.plain(f.get("label") or key)
+            if kind == "toggle":
+                dpg.add_checkbox(label=label, default_value=bool(val), callback=changed)
+            else:
+                dpg.add_text(label, color=MUTED)
+                if kind == "textarea":
+                    dpg.add_input_text(default_value=schema.display_value(val), multiline=True, width=-20,
+                                       height=18 * int(f.get("rows") or 3) + 8, hint=f.get("placeholder") or "",
+                                       callback=changed, on_enter=False)
+                elif kind == "number":
+                    try:
+                        num = float(val if val not in (None, "") else 0)
+                    except (TypeError, ValueError):
+                        num = 0.0
+                    dpg.add_input_double(default_value=num, width=200, format="%.6g", callback=changed)
+                elif kind == "select":
+                    opts = st.options_of(f)
+                    dpg.add_combo([lab for _, lab in opts], width=320,
+                                  default_value=next((lab for v, lab in opts if str(v) == str(val)), ""),
+                                  callback=lambda s, a, o=opts: self.changed(
+                                      fid, key, next((v for v, lab in o if lab == a), a)))
+                elif kind == "checks":
+                    picked = set(str(x) for x in (val if isinstance(val, list) else
+                                                  [x for x in str(val or "").split(",") if x]))
+                    opts = st.options_of(f)
+
+                    def toggled(_s, a, v, picked=picked, opts=opts):
+                        picked.add(str(v)) if a else picked.discard(str(v))
+                        self.changed(fid, key, [o for o, _l in opts if str(o) in picked])
+                    with dpg.group(horizontal=True):
+                        for v, lab in opts:
+                            dpg.add_checkbox(label=lab, default_value=str(v) in picked, user_data=v,
+                                             callback=toggled)
+                else:
+                    dpg.add_input_text(default_value="" if kind == "password" else schema.display_value(val),
+                                       password=kind == "password", width=480, hint=f.get("placeholder") or "",
+                                       callback=changed)
+            if f.get("help"):
+                dpg.add_text(f["help"], wrap=self.width, color=MUTED)
+
+    def changed(self, fid, key, value):
+        st, _g = self.forms[fid]
+        f = next((x for x in st.fields() if x["key"] == key), {})
+        if f.get("kind") == "number" and isinstance(value, float) and value.is_integer():
+            value = int(value)
+        shown_before = [x["key"] for x in st.fields() if st.shown(x)]
+        ask = st.set(key, value)
+        if ask and f.get("kind") in ("text", "textarea", "password", "number"):
+            # typing: ask once the value has rested a moment, not per key stroke
+            self._typing[fid] = gen = self._typing.get(fid, 0) + 1
+            self.app.after(0.8, lambda: self._typing.get(fid) == gen and self.ask_fields(fid, key))
+        elif ask:
+            self.ask_fields(fid, key)
+        elif [x["key"] for x in st.fields() if st.shown(x)] != shown_before:
+            self.draw_form(fid)     # a field's conditions flipped
+
+    def ask_fields(self, fid, changed):
+        st, _g = self.forms[fid]
+        if not self.app.client:
+            return
+        c, body = self.app.client, {"values": st.values(), "changed": changed}
+
+        def done(d):
+            if schema.reply_ok(d) and self.alive():
+                st.apply(d)
+                self.draw_form(fid)
+        self.app.bg(lambda: c.post(st.spec["fields_url"], body), done, lambda e: None)
+
+    # -- actions ----------------------------------------------------------------------------
+    def run_action(self, fid, a, sender=None):
+        st = self.forms[fid][0] if fid in self.forms else None
+
+        def post(extra=None):
+            body = schema.action_body(st.values() if st else {}, self.context(), base=extra)
+            self.post(a, body, st, sender)
+
+        def go():
+            if a.get("ask"):
+                ask_value(self.app, a["ask"], lambda v: post({a["ask"]["field"]: v}))
+            else:
+                post()
+        if a.get("confirm"):
+            self.app.confirm(a["confirm"], go)
+        else:
+            go()
+
+    def row_action(self, a):
+        if a.get("open"):
+            spec = schema.panel(self.app.module_ui, a["open"])
+            if spec is not None:
+                open_dialog(self.app, spec, dict(self.context(), **(a.get("context") or {})))
+            return
+        if a.get("context") is not None and not a.get("url"):
+            self.extra.update(a["context"])
+            self.refresh()
+            return
+        if a.get("file"):
+            self.app.open_file(a["file"])
+            return
+        if a.get("fill"):
+            entry = self.forms.get(a["fill"])
+            if entry:
+                entry[0].fill(a.get("values") or {}, force=True)
+                self.draw_form(a["fill"])
+            return
+
+        def post(extra=None):
+            self.post(a, schema.action_body({}, self.context(), base=dict(a.get("body") or {}, **(extra or {}))),
+                      None, None)
+
+        def go():
+            if a.get("ask"):
+                ask_value(self.app, a["ask"], lambda v: post({a["ask"]["field"]: v}))
+            else:
+                post()
+        if a.get("confirm"):
+            self.app.confirm(a["confirm"], go)
+        else:
+            go()
+
+    def post(self, a, body, st, sender):
+        c = self.app.client
+        if not c:
+            return
+        label = schema.plain(a.get("label") or "action")
+        if sender and dpg.does_item_exist(sender):
+            dpg.configure_item(sender, label=schema.plain(a.get("busy") or label + "..."), enabled=False)
+
+        def work(url=a["url"], body=body):
+            r = c.post(url, body)
+            return c.await_job(r, lambda j: None)
+
+        def done(r):
+            if sender and dpg.does_item_exist(sender):
+                dpg.configure_item(sender, label=label, enabled=True)
+            self.reply(r, a, st)
+
+        def failed(e):
+            if sender and dpg.does_item_exist(sender):
+                dpg.configure_item(sender, label=label, enabled=True)
+            self.app.fail(e)
+        self.app.bg(work, done, failed)
+
+    def reply(self, d, a, st):
+        """! @brief An action's reply (the keys are listed in modules/ui_kit.py)."""
+        label = schema.plain((a or {}).get("label") or "action")
+        if not schema.reply_ok(d):
+            self.app.notify("{} failed: {}".format(label, (d or {}).get("error", "")), ERR)
+            self.refresh()
+            return
+        if d.get("message") or d.get("note"):
+            self.app.notify(d.get("message") or d.get("note"), OK)
+        p = d.get("prompt")
+        if isinstance(p, dict) and p.get("url") and p.get("field"):
+            def answered(v):
+                self.post({"label": p.get("button") or label, "url": p["url"], "on_done": (a or {}).get("on_done")},
+                          dict(p.get("body") or {}, **{p["field"]: v}), st, None)
+            if p.get("message"):
+                self.app.notify(p["message"], WARN)
+            ask_value(self.app, p, answered)
+            return
+        if isinstance(d.get("form"), dict):
+            fid = d["form"].get("id")
+            target = self.forms[fid][0] if fid in self.forms else st
+            if target is not None:
+                target.apply(d["form"])
+                self.draw_form(target.spec["id"])
+        if isinstance(d.get("view"), dict):
+            view_window(self.app, label, d["view"])
+        if d.get("reconnect"):
+            self.app.await_restart()
+            return
+        if d.get("reload"):
+            self.app.reload_all()
+            return
+        on = (a or {}).get("on_done")
+        if on == "clear" and st is not None:
+            st.clear()
+            self.draw_form(st.spec["id"])
+            if st.spec.get("fields_url"):
+                self.ask_fields(st.spec["id"], None)
+        elif on == "reload":
+            self.app.gallery.load()
+        elif on == "close" and self.close:
+            self.close()
+            return
+        self.refresh()
+
+
+def draw_blocks(app, parent, blocks, on_row_action=None, width=700):
+    """! @brief A view's blocks (schema.view_blocks / status_blocks) as widgets."""
+    for b in blocks:
+        if b[0] == "text":
+            dpg.add_text(b[1], parent=parent, wrap=width, color=tone(b[2]))
+        elif b[0] == "row":
+            with dpg.group(horizontal=True, parent=parent):
+                dpg.add_text(b[1] + ":", color=MUTED)
+                dpg.add_text(b[2], color=tone(b[3]))
+        elif b[0] == "progress":
+            dpg.add_progress_bar(default_value=b[2], overlay=b[1], width=min(width, 480), parent=parent)
+        elif b[0] == "table":
+            acts = b[3] if len(b) > 3 else []
+            with_acts = on_row_action is not None and any(acts)
+            ncols = max((len(r[0]) for r in b[2]), default=1)
+            with dpg.table(parent=parent, header_row=bool(b[1]), policy=dpg.mvTable_SizingStretchProp,
+                           borders_innerH=True):
+                for h in (b[1] or [""] * ncols):
+                    dpg.add_table_column(label=h)
+                if with_acts:
+                    dpg.add_table_column(label="")
+                for i, (cells, tn) in enumerate(b[2]):
+                    with dpg.table_row():
+                        for cell in cells:
+                            dpg.add_text(cell, color=tone(tn))
+                        if with_acts:
+                            with dpg.group(horizontal=True):
+                                for a in (acts[i] if i < len(acts) else []):
+                                    dpg.add_button(label=schema.plain(a.get("label", "?")), small=True,
+                                                   callback=lambda s, x, u=a: on_row_action(u))
+        elif b[0] == "item":
+            _t, title, badge, tn, lines, frac, acts, img = b
+            with dpg.child_window(parent=parent, autosize_x=True, auto_resize_y=True, border=True):
+                with dpg.group(horizontal=True) as row:
+                    if img:
+                        _draw_image(app, row, img, "", 48)
+                    dpg.add_text(title, color=tone(tn))
+                    if badge:
+                        dpg.add_text(badge, color=MUTED)
+                for text, lt in lines:
+                    dpg.add_text(text, wrap=width - 20, color=tone(lt or "muted"))
+                if frac is not None:
+                    dpg.add_progress_bar(default_value=frac, width=min(width - 20, 400))
+                if acts and on_row_action is not None:
+                    with dpg.group(horizontal=True):
+                        for a in acts:
+                            dpg.add_button(label=schema.plain(a.get("label", "?")), small=True,
+                                           callback=lambda s, x, u=a: on_row_action(u))
+        elif b[0] == "chart":
+            series, xlab = b[1], b[2]
+            with dpg.plot(parent=parent, height=180, width=-1):
+                dpg.add_plot_legend()
+                dpg.add_plot_axis(dpg.mvXAxis, label=xlab)
+                y = dpg.add_plot_axis(dpg.mvYAxis)
+                for name, pts in series:
+                    if pts:
+                        dpg.add_line_series([p[0] for p in pts], [p[1] for p in pts], label=name, parent=y)
+                dpg.fit_axis_data(y)
+        elif b[0] == "image":
+            _draw_image(app, parent, b[1], b[2], b[3])
+        elif b[0] == "pre":
+            dpg.add_input_text(default_value=b[1], parent=parent, multiline=True, readonly=True,
+                               width=-20, height=180)
+        elif b[0] == "link":
+            dpg.add_button(label=b[2] + " (open)", parent=parent, small=True,
+                           callback=lambda s, a, u=b[1]: webbrowser.open(u if "://" in u else app.api_url + u))
+
+
+def ask_value(app, spec, then):
+    """! @brief A small window asking one value (an action's `ask`, a reply's `prompt`)."""
+    win = _tag("ask")
+    vw, vh = app._viewport_size()
+    with dpg.window(tag=win, label=schema.plain(spec.get("button") or "Input"), modal=True, no_resize=True,
+                    width=420, pos=(vw // 2 - 210, vh // 2 - 80)):
+        if spec.get("message"):
+            dpg.add_text(spec["message"], wrap=400)
+        dpg.add_text(schema.plain(spec.get("label") or spec.get("field") or ""))
+        inp = dpg.add_input_text(default_value=str(spec.get("default") or ""), width=-1, on_enter=True,
+                                 callback=lambda: ok())
+
+        def ok():
+            v = dpg.get_value(inp)
+            dpg.delete_item(win)
+            then(v)
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="OK", width=80, callback=ok)
+            dpg.add_button(label="Cancel", width=80, callback=lambda: dpg.delete_item(win))
+    dpg.focus_item(inp)
+
+
+def image_bytes(app, src):
+    """! @brief A view image's bytes: a data: URL decoded, or a GET of the module's route."""
+    if src.startswith("data:"):
+        import base64
+        head, _, data = src.partition(",")
+        return base64.b64decode(data) if head.endswith(";base64") else urllib.parse.unquote_to_bytes(data)
+    if not app.client:
+        return None
+    status, data = app.client.get_bytes(src, timeout=30)
+    return data if status == 200 else None
+
+
+def _image_texture(app, src, size):
+    """! @brief (w, h, buf) of a view picture `size` px wide (runs off the UI thread)."""
+    import io
+    from PIL import Image
+    from .imaging import to_texture
+    im = Image.open(io.BytesIO(image_bytes(app, src))).convert("RGBA")
+    im.thumbnail((size, size * 4), Image.NEAREST if max(im.size) <= size else Image.LANCZOS)
+    if im.width < size:                  # small codes scale up without blurring
+        im = im.resize((size, im.height * size // im.width), Image.NEAREST)
+    return to_texture(im)
+
+
+def _draw_image(app, parent, src, alt, size):
+    """! @brief A view's picture (a QR code, an item's thumbnail), `size` px wide, loaded in
+    the background into a group drawn now; its alt text stands in when there is none."""
+    slot = dpg.add_group(parent=parent)
+
+    def done(r):
+        if dpg.does_item_exist(slot):
+            w, h, buf = r
+            dpg.add_image(dpg.add_static_texture(w, h, buf, parent="texreg"), parent=slot)
+
+    def failed(_e):
+        if dpg.does_item_exist(slot) and alt:
+            dpg.add_text(alt, parent=slot, color=MUTED)
+
+    app.bg(lambda: _image_texture(app, src, size), done, failed)
+
+
+def view_window(app, title, view):
+    """! @brief A view shown in its own window (an action replied `view`)."""
+    win = _tag("view")
+    vw, vh = app._viewport_size()
+    with dpg.window(tag=win, label=schema.plain(title), width=640, height=420,
+                    pos=(vw // 2 - 320, vh // 2 - 210), on_close=lambda: dpg.delete_item(win)):
+        draw_blocks(app, win, schema.view_blocks(view)["blocks"], None, 600)
+
+
+def open_dialog(app, spec, context=None):
+    """! @brief A dialog panel in its own window (add_button(..., opens=), a row action's
+    open=); `context` (the opener's) goes with its requests."""
+    win = _tag("dialog_" + spec["id"])
+    vw, vh = app._viewport_size()
+    w, h = min(760, vw - 40), min(640, vh - 40)
+    with dpg.window(tag=win, label=schema.plain(spec.get("title") or spec["id"]), width=w, height=h,
+                    pos=(vw // 2 - w // 2, vh // 2 - h // 2), on_close=lambda: dpg.delete_item(win)):
+        pass
+    ctx = dict(context or {})
+    with_file = "filename" in ctx
+    ctx.pop("filename", None)       # the window's open file is sent while it is the one open
+    view = PanelView(app, spec, win, with_file=with_file, extra=ctx, close=lambda: dpg.delete_item(win),
+                     width=w - 40)
+    view.refresh()
+    return view
+
+
+_STRIPS = []      # the area strips drawn, for their shortcut keys
+
+
+def strip_key(app, letter):
+    """! @brief A key pressed in the window (app.on_key): the shown strip whose button has
+    that shortcut (row_action key=) runs it. @return whether one did."""
+    _STRIPS[:] = [v for v in _STRIPS if v.alive()]
+    for v in _STRIPS:
+        a = v.keys.get(letter)
+        if a and dpg.is_item_shown(v.root):
+            v.row_action(a)
+            return True
+    return False
+
+
+def build_strips(app, area, parent):
+    """! @brief The area strips (add_panel place "area:<area>") into a button area.
+    @return their PanelViews (refresh them when the file or album changes)."""
+    views = []
+    for spec in schema.panels_at(app.module_ui, "area"):
+        if (spec.get("where") or {}).get("arg") == area:
+            v = PanelView(app, spec, parent, with_file=True, compact=True, width=400)
+            v.refresh()
+            views.append(v)
+    return views

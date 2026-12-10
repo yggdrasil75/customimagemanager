@@ -1,0 +1,335 @@
+"""! @file
+@brief The declared-UI kit (modules/ui_kit.py, host.add_panel) and the rules that keep
+front ends module-free:
+
+  * a panel's callables become routes gated on its feature, its texts translate, and
+    another module can add blocks that go away with it;
+  * the desktop app reads panels, entry kinds and client services from data, and its
+    code names no non-core module;
+  * a module that draws UI of its own on the web page (a template, a script) declares
+    the panel the desktop app draws instead - the ones that don't yet are listed in
+    CUSTOM_UI_DEBT, which may only shrink.
+"""
+import ast
+import glob
+import os
+import re
+from types import SimpleNamespace
+
+import pytest
+from flask import Flask
+
+import features
+from desktop import schema
+from modules import ui_kit as ui
+from modules.config_registry import ConfigRegistry
+from modules.host import Host
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+# -- the kit ----------------------------------------------------------------------------
+def test_kit_validates_what_it_builds():
+    with pytest.raises(ValueError):
+        ui.field("x", "X", "slider")
+    with pytest.raises(ValueError):
+        ui.field("x", "X", "select")                       # no options, no options_from
+    with pytest.raises(ValueError):
+        ui.action("a", "A")                                # neither url nor run
+    with pytest.raises(ValueError):
+        ui.form("f", [ui.field("a", "A"), ui.field("a", "B")])
+    with pytest.raises(ValueError):
+        ui.row_action("x")
+    assert ui.field("x", "X", "select", options=[("a", "A"), {"value": "b", "label": "B"}, "c"])["options"] == \
+        [["a", "A"], ["b", "B"], ["c", "c"]]
+    assert ui.field("x", "X", show={"k": True})["show"] == [["k", [True]]]
+    assert ui.parse_place("in:trainer|left:tools") == {"kind": "left", "arg": "tools", "host": "trainer"}
+    assert ui.parse_place("settings:storage") == {"kind": "settings", "arg": "storage", "host": None}
+    for bad in ("top", "left:other", "dialog:x", "in:trainer", "controls:x"):
+        with pytest.raises(ValueError):
+            ui.parse_place(bad)
+
+
+def _host(app=None):
+    """! @brief A Host on its own Flask app (routes may still be added), real features."""
+    app = app or Flask("kit_test")
+    core = SimpleNamespace(
+        auth=SimpleNamespace(require_feature=lambda key, **kw: (lambda f: f)), features=features,
+        capability_denials=lambda: {}, t=lambda key, default=None, **p: default or key)
+    h = Host(app=app, db=lambda: None, config={}, logger=SimpleNamespace(
+        info=lambda *a: None, warning=lambda *a: None, error=lambda *a: None), thread_manager=None,
+        media_dir="/tmp", safe_path=lambda r, p: None, save_config=lambda: None,
+        config_registry=ConfigRegistry(), core=core)
+    return h, app
+
+
+def test_add_panel_turns_callables_into_routes():
+    h, app = _host()
+    h._current_module = "kit_mod"
+    got = {}
+    h.add_panel("kp", "Kit panel", place="left", feature="kit.feat", blocks=[
+        ui.status(lambda: {"lines": ["hi"]}, id="v"),
+        ui.form("f", [ui.field("n", "N", "number")],
+                fields_url=lambda values, changed: {"fields": [], "note": f"{changed}"},
+                actions=[ui.action("go", "Go", run=lambda body: got.update(body) or "done")]),
+    ])
+    p = h.ui["panels"][0]
+    assert p["where"] == {"kind": "left", "arg": None, "host": None} and p["module_id"] == "kit_mod"
+    status, form = p["blocks"]
+    assert status["url"] == "/api/ui/kit_mod/panel/kp/v/view"
+    assert form["actions"][0]["url"] == "/api/ui/kit_mod/panel/kp/f/go" and "run" not in form["actions"][0]
+    c = app.test_client()
+    assert c.get(status["url"]).get_json() == {"lines": ["hi"], "success": True}
+    assert c.post(form["fields_url"], json={"values": {}, "changed": "n"}).get_json()["note"] == "n"
+    assert c.post(form["actions"][0]["url"], json={"n": 3}).get_json() == {"message": "done", "success": True}
+    assert got == {"n": 3}
+    assert ("kit.feat", "kit_mod", "panel kp") in h.feature_refs
+    with pytest.raises(ValueError):
+        h.add_panel("kp", "again", place="left", blocks=[])
+    with pytest.raises(ValueError):
+        h.add_panel("bad", "Bad", place="left", blocks=[{"type": "video"}])
+
+
+def test_settings_panel_gets_its_tab_and_extensions_carry_their_module():
+    h, _app = _host()
+    h._current_module = "a"
+    h.add_panel("sp", "Settings panel", place="settings", blocks=[ui.text("x")])
+    assert any(t["id"] == "sp" for t in h.settings_tabs)
+    h._current_module = "b"
+    h.extend_panel("sp", [ui.text("from b", id="bx")])
+    assert h.ui["panels"][0]["blocks"][-1]["module_id"] == "b"
+    with pytest.raises(ValueError):
+        h.extend_panel("nope", [ui.text("x")])
+
+
+def test_served_panels_translate_and_drop_blocks_of_modules_that_are_off(app, client, monkeypatch):
+    host = app.module_host
+    keep = list(host.ui["panels"])
+    try:
+        host.ui["panels"].append({"id": "kit_srv", "title": "T", "place": "dialog",
+                                  "where": {"kind": "dialog", "arg": None, "host": None},
+                                  "blocks": [{"type": "text", "id": "a", "text": "core text"},
+                                             {"type": "text", "id": "b", "text": "off", "module_id": "kit_off_mod"}],
+                                  "feature": None, "level": "read", "icon": "", "order": 1, "web": True,
+                                  "module_id": None})
+        real = app.module_registry.is_enabled
+        monkeypatch.setattr(app.module_registry, "is_enabled", lambda mid: mid != "kit_off_mod" and real(mid))
+        p = next(x for x in client.get("/api/module_ui").get_json()["panels"] if x["id"] == "kit_srv")
+        assert [b["id"] for b in p["blocks"]] == ["a"]
+    finally:
+        host.ui["panels"][:] = keep
+
+
+# -- the desktop's reading of declarations (no GUI) --------------------------------------
+def test_desktop_form_state_follows_the_form_rules():
+    form = ui.form("f", [ui.field("id", "", "hidden"),
+                         ui.field("kind", "K", "select", options=[["a", "A"], ["b", "B"]], default="a"),
+                         ui.field("name", "N", show={"kind": ["b"]}),
+                         ui.field("tags", "T", "checks", options_from="tags")],
+                   fields_url="/x", depends=["kind"])
+    st = schema.FormState(form)
+    assert st.values() == {"id": "", "kind": "a", "tags": []}           # name hidden: not posted
+    assert st.set("kind", "b") is True                                 # a depends key: ask fields_url
+    assert st.set("name", "n") is False
+    assert st.values()["name"] == "n"
+    assert st.fill({"name": "server"}) is False                        # the user's edit wins
+    assert st.fill({"name": "server"}, force=True) and st.vals["name"] == "server"
+    assert st.set_options({"tags": [["x", "X"]]}) and st.options_of(form["fields"][3]) == [("x", "X")]
+    st.apply({"fields": [ui.field("extra", "E")], "values": {"extra": "v"}, "note": "n",
+              "options": {"tags": [["y", "Y"]]}})
+    assert st.values()["extra"] == "v" and st.note == "n" and st.options["tags"] == [["y", "Y"]]
+    assert schema.cond_ok([["!kind", ["a"]]], {"kind": "b"}) and not schema.cond_ok([["kind", ["a"]]], {})
+    assert schema.action_body({"a": 1}, {"filename": "f.jpg"}, "why", "x", {"id": 2}) == {"id": 2, "a": 1, "why": "x",
+                                                                          "filename": "f.jpg"}
+
+
+def test_desktop_view_blocks_cover_the_view_vocabulary():
+    v = schema.view_blocks({
+        "lines": ["l"], "progress": {"done": 1, "total": 4},
+        "items": [{"title": "i", "badge": "b", "lines": ["x", {"text": "bad", "tone": "danger"}],
+                   "progress": {"done": 2, "total": 4}, "actions": [{"label": "A", "url": "/a"}]}],
+        "table": {"head": ["h"], "rows": [{"cells": ["c"], "actions": [{"label": "R", "url": "/r"}]}]},
+        "chart": {"series": [{"name": "s", "points": [[0, 1], [1, 0.5]]}], "x_label": "epoch"},
+        "options": {"o": [["v", "V"]]}, "forms": {"f": {"values": {"a": 1}}}, "disabled": ["go"]})
+    kinds = [b[0] for b in v["blocks"]]
+    assert kinds[0] == "progress" and {"text", "table", "item", "chart"} <= set(kinds)
+    item = next(b for b in v["blocks"] if b[0] == "item")
+    assert item[1:4] == ("i", "b", None) and item[4][1] == ("bad", "danger") and item[5] == 0.5
+    assert item[7] is None                                   # no image on this item
+    table = next(b for b in v["blocks"] if b[0] == "table")
+    assert table[3] == [[{"label": "R", "url": "/r"}]]
+    assert v["options"] == {"o": [("v", "V")]} and v["forms"]["f"]["values"] == {"a": 1}
+    assert v["disabled"] == ["go"]
+
+
+def test_desktop_places_panels_and_reads_kinds_and_services():
+    mui = {"panels": [
+        {"id": "a", "where": {"kind": "left", "arg": "tools", "host": "trainer"}, "order": 2},
+        {"id": "b", "where": {"kind": "left", "arg": None, "host": None}, "order": 1},
+        {"id": "s", "title": "S", "where": {"kind": "settings", "arg": None, "host": None}},
+        {"id": "s2", "where": {"kind": "settings", "arg": "storage", "host": None}},
+        {"id": "d", "where": {"kind": "dialog", "arg": None, "host": None}}],
+        "entry_kinds": [{"kind": "comic", "opens": "folder", "aspect": None, "badge": "comic"}],
+        "client_services": [{"name": "device_pairing", "save_url": "/s", "key_url": "/k"}]}
+    assert [p["id"] for p in schema.panels_at(mui, "left")] == ["b", "a"]   # a host is a web page part
+    assert schema.panel(mui, "d")["id"] == "d" and schema.panel(mui, "x") is None
+    pages = {p["id"]: p for p in schema.settings_pages({"modules": [], "settings_fields": [], "settings_tabs": []}, mui)}
+    assert [p["id"] for p in pages["s"]["panels"]] == ["s"]
+    assert [p["id"] for p in pages["storage"]["panels"]] == ["s2"]
+    assert schema.entry_kind(mui, {"kind": "comic"})["opens"] == "folder"
+    assert schema.entry_kind(mui, {"kind": "image"}) is None
+    assert schema.client_service(mui, "device_pairing")["key_url"] == "/k"
+
+
+# -- rules ------------------------------------------------------------------------------
+## @brief Modules the core ships (modules/loader.py): the desktop app may know these.
+CORE_MODULES = {"auth", "capabilities", "metadata", "encoding", "threading", "theming", "cimlogger"}
+
+
+def test_desktop_code_names_no_non_core_module():
+    """The desktop app knows the functions modules add UI through, never a module."""
+    mods = {os.path.basename(d) for d in glob.glob(os.path.join(ROOT, "modules", "*"))
+            if os.path.isdir(d) and not os.path.basename(d).startswith("_")} - CORE_MODULES
+    hits = []
+    for path in glob.glob(os.path.join(ROOT, "desktop", "*.py")):
+        tree = ast.parse(open(path, encoding="utf-8").read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                s = node.value
+                for m in mods:
+                    if s == m or re.search(r"/api/%s(/|\b)" % re.escape(m), s):
+                        hits.append(f"{os.path.basename(path)}:{node.lineno}: {s!r}")
+    assert not hits, "desktop code names modules:\n" + "\n".join(hits)
+
+
+## @brief UI a module still draws itself on the web page with no desktop counterpart
+# (module -> kinds of it). Shrink it: give the UI a panel (host.add_panel), or keep the
+# web UI and declare the panel the desktop app draws (desktop=<panel id>). An entry that
+# is fixed must be removed from here; a new module must not need one.
+CUSTOM_UI_DEBT = {
+    "api_docs": {"script", "template"},
+   
+    "books": {"script", "template", "left pane", "controls pane", "centre pane", "dialog"},
+    "comics": {"script", "template", "centre pane", "controls pane"},
+    "dedup": {"script", "template", "dialog", "button"},
+    "dedup_train": {"script", "template", "left pane"}, "embedding": {"script"},
+    "encoding": {"script"}, "esrgan": {"script"}, "family_share": {"script"},
+    "integrity": {"script"}, "intermediate_theme": {"script"},
+    "kobold_chat": {"script"}, "library_pipeline": {"script"},
+    "map": {"script", "template", "left pane"}, "memories": {"script"}, "meta_editor": {"script"},
+    "metadata": {"script", "template", "controls pane"}, "metasrc": {"script"},
+    "motion_photos": {"script"}, "movies": {"script", "template", "left pane"},
+    "music": {"script", "template", "left pane", "centre pane", "controls pane"},
+    "notifications": {"script"}, "ownership": {"script", "template", "controls pane"},
+    "panorama": {"script", "template", "centre pane"},
+    "people": {"script", "template", "left pane", "controls pane", "centre pane"},
+    "pipeline": {"script"}, "pipeline_graph": {"script"}, "pose": {"script"},
+    "rating": {"script"},
+    "reorganize": {"script"}, "revisions": {"script", "template", "controls pane"},
+    "search": {"script"}, "shared_links": {"template"},
+    "simple_theme": {"script"}, "slideshow": {"script"}, "slideshow_cast": {"script", "template"},
+    "stacks": {"script"}, "task_pipeline": {"script"}, "theming": {"script"},
+    "timeline": {"script"}, "trainer": {"script", "template", "left pane", "controls pane"},
+    "tv": {"script", "template", "left pane"},
+    "vlm": {"script"},
+}
+_PANE_CALLS = {"register_left_pane": "left pane", "register_controls_pane": "controls pane",
+               "register_centre_pane": "centre pane", "register_app_modal": "dialog"}
+
+
+def _custom_ui(mod_dir):
+    """! @brief The kinds of self-drawn web UI a module ships, read from its files."""
+    kinds = set()
+    if glob.glob(os.path.join(mod_dir, "static", "*.js")):
+        kinds.add("script")
+    if glob.glob(os.path.join(mod_dir, "templates", "*.html")):
+        kinds.add("template")
+    for path in glob.glob(os.path.join(mod_dir, "*.py")):
+        try:
+            tree = ast.parse(open(path, encoding="utf-8").read())
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            kw = {k.arg for k in node.keywords}
+            name = node.func.attr
+            if name in _PANE_CALLS and "desktop" not in kw:
+                kinds.add(_PANE_CALLS[name])
+            if name == "add_button" and "web_call" in kw and "desktop" not in kw:
+                kinds.add("button")
+    return kinds
+
+
+def test_self_drawn_web_ui_declares_its_desktop_panel():
+    found = {}
+    for d in sorted(glob.glob(os.path.join(ROOT, "modules", "*"))):
+        if os.path.isdir(d) and not os.path.basename(d).startswith("_"):
+            k = _custom_ui(d)
+            if k:
+                found[os.path.basename(d)] = k
+    new = {m: sorted(k - CUSTOM_UI_DEBT.get(m, set())) for m, k in found.items()
+           if k - CUSTOM_UI_DEBT.get(m, set())}
+    assert not new, ("self-drawn web UI without a desktop panel (use host.add_panel, or declare "
+                     f"desktop=<panel id>): {new}")
+    fixed = {m: sorted(k - found.get(m, set())) for m, k in CUSTOM_UI_DEBT.items() if k - found.get(m, set())}
+    assert not fixed, f"no longer self-drawn: take these out of CUSTOM_UI_DEBT: {fixed}"
+
+
+def test_converted_modules_ship_no_ui_code():
+    """iqa_train and the fetch family are declared panels only."""
+    for mod in ("iqa_train", "fetch", "gallerydl", "ytdlp", "immich_import", "google_photos_import",
+                "apple_photos_import", "webcomic", "scrape"):
+        assert not _custom_ui(os.path.join(ROOT, "modules", mod)), mod
+
+
+def test_iqa_train_panel_declares_and_answers_without_its_model():
+    """The module needs torch to load in the app; its panel is plain declarations, so it can
+    be checked on a bare host: the view answers even with no personal scorer."""
+    from modules.iqa_train import module as iqt
+    h, app = _host()
+    h._current_module = "iqa_train"
+    iqt.register(h)
+    p = next(x for x in h.ui["panels"] if x["id"] == "iqa_train")
+    assert p["where"] == {"kind": "left", "arg": "tools", "host": "trainer"}
+    view_url = next(b for b in p["blocks"] if b["type"] == "status")["url"]
+    with app.test_request_context("/"):
+        pass
+    v = app.test_client().get(view_url).get_json()
+    assert v["success"] and "build" in v["disabled"] and "stop" in v["disabled"]   # no scorer, not running
+    form = next(b for b in p["blocks"] if b["type"] == "form")
+    assert {a["id"] for a in form["actions"]} == {"build", "pack", "bench", "stop"}
+    assert {f["key"] for f in form["fields"]} >= {"sizes_text", "sizes", "datasets_text", "required", "epochs"}
+
+
+def test_view_image_is_a_local_route_or_data_url():
+    """! `image` in a view (a QR code): a module route or a data: URL; anything else is dropped."""
+    b = schema.status_blocks({"image": {"src": "data:image/png;base64,AAAA", "alt": "QR"}})["blocks"]
+    assert b == [("image", "data:image/png;base64,AAAA", "QR", 160)]
+    assert schema.status_blocks({"image": {"src": "/api/twofactor/qr.png", "size": 96}})["blocks"][0][3] == 96
+    assert schema.status_blocks({"image": {"src": "https://elsewhere/x.png"}})["blocks"] == []
+
+
+def test_row_action_key_and_context_lists():
+    """! A strip button's shortcut is one letter; a list in a dialog's context reaches a
+    status GET as JSON and back through ui.arg_list."""
+    assert ui.row_action("F", url="/x", key="F")["key"] == "f"
+    with pytest.raises(ValueError):
+        ui.row_action("F", url="/x", key="ctrl+f")
+    q = schema.context_query({"filenames": ["a,b.jpg", "c.jpg"], "album": "", "filename": "x.jpg"})
+    from urllib.parse import parse_qs
+    args = {k: v[0] for k, v in parse_qs(q).items()}
+    assert "album" not in args and ui.arg_list(args, "filenames") == ["a,b.jpg", "c.jpg"]
+    assert ui.arg_list(args, "filename") == ["x.jpg"] and ui.arg_list(args, "none") == []
+
+
+def test_entry_thumb_route_and_select_kind():
+    """! An entry's own thumbnail route wins over /api/thumb (only a route of this
+    server); entry kinds may be select-only."""
+    assert schema.entry_thumb({"filename": "a.jpg", "thumb_url": "/api/trash/thumb/7"}) == "/api/trash/thumb/7"
+    assert schema.entry_thumb({"filename": "a.jpg", "thumb_url": "https://x/y.jpg"}) == "a.jpg"
+    h = SimpleNamespace(ui={"entry_kinds": []}, _current_module="m")
+    Host.add_entry_kind(h, "archived", opens="select")
+    assert h.ui["entry_kinds"][0]["opens"] == "select"
+    with pytest.raises(ValueError):
+        Host.add_entry_kind(h, "x", opens="explode")

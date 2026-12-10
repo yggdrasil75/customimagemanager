@@ -38,6 +38,7 @@
       "other": "{n} likes"
     },
     "like_failed": "Like failed.",
-    "comment_failed": "Comment failed."
+    "comment_failed": "Comment failed.",
+    "open_album": "Open an album to see its activity."
   }
 }

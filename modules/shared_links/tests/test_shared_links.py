@@ -312,3 +312,28 @@ def test_qr_route(client, upload, links):
     else:
         assert r.status_code == 404 and "qrcode" in r.get_json()["error"]
     assert client.get("/api/shared_links/nope/qr.png").status_code == 404
+
+
+def test_declared_dialog_creates_and_edits(client, upload, links):
+    """! "Share link" opens a declared dialog with the button's target (the selection here:
+    a list in the context, JSON in the GET); saving shows the URL with its QR code; the
+    Settings list edits a link through the same dialog."""
+    import json
+    a = upload("sl_dialog.png", seed=81)
+    ui = client.get("/api/module_ui").get_json()
+    btn = next(b for b in ui["buttons"] if b["id"] == "share_selection")
+    assert btn["opens"] == "share_link" and btn["needs"] == "selection"
+    p = next(p for p in ui["panels"] if p["id"] == "share_link")
+    url = p["blocks"][0]["url"]
+    assert "1" in client.get(url, query_string={"filenames": json.dumps([a])}).get_json()["state"]
+    save = p["blocks"][1]["actions"][0]["url"]
+    r = client.post(save, json={"filenames": [a], "title": "T1", "allow_download": True}).get_json()
+    assert r["view"]["pre"].endswith(r["view"]["image"]["src"].split("/")[3])
+    lst = next(p for p in ui["panels"] if p["id"] == "shared_links_list")
+    it = next(i for i in client.get(lst["blocks"][2]["url"]).get_json()["items"] if i["title"].startswith("T1"))
+    token = it["actions"][0]["context"]["token"]
+    v = client.get(url, query_string={"token": token}).get_json()
+    assert v["forms"]["link"]["values"]["title"] == "T1"
+    client.post(save, json={"token": token, "title": "T2"})
+    assert client.get(url, query_string={"token": token}).get_json()["forms"]["link"]["values"]["title"] == "T2"
+    assert client.post(it["actions"][1]["url"], json=it["actions"][1]["body"]).get_json()["message"]

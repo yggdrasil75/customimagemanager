@@ -115,23 +115,25 @@ def take_code(path, code):
     return cfg
 
 
-def pair_with_server(client, path, name=""):
-    """! @brief Pair over a signed-in session: add this app to the account's My devices (or
+def pair_with_server(client, path, service, name=""):
+    """! @brief Pair over a signed-in session: add this app to the account's devices (or
     re-key the device it was paired as before), then store the server's code.
-    @param client  a signed-in desktop Client (a password session: an API key can't pair).
+    @param client   a signed-in desktop Client (a password session: an API key can't pair).
+    @param service  the server's "device_pairing" client service (/api/module_ui
+                    client_services): {save_url, key_url}; whichever module offers it.
     @return the link config. @throws ValueError with the server's reason."""
     code = own_code(path, name)
     cfg = upload.read_link_config(path)
     body = {"name": cfg["name"], "pairing_code": code}
     if cfg.get("device_id"):
         body["id"] = cfg["device_id"]
-    j = client.post("/api/family_share/devices/save", body)
+    j = client.post(service["save_url"], body)
     if not j.get("ok") and body.get("id"):           # removed on the server since: a new device
         body.pop("id")
-        j = client.post("/api/family_share/devices/save", body)
+        j = client.post(service["save_url"], body)
     if not j.get("ok"):
-        raise ValueError(j.get("error") or "the server did not add this app to My devices")
-    k = client.post("/api/family_share/devices/key", {"id": j["id"], "mode": "remote"})
+        raise ValueError(j.get("error") or "the server did not add this app to its devices")
+    k = client.post(service["key_url"], {"id": j["id"], "mode": "remote"})
     if not k.get("ok") or not k.get("pairing_code"):
         raise ValueError(k.get("error") or "the server did not hand out its code")
     cfg = take_code(path, k["pairing_code"])

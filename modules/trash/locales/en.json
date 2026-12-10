@@ -25,9 +25,6 @@
     "bad_offset": "bad offset/limit"
   },
   "ui": {
-    "select_all": "Select all",
-    "restore_selected": "Restore selected",
-    "purge_selected": "Delete selected forever",
     "empty_trash": "Empty trash",
     "items": {
       "one": "{n} item",
@@ -35,26 +32,20 @@
     },
     "os_bin_suffix": " (OS recycle bin)",
     "kept_days": " - kept {n} days",
-    "n_selected": "{n} selected",
     "deleted_at": "Deleted {when}",
     "deleted_by": "Deleted {when} by {who}",
-    "no_preview": "no preview",
     "os_bin": "OS bin",
     "restore": "Restore",
     "delete_forever": "Delete forever",
-    "list_failed": "list failed",
     "empty": "The trash is empty.",
     "restored": "{n} restored.",
     "restored_errors": "{n} restored, {failed} failed: {error}",
-    "restore_failed": "Restore failed: {error}",
     "purge_confirm": {
       "one": "Delete {n} item forever? This cannot be undone.",
       "other": "Delete {n} items forever? This cannot be undone."
     },
     "purged": "{n} deleted forever.",
-    "delete_failed": "Delete failed: {error}",
     "empty_confirm": "Empty the trash? All {n} item(s) are deleted forever.",
-    "empty_failed": "Empty failed: {error}",
     "forever_confirm": {
       "one": "Delete {n} file forever, skipping the trash bin?",
       "other": "Delete {n} files forever, skipping the trash bin?"
@@ -62,6 +53,8 @@
     "deleted_errors": "{n} deleted forever, {failed} failed.",
     "trash": "Trash",
     "trash_tip": "Trash bin: deleted files you can restore",
-    "delete_forever_tip": "Delete the selected files without passing through the trash bin"
+    "delete_forever_tip": "Delete the selected files without passing through the trash bin",
+    "restore_all": "Restore all",
+    "forever_confirm_any": "Delete the selected files forever, skipping the trash bin?"
   }
 }

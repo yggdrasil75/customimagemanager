@@ -17,6 +17,7 @@ pretrainers pick it up on their next build.
 import os
 
 from flask import jsonify
+from modules import ui_kit as ui
 from werkzeug.utils import secure_filename
 
 from . import ds
@@ -31,7 +32,7 @@ MANIFEST = {
     "requires":    ["fetch"],
     "pip":         [],
     "pip_optional": ["pyarrow"],
-    "assets":      ["datasets.js"],
+    "assets":      [],
     "default_enabled": False,
 }
 
@@ -55,7 +56,6 @@ def register(host):
     root = os.path.join(host.media_dir, ".datasets")
 
     host.add_settings_tab("datasets", "Datasets", icon="\U0001F4E6")
-    host.add_asset("datasets.js")
     for key, label, help_ in (
             ("datasets_hf_token", "Hugging Face token", "Only needed for gated or private Hugging Face datasets."),
             ("datasets_kaggle_user", "Kaggle username", "Kaggle downloads need your username + API key "
@@ -113,4 +113,67 @@ def register(host):
         return jsonify({"success": True, "zoos": ds.zoo(), "have": have, "root": root})
 
     host.add_route("/api/datasets/zoo", api_zoo, endpoint="datasets_zoo", feature="fetch")
+    _declare_ui(host, fetch, root)
     host.logger.info("datasets: registered fetcher + Settings > Datasets")
+
+
+def _declare_ui(host, fetch, root):
+    """! @brief Settings > Datasets content, declared (no script ships): a box for links,
+    the zoos with Download / Re-fetch per dataset, and this fetcher's rows of the queue."""
+    def T(key, **p):
+        return host.core.t("datasets.ui." + key, None, **p)
+
+    def queue(targets):
+        targets = [t if t.lower().startswith(ds.PREFIX) else ds.PREFIX + t for t in targets]
+        n = sum(fetch.enqueue(t, "", "datasets") for t in targets)
+        return {"message": T("queued.{}".format("one" if n == 1 else "other"), n=n)}
+
+    def from_links(body):
+        lines = [l.strip() for l in str(body.get("links") or "").splitlines() if l.strip()]
+        if not lines:
+            return {"success": False, "error": T("enter_link")}
+        return queue(lines)
+
+    def zoos():
+        have = set(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) \
+            if os.path.isdir(root) else set()
+        items = []
+        for z in ds.zoo():
+            sub = T("labelled") if z.get("labelled") else T("unlabelled")
+            if not z["items"]:
+                items.append({"title": z["label"], "lines": [T("unavailable")], "tone": "muted"})
+            for it in z["items"]:
+                got = it["name"] in have
+                items.append({"title": it["label"], "lines": [z["label"] + sub.replace(",", " -", 1)],
+                              "badge": T("downloaded") if got else None, "badge_tone": "ok",
+                              "actions": [ui.row_action(T("refetch") if got else T("download"),
+                                                        url="/api/datasets/queue",
+                                                        body={"target": it["target"]})]})
+        return {"lines": [T("intro", dir=root)], "items": items}
+
+    def queued():
+        rows = host.db().execute("SELECT * FROM fetch_queue WHERE fetcher='datasets' ORDER BY id DESC LIMIT 50"
+                                 ).fetchall()
+        busy = any(r["status"] in ("pending", "downloading") for r in rows)
+        tone = {"error": "danger", "done": "ok", "downloading": "warn"}
+        return {"items": [{"title": r["target"], "badge": r["status"], "badge_tone": tone.get(r["status"], "muted"),
+                           "lines": [{"text": r["error"], "tone": "danger"}] if r["error"] else [],
+                           "progress": {"done": r["downloaded"] or 0, "total": r["total"]} if r["total"] else None}
+                          for r in rows],
+                "empty": T("nothing_queued"), "live": busy}
+
+    def api_queue():
+        from flask import request
+        t = str((request.get_json(silent=True) or {}).get("target") or "").strip()
+        return jsonify(queue([t]) if t else {"success": False, "error": T("enter_link")})
+
+    host.add_route("/api/datasets/queue", api_queue, methods=["POST"], endpoint="datasets_queue",
+                   feature="fetch", level="write")
+    host.add_panel("datasets_panel", "Datasets", place="settings:datasets", feature="fetch", blocks=[
+        ui.form("links", [ui.field("links", T("from_link"), "textarea", help=T("links_help"),
+                                   placeholder="https://huggingface.co/datasets/owner/name split=train score=MOS")],
+                actions=[ui.action("queue", T("queue"), run=from_links, variant="primary", on_done="clear")]),
+        ui.status(zoos, id="zoos"),
+        ui.text(T("queue"), id="queue_h", tone="ok"),
+        ui.status(queued, id="queue", poll=5),
+    ])

@@ -1,0 +1,567 @@
+/* Declared panels (host.add_panel, modules/ui_kit.py): a module describes its UI as
+ * blocks - text, a status view its route answers, forms with actions - and a place,
+ * and this file draws it on the web page. The desktop app draws the same declarations
+ * (desktop/panels.py), so a module ships no JS for them.
+ *
+ * Places: a left tab, a controls tab, a Settings tab or pane, a dialog (opened by a
+ * declared button with `opens`), or a host another part of the page offers:
+ * CIMPanels.registerHost(id, fn(panel, el, inst) -> true when it took the panel).
+ * The descriptors arrive inlined in the page as window.CIM_MODULE_UI.panels.
+ */
+(function () {
+  "use strict";
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const TONE = { ok: "text-green-400", warn: "text-amber-300", danger: "text-red-400", muted: "text-gray-500" };
+  const COLORS = ["#60a5fa", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#f87171"];
+  const T = (k, p) => (window._t ? _t(k, p) : k);
+  const toast = m => (window.showToast ? showToast(m) : console.log(m));
+  const when = t => (t ? new Date(t * 1000).toLocaleString() : "");
+  /** @brief A value inside a double-quoted attribute selector (field keys hold dots, colons). */
+  const q = s => String(s).replace(/["\\]/g, "\\$&");
+  const INPUT = "text-xs bg-gray-700 border border-gray-600 rounded px-2 py-1 text-white";
+  const btnHtml = o => (typeof cimButton === "function" ? cimButton({ size: "sm", ...o })
+    : `<button type="button" class="px-2 py-1 rounded bg-gray-700 text-xs"${o.attrs ? Object.entries(o.attrs).map(([k, v]) => ` ${k}="${esc(v)}"`).join("") : ""}>${esc(o.label)}</button>`);
+
+  async function call(url, body, method) {
+    const opt = method === "GET" || body === undefined ? {} :
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) };
+    let d = null;
+    try {
+      const r = await fetch(url, opt);
+      try { d = await r.json(); } catch (e) { d = null; }
+      if (!d) d = { success: r.ok, error: r.ok ? "" : `HTTP ${r.status}` };
+    } catch (e) { d = { success: false, error: String(e) }; }
+    if (window.awaitBulk) d = await awaitBulk(d);
+    if (d.success === undefined) d.success = d.ok !== false && !d.error;
+    return d;
+  }
+
+  /** @brief True when every [key, allowed] condition holds ("!key": none of them). */
+  function condOk(conds, vals) {
+    for (const [key, allowed] of conds || []) {
+      const neg = key.startsWith("!");
+      const v = vals[neg ? key.slice(1) : key];
+      const hit = (allowed || []).some(a => String(a) === String(v));
+      if (hit === neg) return false;
+    }
+    return true;
+  }
+
+  // -- a form --------------------------------------------------------------------
+  class Form {
+    constructor(inst, spec, el) {
+      this.inst = inst; this.spec = spec; this.el = el;
+      this.dyn = [];            // fields from fields_url
+      this.vals = {};
+      this.touched = new Set();
+      this.options = {};        // options_from lists (the view's "options")
+      for (const f of spec.fields) this.vals[f.key] = f.default ?? (f.kind === "checks" ? [] : f.kind === "toggle" ? false : "");
+      this.render();
+      if (spec.fields_url) this.askFields(null);
+    }
+    fields() { return this.spec.fields.concat(this.dyn); }
+    values() {
+      const out = {};
+      for (const f of this.fields()) if (condOk(f.show, this.vals) || f.kind === "hidden") out[f.key] = this.vals[f.key];
+      return out;
+    }
+    set(key, v, user, ask = true) {
+      this.vals[key] = v;
+      if (user) this.touched.add(key);
+      this.refreshShown();
+      const deps = this.spec.depends || [];
+      if (ask && user && this.spec.fields_url && (!deps.length || deps.includes(key))) this.askFields(key);
+    }
+    /** @brief Put values in (only fields the user has not edited, unless `force`);
+     *  redrawn only when something changed, so a poll doesn't steal the focus. */
+    fill(values, force) {
+      let changed = false;
+      for (const [k, v] of Object.entries(values || {})) {
+        if (!force && this.touched.has(k)) continue;
+        if (JSON.stringify(this.vals[k]) !== JSON.stringify(v)) { this.vals[k] = v; changed = true; }
+      }
+      if (force) this.touched = new Set();
+      if (changed || force) this.render();
+    }
+    setOptions(opts) {
+      const next = Object.assign({}, this.options, opts || {});
+      if (JSON.stringify(next) === JSON.stringify(this.options)) return;
+      this.options = next;
+      this.render();
+    }
+    clear() {
+      this.touched = new Set();
+      for (const f of this.fields()) this.vals[f.key] = f.default ?? (f.kind === "checks" ? [] : f.kind === "toggle" ? false : "");
+      this.render();
+      if (this.spec.fields_url) this.askFields(null);
+    }
+    async askFields(changed) {
+      const d = await call(this.spec.fields_url, { values: this.values(), changed });
+      if (!d || d.success === false) return;
+      this.applyForm(d);
+    }
+    applyForm(d) {
+      if (Array.isArray(d.fields)) {
+        this.dyn = d.fields;
+        for (const f of this.dyn) if (!(f.key in this.vals) || !this.touched.has(f.key))
+          this.vals[f.key] = (d.values && f.key in d.values) ? d.values[f.key] : (this.vals[f.key] ?? f.default ?? "");
+      }
+      if (d.values) for (const [k, v] of Object.entries(d.values)) { this.vals[k] = v; this.touched.delete(k); }
+      if (d.note !== undefined) this.note = d.note;
+      if (d.options) this.options = Object.assign({}, this.options, d.options);
+      this.render();
+    }
+    opts(f) { return (f.options && f.options.length ? f.options : this.options[f.options_from] || []); }
+    control(f) {
+      const v = this.vals[f.key];
+      const k = esc(f.key);
+      const ph = f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : "";
+      switch (f.kind) {
+        case "textarea":
+          return `<textarea data-k="${k}" rows="${f.rows || 3}" class="${INPUT} w-full font-mono"${ph}>${esc(v)}</textarea>`;
+        case "toggle":
+          return `<input type="checkbox" data-k="${k}" class="accent-green-600"${v ? " checked" : ""}>`;
+        case "select":
+          return `<select data-k="${k}" class="${INPUT}">${this.opts(f).map(([o, l]) =>
+            `<option value="${esc(o)}"${String(o) === String(v) ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+        case "checks": {
+          const on = new Set((Array.isArray(v) ? v : String(v || "").split(",")).map(String));
+          return `<span class="flex flex-wrap gap-2">${this.opts(f).map(([o, l]) =>
+            `<label class="text-xs flex items-center gap-1"><input type="checkbox" data-k="${k}" data-v="${esc(o)}"${on.has(String(o)) ? " checked" : ""}> ${esc(l)}</label>`).join("")}</span>`;
+        }
+        case "hidden":
+          return "";
+        default: {
+          const type = f.kind === "password" ? "password" : f.kind === "number" ? "number" : "text";
+          const extra = ["min", "max", "step"].filter(a => f[a] != null).map(a => ` ${a}="${esc(f[a])}"`).join("");
+          return `<input type="${type}" data-k="${k}" value="${f.kind === "password" ? "" : esc(v)}" class="${INPUT} flex-1"${ph}${extra}>`;
+        }
+      }
+    }
+    render() {
+      const fs = this.fields();
+      let group = null, h = this.spec.title ? `<div class="text-xs font-bold text-gray-300 mb-1">${esc(this.spec.title)}</div>` : "";
+      for (const f of fs) {
+        if (f.kind === "hidden") continue;
+        if ((f.group || "") !== group) {
+          group = f.group || "";
+          if (group) h += `<div class="text-[10px] uppercase tracking-wide text-gray-500 pt-2" data-group="${esc(group)}">${esc(group)}</div>`;
+        }
+        const wide = f.kind === "textarea" || f.kind === "checks";
+        h += `<div data-row="${esc(f.key)}" data-grp="${esc(f.group || "")}" class="${wide ? "" : "flex items-center gap-2 "}text-xs text-gray-300 my-1"${f.help ? ` title="${esc(f.help)}"` : ""}>`
+          + `<span class="${wide ? "block mb-1" : "w-44 shrink-0"} text-gray-400">${esc(f.label || f.key)}</span>${this.control(f)}</div>`
+          + (f.help && wide ? `<div class="text-[10px] text-gray-500 -mt-1 mb-1">${esc(f.help)}</div>` : "");
+      }
+      if (this.note) h += `<div class="text-[10px] text-gray-500 my-1" data-note>${esc(this.note)}</div>`;
+      if (this.spec.actions.length) h += `<div class="flex flex-wrap gap-2 mt-2">${this.spec.actions.map(a =>
+        btnHtml({ label: a.label, variant: a.variant || "secondary", title: a.title || undefined,
+                  attrs: { "data-act": a.id } })).join("")}</div>`;
+      this.el.innerHTML = h;
+      this.el.querySelectorAll("[data-k]").forEach(inp => {
+        const key = inp.dataset.k, f = fs.find(x => x.key === key);
+        const read = () => {
+          if (f.kind === "checks") return [...this.el.querySelectorAll(`[data-k="${q(key)}"]:checked`)].map(x => x.dataset.v);
+          if (inp.type === "checkbox") return inp.checked;
+          if (f.kind === "number") return inp.value === "" ? "" : Number(inp.value);
+          return inp.value;
+        };
+        if (inp.tagName === "SELECT" || inp.type === "checkbox") {
+          inp.addEventListener("change", () => this.set(key, read(), true));
+        } else {
+          // typing keeps the value; leaving the box asks fields_url (not per key stroke)
+          inp.addEventListener("input", () => this.set(key, read(), true, false));
+          inp.addEventListener("change", () => this.set(key, read(), true));
+        }
+      });
+      this.el.querySelectorAll("[data-act]").forEach(b => b.addEventListener("click", () =>
+        this.inst.runAction(this.spec.actions.find(a => a.id === b.dataset.act), this, b)));
+      this.refreshShown();
+    }
+    refreshShown() {
+      const shown = new Set();
+      for (const f of this.fields()) {
+        const row = this.el.querySelector(`[data-row="${q(f.key)}"]`);
+        const on = condOk(f.show, this.vals);
+        if (row) row.classList.toggle("hidden", !on);
+        if (on) shown.add(f.group || "");
+      }
+      this.el.querySelectorAll("[data-group]").forEach(g => g.classList.toggle("hidden", !shown.has(g.dataset.group)));
+    }
+  }
+
+  // -- a view ------------------------------------------------------------------------
+  function chartSvg(c) {
+    const pts = (c.series || []).flatMap(s => s.points || []);
+    if (pts.length < 2) return "";
+    const W = 600, H = 160, L = 44, B = 18, Tp = 6, R = 6;
+    const xs = pts.map(p => +p[0]), ys = pts.map(p => +p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const sx = x => L + (x - x0) / Math.max(1e-9, x1 - x0) * (W - L - R);
+    const sy = y => Tp + (1 - (y - y0) / Math.max(1e-9, y1 - y0)) * (H - Tp - B);
+    const out = [`<line x1="${L}" y1="${Tp}" x2="${L}" y2="${H - B}" stroke="#4b5563"/><line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="#4b5563"/>`,
+      `<text x="${L - 4}" y="${Tp + 8}" fill="#9ca3af" font-size="9" text-anchor="end">${esc(y1.toPrecision(3))}</text>`,
+      `<text x="${L - 4}" y="${H - B}" fill="#9ca3af" font-size="9" text-anchor="end">${esc(y0.toPrecision(3))}</text>`,
+      `<text x="${W - R}" y="${H - 4}" fill="#9ca3af" font-size="9" text-anchor="end">${esc(c.x_label || "")} ${esc(x1)}</text>`];
+    (c.series || []).forEach((s, i) => {
+      const col = COLORS[i % COLORS.length], p = s.points || [];
+      if (!p.length) return;
+      out.push(`<polyline fill="none" stroke="${col}" stroke-width="1.5" points="${p.map(([x, y]) => sx(+x).toFixed(1) + "," + sy(+y).toFixed(1)).join(" ")}"/>`);
+      out.push(`<text x="${L + 6}" y="${Tp + 10 + 11 * i}" fill="${col}" font-size="9">${esc(s.name)} ${esc(p[p.length - 1][1])}</text>`);
+    });
+    return `<svg viewBox="0 0 ${W} ${H}" class="mt-2 w-full bg-gray-950 border border-gray-700 rounded">${out.join("")}</svg>`;
+  }
+  const bar = p => p && p.total ? `<div class="h-1.5 bg-gray-700 rounded mt-1"><div class="h-1.5 bg-green-500 rounded" style="width:${Math.min(100, Math.round(100 * p.done / p.total))}%"></div></div>` : "";
+  function rowButtons(acts, reg) {
+    return (acts || []).map(a => { const i = reg.push(a) - 1;
+      const attrs = { "data-row-act": i };
+      if (a.key) attrs["data-key"] = a.key;
+      return btnHtml({ label: a.label, variant: a.variant || "secondary", attrs, title: a.title ? a.title + (a.key ? ` (${a.key})` : "") : undefined }); }).join(" ");
+  }
+
+  // a strip button's `key`: pressed while its strip shows and nobody types, it clicks it
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const b = [...document.querySelectorAll(`[data-panel-strip] [data-key="${q(e.key.toLowerCase())}"]`)]
+      .find(x => !x.disabled && x.offsetParent !== null);
+    if (b) { e.preventDefault(); b.click(); }
+  });
+
+  /** @brief A view (a status route's reply) as HTML; row actions are collected in `reg`. */
+  function viewHtml(d, reg) {
+    let h = "";
+    for (const l of d.lines || []) h += `<div>${esc(l)}</div>`;
+    if (d.progress) h += `<div class="text-[11px] text-gray-400">${esc(d.progress.label || `${d.progress.done} / ${d.progress.total}`)}</div>${bar(d.progress)}`;
+    if (d.rows && d.rows.length) h += `<table class="text-[11px]"><tbody>${d.rows.map(r =>
+      `<tr><td class="pr-3 text-gray-500">${esc(r.label)}</td><td class="${TONE[r.tone] || ""}">${esc(r.value)}</td></tr>`).join("")}</tbody></table>`;
+    if (d.list && d.list.length) h += `<ul class="mt-1">${d.list.map(i => `<li class="${TONE[i.tone] || ""}">${esc(i.text)}</li>`).join("")}</ul>`;
+    if (d.items) h += d.items.length ? `<div class="space-y-1 mt-1">${d.items.map(it =>
+      `<div class="bg-gray-900/40 rounded px-2 py-1"><div class="flex items-center gap-2">${okSrc(it.image) ? `<img src="${esc(it.image)}" alt="" loading="lazy" onerror="this.remove()" class="w-12 h-12 object-cover rounded flex-shrink-0">` : ""}<span class="flex-1 min-w-0 truncate ${TONE[it.tone] || "text-gray-300"}" title="${esc(it.title)}">${esc(it.title)}</span>`
+      + (it.badge ? `<span class="text-[10px] ${TONE[it.badge_tone || it.tone] || "text-gray-400"}">${esc(it.badge)}</span>` : "")
+      + `</div>${(it.lines || []).map(l => typeof l === "string" ? `<div class="text-[10px] text-gray-500 truncate">${esc(l)}</div>`
+        : `<div class="text-[10px] truncate ${TONE[l.tone] || "text-gray-500"}">${esc(l.text)}</div>`).join("")}${bar(it.progress)}`
+      + (it.actions && it.actions.length ? `<div class="flex flex-wrap gap-1 mt-1">${rowButtons(it.actions, reg)}</div>` : "") + `</div>`).join("")}</div>`
+      : (d.empty ? `<div class="text-[11px] text-gray-500">${esc(d.empty)}</div>` : "");
+    if (d.table) {
+      const anyAct = (d.table.rows || []).some(r => r && r.actions && r.actions.length);
+      h += `<div class="overflow-x-auto"><table class="w-full text-[11px] mt-1">${d.table.head ? `<thead><tr>${d.table.head.map(c => `<th class="text-left text-gray-500 font-normal">${esc(c)}</th>`).join("")}${anyAct ? "<th></th>" : ""}</tr></thead>` : ""}<tbody>${(d.table.rows || []).map(r =>
+        `<tr class="${TONE[r.tone] || ""}">${(r.cells || r).map(c => `<td>${esc(c)}</td>`).join("")}${anyAct ? `<td class="text-right">${rowButtons(r.actions, reg)}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+    }
+    if (d.chart) h += chartSvg(d.chart);
+    if (d.log && d.log.length) h += `<div class="mt-2 text-gray-500">${esc(T("module_ui.log"))}</div><ul class="text-[11px] text-gray-400">${d.log.map(l =>
+      `<li>${esc(when(l.at))}${l.at ? " - " : ""}${esc(l.text)}</li>`).join("")}</ul>`;
+    if (d.image && okSrc(d.image.src))
+      h += `<img src="${esc(d.image.src)}" alt="${esc(d.image.alt || "")}" class="mt-2 rounded bg-white p-1" style="width:${+d.image.size || 160}px;height:auto">`;
+    if (d.pre != null) h += `<pre class="bg-black/60 border border-gray-700 rounded p-2 mt-2 max-h-56 overflow-auto text-[10px] font-mono whitespace-pre-wrap">${esc(Array.isArray(d.pre) ? d.pre.join("\n") : d.pre)}</pre>`;
+    if (d.note) h += `<div class="text-[10px] text-gray-500 mt-1">${esc(d.note)}</div>`;
+    if (d.link) h += `<a href="${esc(d.link.url)}" target="_blank" class="text-sky-400 hover:text-sky-300 text-[11px]">${esc(d.link.label || d.link.url)}</a>`;
+    return h;
+  }
+
+  /** @brief A view picture comes from the server itself (a route) or is inline (data:). */
+  function okSrc(s) { return typeof s === "string" && /^(\/|data:image\/)/.test(s) && !s.startsWith("//"); }
+
+  // -- a mounted panel ------------------------------------------------------------------
+  class Panel {
+    constructor(spec, el) {
+      this.spec = spec; this.el = el; this.forms = {}; this.status = []; this.filename = null;
+      this.timer = null;
+      this.extra = {};          // context an opener gave (a row action's open / context)
+      this.withFile = false;    // controls / area panels (and dialogs they open) send the open file
+      this.compact = false;     // an area strip
+      el.innerHTML = "";
+      el.dataset.panel = spec.id;
+      if (spec.feature) el.setAttribute("data-feature", spec.feature);
+      for (const b of spec.blocks || []) {
+        const box = document.createElement(el.tagName === "SPAN" ? "span" : "div");
+        box.className = el.tagName === "SPAN" ? "inline-flex items-center gap-1" : "mb-3";
+        box.dataset.block = b.id;
+        el.appendChild(box);
+        if (b.type === "text") box.innerHTML = `<p class="text-[11px] ${TONE[b.tone] || "text-gray-400"}">${esc(b.text)}</p>`;
+        else if (b.type === "form") this.forms[b.id] = new Form(this, b, box);
+        else if (b.type === "status") {
+          box.innerHTML = el.tagName === "SPAN" ? `<span data-view class="inline-flex items-center gap-1"></span>`
+            : `<div class="text-xs text-gray-300" data-view><span class="text-gray-500">${esc(T("common.loading"))}</span></div>`;
+          this.status.push({ spec: b, el: box.querySelector("[data-view]") });
+        }
+      }
+      if (window.applyFeatureVisibility) applyFeatureVisibility(el);
+    }
+    visible() { return this.el.isConnected && this.el.offsetParent !== null; }
+    /** @brief What the front end has open, sent with every request (modules/ui_kit.py: Context). */
+    ctx() {
+      const c = Object.assign({}, this.extra);
+      if (this.withFile && !("filename" in c)) { const f = this.filename || window.currentFile; if (f) c.filename = f; }
+      try { if (typeof galleryModalMode !== "undefined" && galleryModalMode === "album" && currentAlbum) c.album = c.album || currentAlbum; }
+      catch (e) { /* no album globals on this page */ }
+      return c;
+    }
+    async refresh() {
+      clearTimeout(this.timer);
+      let again = null;
+      for (const s of this.status) {
+        const qs = Object.entries(this.ctx()).filter(([, v]) => v !== undefined && v !== null && v !== "")
+          // a list in the context (the selection a dialog was opened for) goes as JSON (ui_kit.arg_list)
+          .map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(typeof v === "object" ? JSON.stringify(v) : v)).join("&");
+        const url = s.spec.url + (qs ? (s.spec.url.includes("?") ? "&" : "?") + qs : "");
+        const d = await call(url, undefined, "GET");
+        this.showView(s.el, d);
+        if (s.spec.poll && (d.busy || d.live)) again = again == null ? s.spec.poll : Math.min(again, s.spec.poll);
+      }
+      if (again != null) this.timer = setTimeout(() => { if (this.visible()) this.refresh(); }, again * 1000);
+    }
+    showView(el, d) {
+      if (!d || d.success === false) { el.innerHTML = `<div class="text-red-400">${esc((d && d.error) || "status unavailable")}</div>`; return; }
+      if (d.view) d = Object.assign({}, d, d.view);
+      const reg = [];
+      if (this.compact) {
+        // an area strip: short lines and the view's buttons, inline; hidden when it says so
+        this.el.classList.toggle("hidden", !!d.hidden);
+        el.innerHTML = (d.lines || []).map(l => `<span class="text-[11px] text-gray-400 mr-1">${esc(l)}</span>`).join("")
+          + rowButtons(d.actions, reg);
+        el.querySelectorAll("[data-row-act]").forEach(b => b.addEventListener("click", () => this.rowAction(reg[+b.dataset.rowAct], b)));
+        return;
+      }
+      el.innerHTML = (d.state ? `<div class="${TONE[d.state_tone] || "text-gray-400"} mb-1">${esc(d.state)}</div>` : "")
+        + (d.actions && d.actions.length ? `<div class="flex flex-wrap gap-1 mb-1">${rowButtons(d.actions, reg)}</div>` : "")
+        + viewHtml(d, reg);
+      el.querySelectorAll("[data-row-act]").forEach(b => b.addEventListener("click", () => this.rowAction(reg[+b.dataset.rowAct], b)));
+      // the view feeds the forms: option lists, values (untouched fields only), fields
+      for (const f of Object.values(this.forms)) {
+        if (d.options) f.setOptions(d.options);
+        const fd = (d.forms || {})[f.spec.id];
+        f.el.classList.toggle("hidden", !!(fd && fd.hidden));
+        if (fd) { if (fd.fields) f.applyForm({ fields: fd.fields }); f.fill(fd.values || {}, false); }
+        // the view says which actions can't run now (a build is running: Build is off)
+        const off = new Set(d.disabled || []);
+        f.el.querySelectorAll("[data-act]").forEach(b => { b.disabled = off.has(b.dataset.act); });
+      }
+    }
+    async ask(spec) {
+      const v = window.prompt(spec.label || "", spec.default || "");
+      return v === null ? null : v;
+    }
+    async rowAction(a, el) {
+      if (!a) return;
+      if (a.open) { open(a.open, Object.assign({}, this.ctx(), a.context || {})); return; }
+      if (a.context && !a.url) { Object.assign(this.extra, a.context); this.refresh(); return; }
+      if (a.file) { if (window.selectFile) selectFile(a.file); return; }
+      if (a.fill) {
+        const f = this.forms[a.fill];
+        if (f) { f.fill(a.values || {}, true); if (f.el.scrollIntoView) f.el.scrollIntoView({ block: "nearest" }); }
+        return;
+      }
+      if (a.confirm && !confirm(a.confirm)) return;
+      const body = Object.assign({}, this.ctx(), a.body || {});
+      if (a.ask) { const v = await this.ask(a.ask); if (v === null) return; body[a.ask.field] = v; }
+      if (el) el.disabled = true;
+      const d = await call(a.url, body);
+      if (el) el.disabled = false;
+      await this.reply(d, null, a);
+    }
+    async runAction(a, form, el) {
+      if (!a) return;
+      if (a.confirm && !confirm(a.confirm)) return;
+      const body = Object.assign({}, this.ctx(), form ? form.values() : {});
+      if (a.ask) { const v = await this.ask(a.ask); if (v === null) return; body[a.ask.field] = v; }
+      const og = el ? el.textContent : "";
+      if (el) { el.disabled = true; el.textContent = a.busy || (a.label + "..."); }
+      const d = await call(a.url, body);
+      if (el) { el.disabled = false; el.textContent = og; }
+      await this.reply(d, form, a);
+    }
+    /** @brief An action's reply (modules/ui_kit.py lists the keys). */
+    async reply(d, form, a) {
+      if (!d.success) { toast(T("module_ui.action_failed", { action: (a && a.label) || "", error: d.error || "" })); this.refresh(); return; }
+      if (d.message || d.note) toast(d.message || d.note);
+      if (d.prompt) {
+        const p = d.prompt;
+        if (p.message) toast(p.message);
+        const v = await this.ask(p);
+        if (v !== null) return this.reply(await call(p.url, Object.assign({}, p.body || {}, { [p.field]: v })), form, a);
+      }
+      if (d.form) { const f = this.forms[d.form.id] || form; if (f) f.applyForm(d.form); }
+      if (d.view) showViewDialog((a && a.label) || this.spec.title, d.view);
+      if (d.reconnect && window.cimAwaitRestart) return cimAwaitRestart(d, null);
+      if (d.reload) { location.reload(); return; }
+      const on = a && a.on_done;
+      if (on === "clear" && form) form.clear();
+      if (on === "reload" && window.loadGallery) loadGallery();
+      if (on === "close" && this.close) { this.close(); return; }
+      this.refresh();
+    }
+  }
+
+  function showViewDialog(title, view) {
+    const dlg = modal(title);
+    const reg = [];
+    dlg.body.innerHTML = `<div class="text-xs text-gray-300">${viewHtml(view, reg)}</div>`;
+  }
+
+  /** @brief A centred dialog box: {root, body, close}. */
+  function modal(title) {
+    const root = document.createElement("div");
+    root.className = "fixed inset-0 bg-black/70 flex items-center justify-center z-50";
+    root.innerHTML = `<div class="bg-gray-800 p-4 rounded-lg border border-gray-600 w-[720px] max-w-[95vw] max-h-[90vh] flex flex-col">
+      <div class="flex justify-between items-center mb-3"><h2 class="font-bold text-green-400">${esc(title)}</h2>
+      <button data-close class="text-gray-400 hover:text-white text-lg leading-none">&times;</button></div>
+      <div data-body class="overflow-y-auto flex-1 pr-1"></div></div>`;
+    document.body.appendChild(root);
+    const close = () => root.remove();
+    root.querySelector("[data-close]").addEventListener("click", close);
+    root.addEventListener("click", e => { if (e.target === root) close(); });
+    return { root, body: root.querySelector("[data-body]"), close };
+  }
+
+  // -- placements ------------------------------------------------------------------------
+  const PANELS = {}, HOSTS = {}, WAITING = {};
+  const inst = {};
+
+  function leftPane(spec) {
+    const id = "panel_pane_" + spec.id;
+    let el = document.getElementById(id);
+    if (!el) {
+      const anchor = document.getElementById("gallery_pane");
+      el = document.createElement("div");
+      el.id = id;
+      el.className = "hidden flex-1 overflow-y-auto p-3 text-sm";
+      if (anchor && anchor.parentElement) anchor.parentElement.appendChild(el); else document.body.appendChild(el);
+    }
+    return el;
+  }
+
+  function placeLeft(spec, group) {
+    const el = leftPane(spec);
+    const p = inst[spec.id] = new Panel(spec, el);
+    if (window.registerLeftTab) registerLeftTab({ id: spec.id, label: spec.title, feature: spec.feature || undefined,
+      paneId: el.id, group: group || undefined, onShow: () => p.refresh() });
+  }
+
+  function placeControls(spec) {
+    const bodies = document.getElementById("controls_tab_bodies");
+    let el = document.getElementById("controls_pane_" + spec.id);
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "controls_pane_" + spec.id;
+      el.className = "controls-tab-pane hidden h-full overflow-y-auto p-3";
+      (bodies || document.body).appendChild(el);
+    }
+    const p = inst[spec.id] = new Panel(spec, el);
+    p.withFile = true;
+    if (window.registerControlsTab) registerControlsTab({ id: spec.id, label: spec.title, feature: spec.feature || undefined,
+      onShow: fn => { p.filename = fn || null; p.refresh(); } });
+  }
+
+  function placeSettings(spec, pane) {
+    const show = () => {
+      const el = document.getElementById("settings_pane_module_" + pane) || document.querySelector(`[data-settings-pane="${pane}"]`);
+      if (!el) return;
+      let box = el.querySelector(`[data-panel="${q(spec.id)}"]`);
+      if (!box) {
+        box = document.createElement("div");
+        if (pane !== spec.id) box.className = "mt-4 border-t border-gray-700 pt-3";
+        el.appendChild(box);
+        inst[spec.id] = new Panel(spec, box);
+      }
+      inst[spec.id].refresh();
+    };
+    document.addEventListener("module-settings-tab", ev => { if (ev.detail === pane) show(); });
+    document.addEventListener("cim:settings-tab", ev => { if (String(ev.detail || "") === pane) show(); });
+  }
+
+  function place(spec, w) {
+    if (w.kind === "left") placeLeft(spec, w.arg);
+    else if (w.kind === "controls") placeControls(spec);
+    else if (w.kind === "settings") placeSettings(spec, w.arg || spec.id);
+    else if (w.kind === "area") placeArea(spec, w.arg);
+    // dialogs mount when opened
+  }
+
+  /** @brief A panel placed in a host: given to the host when it is (or becomes) there,
+   *  else, after the page settles, to its fallback place. */
+  function placeInHost(spec, w) {
+    const h = HOSTS[w.host];
+    if (h) {
+      const el = document.createElement("div");
+      el.id = "panel_pane_" + spec.id;
+      el.className = "hidden flex-1 overflow-y-auto p-3 text-sm";
+      document.body.appendChild(el);
+      const p = inst[spec.id] = new Panel(spec, el);
+      if (h(spec, el, p)) return;
+      el.remove();
+      delete inst[spec.id];
+    }
+    (WAITING[w.host] ||= []).push(spec);
+    setTimeout(() => {
+      const list = WAITING[w.host] || [];
+      const i = list.indexOf(spec);
+      if (i < 0) return;
+      list.splice(i, 1);
+      place(spec, w);
+    }, 2000);
+  }
+
+  /** @brief Open a dialog panel; `context` (an opener's) goes with its requests. */
+  function open(pid, context) {
+    const spec = PANELS[pid];
+    if (!spec) return;
+    if (window.CIMFeatures && spec.feature && !CIMFeatures.allowed(spec.feature)) return;
+    const dlg = modal(spec.title);
+    const p = new Panel(spec, dlg.body);
+    p.close = dlg.close;
+    p.extra = Object.assign({}, context || {});
+    p.withFile = "filename" in p.extra;
+    p.refresh();
+    return p;
+  }
+
+  // -- area strips: one Panel per copy of the area in the page (an area can be drawn in
+  // several places), re-read when the file or the album changes
+  const STRIPS = [];
+  function placeArea(spec, area) {
+    STRIPS.push(spec);
+    if (window.registerControlButton)
+      registerControlButton(area, `<span data-panel-strip="${esc(spec.id)}" class="inline-flex items-center gap-1"></span>`);
+    refreshStrips();
+  }
+  function refreshStrips() {
+    for (const spec of STRIPS) {
+      document.querySelectorAll(`[data-panel-strip="${q(spec.id)}"]`).forEach(el => {
+        if (!el._panel) {
+          const p = new Panel(spec, el);
+          p.withFile = true; p.compact = true;
+          el._panel = p;
+          if (!inst[spec.id]) inst[spec.id] = p;
+        }
+        el._panel.refresh();
+      });
+    }
+  }
+  if (window.registerFileMetaHook) registerFileMetaHook(() => refreshStrips());
+  document.addEventListener("cim:album-changed", () => refreshStrips());
+
+  function registerHost(id, fn) {
+    HOSTS[id] = fn;
+    for (const spec of (WAITING[id] || []).splice(0)) placeInHost(spec, spec.where);
+  }
+
+  function init() {
+    const ui = window.CIM_MODULE_UI;
+    const go = u => {
+      for (const spec of (u && u.panels) || []) {
+        if (spec.web === false) continue;
+        PANELS[spec.id] = spec;
+        const w = spec.where || {};
+        if (w.host) placeInHost(spec, w); else place(spec, w);
+      }
+    };
+    if (ui && typeof ui === "object" && ui.panels) go(ui);
+    else fetch("/api/module_ui").then(r => r.json()).then(go).catch(() => {});
+  }
+
+  window.CIMPanels = { open, registerHost, refreshStrips, get: id => inst[id], _viewHtml: viewHtml, _condOk: condOk };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();

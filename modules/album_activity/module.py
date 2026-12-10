@@ -23,12 +23,17 @@ repoints them, and a tiny access policy with only `album_event` cascades an
 album rename / delete (onto the admin entries in the files too). Reading needs the viewer to see the album
 (`host.album_level` not None), posting needs write on the `album_activity`
 feature, deleting a comment is for its author, the album owner or an admin.
-The front end adds an Activity toggle + Like heart to the album banner, a
-per-file heart in the viewer, comment badges on tiles and album rows.
+The UI is declared (host.add_panel), so the web page and the desktop app draw the
+same thing: a strip in the album banner (Like, Activity), a strip in the viewer
+toggles (Like and comments of the open file while an album is open), the Activity
+dialog (scope switch, comments with Delete / Show, a compose box) and a comment
+badge on tiles.
 """
 import time
 
 from flask import jsonify, request
+
+from modules import ui_kit as ui
 
 MANIFEST = {
     "id":          "album_activity",
@@ -39,7 +44,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["album_activity.js", "album_activity.css"],
+    "assets":      [],
 }
 
 FEATURE = "album_activity"
@@ -137,8 +142,6 @@ def register(host):
     host.add_settings_field(key="album_activity_max_comment", label="Max comment length",
                             kind="number", pane="module",
                             help="Longest comment accepted, in characters.")
-    host.add_asset("album_activity.js")
-    host.add_asset("album_activity.css")
     db = host.db
 
     # -- admins and the file copy ------------------------------------------------
@@ -306,7 +309,10 @@ def register(host):
                 level="write", action="album_comment", fields=("album", "rel_path"))
     def api_comment():
         """! @brief Post a comment on an album or on a file in it."""
-        d = request.get_json(silent=True) or {}
+        return _comment(request.get_json(silent=True) or {})
+
+    def _comment(d):
+        """! @brief Post {album, rel_path?, text}. @return a Flask reply."""
         album = str(d.get("album", "")).strip()
         _, err = _album_ok(album)
         if err:
@@ -451,4 +457,132 @@ def register(host):
 
     host.on("file.deleted", _file_deleted)
     host.on("file.renamed", _file_renamed)
+    _declare_ui(host, db, _user, _likes, _comment)
     host.logger.info("album_activity: registered")
+
+
+def _declare_ui(host, db, user, likes, comment):
+    """! @brief The module's UI as declarations: the album banner and viewer strips, the
+    Activity dialog and the tile badge. Every front end draws them; no script ships."""
+    def T(key, **p):
+        return host.core.t("album_activity.ui." + key, None, **p)
+
+    def Tn(key, n):
+        return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
+
+    def ago(ts):
+        s = max(0, time.time() - (ts or 0))
+        if s < 60:
+            return T("just_now")
+        if s < 3600:
+            return T("min_ago", n=int(s // 60))
+        if s < 86400:
+            return T("h_ago", n=int(s // 3600))
+        if s < 7 * 86400:
+            return T("d_ago", n=int(s // 86400))
+        return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+    def seen(album):
+        """! @brief The album the context names, if it exists and the viewer sees it."""
+        album = str(album or "").strip()
+        if not album or host.album_level(album) is None:
+            return ""
+        return album if db().execute("SELECT 1 FROM albums WHERE name=?", (album,)).fetchone() else ""
+
+    def in_album(album, rel):
+        return bool(rel) and db().execute("SELECT 1 FROM album_members WHERE album=? AND rel_path=?",
+                                          (album, rel)).fetchone() is not None
+
+    def heart(lk):
+        return ("\u2665 " if lk["mine"] else "\u2661 ") + str(lk["count"])
+
+    def album_strip():
+        album = seen(request.args.get("album"))
+        if not album:
+            return {"hidden": True}
+        lk = likes(album, None, user())
+        n = db().execute(f"SELECT COUNT(*) c FROM {TABLE} WHERE album=? AND kind='comment'",
+                         (album,)).fetchone()["c"]
+        return {"actions": [
+            ui.row_action(heart(lk), url="/api/album_activity/like", body={"like": not lk["mine"]},
+                          title=T("unlike_album" if lk["mine"] else "like_album")),
+            ui.row_action(T("activity_n", n=n), open="album_activity", context={"scope": "album"},
+                          title=T("show_comments"))]}
+
+    def viewer_strip():
+        album = seen(request.args.get("album"))
+        rel = request.args.get("filename") or ""
+        if not album or not in_album(album, rel):
+            return {"hidden": True}
+        lk = likes(album, rel, user())
+        n = db().execute(f"SELECT COUNT(*) c FROM {TABLE} WHERE album=? AND rel_path=? AND kind='comment'",
+                         (album, rel)).fetchone()["c"]
+        return {"actions": [
+            ui.row_action(heart(lk), url="/api/album_activity/like", body={"rel_path": rel, "like": not lk["mine"]},
+                          title=T("unlike_photo" if lk["mine"] else "like_photo")),
+            ui.row_action("\U0001f5e8 {}".format(n), open="album_activity", context={"scope": "file"},
+                          title=T("photo_comments"))]}
+
+    def activity_view():
+        album = seen(request.args.get("album"))
+        if not album:
+            return {"lines": [T("open_album")]}
+        rel = request.args.get("filename") or ""
+        file_ok = in_album(album, rel)
+        scope = "file" if request.args.get("scope") == "file" and file_ok else "album"
+        me = user()
+        where, params = ("rel_path=?", [rel]) if scope == "file" else ("1=1", [])
+        rows = db().execute(f"SELECT * FROM {TABLE} WHERE album=? AND kind='comment' AND {where} "
+                            "ORDER BY created DESC, id DESC LIMIT 200", [album, *params]).fetchall()
+        items = []
+        for r in rows:
+            acts = []
+            if r["rel_path"] and scope == "album":
+                acts.append(ui.row_action(r["rel_path"].split("/")[-1], file=r["rel_path"]))
+            if r["username"] == me:
+                acts.append(ui.row_action(T("delete"), url="/api/album_activity/delete", body={"id": r["id"]},
+                                          variant="danger", confirm=T("delete") + "?"))
+            items.append({"title": "{}  {}".format(r["username"], ago(r["created"])),
+                          "lines": [r["text"] or ""], "actions": acts})
+        lk = likes(album, rel if scope == "file" else None, me)
+        scopes = [ui.row_action(("\u25cf " if scope == "album" else "") + T("scope_album"), context={"scope": "album"})]
+        if file_ok:
+            scopes.append(ui.row_action(("\u25cf " if scope == "file" else "") + T("scope_file"),
+                                        context={"scope": "file"}))
+        return {"state": album + (" - " + rel.split("/")[-1] if scope == "file" else ""),
+                "lines": [Tn("comments", len(rows)) + ", " + Tn("likes", lk["count"])],
+                "actions": scopes, "items": items,
+                "empty": T("no_comments_file" if scope == "file" else "no_comments")}
+
+    def post(body):
+        rel = body.get("filename") if body.get("scope") == "file" else None
+        r = comment({"album": body.get("album"), "rel_path": rel, "text": body.get("text")})
+        resp = r[0] if isinstance(r, tuple) else r
+        d = resp.get_json() or {}
+        if not d.get("success"):
+            return {"success": False, "error": d.get("error") or T("comment_failed")}
+        return {"success": True}
+
+    host.add_panel("album_activity_bar", "Album activity", place="area:album_tools", feature=FEATURE,
+                   blocks=[ui.status(album_strip, id="bar")])
+    host.add_panel("album_activity_file", "Photo activity", place="area:viewer_toggles", feature=FEATURE,
+                   blocks=[ui.status(viewer_strip, id="file")])
+    host.add_panel("album_activity", "Activity", place="dialog", feature=FEATURE, blocks=[
+        ui.status(activity_view, id="list"),
+        ui.form("compose", [ui.field("text", "Comment", "textarea", rows=3, placeholder="Write a comment...")],
+                actions=[ui.action("post", "Post", run=post, variant="primary", on_done="clear")]),
+    ])
+
+    def enrich(dbc, rels):
+        """! @brief Comment counts per file (in any album) for the tile badge."""
+        out = {}
+        rels = list(rels)
+        for i in range(0, len(rels), 400):
+            chunk = rels[i:i + 400]
+            q = ",".join("?" * len(chunk))
+            for r in dbc.execute(f"SELECT rel_path, COUNT(*) c FROM {TABLE} WHERE kind='comment' "
+                                 f"AND rel_path IN ({q}) GROUP BY rel_path", chunk).fetchall():
+                out[r["rel_path"]] = {"aa_comments": r["c"]}
+        return out
+    host.register_file_enricher(enrich)
+    host.add_tile_badge("aa_comments", "\U0001f5e8 {value}", title="Comments", feature=FEATURE)

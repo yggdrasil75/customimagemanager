@@ -61,19 +61,38 @@ def test_fetched_files_are_moved_into_the_spool(app, client, fake_fetcher):
     got = app._db().execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE 'fetch_test/%'").fetchone()[0]
     assert got == 3
 
-def test_the_fetch_dialog_is_the_fetch_modules(app, client):
-    """! @brief The dialog is on the page with the fetch module alone (gallery-dl may be off)
-    and its gallery-dl parts are marked so they hide without that fetcher."""
+def test_the_fetch_dialog_is_a_declared_panel(app, client):
+    """! @brief The dialog is a declared panel (every front end draws it), the header button
+    opens it, and nothing of it is a template or a script of the module."""
     if app.module_host.get_service("fetch") is None:
         pytest.skip("fetch module off")
-    html = client.get("/").get_data(as_text=True)
-    assert 'id="gdl_modal"' in html
-    # the header button is declared (host.add_button), so every front end draws it
     ui = client.get("/api/module_ui").get_json()
-    assert any(b["module_id"] == "fetch" and b["area"] == "header_tools" and b["web_call"] == "gdlOpen()"
+    panel = next(p for p in ui["panels"] if p["id"] == "fetch")
+    assert panel["where"]["kind"] == "dialog"
+    assert [b["type"] for b in panel["blocks"]][:2] == ["status", "form"]
+    assert any(b["module_id"] == "fetch" and b["area"] == "header_tools" and b["opens"] == "fetch"
                for b in ui["buttons"])
-    assert html.count('data-fetcher-only="gallerydl"') >= 4
-    assert not any(m["module_id"] == "gallerydl" for m in app.module_host.app_modals)
+    assert not any(m["module_id"] == "fetch" for m in app.module_host.app_modals)
+    html = client.get("/").get_data(as_text=True)
+    assert 'id="gdl_modal"' not in html
+
+
+def test_fetch_dialog_fields_follow_the_fetcher(app, client, fake_fetcher):
+    """! @brief The dialog's option fields come from the fetcher a URL goes to, and adding
+    queues the URLs with those options."""
+    ui = client.get("/api/module_ui").get_json()
+    form = next(b for b in next(p for p in ui["panels"] if p["id"] == "fetch")["blocks"] if b["id"] == "add")
+    r = client.post(form["fields_url"], json={"values": {"urls": "fake://x"}, "changed": "urls"}).get_json()
+    assert r["values"]["_for"] == "fake_test"
+    view = client.get(next(b for b in next(p for p in ui["panels"] if p["id"] == "fetch")["blocks"]
+                           if b["id"] == "queue")["url"]).get_json()
+    assert ["", view["options"]["fetchers"][0][1]] == view["options"]["fetchers"][0]
+    add = next(a for a in form["actions"] if a["id"] == "add")
+    assert client.post(add["url"], json={"urls": ""}).get_json()["success"] is False
+    out = client.post(add["url"], json={"urls": "fake://x\nfake://y", "folder": "fetch_test",
+                                        **r["values"]}).get_json()
+    assert out["success"] and out["form"]["values"] == {"urls": ""}, out
+    client.post("/api/fetch/cancel", json={"all": True})
 
 
 def test_which_and_add_name_the_fetcher(app, client, fake_fetcher):

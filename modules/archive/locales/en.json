@@ -75,12 +75,10 @@
     "policy_off": "policy off",
     "packing_on": "packing on ({compression}, after {days}d)",
     "packing_off": "packing off",
-    "summary": "{total} shown, {archived} archived ({packed} packed), live {live}, packs {packs} for {original} of originals",
     "run_policy": "Run policy now",
     "run_policy_title": "Apply the auto-archive policy (Settings > Archive) now",
     "pack_now": "Pack now",
     "pack_now_title": "Pack every eligible archived file into the cold store now",
-    "empty": "Nothing archived in this scope.",
     "archive": "Archive",
     "view_title": "Archive (archived and packed files)",
     "archive_title": "Hide the selected files in the archive",
@@ -88,7 +86,9 @@
     "unarchive_title": "Put the selected archived files back in the library",
     "restore": "Restore",
     "restore_title": "Unpack (when packed) and unarchive the selected files",
-    "archive_one_title": "Archive this file"
+    "archive_one_title": "Archive this file",
+    "summary_short": "{total} archived file(s).",
+    "summary_counts": "{archived} archived ({packed} packed), live {live}, packs {packs} for {original} of originals"
   },
   "msg": {
     "no_files": "No files given.",

@@ -19,7 +19,7 @@
   "ui": {
     "release_notes": "release notes",
     "update_available_long": "Update available: {what} (installed {version}).",
-    "run_update": "Run <code>update.sh</code> to update.",
+    "run_update": "Run update.sh to update.",
     "check_failed": "Update check failed: {error}",
     "up_to_date_v": "Up to date ({version}).",
     "no_entries": "No entries.",

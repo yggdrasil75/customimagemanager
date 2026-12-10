@@ -184,6 +184,10 @@ def register(host):
     host.add_background_sweep("embed.text", book_routes.sweep_pending, book_routes.sweep_run,
                               progress=book_routes.sweep_progress)
     host.register_search_provider(book_routes.query_comics)
+    # how front ends draw and open these listing entries: a book is a 2:3 cover the viewer
+    # opens, a comic folder opens as a folder of pages
+    host.add_entry_kind("book", label="book", aspect=(2, 3), opens="viewer")
+    host.add_entry_kind("comic", label="comic", opens="folder")
     # A shelved book draws its own tile (query_books). Its files row (a library sync
     # indexes every library kind, a book as a 0x0 stub) must not draw a second,
     # broken image tile beside it.

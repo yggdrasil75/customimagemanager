@@ -11,7 +11,9 @@ palette's own CSS after MARK (a re-run replaces it; the dark block is never
 touched), together with a block that puts the dark values back on the dark
 islands (the media stage), which stay dark in the light scheme.
 
-Without arguments every modules/*/static/*.css holding a palette block is done.
+Without arguments every modules/*/static/*.css holding a palette block is done. The
+theming core also uses block() / invert() at run time, for palettes registered as data
+(theming.register(..., ramps=)), which ship no stylesheet.
 """
 import glob
 import os

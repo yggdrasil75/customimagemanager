@@ -17,7 +17,7 @@ server: a session is addressed by a short hash of its token, matched against
 the caller's own sessions only.
 
 Plugged into core through host.add_table, host.app.before_request,
-host.register_feature, host.route, host.add_settings_tab and host.add_asset.
+host.register_feature, host.route, host.add_settings_tab and host.add_panel.
 """
 import hashlib
 import re
@@ -25,6 +25,8 @@ import threading
 import time
 
 from flask import g, jsonify, request
+
+from modules import ui_kit as ui
 
 MANIFEST = {
     "id":          "sessions",
@@ -123,8 +125,6 @@ def register(host):
             user_agent  TEXT,
             label       TEXT
         );""", kind="state", check=prune)  # per-session device info beside auth_sessions
-    host.add_asset("sessions.js")
-    host.add_settings_tab("sessions", "Sessions & devices", icon="", group="you")
     host.register_feature(FEATURE, "Sessions & devices", section="account",
                           section_label="Account", default="write",
                           role_defaults={"viewer": "write"})
@@ -223,7 +223,10 @@ def register(host):
         authmgr.revoke(r["token"])
         prune(db())
         audit("session_revoke", f"id={session_id(r['token'])} device={device_label(r['user_agent'])!r}")
-        return jsonify({"success": True, "current": r["token"] == current_token()})
+        here = r["token"] == current_token()
+        # reload: this front end's own session ended (declared UI: modules/ui_kit.py)
+        return jsonify({"success": True, "current": here, "reload": here,
+                        "message": tr("ui.logged_out")})
 
     @host.route("/api/sessions/revoke_others", methods=["POST"], feature=FEATURE, level="write")
     def _revoke_others():
@@ -238,7 +241,8 @@ def register(host):
                 n += 1
         prune(db())
         audit("session_revoke_others", f"count={n}")
-        return jsonify({"success": True, "revoked": n})
+        return jsonify({"success": True, "revoked": n,
+                        "message": tr("ui.logged_out_n." + ("one" if n == 1 else "other"), n=n)})
 
     @host.route("/api/sessions/label", methods=["POST"], feature=FEATURE, level="write")
     def _label():
@@ -296,4 +300,85 @@ def register(host):
         authmgr.revoke_user_sessions(uid)
         prune(db())
         audit("session_revoke_user", f"user_id={uid} count={n}")
-        return jsonify({"success": True, "revoked": n})
+        name = (db().execute("SELECT username FROM auth_users WHERE id=?", (uid,)).fetchone() or [""])[0]
+        return jsonify({"success": True, "revoked": n,
+                        "message": tr("ui.logged_user_out." + ("one" if n == 1 else "other"), n=n, name=name)})
+
+    _declare_ui(host, tr, _list, _all)
+
+
+def _declare_ui(host, tr, list_route, all_route):
+    """! @brief Settings > Sessions & devices as a declared panel (no script ships): this
+    account's devices with Rename / Log out, Log out everywhere else, and for an admin
+    every account's devices and Log out this user."""
+    T = lambda key, **p: tr("ui." + key, **p)
+
+    def Tn(key, n, **p):
+        return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n, **p)
+
+    def when(ts):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
+
+    def ago(ts):
+        s = max(0, time.time() - (ts or 0)) if ts else None
+        if s is None:
+            return "-"
+        if s < 60:
+            return T("just_now")
+        if s < 3600:
+            return T("min_ago", n=int(s // 60))
+        if s < 86400:
+            return T("h_ago", n=int(s // 3600))
+        return T("d_ago", n=int(s // 86400))
+
+    def item(x, mine):
+        name = x["label"] + " (" + x["device"] + ")" if x["label"] else x["device"]
+        acts = []
+        if mine:
+            acts = [ui.row_action(host.core.t("common.rename", "Rename"), url="/api/sessions/label", title=T("rename_title"),
+                                  body={"id": x["id"]},
+                                  ask={"label": T("rename_prompt"), "field": "label", "default": x["label"]}),
+                    ui.row_action(T("logout_here") if x["current"] else T("logout"),
+                                  url="/api/sessions/revoke",
+                                  body={"id": x["id"], "current": bool(x["current"])}, variant="danger",
+                                  confirm=T("confirm_this") if x["current"] else None)]
+        who = (x.get("username") + " | ") if x.get("username") else ""
+        return {"title": name, "badge": T("this_device") if x["current"] else "", "badge_tone": "ok",
+                "lines": [who + (x["ip"] or "-") + " | " + T("row_times", signed_in=when(x["created_at"]),
+                                                             last_seen=ago(x["last_seen"]),
+                                                             expires=when(x["expires_at"]))],
+                "actions": acts}
+
+    def view():
+        d = list_route().get_json() or {}
+        if not d.get("success"):
+            return {"lines": [d.get("error") or T("load_failed")]}
+        rows = d.get("sessions") or []
+        out = {"items": [item(x, True) for x in rows], "empty": d.get("note") or T("none"),
+               "lines": [Tn("devices", len(rows))] + ([d["api_keys_note"]] if d.get("api_keys_note") else []),
+               "forms": {"admin": {"hidden": not d.get("is_admin")}}}
+        others = sum(1 for x in rows if not x["current"])
+        if others:
+            out["actions"] = [ui.row_action(T("revoke_others"), url="/api/sessions/revoke_others", variant="danger",
+                                            confirm=T("confirm_others"), title=T("revoke_others_title"))]
+        if d.get("note") and rows:
+            out["note"] = d["note"]
+        return out
+
+    def admin_view():
+        if not host.is_admin():
+            return {}
+        d = all_route().get_json() or {}
+        if not d.get("success"):
+            return {}
+        return {"state": T("all_accounts"), "items": [item(x, False) for x in d.get("sessions") or []],
+                "options": {"users": [[str(u["id"]), u["username"]] for u in d.get("users") or []]}}
+
+    host.add_panel("sessions", "Sessions & devices", place="settings", feature="sessions", group="you", blocks=[
+        ui.text(T("intro"), id="intro"),
+        ui.status(view, id="mine"),
+        ui.status(admin_view, id="all"),
+        ui.form("admin", [ui.field("user_id", T("every_account"), "select", options_from="users")], actions=[
+            ui.action("revoke_user", T("revoke_user"), url="/api/sessions/revoke_user", variant="danger",
+                      title=T("revoke_user_title"), confirm=T("revoke_user_title") + "?")]),
+    ])

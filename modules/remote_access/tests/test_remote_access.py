@@ -869,6 +869,7 @@ def test_the_desktop_app_pairs_and_works_over_the_link(app, client, host, tmp_pa
     local) is reached over the link by itself."""
     dpg = pytest.importorskip("dearpygui.dearpygui", exc_type=ImportError)
     import desktop.app as desktop_app       # only importable with dearpygui (skipped above)
+    from desktop import schema as dschema
     monkeypatch.setattr(desktop_app, "CONFIG_PATH", str(tmp_path / "config.json"))
     lpath = str(tmp_path / "link.json")
     loop = asyncio.new_event_loop()
@@ -892,9 +893,10 @@ def test_the_desktop_app_pairs_and_works_over_the_link(app, client, host, tmp_pa
                                 link="off", link_path=lpath)
         d.build(viewport=False)
         d.start()
-        assert _drive(d, lambda: d.client is not None and d.modules), d.server.message
-        if not (d.enabled("family_share") and d.enabled("remote_access")):
-            pytest.skip("family_share / remote_access not both on here")
+        assert _drive(d, lambda: d.client is not None and d.module_ui), d.server.message
+        # the window knows the pairing service, not the module offering it
+        if not dschema.client_service(d.module_ui, "device_pairing") or svc is None:
+            pytest.skip("no device pairing / remote access here")
         d.pair_from_app()
         assert _drive(d, lambda: route.paired(lpath) and dpg.does_item_exist("check_words_win"), 30), \
             "paired from the window, which shows the check words"

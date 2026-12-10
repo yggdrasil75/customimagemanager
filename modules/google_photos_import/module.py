@@ -35,7 +35,7 @@ MANIFEST = {
 
 def register(host):
     fetch = host.get_service("fetch")
-    host.add_import_tab(
+    fetch.add_import_tab(
         "google_photos_import", "Google Photos import", fetcher="google_photos", title="Import from Google Photos",
         sources_label="Takeouts", add_label="Add a Takeout (or a folder Takeouts arrive in)",
         intro="Google no longer lets apps read your Photos library through its API, so this imports <b>Google "

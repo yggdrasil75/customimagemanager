@@ -1,6 +1,6 @@
 /* Declared module UI: widgets a module describes in Python (host.add_button,
- * add_settings_section, add_left_tab, add_controls_tab, add_tile_badge) and the
- * core renders, so a module ships no JS of its own for them. The descriptors
+ * add_settings_section, add_left_tab, add_controls_tab, add_tile_badge; panels are
+ * module_panels.js) and the core renders, so a module ships no JS of its own for them. The descriptors
  * arrive inlined in the page as window.CIM_MODULE_UI (/api/module_ui otherwise).
  */
 (function () {
@@ -32,19 +32,35 @@
     return d;
   }
 
-  /** @brief Run a declared button's handler and apply its reply. */
-  async function runButton(b, el) {
+  /** @brief What a declared button sends (and a dialog it opens gets as its context):
+   *  the open file, the selection or the album its `needs` names; null (after telling
+   *  the user) when there is none. */
+  function needsBody(b) {
     const body = {};
     if (b.needs === "file") {
-      if (!window.currentFile) { alert(_t("module_ui.select_image")); return; }
+      if (!window.currentFile) { alert(_t("module_ui.select_image")); return null; }
       body.filename = window.currentFile;
     } else if (b.needs === "selection") {
       body.filenames = [...(window.selectedFiles || [])];
-      if (!body.filenames.length) { alert(_t("albums.select_first")); return; }
+      if (!body.filenames.length) { alert(_t("albums.select_first")); return null; }
     } else if (b.needs === "album") {
       body.album = (typeof currentAlbum !== "undefined" && currentAlbum) || "";
-      if (!body.album) { alert(_t("module_ui.open_album")); return; }
+      if (!body.album) { alert(_t("module_ui.open_album")); return null; }
     }
+    return body;
+  }
+
+  /** @brief A declared button with `opens`: its dialog panel, given what the button needs. */
+  window.cimUiOpen = function (id) {
+    const b = window._cimUiButtons[id];
+    const body = b && needsBody(b);
+    if (body && window.CIMPanels) CIMPanels.open(b.opens, body);
+  };
+
+  /** @brief Run a declared button's handler and apply its reply. */
+  async function runButton(b, el) {
+    const body = needsBody(b);
+    if (!body) return;
     if (b.options && b.options.length && el) {
       const sel = el.parentElement && el.parentElement.querySelector("select[data-ui-option]");
       if (sel) body.option = sel.value;
@@ -90,8 +106,9 @@
     for (const b of list) {
       const id = "ui_btn_" + b.module_id + "_" + b.id;
       window._cimUiButtons[id] = b;
-      // web_call: the module's own web UI opens (a dialog of its JS), no POST
-      const spec = { label: b.label, id, onclick: b.web_call || `cimUiRun('${id}', this)`,
+      // web_call: the module's own web UI opens (a dialog of its JS); opens: a declared
+      // dialog panel (module_panels.js); else the button posts
+      const spec = { label: b.label, id, onclick: b.web_call || (b.opens ? `cimUiOpen('${id}')` : `cimUiRun('${id}', this)`),
         feature: b.feature || undefined, variant: b.variant || "secondary", title: b.title || undefined };
       if (b.options && b.options.length) {
         // [select][button] as one control; the select is read when the button runs

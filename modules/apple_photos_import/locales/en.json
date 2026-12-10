@@ -25,12 +25,22 @@
     "signed_in": "Signed in to iCloud. The session lasts about two months.",
     "choose_export": "choose the export zip or the folder it's in"
   },
-  "import_tabs": {
+  "panels": {
     "icloud_import": {
-      "title": "iCloud Photos",
-      "intro": "Pulls your iCloud Photos library straight from iCloud - no Mac or iPhone app needed - and, with a check interval, keeps pulling new photos. Needs two-factor authentication, and <i>Access iCloud Data on the Web</i> switched on (iPhone: Settings → your name → iCloud). Your password is only used to sign in and is not stored; the session lasts about two months, then this tab asks you to sign in again.<br><b>Purge</b> removes photos from iCloud once they are safely in this library (imported, file present, live-photo video included) and older than the days you keep - so the phone can shoot, CIM keeps everything, and iCloud stays small. Removed photos wait in iCloud's <i>Recently Deleted</i> for 30 days.",
-      "sources": "Apple IDs",
-      "add": "Sign in with an Apple ID",
+      "blocks": {
+        "heading": {
+          "text": "iCloud Photos"
+        },
+        "intro": {
+          "text": "Pulls your iCloud Photos library straight from iCloud - no Mac or iPhone app needed - and, with a check interval, keeps pulling new photos. Needs two-factor authentication, and Access iCloud Data on the Web switched on (iPhone: Settings → your name → iCloud). Your password is only used to sign in and is not stored; the session lasts about two months, then this tab asks you to sign in again.\nPurge removes photos from iCloud once they are safely in this library (imported, file present, live-photo video included) and older than the days you keep - so the phone can shoot, CIM keeps everything, and iCloud stays small. Removed photos wait in iCloud's Recently Deleted for 30 days."
+        },
+        "sources": {
+          "text": "Apple IDs"
+        },
+        "source": {
+          "title": "Sign in with an Apple ID"
+        }
+      },
       "fields": {
         "apple_id": {
           "label": "Apple ID",
@@ -67,10 +77,20 @@
       }
     },
     "apple_export_import": {
-      "title": "Import Apple's data export",
-      "intro": "Imports Apple's data export: privacy.apple.com → <i>Request a copy of your data</i> → <b>iCloud Photos</b>. Put all the zips (no need to unzip) in the import folder. Favourites, hidden, albums, shared albums, live photos and creation dates come along; Recently Deleted is skipped. A plain folder of originals (for example from icloudpd) works too. For ongoing sync, use the iCloud Photos tab instead.",
-      "sources": "Exports",
-      "add": "Add an export (or a folder exports arrive in)",
+      "blocks": {
+        "heading": {
+          "text": "Import Apple's data export"
+        },
+        "intro": {
+          "text": "Imports Apple's data export: privacy.apple.com → Request a copy of your data → iCloud Photos. Put all the zips (no need to unzip) in the import folder. Favourites, hidden, albums, shared albums, live photos and creation dates come along; Recently Deleted is skipped. A plain folder of originals (for example from icloudpd) works too. For ongoing sync, use the iCloud Photos tab instead."
+        },
+        "sources": {
+          "text": "Exports"
+        },
+        "source": {
+          "title": "Add an export (or a folder exports arrive in)"
+        }
+      },
       "fields": {
         "path": {
           "label": "Export zip or folder"

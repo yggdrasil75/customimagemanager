@@ -16,7 +16,7 @@ ownership module reads g.api_key["scope"] for that.
 
 Only the SHA-256 of a key is stored; the clear key is shown once, on create.
 Plugged into core through host.register_authenticator (runs before the
-session cookie), host.route, host.add_settings_tab and host.add_asset.
+session cookie), host.route, host.add_settings_tab and host.add_panel.
 """
 import hashlib
 import json
@@ -24,6 +24,8 @@ import secrets
 import time
 
 from flask import g, jsonify, request
+
+from modules import ui_kit as ui
 
 MANIFEST = {
     "id":          "api_keys",
@@ -33,7 +35,7 @@ MANIFEST = {
     "core":        False,
     "requires":    ["auth"],
     "pip":         [],
-    "assets":      ["api_keys.js"],
+    "assets":      [],
 }
 
 ## @brief The core's permission catalog and audit log (host.core.features / host.core.audit),
@@ -78,8 +80,6 @@ def register(host):
             last_used   REAL,
             FOREIGN KEY(user_id) REFERENCES auth_users(id) ON DELETE CASCADE
         );""", kind="state")
-    host.add_asset("api_keys.js")
-    host.add_settings_tab("api_keys", "API keys", icon="🔑", group="you")
     db, authmgr = host.db, host.core.authmgr
 
     # -- authentication ---------------------------------------------------
@@ -127,9 +127,12 @@ def register(host):
 
     @host.route("/api/auth/keys/create", methods=["POST"])
     def _create():
+        return _create_from(request.get_json(silent=True) or {})
+
+    def _create_from(d):
+        """! @brief Create a key from {name, scope, perms, expires_days}. @return a Flask reply."""
         if not _signed_in():
             return jsonify({"error": "authentication required"}), 401
-        d = request.get_json(silent=True) or {}
         name = str(d.get("name", "")).strip()[:80]
         if not name:
             return jsonify({"success": False, "error": "name required"}), 400
@@ -175,3 +178,89 @@ def register(host):
         db().commit()
         audit("api_key_delete", f"id={kid} name={row['name']!r}")
         return jsonify({"success": True})
+
+    _declare_ui(host, _signed_in, _list, _create_from)
+
+
+def _declare_ui(host, signed_in, list_route, create_from):
+    """! @brief Settings > API keys as a declared panel (no script ships): the account's
+    keys with Revoke, and a form for a new key - one level per permission the account
+    holds, worked out by the server - whose new key shows once in a popup."""
+    def T(key, **p):
+        return host.core.t("api_keys.ui." + key, None, **p)
+
+    def Tn(key, n):
+        return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
+
+    def when(ts):
+        return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else T("never")
+
+    def mine():
+        r = list_route()
+        return r.get_json() if not isinstance(r, tuple) else None
+
+    def view():
+        if not signed_in():
+            return {"lines": [T("sign_in")], "forms": {"new": {"hidden": True}}}
+        d = mine() or {}
+        items = []
+        for k in d.get("keys") or []:
+            facts = [T("scope_personal" if k["scope"] == "personal" else "scope_all"), Tn("features", len(k["perms"])),
+                     T("created", when=when(k["created_at"])), T("last_used", when=when(k["last_used"]))]
+            if k.get("expires_at"):
+                facts.append(T("expires", when=when(k["expires_at"])))
+            items.append({"title": "{}  cim_{}_...".format(k["name"], k["prefix"]), "lines": [" | ".join(facts)],
+                          "actions": [ui.row_action(T("revoke"), url="/api/auth/keys/delete", body={"id": k["id"]},
+                                                    variant="danger", confirm=T("revoke_confirm", name=k["name"]))]})
+        return {"items": items, "empty": T("none")}
+
+    def perm_fields(values=None, changed=None):
+        """! @brief One level select per permission the account holds above block."""
+        d = mine() or {}
+        mx, fields = d.get("max") or {}, []
+        for sec in (d.get("catalog") or {}).get("sections") or []:
+            for f in sec["features"]:
+                top = mx.get(f["key"], "block")
+                if top == "block":
+                    continue
+                opts = [["", "-"], ["read", T("level_read")]] + ([["write", T("level_write")]] if top == "write" else [])
+                fields.append(ui.field("perm:" + f["key"], "{} {}".format(f["label"], T("you_have", level=T("level_" + top))),
+                                       "select", options=opts, group=sec["label"]))
+        return {"fields": fields}
+
+    def create(body):
+        perms = {k[5:]: v for k, v in body.items() if k.startswith("perm:") and v}
+        days = body.get("expires_days")
+        r = create_from({"name": body.get("name"), "scope": body.get("scope") or "all", "perms": perms,
+                         "expires_days": float(days) if days not in (None, "", 0) else None})
+        resp = r[0] if isinstance(r, tuple) else r
+        d = resp.get_json() or {}
+        if not d.get("success"):
+            return {"success": False, "error": d.get("error") or T("create_failed")}
+        return {"view": {"state": T("copy_now"), "state_tone": "warn", "pre": d["key"]}}
+
+    def fill(level):
+        def run(_body):
+            d = mine() or {}
+            mx = d.get("max") or {}
+            vals = {"perm:" + f["key"]: (mx.get(f["key"]) if level == "all" else "")
+                    for sec in (d.get("catalog") or {}).get("sections") or [] for f in sec["features"]
+                    if mx.get(f["key"], "block") != "block"}
+            return {"form": {"id": "new", "values": vals}}
+        return run
+
+    host.add_panel("api_keys", "API keys", place="settings", group="you", icon="\U0001f511", blocks=[
+        ui.text(T("intro", header="Authorization: Bearer <key>"), id="intro"),
+        ui.status(view, id="keys"),
+        ui.form("new", [
+            ui.field("name", T("new_key"), placeholder=T("name_placeholder")),
+            ui.field("scope", "Scope", "select", options=[["all", T("opt_all")], ["personal", T("opt_personal")]],
+                     default="all"),
+            ui.field("expires_days", "{} ({})".format(T("expires_in"), T("days")), "number", min=1,
+                     placeholder=T("never_placeholder")),
+        ], fields_url=perm_fields, depends=["__never__"], actions=[
+            ui.action("create", T("create"), run=create, variant="primary", on_done="clear", level="read"),
+            ui.action("all", T("all_perms"), run=fill("all"), level="read"),
+            ui.action("none", T("clear"), run=fill(""), level="read"),
+        ]),
+    ])

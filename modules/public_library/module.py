@@ -53,7 +53,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["public_library.js"],
+    "assets":      [],
 }
 
 SECTIONS = ("movies", "tv", "music", "books")
@@ -85,7 +85,6 @@ def register(host):
     host.register_feature(FEATURE, "Publish to the public libraries", section="library",
                           section_label="Library", default="block",
                           role_defaults={r: "block" for r in roles if r != "admin"})
-    host.add_asset("public_library.js")
 
     state = {"queue": set(), "last": 0.0, "running": False, "result": None, "paused": False}
     lock = threading.Lock()
@@ -264,7 +263,10 @@ def register(host):
         if not names:
             return jsonify({"success": False, "error": host.core.t("errors.nothing_selected", None)}), 400
         res = run_moves(names, publish=True)
-        return jsonify({"success": True, **res})
+        sk = res.get("skipped") or []
+        msg = tr("ui.published", n=res.get("moved", 0)) + (tr("ui.carried", n=res["carried"]) if res.get("carried") else "") \
+            + (tr("ui.skipped", n=len(sk), why=sk[0][1]) if sk else "") + "."
+        return jsonify({"success": True, **res, "message": msg})
 
     def api_arrange():
         only = (request.json or {}).get("section") or None
@@ -284,6 +286,27 @@ def register(host):
     host.add_route("/api/public_library/arrange", api_arrange, methods=["POST"], feature=FEATURE,
                    level="write", action="arrange_public", admin=True)
     host.add_route("/api/public_library/status", api_status, feature=FEATURE, admin=True)
+
+    # the UI, declared: a Publish button for the selection, and Arrange now under
+    # Settings > Media > libraries (no script ships)
+    host.add_button("gallery_bulk", "publish", "Publish", url="/api/public_library/publish", needs="selection",
+                    feature=FEATURE, variant="neutral", on_done="reload",
+                    title="Move the selected private items into the public movies / tv / music / books libraries",
+                    confirm="Publish the selected files to the public libraries? They move out of the private "
+                            "folder into movies / tv / music / books, named for Plex and Jellyfin, and every "
+                            "account can see them.")
+
+    def arrange_status():
+        st = state
+        lines = [tr("ui.arranging")] if st["running"] else []
+        if st["queue"]:
+            lines.append("{} queued".format(len(st["queue"])))
+        return {"lines": lines, "busy": st["running"]}
+    host.add_settings_section("media", "public_library_arrange", title=None, status=arrange_status, poll=2,
+                              feature=FEATURE, actions=[{
+                                  "id": "arrange", "label": "Arrange now", "url": "/api/public_library/arrange",
+                                  "title": "Rename what is already in the public movies, tv, music and books "
+                                           "folders into the Plex / Jellyfin layout"}])
     def pause(on=True):
         """! @brief Stop (or resume) arranging new files on their own (the test run pauses it:
         other modules' tests write into the public sections)."""

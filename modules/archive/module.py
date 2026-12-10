@@ -34,6 +34,8 @@ import time
 
 from flask import Response, jsonify, request
 
+from modules import ui_kit as ui
+
 MANIFEST = {
     "id":          "archive",
     "name":        "Archive",
@@ -43,7 +45,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["archive.js"],
+    "assets":      [],
 }
 
 FEATURE = "archive"
@@ -202,7 +204,6 @@ def register(host):
 
     host.register_feature(FEATURE, "Archive", section="library", section_label="Library",
                           default="write")
-    host.add_asset("archive.js")
     host.register_gallery_filter(HIDE_CLAUSE)
 
     # -- settings --------------------------------------------------------------
@@ -652,7 +653,8 @@ def register(host):
             n = _archive(rels, reason=str(body.get("reason") or "manual"), user=host.current_user())
         else:
             n = _unarchive(rels)
-        return jsonify({"success": True, "count": n, "archived": bool(body.get("archived", True))})
+        return jsonify({"success": True, "count": n, "archived": bool(body.get("archived", True)),
+                        "message": tr("ui.archived_n" if body.get("archived", True) else "ui.unarchived_n", n=n)})
 
     def _int_arg(name, default, lo, hi):
         """! @brief A clamped integer query argument."""
@@ -755,13 +757,17 @@ def register(host):
 
     def api_policy_run():
         """! @brief POST: apply the auto-archive policy now."""
-        return jsonify({"success": True, **run_policy(user=host.current_user())})
+        r = run_policy(user=host.current_user())
+        return jsonify({"success": True, **r, "message": tr("ui.policy_done", n=r.get("archived", 0),
+                                                            total=r.get("candidates", 0))})
 
     def api_pack_run():
         """! @brief POST {force?}: pack eligible files now (force ignores the minimum)."""
         body = request.get_json(silent=True) or {}
         try:
-            return jsonify({"success": True, **run_pack(force=bool(body.get("force")))})
+            r = run_pack(force=bool(body.get("force")))
+            return jsonify({"success": True, **r, "message": tr("ui.pack_done", n=r.get("packed", 0),
+                                                                packs=r.get("repacked", 0))})
         except Exception as e:
             host.logger.error(f"archive pack: {e}")
             return jsonify({"success": False, "error": str(e)}), 500
@@ -773,7 +779,8 @@ def register(host):
         if not rels:
             return jsonify({"success": False, "error": tr("msg.no_files")}), 400
         try:
-            return jsonify({"success": True, **restore(rels)})
+            r = restore(rels)
+            return jsonify({"success": True, **r, "message": tr("ui.restored_n", n=r.get("unarchived", 0))})
         except Exception as e:
             host.logger.error(f"archive restore: {e}")
             return jsonify({"success": False, "error": str(e)}), 500
@@ -790,6 +797,82 @@ def register(host):
     host.add_route("/api/archive/restore", api_restore, methods=["POST"], feature=FEATURE,
                    level="write", action="archive_restore")
 
+    _declare_ui(host, tr, api_list, api_status, _archive, _unarchive, restore)
+
     host.provide_service("archive", {"archive": _archive, "unarchive": _unarchive, "restore": restore,
                                      "run_policy": run_policy, "run_pack": run_pack, "tag": TAG})
     host.logger.info("archive module: archived table, gallery filter, policy + cold store routes")
+
+
+def _bytes(n):
+    """! @brief 1536 -> "1.5 KB"."""
+    n, i, units = float(n or 0), 0, ("B", "KB", "MB", "GB", "TB")
+    while n >= 1024 and i < len(units) - 1:
+        n, i = n / 1024, i + 1
+    return "{:.1f} {}".format(n, units[i]) if i else "{} B".format(int(n))
+
+
+def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore):
+    """! @brief The archive's UI, declared (no script ships): Archive on the viewer and the
+    bulk bar (with Unarchive / Restore as its other choices), "Archive" in the gallery
+    header listing archived and packed files in the gallery (packed ones are entries of
+    kind "archived": their stored thumbnail, a "packed" badge, a click selects), and the
+    counts with Run policy / Pack now in Settings > Archive."""
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    host.add_entry_kind("archived", label=T("packed"), opens="select")
+    host.add_tile_badge("archive_packed", T("packed"), tone="warn", feature=FEATURE)
+
+    def one(body):
+        n = archive([body["filename"]], reason="manual", user=host.current_user())
+        return {"message": T("archived_n", n=n)}
+
+    def bulk(body):
+        rels = [str(f) for f in body.get("filenames") or [] if f]
+        if not rels:
+            return {"success": False, "error": tr("msg.no_files")}
+        how = body.get("option") or "archive"
+        if how == "unarchive":
+            return {"message": T("unarchived_n", n=unarchive(rels))}
+        if how == "restore":
+            return {"message": T("restored_n", n=restore(rels).get("unarchived", 0))}
+        return {"message": T("archived_n", n=archive(rels, reason="manual", user=host.current_user()))}
+
+    def listing(_body):
+        d = list_route().get_json()
+        files = []
+        for f in d.get("files") or []:
+            if f["packed"]:
+                f = dict(f, kind="archived", archive_packed=True,
+                         thumb_url="/api/archive/thumb/" + f["filename"])
+            files.append(dict(f, tags=f.get("tags") or []))
+        return {"files": files, "message": T("summary_short", total=d.get("total", len(files)))}
+
+    host.add_button("viewer_toggles", "archive_one", T("archive"), run=one, needs="file", feature=FEATURE,
+                    title=T("archive_one_title"), on_done="reload")
+    host.add_button("gallery_bulk", "archive_bulk", T("archive"), run=bulk, needs="selection", feature=FEATURE,
+                    title=T("archive_title"), on_done="reload",
+                    options=[{"value": "archive", "label": T("archive")},
+                             {"value": "unarchive", "label": T("unarchive")},
+                             {"value": "restore", "label": T("restore")}])
+    host.add_button("header_tools", "archive_view", T("archive"), run=listing, needs=None, feature=FEATURE,
+                    level="read", title=T("view_title"), on_done="show_files")
+
+    def view():
+        st = status_route().get_json()
+        c, b = st["counts"], st["bytes"]
+        pol, pack = st["policy"], st["pack"]
+        lines = [T("summary_counts", archived=c["archived"], packed=c["packed"], live=_bytes(b["live"]),
+                   packs=_bytes(b["packs"]), original=_bytes(b["packed_original"])),
+                 (T("policy_on", hours=pol["archive_policy_interval_hours"]) if pol["archive_policy_enabled"]
+                  else T("policy_off")) + ", " +
+                 (T("packing_on", compression=pack["archive_pack_compression"], days=pack["archive_pack_after_days"])
+                  if pack["archive_pack_enabled"] else T("packing_off"))]
+        return {"lines": lines, "actions": [
+            ui.row_action(T("run_policy"), url="/api/archive/policy/run", title=T("run_policy_title")),
+            ui.row_action(T("pack_now"), url="/api/archive/pack/run", body={"force": True}, variant="warn",
+                          title=T("pack_now_title"))]}
+
+    host.add_panel("archive_panel", "Archive", place="settings:archive", feature=FEATURE,
+                   blocks=[ui.status(view, id="summary")])

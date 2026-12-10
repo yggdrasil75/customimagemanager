@@ -35,6 +35,8 @@ import urllib.parse
 
 from flask import jsonify, request
 
+from modules import ui_kit as ui
+
 MANIFEST = {
     "id":          "backup",
     "name":        "Database backups",
@@ -44,7 +46,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["backup.js"],
+    "assets":      [],
 }
 
 TAB = "backup"
@@ -588,7 +590,8 @@ def register(host):
         rec = run_backup()
         if rec is None:
             return jsonify({"success": False, "error": tr("msg.already_running")}), 409
-        return jsonify({"success": bool(rec["ok"]), "run": rec, "error": rec["error"]})
+        return jsonify({"success": bool(rec["ok"]), "run": rec, "error": rec["error"],
+                        "message": tr("ui.written", name=rec.get("name") or "") if rec["ok"] else None})
 
     def api_verify():
         """! @brief POST /api/backup/verify {name}: re-check one copy read-only."""
@@ -598,7 +601,8 @@ def register(host):
             return jsonify({"success": False, "error": tr("msg.unknown")}), 400
         ok, err = verify_copy(p)
         set_verified(name, ok)
-        return jsonify({"success": True, "name": name, "ok": ok, "error": err})
+        return jsonify({"success": True, "name": name, "ok": ok, "error": err,
+                        "message": tr("ui.is_ok", name=name) if ok else tr("ui.name_failed", name=name, error=err)})
 
     def api_restore():
         """! @brief POST /api/backup/restore {name}: verify, then stage it as <DB_PATH>.restore."""
@@ -625,7 +629,7 @@ def register(host):
             return jsonify({"success": False, "error": str(e)}), 500
         log.warning("backup: %s staged for restore at the next start" % name)
         return jsonify({"success": True, "name": name, "restore_path": target,
-                        "restart_required": True})
+                        "restart_required": True, "message": tr("ui.restore_staged_long", name=name)})
 
     def api_delete():
         """! @brief POST /api/backup/delete {name}: remove one copy."""
@@ -637,7 +641,7 @@ def register(host):
             os.remove(p)
         except OSError as e:
             return jsonify({"success": False, "error": str(e)}), 500
-        return jsonify({"success": True, "name": name})
+        return jsonify({"success": True, "name": name, "message": tr("ui.deleted", name=name)})
 
     host.add_route("/api/backup", api_list, feature=FEATURE)
     host.add_route("/api/backup/run", api_run, methods=["POST"], feature=FEATURE,
@@ -667,7 +671,47 @@ def register(host):
         return {"id": "backups", "title": tr("info.title"), "rows": rows}
     host.on("info.sections", info_section)
 
-    host.add_asset("backup.js")
+    # the Settings tab's content, declared (no script ships): status, Back up now, and
+    # each copy with Verify / Restore / Delete
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    def when(ts):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else T("never")
+
+    def size(b):
+        b, i, units = float(b or 0), 0, ["B", "KB", "MB", "GB", "TB"]
+        while b >= 1024 and i < len(units) - 1:
+            b, i = b / 1024, i + 1
+        return "{:.1f} {}".format(b, units[i]) if i else "{} B".format(int(b))
+
+    def view():
+        d = payload()
+        lr = d["last_run"]
+        lines = [T("last_run", when=when(lr["finished"])) + (" - {} ({}, {})".format(T("ok"), lr["name"], size(lr["bytes"]))
+                 if lr["ok"] else " - " + core.t("errors.failed_with", None, error=lr["error"]))
+                 if lr else T("last_run", when=T("never"))]
+        lines.append(T("next_due", when=when(d["next_due"]), seconds=d["settings"]["backup_idle_seconds"])
+                     if d["settings"].get("backup_enabled") else T("auto_off"))
+        lines.append(T("folder", dir=d["dir"]) + (T("running") if d["running"] else ""))
+        rows = []
+        for b in d["backups"]:
+            check = T("verified") if b["ok"] is True else (T("failed_check") if b["ok"] is False else T("not_checked"))
+            body = {"name": b["name"]}
+            rows.append({"cells": [when(b["created"]), size(b["bytes"]), check],
+                         "tone": "danger" if b["ok"] is False else None, "actions": [
+                             ui.row_action(T("verify"), url="/api/backup/verify", body=body, title=T("verify_title")),
+                             ui.row_action(T("restore"), url="/api/backup/restore", body=body, variant="warn",
+                                           confirm=T("restore_confirm", name=b["name"]), title=T("restore_title")),
+                             ui.row_action(core.t("common.delete", "Delete"), url="/api/backup/delete", body=body,
+                                           variant="danger", confirm=T("delete_confirm", name=b["name"]))]})
+        return {"lines": lines, "busy": d["running"], "disabled": ["run"] if d["running"] else [],
+                "actions": [ui.row_action(T("run_now"), url="/api/backup/run", variant="primary",
+                                          title=T("run_now_title"))],
+                "table": {"head": [T("col_date"), T("col_size"), T("col_check")], "rows": rows} if rows else None,
+                "note": None if rows else T("none")}
+    host.add_panel("backup_panel", "Backups", place="settings:" + TAB, feature=FEATURE,
+                   blocks=[ui.status(view, id="copies", poll=2)])
     host.provide_service("backup", {"run": run_backup, "list": lambda: list_backups(folder()),
                                     "dir": folder, "tick": tick})
     log.info("backup module registered")

@@ -82,3 +82,16 @@ test("the bulk bar follows the selection even when a caller skips refreshSelecti
   assert.ok($("bulk_bar").classList.contains("hidden"));
   assert.ok($("bulk_more").classList.contains("hidden"));
 });
+test("a module's entry: its own thumbnail route; a kind declared opens 'select' only selects", () => {
+  b.run(`window.CIM_MODULE_UI = Object.assign({}, window.CIM_MODULE_UI || {},
+    { entry_kinds: [{ kind: "archived", label: "packed", opens: "select", aspect: null, badge: "packed" }] });
+    selectedFiles.clear();
+    renderGallery([{filename:"p/x.jpg",kind:"archived",thumb_url:"/api/archive/thumb/p/x.jpg",width:4,height:4,tags:[]},
+                   {filename:"y.jpg",kind:"image",thumb_url:"https://elsewhere/y.jpg",width:4,height:4,tags:[]}])`);
+  const tiles = $("gallery_grid").querySelectorAll(".gallery-item");
+  assert.equal(tiles[0].dataset.src, "/api/archive/thumb/p/x.jpg");
+  assert.match(tiles[1].dataset.src, /^\/api\/thumb\/y\.jpg/);
+  tiles[0].dispatchEvent(new b.window.MouseEvent("click", { bubbles: true }));
+  assert.ok(b.run(`selectedFiles.has("p/x.jpg")`), "a click selects it");
+  b.run(`selectedFiles.clear(); window.CIM_MODULE_UI.entry_kinds = [];`);
+});

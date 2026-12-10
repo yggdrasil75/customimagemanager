@@ -15,11 +15,12 @@ The fetch contract this satisfies:
 
 import os
 import json
+from types import SimpleNamespace
 
 from flask import request, jsonify
 from werkzeug.utils import secure_filename
 
-from . import gdl
+from . import gdl, panels
 
 MANIFEST = {
     "id":          "gallerydl",
@@ -30,7 +31,7 @@ MANIFEST = {
     "core":        False,
     "requires":    ["fetch"],       # needs the fetch module's registry service
     "pip":         ["gallery-dl"],
-    "assets":      ["gdl_sites.js"],
+    "assets":      [],
 }
 
 
@@ -59,8 +60,6 @@ def register(host):
         cur = json.loads(json.dumps(cfg.get(key) or {}))
         change(cur)
         host.set_config(key, cur, save=False)
-    host.add_asset("gdl_sites.js")
-    host.add_settings_tab("gdl_sites", "Fetch sites", icon="\u2b07")
     _COOKIE_DIR = os.path.join(os.path.dirname(host.media_dir), "gdl_cookies")
 
     # -- per-site auth -> gallery-dl opt strings --------------------------
@@ -255,7 +254,7 @@ def register(host):
         return gdl.apply_mapping(meta, mapping)
 
     fetch.register({
-        "id": "gallerydl", "label": "gallery-dl",
+        "id": "gallerydl", "label": "gallery-dl", "install": "pip install gallery-dl",
         "available": gdl.available,
         # Only claim URLs an extractor actually matches, so hosts served by
         # another fetcher (yt-dlp for YouTube) aren't swallowed here.
@@ -296,7 +295,10 @@ def register(host):
                             "fields": cfg.get("gdl_fields", {}),
                             "opts": cfg.get("gdl_opts", {}),
                             "auth": {s: _auth_public(s) for s in cfg.get("gdl_auth", {})}})
-        d = request.get_json(force=True, silent=True) or {}
+        return jsonify(_save_config(request.get_json(force=True, silent=True) or {}))
+
+    def _save_config(d):
+        """! @brief Save a site's settings (see api_config) -> {"success": True}."""
         # Two shapes: the modal/settings tab save ONE site - {site,
         # auth:{method,...}, mapping:{...}, hidden:[...], opts:"one per line"} -
         # while a whole-config client sends the maps {sites:{site:mapping},
@@ -324,7 +326,7 @@ def register(host):
             for k in ("gdl_fields", "gdl_sites", "gdl_opts", "gdl_auth"):
                 _put(k, lambda m: m.pop(site, None))
             host.save_config()
-            return jsonify({"success": True})
+            return {"success": True}
         if "opts" in d:
             if isinstance(d["opts"], dict):
                 host.set_config("gdl_opts", d["opts"], save=False)
@@ -348,7 +350,7 @@ def register(host):
                 existing[s_] = cur
             host.set_config("gdl_auth", existing, save=False)
         host.save_config()
-        return jsonify({"success": True})
+        return {"success": True}
 
     def api_site():
         url = (request.get_json(force=True, silent=True) or {}).get("url", "").strip()
@@ -411,4 +413,9 @@ def register(host):
     host.add_route("/api/gdl/config", api_config, methods=["GET", "POST"], endpoint="gdl_config",
                    feature="fetch", level="write")
 
+    # Settings > Fetch sites, declared for every front end (panels.py)
+    panels.register(host, SimpleNamespace(
+        cfg=cfg, site_public=_site_public, known_sites=_known_sites, fields_rec=_fields_rec,
+        save_config=_save_config, site_of=gdl.site_of, learn_fields=_learn_fields,
+        discover=lambda url: gdl.discover_fields(url, opts=_resolve_opts(url))))
     host.logger.info("gallerydl: registered fetcher + config endpoints")

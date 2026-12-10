@@ -3,12 +3,22 @@
     "name": "Google Photos import",
     "description": "Import Google Takeout exports (once, or from a watched folder) with dates, GPS, people, favorites and albums."
   },
-  "import_tabs": {
+  "panels": {
     "google_photos_import": {
-      "title": "Import from Google Photos",
-      "intro": "Google no longer lets apps read your Photos library through its API, so this imports <b>Google Takeout</b>: takeout.google.com → deselect all → <i>Google Photos</i> → export as <b>.zip</b>, and put every part (no need to unzip) in the import folder. Dates, GPS, descriptions, people's names, favourites and albums come from Takeout's sidecars; a photo in several albums is imported once and added to each.<br><b>Periodic:</b> Takeout can export every 2 months to Drive/Dropbox/OneDrive/Box. Sync that into a folder here (rclone, a desktop client), choose the folder, and set a check interval: new Takeouts import themselves and only what's new is added.<br><b>From your own computer:</b> <code>cim-upload --takeout FOLDER</code> (the upload tool) reads the same sidecars where the Takeout was downloaded and sends each photo with them, no server folder needed.",
-      "sources": "Takeouts",
-      "add": "Add a Takeout (or a folder Takeouts arrive in)",
+      "blocks": {
+        "heading": {
+          "text": "Import from Google Photos"
+        },
+        "intro": {
+          "text": "Google no longer lets apps read your Photos library through its API, so this imports Google Takeout: takeout.google.com → deselect all → Google Photos → export as .zip, and put every part (no need to unzip) in the import folder. Dates, GPS, descriptions, people's names, favourites and albums come from Takeout's sidecars; a photo in several albums is imported once and added to each.\nPeriodic: Takeout can export every 2 months to Drive/Dropbox/OneDrive/Box. Sync that into a folder here (rclone, a desktop client), choose the folder, and set a check interval: new Takeouts import themselves and only what's new is added.\nFrom your own computer: cim-upload --takeout FOLDER (the upload tool) reads the same sidecars where the Takeout was downloaded and sends each photo with them, no server folder needed."
+        },
+        "sources": {
+          "text": "Takeouts"
+        },
+        "source": {
+          "title": "Add a Takeout (or a folder Takeouts arrive in)"
+        }
+      },
       "fields": {
         "path": {
           "label": "Takeout zip or folder"

@@ -103,7 +103,8 @@
       "queued": "queued",
       "uploaded": "uploaded",
       "upload_failed": "Upload failed."
-    }
+    },
+    "deleted": "Link deleted."
   },
   "msg": {
     "album_required": "album required",

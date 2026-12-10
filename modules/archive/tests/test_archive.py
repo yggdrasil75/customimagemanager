@@ -149,6 +149,15 @@ def test_pack_restore_and_repack(client, upload, host, settings):
         r = client.get(f"/api/archive/thumb/{fn}")
         assert r.status_code == 200 and r.mimetype.startswith("image/")
     assert not _listed(client, a)
+    # the gallery header's "Archive" button lists them as entries of kind "archived"
+    # (select only) with the stored snapshot as their thumbnail and a "packed" badge
+    ui = client.get("/api/module_ui").get_json()
+    btn = next(x for x in ui["buttons"] if x["id"] == "archive_view")
+    assert btn["on_done"] == "show_files" and btn["needs"] is None
+    assert any(k["kind"] == "archived" and k["opens"] == "select" for k in ui["entry_kinds"])
+    shown = {e["filename"]: e for e in client.post(btn["url"], json={}).get_json()["files"]}
+    assert shown[a]["kind"] == "archived" and shown[a]["archive_packed"]
+    assert client.get(shown[a]["thumb_url"]).status_code == 200
 
     # restore two of three: back on disk at the same path, sidecar too, indexed, unarchived
     j = client.post("/api/archive/restore", json={"filenames": [a, b]}).get_json()
@@ -198,3 +207,17 @@ def test_restore_suffixes_when_target_exists(client, upload, host, settings):
     assert new != fn and "(restored)" in new and os.path.exists(media_path(new))
     assert host.core.get_file_row(new) is not None and _listed(client, new)
     upload.made.append(new)
+
+
+def test_bulk_button_archives_unarchives_and_panel_counts(client, upload, host):
+    fn = upload("arc_bulk.png", seed=30)
+    ui = client.get("/api/module_ui").get_json()
+    btn = next(x for x in ui["buttons"] if x["id"] == "archive_bulk")
+    assert [o["value"] for o in btn["options"]] == ["archive", "unarchive", "restore"]
+    assert client.post(btn["url"], json={"filenames": [fn], "option": "archive"}).get_json()["message"]
+    assert _archived(client, fn)
+    client.post(btn["url"], json={"filenames": [fn], "option": "unarchive"})
+    assert not _archived(client, fn)
+    p = next(p for p in ui["panels"] if p["id"] == "archive_panel")
+    v = client.get(p["blocks"][0]["url"]).get_json()
+    assert {a["url"] for a in v["actions"]} == {"/api/archive/policy/run", "/api/archive/pack/run"}

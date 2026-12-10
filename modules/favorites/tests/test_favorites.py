@@ -247,3 +247,26 @@ def test_full_pull_and_startup_seed_from_file_data(client, host, upload):
             host.db().execute("INSERT OR IGNORE INTO favorites(username, rel_path, added) VALUES (?,?,?)",
                               (r["username"], r["rel_path"], r["added"]))
         host.db().commit()
+
+def test_declared_heart_strip_bulk_and_view(client, upload):
+    """! The heart is an area strip by the viewer's toggles (key f) following the open
+    file; the bulk button's option picks favorite / unfavorite; the header button lists
+    them in the gallery."""
+    fn = upload("fav_ui.png", seed=91)
+    ui = client.get("/api/module_ui").get_json()
+    p = next(p for p in ui["panels"] if p["id"] == "favorite_heart")
+    assert p["place"] == "area:viewer_toggles"
+    url = p["blocks"][0]["url"]
+    assert client.get(url).get_json()["hidden"] is True            # no file open
+    a = client.get(url, query_string={"filename": fn}).get_json()["actions"][0]
+    assert a["key"] == "f" and a["body"] == {"filenames": [fn], "favorite": True}
+    assert client.post(a["url"], json=a["body"]).get_json()["message"]
+    a = client.get(url, query_string={"filename": fn}).get_json()["actions"][0]
+    assert a["body"]["favorite"] is False
+    btn = next(b for b in ui["buttons"] if b["id"] == "favorite_bulk")
+    client.post(btn["url"], json={"filenames": [fn], "option": "unfavorite"})
+    assert client.get(url, query_string={"filename": fn}).get_json()["actions"][0]["body"]["favorite"] is True
+    client.post(btn["url"], json={"filenames": [fn], "option": "favorite"})
+    view = next(b for b in ui["buttons"] if b["id"] == "favorites_view")
+    assert fn in [f["filename"] for f in client.post(view["url"], json={}).get_json()["files"]]
+    assert any(t["field"] == "favorite" for t in ui["tile_badges"])

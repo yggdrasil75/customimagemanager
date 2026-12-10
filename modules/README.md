@@ -169,7 +169,10 @@ touching `media_types.py`.
 | `host.on_setting_change(key, fn)` | side effect when a setting changes |
 | `host.add_settings_field(key=, label=, kind=, pane=, section=, options=, columns=, help=)` | a settings-UI widget bound to a key |
 | `host.add_settings_tab(id, label, icon, admin_only, group=)` | your own Settings tab (fields with `pane=<id>` render in it; gets the permission `settings.<id>`) |
-| `host.add_button(area, id, label, url=, needs=, feature=, options=, on_done=, web_call=)` | a button every front end draws (the web page and the desktop app) that POSTs to one of your routes (see "Declared UI") |
+| `host.add_button(area, id, label, url=, needs=, feature=, options=, on_done=, opens=, web_call=, desktop=)` | a button every front end draws (the web page and the desktop app) that POSTs to one of your routes, or (`opens=`) opens one of your dialog panels (see "Declared UI") |
+| `host.add_panel(id, title, place=, blocks=, feature=)` / `host.extend_panel(id, blocks)` | a panel every front end draws from the declaration: text, a status view, forms with actions, in a left tab, controls tab, Settings tab / pane, dialog or a host such as the trainer's sub-tabs (`modules/ui_kit.py`, see "Declared UI"); add blocks to another module's panel |
+| `host.add_entry_kind(kind, label=, aspect=, opens=)` | how front ends draw and open gallery entries of a kind your search provider lists (a 2:3 book cover; a comic that opens as a folder) |
+| `host.offer_client_service(name, **urls)` | something a front end may do that your module provides (`device_pairing`); front ends know the name, never the module |
 | `host.add_settings_section(pane, id, status_url=, actions=, text=, mount=)` | a status + action block in a settings pane, drawn by the core from your routes |
 | `host.add_tile_badge(field, text, tone=)` | a badge on gallery tiles from a file enricher's field |
 | `host.add_user_setting(key, label=, kind=, default=, validate=, options=, feature=)` / `host.user_setting(key)` | a per-user setting in Settings -> User settings / its value for the current user |
@@ -187,7 +190,7 @@ touching `media_types.py`.
 | `host.register_library_section(id, label=, kinds=, per_user=True)` | own a top-level library folder with a fixed meaning (music, movies, tv); see "Library sections" |
 | `host.extend_media_type(kind, exts=, mime_map=)` | add extensions to a kind another module owns (comics -> book) |
 | `host.add_worker_source(name, claim, handle, ...)` | a background worker source |
-| `host.register_controls_pane(tab_id, template, feature=, label=, mode_tab=, loader=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=)` / `register_centre_pane` / `register_app_modal` | server-rendered UI partials from your `templates/`; with a label / tab_id the tab that shows the pane is declared too |
+| `host.register_controls_pane(tab_id, template, feature=, label=, mode_tab=, loader=, desktop=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=, desktop=)` / `register_centre_pane(desktop=)` / `register_app_modal(desktop=)` | server-rendered UI partials from your `templates/` (web page only); with a label / tab_id the tab that shows the pane is declared too. `desktop=` names the panel (`add_panel(..., web=False)`) the desktop app draws instead - see "Declared UI" for when a template is still right |
 | `host.provide_service(name, obj, priority=0)` / `get_service(name)` | publish / consume module-to-module APIs |
 | `host.register_login_check(fn)` | a step between a correct password and the session: `fn(user_row, login_data)` -> None, or `(json, status)` to answer the login instead (2FA) |
 | `host.register_password_backend(name, fn)` | another place passwords are checked (`ldap`): `fn(username, password)` -> user row or None; the auth `mode` setting picks it by name, `both` runs every backend then the local accounts. Create the account with `core.authmgr.upsert_external_user(...)` |
@@ -637,6 +640,81 @@ owns it.
 
 ## Declared UI:
 
+The web page and the desktop app are two front ends of one server, and neither knows a
+module: everything a module shows is declared in Python and drawn by each front end's
+core (`static/module_ui.js` and `static/module_panels.js` on the page, `desktop/` in the
+app). The handful of building blocks:
+
+- **buttons** in the control areas (`add_button`), **tile badges** (`add_tile_badge`),
+  **entry kinds** (`add_entry_kind`);
+- **settings fields and sections** (`add_settings_field`, `add_settings_section`);
+- **panels** (`add_panel`, built with `modules/ui_kit.py`): text, a status VIEW your
+  route answers (lines, rows, tables and items with row buttons, progress, a chart, a
+  log), and FORMS (text, textarea, password, number, toggle, select, checks, hidden;
+  conditions; fields worked out by your route from the values) with ACTIONS whose
+  replies can ask one more value (a 2FA code), fill a form or show a view. A panel goes
+  in a left tab, a controls tab (its posts carry the open file), a Settings tab or pane,
+  a dialog a button opens, or a host another part of the page offers (`in:trainer|left:tools`).
+- **area strips** (`place="area:<button area>"`): a compact panel in a control area
+  (`viewer_toggles`, `album_tools`, `editor_actions`, ...): its view's `actions` as
+  buttons and its `lines` as short text, re-read whenever the open file or album
+  changes; `"hidden": true` in the view hides it (album_activity's like / comments).
+
+Every panel request carries its CONTEXT: `album` while an album is open, `filename` for
+controls tabs, area strips and dialogs opened from them, plus what the opener passed
+(a row action's `open=` + `context=`). Status GETs get it as query arguments, posts in
+the body. Row actions (`ui.row_action`) post (`url=`), fill a form (`fill=`), open a
+dialog (`open=`), switch this panel's context (`context=` alone: a scope switch) or show
+a file (`file=`); a strip's button may carry a one-letter `key=` (favorites' heart: f). A
+button with `opens=` hands its dialog what it `needs` - the selection, the open file or
+album - as context (shared_links' Share link); a list reaches a status GET as JSON, read
+it with `ui.arg_list(request.args, "filenames")`. A view can carry `image` (`{src, alt}`:
+a route of yours or a data: URL - twofactor's QR code) and each item an `image` (a
+thumbnail: the trash bin); a reply's `view` opens in a window of its own (backup codes
+shown once), its `reload: true` reloads the front end (signed out here).
+
+A list of your own in the gallery: a header button with `run=` and `on_done="show_files"`
+returns gallery entries; an entry may bring its own thumbnail route (`thumb_url`) and a
+kind (`add_entry_kind(kind, opens="select")`: nothing to open, a click selects it) - the
+archive lists packed files this way, with a tile badge from a field of the entry.
+
+**No module styling.** Panels are drawn in the app's own look in both front ends, so a
+module ships no CSS for them; colours are roles (`ok` / `warn` / `danger` / `muted`
+tones, button variants), never hex. A colour palette module ships no CSS either: it
+registers its accent ramps with the theming service
+(`register(id, label, ramps={"accent": [11 hex, 50..950], "accent2": [...], "accent3": [...]})`)
+and theming generates the dark, light and island rules from them.
+
+```python
+from modules import ui_kit as ui
+host.add_panel("iqa_train", "IQA", place="in:trainer|left:tools", feature="tab.iqa_train", blocks=[
+    ui.text("Pretrain the scorer sizes from labelled datasets."),
+    ui.status(view, poll=2),                 # fn() -> view, or a GET route of yours
+    ui.form("build", [ui.field("epochs", "Epochs", "number", default=10),
+                      ui.field("sizes", "Sizes", "checks", options_from="sizes")],
+            actions=[ui.action("build", "Build", url="/api/iqa_train/build", variant="primary"),
+                     ui.action("pack", "Pack", url="/api/iqa_train/pack", ask={"label": "Name", "field": "name"})]),
+])
+host.add_button("header_tools", "fetch", "Fetch", opens="fetch", needs=None)   # a dialog panel
+```
+
+`modules/ui_kit.py` lists every block, field kind, view key and reply key; `iqa_train`,
+`fetch` (dialog, watched fetches, defaults, every importer's tab), `gallerydl` (Fetch
+sites), `album_activity` (area strips + a scoped dialog), `twofactor` (an enrolment
+flow), `shared_links` (a dialog opened for the selection / file / album), `archive` and
+`favorites` (gallery listings, bulk choices, a keyed strip), `trash` (a dialog of items
+with thumbnails), `stats` (bars, a polled table with row buttons), `backup`, `api_keys`,
+`sessions`, `quotas` and `version` are complete examples. Texts translate under `panels.<id>.` in your locales
+(`title`, `blocks.<block>.text`, `fields.<key>.label|help|placeholder`,
+`actions.<id>.label|title|confirm`).
+
+**Only UI too unique for the blocks** (the map, the music player, a reader) is drawn by
+your own template / script on the web page - and then the desktop app still gets a
+panel: declare it with `add_panel(..., web=False)` and name it with `desktop=` on the
+`register_*_pane` / `add_button(web_call=)` call. `tests/test_module_ui_kit.py` fails
+for self-drawn web UI without one (its CUSTOM_UI_DEBT lists what predates the rule and
+may only shrink), and for desktop code that names a non-core module.
+
 ```python
 # A button in a control area, posting to one of the module's own routes: {"filename"}
 # (needs="file"), {"filenames"} ("selection"), {"album"} ("album") or {} (None), plus
@@ -652,9 +730,10 @@ host.add_button("gallery_bulk", "export", "Export", url="/api/export", needs="se
 # a module that shows some kinds its own way cancels the page's cim:show-files event.
 host.add_button("editor_actions", "similar", "Similar", url="/api/embedding/similar",
                 on_done="show_files")
-# web_call= opens the module's own web dialog instead of posting; the desktop app, which
-# has no such dialog, offers the web app. Prefer url= / run=: only those work everywhere.
-host.add_button("header_tools", "fetch", "Fetch", web_call="gdlOpen()", needs=None)
+# opens= opens one of the module's dialog panels (add_panel(place="dialog")) everywhere.
+# web_call= runs the module's own web script instead (a dialog it draws itself); give
+# desktop=<dialog panel id> so the desktop app has one too. Prefer url= / run= / opens=.
+host.add_button("header_tools", "fetch", "Fetch", opens="fetch", needs=None)
 # Texts come from your locales under buttons.<id>.label / title / busy / confirm.
 
 # A block in a settings pane (your tab's id, or a core pane such as "storage", optionally
@@ -680,10 +759,11 @@ host.register_controls_pane("exif", "exif_editor.html", feature="meta.exif", lab
 # A badge on every tile whose row (from your file enricher) has the field.
 host.add_tile_badge("motion", "LIVE", title="Motion photo", tone="accent")
 
-# A library importer's tab (the fetch module's shared importer UI): the tab, its intro
-# and its source fields, all here; /api/import/<fetcher>/... is what it talks to.
-host.add_import_tab("immich_import", "Immich import", fetcher="immich", title="Import from Immich",
-                    intro="...", fields=[{"key": "url", "label": "Immich URL", "kind": "text"}])
+# A library importer's tab: the fetch module's service declares it as a panel (sources
+# with their progress and actions, the add / edit form); /api/import/<fetcher>/... is
+# what it talks to (fetch/importing.py Importer).
+host.get_service("fetch").add_import_tab("immich_import", "Immich import", fetcher="immich",
+    title="Import from Immich", intro="...", fields=[{"key": "url", "label": "Immich URL", "kind": "text"}])
 ```
 
 A status view may also carry `"pre"` (a log block: text or lines), `"link"`

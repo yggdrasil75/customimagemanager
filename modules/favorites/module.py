@@ -38,6 +38,8 @@ import time
 
 from flask import g, jsonify, request
 
+from modules import ui_kit as ui
+
 MANIFEST = {
     "id":          "favorites",
     "name":        "Favorites",
@@ -47,7 +49,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["favorites.js", "favorites.css"],
+    "assets":      [],
 }
 
 _DDL = """
@@ -71,7 +73,7 @@ def _sql_literal(s):
 
 
 def register(host):
-    """! @brief Wire the favorites table, routes, enricher, search token, sort key and assets."""
+    """! @brief Wire the favorites table, routes, enricher, search token, sort key and UI."""
     files_where = host.core.files_where
 
     def tr(key, **params):
@@ -225,12 +227,13 @@ def register(host):
 
     # -- routes -----------------------------------------------------------------
     def api_set():
-        """! @brief POST {filenames, favorite}: set or clear the flag for the current user."""
+        """! @brief POST {filenames, favorite | option}: set or clear the flag for the current user."""
         body = request.json or {}
         names = body.get("filenames") or []
         if isinstance(names, str):
             names = [names]
-        favorite = bool(body.get("favorite", True))
+        # `option` is the bulk bar button's choice (favorite / unfavorite)
+        favorite = bool(body["favorite"]) if "favorite" in body else body.get("option") != "unfavorite"
         user = _user()
         db = host.db()
         done = []
@@ -242,7 +245,9 @@ def register(host):
                 continue
             _set(fn, user, favorite)
             done.append(fn)
-        return jsonify({"success": True, "favorite": favorite, "files": done, "count": len(done)})
+        n = len(done)
+        msg = tr("ui.{}.{}".format("favorited" if favorite else "unfavorited", "one" if n == 1 else "other"), n=n)
+        return jsonify({"success": True, "favorite": favorite, "files": done, "count": n, "message": msg})
 
     def _int(name, default, lo, hi):
         """! @brief A clamped integer query argument."""
@@ -343,7 +348,41 @@ def register(host):
     host.on("file.deleted", _on_deleted)
     host.on("file.renamed", _on_renamed)
 
-    # -- assets -----------------------------------------------------------------
-    host.add_asset("favorites.js")
-    host.add_asset("favorites.css", kind="css")
+    _declare_ui(host, tr, api_list, _user)
     host.logger.info("favorites module: table, routes, fav: token, sort:favorited registered")
+
+
+def _declare_ui(host, tr, list_route, user):
+    """! @brief Favorites' UI, declared (no script, no CSS): a heart strip by the viewer's
+    toggles (key f), a heart badge on favorite tiles, Favorite / Unfavorite for the
+    selection, and "Favorites" in the gallery header listing them in the gallery."""
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    host.add_tile_badge("favorite", "\u2665", title=T("favorites"), tone="danger", feature=FEATURE)
+
+    def heart():
+        rel = str(request.args.get("filename") or "")
+        if not rel:
+            return {"hidden": True}
+        on = host.db().execute("SELECT 1 FROM favorites WHERE rel_path=? AND username=?",
+                               (rel, user())).fetchone() is not None
+        return {"actions": [ui.row_action("\u2665" if on else "\u2661", url="/api/favorites/set",
+                                          body={"filenames": [rel], "favorite": not on}, key="f",
+                                          variant="danger" if on else "secondary",
+                                          title=T("remove_tip" if on else "add_tip").replace(" (f)", ""))]}
+
+    host.add_panel("favorite_heart", T("favorites"), place="area:viewer_toggles", feature=FEATURE,
+                   blocks=[ui.status(heart, id="heart")])
+
+    def listing(_body):
+        d = list_route().get_json()
+        return {"files": [dict(f, tags=[], favorite=True) for f in d.get("files") or []],
+                "message": T("files.{}".format("one" if d.get("total") == 1 else "other"), n=d.get("total", 0))}
+
+    host.add_button("gallery_bulk", "favorite_bulk", T("favorite"), url="/api/favorites/set",
+                    needs="selection", feature=FEATURE, title=T("favorite_tip"), on_done="reload",
+                    options=[{"value": "favorite", "label": T("favorite")},
+                             {"value": "unfavorite", "label": T("unfavorite")}])
+    host.add_button("header_tools", "favorites_view", T("favorites"), run=listing, needs=None, feature=FEATURE,
+                    level="read", title=T("view_tip"), on_done="show_files")

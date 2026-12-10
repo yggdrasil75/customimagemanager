@@ -6,12 +6,22 @@
   "tabs": {
     "webcomic": "Webcomics"
   },
-  "import_tabs": {
+  "panels": {
     "webcomic": {
-      "title": "Webcomic subscriptions",
-      "intro": "Paste the URL of the page to start from (usually page 1) and, ideally, the page after it: the <i>next</i> link is learned from the two and checked on the second, and the URL pattern (page 41 -> 42, chapter rollover) backs it up when a button is missing or needs extra clicks. Each run continues from the last page it got and adds the new pages to the comic in place. <i>Style</i>: <i>Webtoon</i> for vertical episodes, <i>Full page</i> when the page around the art matters (kept as .epub), <i>Generic</i> for page images and strips. Art is found as the largest image unless you give CSS selectors. Set <i>Check every</i> to pick up new pages automatically.",
-      "sources": "Webcomics",
-      "add": "Follow a webcomic",
+      "blocks": {
+        "heading": {
+          "text": "Webcomic subscriptions"
+        },
+        "intro": {
+          "text": "Paste the URL of the page to start from (usually page 1) and, ideally, the page after it: the next link is learned from the two and checked on the second, and the URL pattern (page 41 -> 42, chapter rollover) backs it up when a button is missing or needs extra clicks. Each run continues from the last page it got and adds the new pages to the comic in place. Style: Webtoon for vertical episodes, Full page when the page around the art matters (kept as .epub), Generic for page images and strips. Art is found as the largest image unless you give CSS selectors. Set Check every to pick up new pages automatically."
+        },
+        "sources": {
+          "text": "Webcomics"
+        },
+        "source": {
+          "title": "Follow a webcomic"
+        }
+      },
       "fields": {
         "url": {
           "label": "Start at (page URL)",

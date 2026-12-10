@@ -43,6 +43,7 @@ import threading
 import time
 
 from flask import request, jsonify, g, Response, has_request_context
+from modules import ui_kit as ui
 
 from optional_deps import optional_import
 
@@ -58,7 +59,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],
     "pip_optional": ["send2trash"],
-    "assets":      ["trash.js", "trash.css"],
+    "assets":      [],
 }
 
 TRASH_DIRNAME = ".trash"
@@ -125,8 +126,6 @@ def register(host):
     trash_dir = os.path.join(host.media_dir, TRASH_DIRNAME)
 
     host.add_table(_DDL, kind="state")
-    host.add_asset("trash.js")
-    host.add_asset("trash.css", kind="css")
     host.register_feature("trash", "Trash bin", section="library",
                           section_label="Library", default="write")
 
@@ -384,7 +383,9 @@ def register(host):
             else:
                 restored.append({"id": row["id"], "rel_path": new_rel})
         core.audit("trash_restore", f"restored={len(restored)} errors={len(errors)}")
-        return jsonify({"success": True, "restored": restored, "errors": errors})
+        msg = tr("ui.restored_errors", n=len(restored), failed=len(errors), error=errors[0]["error"]) if errors \
+            else tr("ui.restored", n=len(restored))
+        return jsonify({"success": True, "restored": restored, "errors": errors, "message": msg})
 
     def api_purge():
         """! @brief Delete items forever: {ids}."""
@@ -393,7 +394,7 @@ def register(host):
         for row in rows:
             purge_row(row)
         core.audit("trash_purge", f"purged={len(rows)}")
-        return jsonify({"success": True, "purged": len(rows)})
+        return jsonify({"success": True, "purged": len(rows), "message": tr("ui.purged", n=len(rows))})
 
     def api_empty():
         """! @brief Delete every item the viewer may see."""
@@ -402,7 +403,7 @@ def register(host):
         for row in rows:
             purge_row(row)
         core.audit("trash_empty", f"purged={len(rows)}")
-        return jsonify({"success": True, "purged": len(rows)})
+        return jsonify({"success": True, "purged": len(rows), "message": tr("ui.purged", n=len(rows))})
 
     def api_status():
         """! @brief Backend in use, available backends, count, bytes, retention."""
@@ -425,6 +426,81 @@ def register(host):
     host.add_route("/api/trash/empty", api_empty, methods=["POST"], feature="trash",
                    level="write", action="trash_empty")
 
+    _declare_ui(host, tr, api_list, api_status)
+
     host.provide_service("trash", {"sweep": sweep, "trash_dir": trash_dir,
                                    "backend": backend, "send2trash": _HAVE_SEND2TRASH})
     host.logger.info("trash module registered (backend=%s)" % backend())
+
+
+def _bytes(n):
+    """! @brief 1536 -> "1.5 KB"."""
+    n, i, units = float(n or 0), 0, ("B", "KB", "MB", "GB", "TB")
+    while n >= 1024 and i < len(units) - 1:
+        n, i = n / 1024, i + 1
+    return "{:.1f} {}".format(n, units[i]) if i else "{} B".format(int(n))
+
+
+def _declare_ui(host, tr, list_route, status_route):
+    """! @brief The trash bin's UI, declared (no script, no CSS): "Trash" in the gallery
+    header opens the bin as a dialog - totals, Restore all / Empty trash, each item with
+    its stored thumbnail, Restore and Delete forever - and "Delete forever" in the bulk
+    bar deletes the selection without passing through the bin."""
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    def Tn(key, n):
+        return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
+
+    def when(ts):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
+
+    def view():
+        lst = list_route().get_json()        # the dialog's GET carries no offset: the newest 200
+        st = status_route().get_json()
+        items = []
+        for it in lst.get("items") or []:
+            meta = T("deleted_by", when=when(it["deleted_at"]), who=it["deleted_by"]) if it.get("deleted_by") \
+                else T("deleted_at", when=when(it["deleted_at"]))
+            acts = [ui.row_action(T("restore"), url="/api/trash/restore", body={"ids": [it["id"]]}, variant="ok")] \
+                if it["restorable"] else []
+            acts.append(ui.row_action(T("delete_forever"), url="/api/trash/purge", body={"ids": [it["id"]]},
+                                      variant="danger", confirm=Tn("purge_confirm", 1)))
+            items.append({"title": it["name"], "image": "/api/trash/thumb/" + str(it["id"]),
+                          "badge": None if it["restorable"] else T("os_bin"),
+                          "lines": [it["rel_path"], "{} - {}".format(meta, _bytes(it["size"]))], "actions": acts})
+        total = lst.get("total") or 0
+        state = Tn("items", total) + ", " + _bytes(lst.get("bytes")) + \
+            (T("os_bin_suffix") if st.get("backend") == "os" else "") + \
+            (T("kept_days", n=st["retention_days"]) if st.get("retention_days") else "")
+        ids = [it["id"] for it in lst.get("items") or [] if it["restorable"]]
+        actions = []
+        if ids:
+            actions.append(ui.row_action(T("restore_all"), url="/api/trash/restore", body={"ids": ids}, variant="ok"))
+        if total:
+            actions.append(ui.row_action(T("empty_trash"), url="/api/trash/empty", variant="danger",
+                                         confirm=T("empty_confirm", n=total)))
+        return {"state": state, "items": items, "empty": T("empty"), "actions": actions}
+
+    host.add_panel("trash_bin", T("trash"), place="dialog", feature="trash", blocks=[ui.status(view, id="bin")])
+    host.add_button("header_tools", "trash_open", T("trash"), opens="trash_bin", needs=None, feature="trash",
+                    title=T("trash_tip"))
+
+    def forever(body):
+        files = [str(f) for f in body.get("filenames") or [] if f]
+        deleted, failed = 0, 0
+        for fn in files:
+            try:
+                if host.core.delete_file(fn, permanent=True) is None:
+                    failed += 1
+                else:
+                    deleted += 1
+            except Exception as e:
+                host.logger.error(f"trash: delete forever {fn}: {e}")
+                failed += 1
+        host.core.audit("bulk_delete", f"deleted={deleted} errors={failed} permanent=True")
+        return {"message": T("deleted_errors", n=deleted, failed=failed) if failed else T("purged", n=deleted)}
+
+    host.add_button("gallery_bulk", "trash_forever", T("delete_forever"), run=forever, needs="selection",
+                    feature="data.delete", variant="danger", title=T("delete_forever_tip"),
+                    confirm=T("forever_confirm_any"), on_done="reload")

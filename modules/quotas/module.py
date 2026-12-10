@@ -34,6 +34,8 @@ import time
 
 from flask import g, has_request_context, jsonify
 
+from modules import ui_kit as ui
+
 MANIFEST = {
     "id":          "quotas",
     "name":        "Storage quotas",
@@ -43,7 +45,7 @@ MANIFEST = {
     "core":        False,
     "requires":    ["auth"],
     "pip":         [],
-    "assets":      ["quotas.js"],
+    "assets":      [],
 }
 
 GB = float(1 << 30)
@@ -119,7 +121,6 @@ def register(host):
     host.add_settings_field(key="quota_default_gb", label="Default storage quota (GB)", kind="number",
                             pane="users", help="For accounts and groups with no quota of their own; 0 = unlimited.")
     host.add_table(_DDL, kind="cache")  # usage counters, rebuilt by a rescan
-    host.add_asset("quotas.js")
 
     # -- who owns what -------------------------------------------------------------
     def _ownership():
@@ -348,6 +349,48 @@ def register(host):
     host.add_route("/api/quotas", api_list, feature=FEATURE, level="write", admin=True)
     host.add_route("/api/quotas/rescan", api_rescan, methods=["POST"], feature=FEATURE, level="write",
                    admin=True)
+
+    # the UI, declared (no script ships): the signed-in account's usage in Settings > User
+    # settings, and every account's usage in Settings > Users
+    def fmt(b):
+        b, units, i = float(b or 0), ["B", "KB", "MB", "GB", "TB"], 0
+        while b >= 1024 and i < len(units) - 1:
+            b /= 1024
+            i += 1
+        return (str(int(round(b))) if i == 0 else "{:.1f}".format(b)) + " " + units[i]
+
+    def used_text(r):
+        if r.get("is_admin"):
+            return tr("ui.admin_used", used=fmt(r["used_bytes"]))
+        if r.get("limit_bytes") is None:
+            return tr("ui.used_no_limit", used=fmt(r["used_bytes"]))
+        return "{} / {} ({}%)".format(fmt(r["used_bytes"]), fmt(r["limit_bytes"]), r["percent"])
+
+    def my_view():
+        u = _request_user() or {}
+        r = _report(u.get("username") or "", host.is_admin())
+        if r["limit_bytes"] is None and not r["used_bytes"]:
+            return {}       # unlimited and nothing counted: nothing to say
+        if r["limit_bytes"]:
+            return {"progress": {"done": r["used_bytes"], "total": r["limit_bytes"], "label": used_text(r)},
+                    "state_tone": "danger" if (r["percent"] or 0) > 90 else None}
+        return {"lines": [used_text(r)]}
+
+    def all_view():
+        if not host.is_admin():
+            return {}
+        rows = api_list().get_json()["users"]
+        return {"table": {"head": [tr("ui.account"), tr("ui.storage"), tr("ui.files_col")], "rows": [
+            {"cells": [x["username"] + (" (?)" if x.get("orphan") else ""), used_text(x), x["files"]],
+             "tone": "danger" if (x.get("percent") or 0) > 90 else None} for x in rows]}}
+
+    host.add_panel("quotas_me", "Storage", place="settings:user", feature=FEATURE,
+                   blocks=[ui.status(my_view, id="me")])
+    host.add_panel("quotas_all", "Storage per account", place="settings:users", feature=FEATURE, blocks=[
+        ui.status(all_view, id="all"),
+        ui.form("tools", actions=[ui.action("rescan", "Recount from disk", url="/api/quotas/rescan",
+                                            title="Recompute every account's usage from the files on disk")]),
+    ])
     host.provide_service("quotas", {"limit_bytes": limit_bytes, "usage": usage, "check": check,
                                     "rescan": rescan})
     log.info("quotas module registered")

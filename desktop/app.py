@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dearpygui.dearpygui as dpg
 
 import upload
-from . import imaging, layout, route, schema
+from . import imaging, layout, panels, route, schema
 from .client import AuthError, Client, SecondFactorRequired
 from .controls import ControlsPane
 from .gallery import GalleryPane
@@ -411,6 +411,11 @@ class Desktop:
         name = next((n for n, attr in NAV_KEYS.items() if key == getattr(dpg, attr)), None)
         if name and not ctrl:
             self.nav(name)
+            return
+        letter = next((c for c in "abcdefghijklmnopqrstuvwxyz0123456789"
+                       if key == getattr(dpg, "mvKey_" + c.upper(), None)), None)
+        if letter and not ctrl:
+            panels.strip_key(self, letter)
 
     def nav(self, key):
         """! @brief Open the previous / next / first / last file (gallery.js CIMNav); past the
@@ -629,17 +634,18 @@ class Desktop:
             dpg.set_value("lg_link_state", route.status(self.link_path))
             self.show_check_words(cfg.get("note"))
 
-        def check(mods):
-            # asked now: the list the library loaded with may be missing (a reload that
-            # failed, or one still running) or out of date (modules switched on since)
-            self.modules = {m["id"]: m for m in mods.get("modules", [])}
-            if not (self.enabled("family_share") and self.enabled("remote_access")):
-                self.notify("the server needs the Peer share and Remote access modules on for the link", WARN)
+        def check(ui):
+            # asked now: the declarations the library loaded with may be missing (a reload
+            # that failed, or one still running) or out of date (modules switched on since)
+            self.module_ui = ui or {}
+            svc = schema.client_service(self.module_ui, "device_pairing")
+            if not svc:
+                self.notify("this server offers no device pairing (a module that provides it is off)", WARN)
                 return
-            self.bg(lambda: route.pair_with_server(c, self.link_path), done,
+            self.bg(lambda: route.pair_with_server(c, self.link_path, svc), done,
                     lambda e: self.notify("pairing failed: {}".format(e), ERR))
-        self.bg(lambda: c.get("/api/modules"), check,
-                lambda e: self.notify("could not ask the server which modules are on: {}".format(e), ERR))
+        self.bg(lambda: c.get("/api/module_ui"), check,
+                lambda e: self.notify("could not ask the server what it offers: {}".format(e), ERR))
 
     def show_check_words(self, note=""):
         """! @brief The pairing's four check words, and what to do with them: the server holds
@@ -866,11 +872,6 @@ class Desktop:
             self.gallery.load()
         self.bg(work, done)
 
-    def enabled(self, mid):
-        """! @brief True when module `mid` is on and loaded on the server."""
-        m = self.modules.get(mid)
-        return bool(m and m.get("enabled") and m.get("registered", True) and not m.get("error"))
-
     def set_selection(self, keys):
         """! @brief The multi-selection (gallery.js selectedFiles)."""
         self.selected = set(keys)
@@ -885,6 +886,8 @@ class Desktop:
         self.gallery.scroll_to(key)
         self.viewer.show(key, self.gallery.entry(key))
         self.reopen()
+        self.controls.file_opened()
+        self.viewer.refresh_strips()
 
     def reopen(self):
         """! @brief Read the open file's metadata again (after a module or bulk action changed it)."""
@@ -919,11 +922,36 @@ class Desktop:
         self.notify("downloading " + key)
         self.bg(lambda: download_to_temp(c, key), lambda p: (open_with_system(p), self.notify("opened " + p, OK)))
 
-    # -- declared module buttons ---------------------------------------------------------
+    # -- declared module buttons and dialogs ---------------------------------------------
+    def open_panel(self, pid, context=None):
+        """! @brief Open a declared dialog panel (add_panel place "dialog"); `context` (what
+        the opening button needs: the file, the selection, the album) goes with it."""
+        spec = schema.panel(self.module_ui, pid)
+        if spec is None:
+            self.notify("{}: not available on this server".format(pid), WARN)
+            return None
+        return panels.open_dialog(self, spec, context)
+
+    def open_button_panel(self, b):
+        """! @brief A declared button with `opens`: its dialog, given what the button needs."""
+        body, err = schema.button_body(b, self.current, sorted(self.selected), getattr(self.gallery, "album", ""))
+        if err:
+            self.notify(err, WARN)
+            return None
+        return self.open_panel(b["opens"], body)
+
     def declared_button(self, b, parent):
         """! @brief A host.add_button() button: an optional select, then the button. A
         web_call button opens the module's own web UI, which has no desktop equivalent:
         it offers the web app."""
+        if b.get("opens"):
+            # a declared dialog panel (also a web_call button's desktop counterpart)
+            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=parent,
+                                 callback=lambda s, a, u=b: self.open_button_panel(u))
+            if b.get("title"):
+                with dpg.tooltip(btn):
+                    dpg.add_text(b["title"], wrap=360)
+            return
         if b.get("web_call") and not b.get("url"):
             btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=parent,
                                  callback=lambda: webbrowser.open(self.api_url))
@@ -1121,7 +1149,11 @@ class Desktop:
             self.render_field(f, body, sink)
         for s in [s for s in page["sections"] if s.get("placement") != "top"]:
             self.render_section(s, body)
-        if not page["fields"] and not page["sections"]:
+        for spec in page.get("panels") or []:
+            if spec["id"] != pid:
+                dpg.add_separator(parent=body)
+            panels.PanelView(self, spec, body, width=680).refresh()
+        if not page["fields"] and not page["sections"] and not page.get("panels"):
             dpg.add_text("This page has nothing declared for other front ends yet; its controls live in "
                          "the web app (Server > Open the web app).", parent=body, wrap=640, color=MUTED)
 

@@ -165,20 +165,31 @@ def settings_pages(modules_payload, module_ui=None, is_admin=True):
         page(s["pane"])["sections"].append(s)
     for p in pages.values():
         p["sections"].sort(key=lambda s: s.get("order", 100))
+        p.setdefault("panels", [])
+    for spec in panels_at(module_ui, "settings"):
+        pane = spec["where"].get("arg") or spec["id"]
+        page(pane, spec.get("title"), "modules").setdefault("panels", []).append(spec)
     rank = {g: i for i, g in enumerate(GROUP_ORDER)}
-    keep = [p for p in pages.values() if p["fields"] or p["sections"] or p["id"] in CORE_PANES]
+    keep = [p for p in pages.values() if p["fields"] or p["sections"] or p.get("panels")
+            or p["id"] in CORE_PANES]
     return sorted(keep, key=lambda p: (rank.get(p["group"], len(rank)), p["group"], p["label"].lower()))
 
 
 ## @brief Keys of a status view with a fixed meaning (anything else may be an options_from list).
-_VIEW_KEYS = {"lines", "rows", "list", "table", "log", "pre"}
+_VIEW_KEYS = {"lines", "rows", "list", "table", "log", "pre", "items", "series", "image"}
+
+
+def _local_src(s):
+    """! @brief A picture a view may show: one of the server's routes or a data: URL."""
+    return (s.startswith("/") and not s.startswith("//")) or s.startswith("data:image/")
 
 
 def status_blocks(view):
     """! @brief A settings section's status reply -> drawable blocks (module_ui.js renderStatus).
     @return {blocks: [(kind, ...)], busy, live, state, state_tone, lists: {key: [(value, label)]}}
             with blocks ("text", text, tone) / ("row", label, value, tone) /
-            ("table", head, [[cells], tone]) / ("pre", text) / ("link", url, label).
+            ("table", head, [[cells], tone]) / ("pre", text) / ("link", url, label) /
+            ("image", src, alt, size).
     """
     if not isinstance(view, dict) or view.get("success") is False:
         err = (view or {}).get("error") if isinstance(view, dict) else None
@@ -204,6 +215,9 @@ def status_blocks(view):
         b.append(("text", str(entry.get("text", "")), "muted"))
     if view.get("note"):
         b.append(("text", str(view["note"]), "muted"))
+    img = view.get("image")
+    if isinstance(img, dict) and _local_src(str(img.get("src") or "")):
+        b.append(("image", str(img["src"]), str(img.get("alt") or ""), int(img.get("size") or 160)))
     if view.get("pre") is not None:
         pre = view["pre"]
         b.append(("pre", "\n".join(pre) if isinstance(pre, list) else str(pre)))
@@ -267,7 +281,11 @@ def entry_key(e):
 
 
 def entry_thumb(e):
-    """! @brief The rel_path whose thumbnail stands for the entry (a comic shows its cover)."""
+    """! @brief The rel_path whose thumbnail stands for the entry (a comic shows its cover),
+    or the module route that serves it (an entry's `thumb_url`, "/api/...")."""
+    url = str(e.get("thumb_url") or "")
+    if url.startswith("/api/"):
+        return url
     return e.get("cover") or e.get("filename") or e.get("rel_path") or ""
 
 
@@ -310,3 +328,202 @@ def parse_tags(text):
             seen.add(t)
             out.append(t)
     return out
+
+# -- declared panels (host.add_panel, modules/ui_kit.py) ------------------------------
+def where_on_desktop(spec):
+    """! @brief A panel's placement here: hosts (the web trainer's sub-tabs) are web page
+    parts, so a hosted panel takes its fallback. -> {"kind", "arg"}."""
+    w = dict(spec.get("where") or {})
+    return {"kind": w.get("kind"), "arg": w.get("arg")}
+
+
+def panels_at(module_ui, kind):
+    """! @brief The panels placed at `kind` (left | controls | settings | dialog), in order."""
+    out = [p for p in (module_ui or {}).get("panels", []) if where_on_desktop(p)["kind"] == kind]
+    return sorted(out, key=lambda p: (p.get("order", 100), p["id"]))
+
+
+def panel(module_ui, pid):
+    """! @brief A declared panel by id, or None."""
+    return next((p for p in (module_ui or {}).get("panels", []) if p["id"] == pid), None)
+
+
+def cond_ok(conds, vals):
+    """! @brief A field's `show` conditions (module_panels.js condOk): every [key, allowed]
+    holds; "!key" means the value is none of them."""
+    for key, allowed in conds or []:
+        neg = key.startswith("!")
+        v = vals.get(key[1:] if neg else key)
+        hit = any(str(a) == str(v) for a in allowed or [])
+        if hit == neg:
+            return False
+    return True
+
+
+def _empty(f):
+    return f.get("default") if f.get("default") is not None else (
+        [] if f["kind"] == "checks" else False if f["kind"] == "toggle" else "")
+
+
+class FormState:
+    """! @brief A declared form's values, without widgets: what the user changed, the
+    fields fields_url added, the option lists a view sent, which fields show, and the body
+    an action posts. The renderer redraws from it."""
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.dyn = []
+        self.vals = {f["key"]: _empty(f) for f in spec.get("fields", [])}
+        self.touched = set()
+        self.options = {}
+        self.note = ""
+
+    def fields(self):
+        return list(self.spec.get("fields", [])) + list(self.dyn)
+
+    def options_of(self, f):
+        """! @brief [(value, label)] of a select / checks field (its own, else the view's)."""
+        return _options(f.get("options") or self.options.get(f.get("options_from") or "", []))
+
+    def shown(self, f):
+        return f["kind"] != "hidden" and cond_ok(f.get("show"), self.vals)
+
+    def values(self):
+        """! @brief What an action posts: the shown fields and the hidden ones."""
+        return {f["key"]: self.vals.get(f["key"]) for f in self.fields()
+                if f["kind"] == "hidden" or cond_ok(f.get("show"), self.vals)}
+
+    def set(self, key, value, user=True):
+        """! @brief A value changed. @return True when fields_url must be asked again."""
+        self.vals[key] = value
+        if user:
+            self.touched.add(key)
+        deps = self.spec.get("depends") or []
+        return bool(user and self.spec.get("fields_url") and (not deps or key in deps))
+
+    def fill(self, values, force=False):
+        """! @brief Put values in (not over the user's edits unless `force`).
+        @return True when something changed."""
+        changed = False
+        for k, v in (values or {}).items():
+            if not force and k in self.touched:
+                continue
+            if self.vals.get(k) != v:
+                self.vals[k] = v
+                changed = True
+        if force:
+            self.touched = set()
+        return changed or force
+
+    def set_options(self, opts):
+        """! @brief The view's option lists. @return True when they changed."""
+        nxt = dict(self.options, **(opts or {}))
+        if nxt == self.options:
+            return False
+        self.options = nxt
+        return True
+
+    def apply(self, d):
+        """! @brief A fields_url reply, or an action's / view's "form": {fields?, values?, note?}."""
+        if isinstance(d.get("fields"), list):
+            self.dyn = list(d["fields"])
+            for f in self.dyn:
+                if f["key"] not in self.vals or f["key"] not in self.touched:
+                    self.vals[f["key"]] = (d.get("values") or {}).get(f["key"], self.vals.get(f["key"], _empty(f)))
+        for k, v in (d.get("values") or {}).items():
+            self.vals[k] = v
+            self.touched.discard(k)
+        if "note" in d:
+            self.note = str(d.get("note") or "")
+        if isinstance(d.get("options"), dict):
+            self.options = dict(self.options, **d["options"])
+
+    def clear(self):
+        self.touched = set()
+        self.vals = {f["key"]: _empty(f) for f in self.fields()}
+
+
+def view_blocks(view):
+    """! @brief A panel status view -> drawable blocks: status_blocks' plus
+    ("progress", label, fraction), ("item", title, badge, tone, [(text, tone)], fraction|None,
+    [row actions], image src|None), ("chart", series, x_label), and table rows with their actions as
+    ("table", head, [[cells], tone], [[row actions]]).
+    @return status_blocks' dict plus "options", "forms", "disabled"."""
+    base = status_blocks(view)
+    if not isinstance(view, dict) or view.get("success") is False:
+        return dict(base, options={}, forms={}, disabled=[], actions=[], hidden=False)
+    v = view["view"] if isinstance(view.get("view"), dict) else view
+    blocks = []
+    for b in base["blocks"]:
+        if b[0] == "table":
+            acts = [list((r.get("actions") if isinstance(r, dict) else None) or [])
+                    for r in (v.get("table") or {}).get("rows") or []]
+            blocks.append(("table", b[1], b[2], acts))
+        else:
+            blocks.append(b)
+    p = v.get("progress")
+    if isinstance(p, dict) and p.get("total"):
+        blocks.insert(0, ("progress", str(p.get("label") or "{} / {}".format(p.get("done", 0), p["total"])),
+                          min(1.0, float(p.get("done") or 0) / float(p["total"]))))
+    for it in v.get("items") or []:
+        ip = it.get("progress") or {}
+        frac = min(1.0, float(ip.get("done") or 0) / float(ip["total"])) if ip.get("total") else None
+        lines = [(l, None) if isinstance(l, str) else (str(l.get("text", "")), l.get("tone"))
+                 for l in it.get("lines") or []]
+        img = str(it.get("image") or "")
+        blocks.append(("item", str(it.get("title", "")), str(it.get("badge") or ""), it.get("tone"),
+                       lines, frac, list(it.get("actions") or []),
+                       img if _local_src(img) else None))
+    if v.get("items") == [] and v.get("empty"):
+        blocks.append(("text", str(v["empty"]), "muted"))
+    c = v.get("chart")
+    if isinstance(c, dict) and any(s.get("points") for s in c.get("series") or []):
+        blocks.append(("chart", [(str(s.get("name", "")), [(float(x), float(y)) for x, y in s.get("points") or []])
+                                 for s in c["series"]], str(c.get("x_label") or "")))
+    opts = {k: _options(o) for k, o in (v.get("options") or {}).items()}
+    return dict(base, blocks=blocks, options=opts, forms=dict(v.get("forms") or {}),
+                disabled=list(v.get("disabled") or []), actions=list(v.get("actions") or []),
+                hidden=bool(v.get("hidden")))
+
+
+def panel_context(extra=None, filename=None, album=None):
+    """! @brief What a panel's requests carry (ui_kit: Context): an opener's context, the
+    open file (controls / area panels) and the open album."""
+    c = dict(extra or {})
+    if filename and "filename" not in c:
+        c["filename"] = filename
+    if album and "album" not in c:
+        c["album"] = album
+    return c
+
+
+def context_query(ctx):
+    """! @brief A panel's context as a status GET's query: lists (the selection a dialog was
+    opened for) as JSON, read back with ui_kit.arg_list (module_panels.js does the same)."""
+    import json
+    import urllib.parse
+    return urllib.parse.urlencode({k: json.dumps(v) if isinstance(v, (list, dict)) else v
+                                   for k, v in (ctx or {}).items() if v not in (None, "")})
+
+
+def action_body(form_values, context=None, ask_field=None, ask_value=None, base=None):
+    """! @brief The JSON an action or row action posts (module_panels.js runAction): the
+    panel's context, then the row action's body, then the form's values, then an asked one."""
+    body = dict(context or {})
+    body.update(base or {})
+    body.update(form_values or {})
+    if ask_field:
+        body[ask_field] = ask_value
+    return body
+
+
+def entry_kind(module_ui, e):
+    """! @brief How a gallery entry of a module's kind behaves (host.add_entry_kind):
+    {kind, label, aspect, opens, badge}, or None for the core kinds (image, video, audio)."""
+    k = e.get("kind")
+    return next((x for x in (module_ui or {}).get("entry_kinds", []) if x.get("kind") == k), None)
+
+
+def client_service(module_ui, name):
+    """! @brief A service a module offers front ends (host.offer_client_service), or None."""
+    return next((x for x in (module_ui or {}).get("client_services", []) if x.get("name") == name), None)

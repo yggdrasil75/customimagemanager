@@ -80,6 +80,10 @@
       const d = await fetch("/api/theme").then(r => r.json());
       if (d && d.success) {
         S.themes = d.themes || S.themes;
+        // palettes registered as data (theming.register(..., ramps=)): their CSS
+        let st = document.getElementById("cim_palette_css");
+        if (!st) { st = document.createElement("style"); st.id = "cim_palette_css"; document.head.appendChild(st); }
+        st.textContent = d.palette_css || "";
         S.defaults = d.defaults || {};
         S.canChoose = d.can_choose !== false;
         apply(d.selected || {});

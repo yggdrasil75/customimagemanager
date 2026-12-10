@@ -16,7 +16,9 @@
     "used_no_limit": "{used} used, no limit",
     "storage": "Storage",
     "files": "{n} file(s)",
-    "admin_used": "{used} (admin)"
+    "admin_used": "{used} (admin)",
+    "account": "Account",
+    "files_col": "Files"
   },
   "account_fields": {
     "quota_gb": {

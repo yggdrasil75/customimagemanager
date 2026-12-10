@@ -21,6 +21,8 @@ import urllib.error
 
 from flask import jsonify
 
+from modules import ui_kit as ui
+
 MANIFEST = {
     "id":          "version",
     "name":        "Version & updates",
@@ -30,7 +32,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["version.js"],
+    "assets":      [],
 }
 
 FEATURE = "version"
@@ -289,7 +291,10 @@ def register(host):
     def api_check():
         """! @brief POST /api/version/check: run the update check now (admins only)."""
         check_now()
-        return jsonify(payload())
+        v = payload()
+        msg = tr("ui.update_available") if v.get("update_available") else (
+            tr("ui.check_failed_short") if v.get("error") else tr("ui.up_to_date"))
+        return jsonify({**v, "message": msg})
 
     host.add_route("/api/version", api_version, feature=FEATURE)
     host.add_route("/api/version/changelog", api_changelog, feature=FEATURE)
@@ -361,5 +366,35 @@ def register(host):
         threading.Thread(target=_loop, name="version-check", daemon=True).start()
     host.on_startup(_start)
 
-    host.add_asset("version.js")
+    # Settings > Info: the update banner, the changelog and (admins) Check for updates, declared
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    def view():
+        v = payload()
+        out = {}
+        if v.get("update_available"):
+            lt = v.get("latest") or {}
+            what = lt.get("version") or (lt.get("sha") or "")[:7]
+            out["state"] = T("update_available_long", what=what, version=v["version"]) + " " + T("run_update")
+            out["state_tone"] = "warn"
+            if lt.get("url"):
+                out["link"] = {"url": lt["url"], "label": T("release_notes")}
+        elif v.get("error"):
+            out.update(state=T("check_failed", error=v["error"]), state_tone="danger")
+        elif v.get("checked_at"):
+            out.update(state=T("up_to_date_v", version=v["version"]), state_tone="ok")
+        rels = parse_changelog(read_changelog())
+        out["items"] = [{"title": str(r["version"]) + ("  " + r["date"] if r.get("date") else ""),
+                         "lines": ["{}: {}".format(sec, it) for sec, its in (r.get("sections") or {}).items()
+                                   for it in its] or [T("no_entries")]} for r in rels]
+        out["empty"] = T("no_changelog")
+        out["forms"] = {"admin": {"hidden": not host.is_admin()}}
+        return out
+
+    host.add_panel("version", "Changelog", place="settings:info", feature=FEATURE, blocks=[
+        ui.status(view, id="changelog"),
+        # the route is admin-only (its gate decides; the form only hides for non-admins)
+        ui.form("admin", actions=[ui.action("check", "Check for updates", url="/api/version/check")]),
+    ])
     log.info("version module registered (%s %s)" % (info0["version"], info0["commit"] or "release"))

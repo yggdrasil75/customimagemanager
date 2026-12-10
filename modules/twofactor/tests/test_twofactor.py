@@ -206,6 +206,30 @@ def test_admin_reset_and_required_roles(app, client, auth_on):
 
 def test_module_loaded(host, client):
     assets = client.get("/api/module_assets").get_json()["assets"]
-    assert any(a["module_id"] == "twofactor" and a["url"].endswith("/twofactor.js") for a in assets)
+    assert not any(a["module_id"] == "twofactor" for a in assets)      # a declared panel, no script
+    assert any(p["id"] == "twofactor_panel" for p in host.ui["panels"])
     assert any(t.get("id") == "twofactor" for t in host.settings_tabs)
     assert json.loads(json.dumps(host.config.get("twofactor_required_roles", ""))) == ""
+
+
+
+
+
+def test_panel_follows_enrolment(app, client, auth_on, frozen_clock):
+    """! The declared panel: Set up while off (its reply opens the QR / secret view), the
+    confirm form only while pending, Regenerate + the Disable form once enabled."""
+    h = _headers(_login(client, "tf_user"))
+    p = next(p for p in client.get("/api/module_ui").get_json()["panels"] if p["id"] == "twofactor_panel")
+    url = {b["id"]: b.get("url") for b in p["blocks"]}["state"]
+    v = client.get(url).get_json()
+    assert v["actions"][0]["url"] == "/api/twofactor/setup" and v["forms"]["confirm"]["hidden"]
+    s = client.post("/api/twofactor/setup", json={}, headers=h).get_json()
+    assert s["view"]["rows"][0]["value"] == s["secret"]
+    assert client.get(url).get_json()["forms"]["confirm"]["hidden"] is False
+    e = client.post("/api/twofactor/enable", json={"code": totp.totp(s["secret"])}, headers=h).get_json()
+    assert e["view"]["pre"] == e["backup_codes"]
+    v = client.get(url).get_json()
+    assert v["state_tone"] == "ok" and v["actions"][0]["ask"]["field"] == "code"
+    assert v["forms"]["disable"]["hidden"] is False and v["forms"]["disable"]["fields"][0]["key"] == "password"
+    assert client.post("/api/twofactor/disable", json={"password": "pw"}, headers=h).get_json()["success"]
+    client.post("/api/auth/logout", headers=h)

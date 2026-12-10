@@ -13,7 +13,7 @@ import tempfile
 
 import dearpygui.dearpygui as dpg
 
-from . import imaging, layout, schema
+from . import imaging, layout, panels, schema
 from .client import path_url
 
 CONFIRMED = (59, 130, 246, 255)      # viewer.js box colours
@@ -55,6 +55,12 @@ class ViewerPane:
         dpg.delete_item("viewer_toggles", children_only=True)
         for b in schema.buttons_for(self.app.module_ui, ("viewer_toggles",), needs="file"):
             self.app.declared_button(b, "viewer_toggles")
+        self.strips = panels.build_strips(self.app, "viewer_toggles", "viewer_toggles")
+
+    def refresh_strips(self):
+        """! @brief The file or album changed: the viewer_toggles strips re-read."""
+        for v in getattr(self, "strips", []):
+            v.refresh()
 
     def show(self, key, entry):
         """! @brief Load a file's picture (the file itself for stills, the poster otherwise)."""
@@ -71,7 +77,8 @@ class ViewerPane:
                 im = imaging.decode(data, 4096) if status == 200 else None
                 if im is not None:
                     return imaging.to_texture(im)
-            status, data = c.get_bytes(path_url("/api/thumb/", schema.entry_thumb(entry or {}) or key, v=v))
+            t = schema.entry_thumb(entry or {}) or key
+            status, data = c.get_bytes(t if t.startswith("/api/") else path_url("/api/thumb/", t, v=v))
             im = imaging.decode(data, 1024) if status == 200 else None
             return imaging.to_texture(im) if im is not None else None
 

@@ -1014,6 +1014,11 @@
     }
   }
   window.registerTrainerSubtab = registerTrainerSubtab;
+  // declared panels placed "in:trainer|..." (host.add_panel) become sub-tabs here; the
+  // desktop app and a page without this module take the panel's fallback place
+  if (window.CIMPanels) CIMPanels.registerHost('trainer', (spec, el, p) => registerTrainerSubtab({
+    id: spec.id, label: spec.title, feature: spec.feature || undefined, paneId: el.id,
+    onShow: () => p.refresh() }));
 
   document.addEventListener('keydown', trKeyNav);
 

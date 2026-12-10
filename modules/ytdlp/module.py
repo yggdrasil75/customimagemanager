@@ -555,7 +555,7 @@ def register(host):
         return {"tags": out_tags, "description": desc}
 
     fetch.register({
-        "id": "ytdlp", "label": "yt-dlp",
+        "id": "ytdlp", "label": "yt-dlp", "install": "pip install yt-dlp",
         "priority": _priority,
         "available": lambda: _HAVE,
         "handles": _handles,

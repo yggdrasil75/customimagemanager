@@ -185,7 +185,7 @@ SHARED_KEYS = ("common.add", "common.cancel", "common.close", "common.delete", "
 ## @brief Key families the core looks up by convention under "<module>." (a field's label,
 # a tab's name, ...): they can't point at a shared key, so a duplicate there is allowed.
 _CONVENTION = ("module.", "fields.", "user_fields.", "tabs.", "left_tabs.", "controls_tabs.", "buttons.",
-               "sections.", "import_tabs.", "tile_badges.", "capabilities.", "models.", "library_sections.",
+               "sections.", "panels.", "tile_badges.", "capabilities.", "models.", "library_sections.",
                "ai_actions.", "pipeline_stages.", "features.", "feature_sections.", "fetchers.", "sources.",
                "schema.", "category.", "level.", "reason.", "ai.targets.")
 

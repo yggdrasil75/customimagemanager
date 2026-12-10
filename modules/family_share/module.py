@@ -2263,6 +2263,10 @@ def register(host):
         return jsonify(out)
     host.add_route("/api/family_share/devices/key", api_device_key, methods=["POST"],
                    feature=DEVICES_FEATURE, level="write")
+    # front ends pair a device for the encrypted link through these (the desktop app's
+    # Server > Pair this app); they know the service, not this module
+    host.offer_client_service("device_pairing", save_url="/api/family_share/devices/save",
+                              key_url="/api/family_share/devices/key")
 
     # -- quick pairing (pairing.py): a small QR, then the same words on both screens ----
     pair_sessions = pairing.Sessions()

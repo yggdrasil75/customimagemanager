@@ -22,7 +22,7 @@ omits the code also counts towards the 10 failures per 15 minutes.
 
 Plugged into core through host.add_table, host.register_login_check,
 host.register_feature, host.route, host.add_config_key,
-host.add_settings_field, host.add_settings_tab and host.add_asset.
+host.add_settings_field, host.add_settings_tab and host.add_panel.
 """
 import base64
 import io
@@ -30,6 +30,8 @@ import json
 import time
 
 from flask import g, jsonify, request, send_file
+
+from modules import ui_kit as ui
 from werkzeug.security import check_password_hash
 
 from optional_deps import optional_import
@@ -46,7 +48,7 @@ MANIFEST = {
     "requires":    ["auth"],
     "pip":         [],
     "pip_optional": ["qrcode"],
-    "assets":      ["twofactor.js"],
+    "assets":      [],
 }
 
 FEATURE = "twofactor"
@@ -89,7 +91,6 @@ def register(host):
             backup_hashes TEXT,
             created       REAL
         );""", kind="state")
-    host.add_asset("twofactor.js")
     host.add_settings_tab("twofactor", "Two-factor auth", icon="", group="you")
     host.register_feature(FEATURE, "Two-factor authentication", section="account",
                           section_label="Account", default="write",
@@ -192,6 +193,10 @@ def register(host):
     def body():
         return request.get_json(silent=True) or {}
 
+    def codes_view(codes, title):
+        """! @brief The backup codes, shown once in a window of their own."""
+        return {"state": title, "lines": [tr("ui.codes_once")], "pre": codes}
+
     # -- routes -----------------------------------------------------------
     @host.route("/api/twofactor/status", feature=FEATURE)
     def _status():
@@ -231,9 +236,14 @@ def register(host):
         conn.commit()
         uri = totp.otpauth_uri(secret, g.user["username"], issuer())
         png = qr_png(uri)
+        qr = ("data:image/png;base64," + base64.b64encode(png).decode("ascii")) if png else None
+        # `view`: what a declared panel shows (the QR code, the secret, what to do next)
+        view = {"state": tr("ui.step1"), "image": {"src": qr, "alt": tr("ui.qr_alt")} if qr else None,
+                "note": None if qr else tr("ui.qr_unavailable"),
+                "rows": [{"label": tr("ui.secret"), "value": secret}, {"label": tr("ui.uri"), "value": uri}],
+                "lines": [tr("ui.step2")]}
         return jsonify({"success": True, "secret": secret, "otpauth_uri": uri, "pending": True,
-                        "qr_png": ("data:image/png;base64," + base64.b64encode(png).decode("ascii"))
-                        if png else None})
+                        "qr_png": qr, "view": view})
 
     @host.route("/api/twofactor/qr.png", feature=FEATURE)
     def _qr():
@@ -264,7 +274,8 @@ def register(host):
         save(g.user["id"], enabled=1, confirmed_at=time.time(), last_counter=c)
         codes = issue_backup(g.user["id"])
         audit("twofactor_enabled", f"user={g.user['username']!r}")
-        return jsonify({"success": True, "enabled": True, "backup_codes": codes})
+        return jsonify({"success": True, "enabled": True, "backup_codes": codes,
+                        "view": codes_view(codes, tr("ui.your_codes"))})
 
     def reauth(row, data):
         """! @brief The current password (local) or a current code (LDAP) for a sensitive change.
@@ -291,7 +302,7 @@ def register(host):
             return jsonify({"success": False, "error": err}), 403
         remove(g.user["id"])
         audit("twofactor_disabled", f"user={g.user['username']!r}")
-        return jsonify({"success": True, "enabled": False})
+        return jsonify({"success": True, "enabled": False, "message": tr("ui.disabled_toast")})
 
     @host.route("/api/twofactor/backup/regenerate", methods=["POST"], feature=FEATURE, level="write")
     def _regenerate():
@@ -307,7 +318,8 @@ def register(host):
         save(g.user["id"], last_counter=c)
         codes = issue_backup(g.user["id"])
         audit("twofactor_backup_regenerated", f"user={g.user['username']!r}")
-        return jsonify({"success": True, "backup_codes": codes})
+        return jsonify({"success": True, "backup_codes": codes,
+                        "view": codes_view(codes, tr("ui.your_new_codes"))})
 
     def admin_only():
         """! @brief The error response for a non-admin caller, else None."""
@@ -346,4 +358,74 @@ def register(host):
         had = row_for(uid) is not None
         remove(uid)
         audit("twofactor_admin_reset", f"admin={g.user['username']!r} user_id={uid} had={had}")
-        return jsonify({"success": True, "user_id": uid, "removed": had})
+        name = (db().execute("SELECT username FROM auth_users WHERE id=?", (uid,)).fetchone() or {"username": uid})
+        return jsonify({"success": True, "user_id": uid, "removed": had,
+                        "message": tr("ui.reset_done", name=name["username"])})
+
+    _declare_ui(host, tr, _status, _admin_list)
+
+
+def _declare_ui(host, tr, status_route, admin_route):
+    """! @brief Settings > Two-factor auth as a declared panel (no script ships): the
+    state with Set up / Regenerate, the confirm-code form while an enrolment is pending,
+    Disable (password, or a code for LDAP accounts), and every account for an admin."""
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    def when(ts):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
+
+    def view():
+        d = status_route().get_json()
+        if not d.get("available"):
+            return {"lines": [d.get("note") or T("auth_off")],
+                    "forms": {f: {"hidden": True} for f in ("confirm", "disable")}}
+        out = {"forms": {"confirm": {"hidden": not d["pending"]}, "disable": {"hidden": not d["enabled"]}}}
+        if d["enabled"]:
+            n = d["backup_remaining"]
+            out["state"] = T("enabled") + " - " + T("since", when=when(d["confirmed_at"]))
+            out["state_tone"] = "ok"
+            out["lines"] = [T("codes_left.{}".format("one" if n == 1 else "other"), n=n)]
+            out["actions"] = [ui.row_action(T("regenerate"), url="/api/twofactor/backup/regenerate",
+                                            ask={"label": T("regenerate_prompt"), "field": "code"},
+                                            title=T("regenerate_title"))]
+            local = d.get("source") == "local"
+            out["forms"]["disable"]["fields"] = [
+                ui.field("password", T("disable_prompt_password"), "password") if local
+                else ui.field("code", T("disable_prompt_code"))]
+        else:
+            out["state"] = T("off")
+            out["lines"] = [l for l in (T("must_enrol") if d["must_enrol"] else None,
+                                        T("pending_note") if d["pending"] else None) if l]
+            out["actions"] = [ui.row_action(T("set_up"), url="/api/twofactor/setup", variant="primary",
+                                            title=T("set_up_title"))]
+        return out
+
+    def accounts():
+        if not host.is_admin():
+            return {}
+        r = admin_route()
+        d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
+        items = []
+        for u in d.get("users") or []:
+            badge = T("enabled") if u["enabled"] else (T("pending") if u["pending"] else T("off"))
+            items.append({"title": u["username"], "badge": badge,
+                          "badge_tone": "ok" if u["enabled"] else ("warn" if u["pending"] else "muted"),
+                          "lines": [l for l in (u.get("source"), T("since", when=when(u["confirmed_at"]))
+                                                if u.get("confirmed_at") else None) if l],
+                          "actions": [ui.row_action(T("reset"), url="/api/twofactor/admin/reset",
+                                                    body={"user_id": u["user_id"]}, variant="danger",
+                                                    title=T("reset_title"),
+                                                    confirm=T("reset_confirm", name=u["username"]))]
+                          if (u["enabled"] or u["pending"]) else []})
+        return {"state": T("all_accounts"), "items": items} if items else {}
+
+    host.add_panel("twofactor_panel", "Two-factor auth", place="settings:twofactor", feature=FEATURE, blocks=[
+        ui.text(T("intro"), id="intro"),
+        ui.status(view, id="state"),
+        ui.form("confirm", [ui.field("code", T("step2"), placeholder="123456")], actions=[
+            ui.action("enable", T("enable"), url="/api/twofactor/enable", variant="primary", on_done="clear")]),
+        ui.form("disable", [ui.field("password", T("disable_prompt_password"), "password")], actions=[
+            ui.action("disable", T("disable"), url="/api/twofactor/disable", variant="danger", on_done="clear")]),
+        ui.status(accounts, id="accounts"),
+    ])

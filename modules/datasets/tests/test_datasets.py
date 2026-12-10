@@ -115,7 +115,8 @@ def test_fetcher_end_to_end(tmp_path, monkeypatch):
             set_status=lambda t: None, set_config=lambda k, v, save=True: host.config.__setitem__(k, v),
             get_service=lambda n: types.SimpleNamespace(register=lambda f: reg.update(f)),
             add_config_key=lambda *a, **k: None, add_settings_field=lambda **k: None,
-            add_settings_tab=lambda *a, **k: None, add_asset=lambda *a: None, add_route=lambda *a, **k: None)
+            add_settings_tab=lambda *a, **k: None, add_route=lambda *a, **k: None, add_panel=lambda *a, **k: None,
+            core=types.SimpleNamespace(t=lambda k, d=None, **p: k))
         dsm.register(host)
         target = f"dataset:http://127.0.0.1:{srv.server_address[1]}/pack.zip name=my set"
         assert reg["handles"](target) and not reg["handles"]("https://x.org/a")
@@ -205,3 +206,12 @@ def test_ultralytics_zoo_and_script(tmp_path, monkeypatch):
     (dest / "images" / "x.jpg").unlink()
     _drain(ds.fetch(spec, str(dest)))                      # marker: the script does not run twice
     assert not (dest / "images" / "x.jpg").exists()
+
+
+def test_settings_panel_is_declared(host):
+    """! The Datasets tab ships no script: its content is a declared panel."""
+    if not any(t.get("id") == "datasets" for t in host.settings_tabs):
+        pytest.skip("datasets module off in this harness")
+    assert not any(a["module_id"] == "datasets" for a in host.assets)
+    p = next(p for p in host.ui["panels"] if p["id"] == "datasets_panel")
+    assert [b["id"] for b in p["blocks"]] == ["links", "zoos", "queue_h", "queue"]

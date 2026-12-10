@@ -138,9 +138,7 @@ def test_account_fields_validated(app, host):
 
 
 def test_module_static_serves_from_the_module_folder(client):
-    # colors_orange's id and folder must not need to match for its CSS to load.
-    for url in ("/modules/colors_orange/static/colors_orange.css",
-                "/modules/simple_theme/static/theme_simple.css"):
+    for url in ("/modules/simple_theme/static/theme_simple.css",):
         r = client.get(url)
         assert r.status_code == 200, url
 

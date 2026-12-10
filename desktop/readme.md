@@ -64,21 +64,29 @@ open file, Escape clears the selection, F5 reloads.
 
 ## How modules show up here
 
-Anything a module declares in Python is drawn with no code of its own:
+The window knows no module. Everything a module shows is declared in Python and
+arrives as data from /api/modules and /api/module_ui; this app only knows how to
+draw each kind of declaration:
 
 | declared with | appears in |
 |---|---|
 | `host.add_settings_field` / `add_settings_tab` | Settings, on the tab's page (pane `"module"`: a page per module) |
 | `host.add_user_setting` | Settings > User settings |
 | `host.add_settings_section` | Settings, on its pane's page (status view, actions, polling) |
-| `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, `album_tools`; `on_done="show_files"` fills the gallery, a `web_call` button (a module's own web dialog) opens the web app |
-| `host.add_tile_badge` | a badge on the gallery tile |
-| `register_controls_pane` (tab) | a controls tab |
+| `host.add_panel` (modules/ui_kit.py) | its place: a left tab, a controls tab (for the open file), a Settings page or a page's end, or a dialog; a panel placed in a web page host (the trainer's sub-tabs) takes its fallback. Text, status views (rows, tables and items with buttons, progress, charts, logs), forms with conditions and server-built fields, actions with asked values and prompts (panels.py) |
+| `host.add_panel(place="area:<area>")` | a strip in that button area (the viewer's toggles, the album bar, the editor's actions): the view's buttons and short lines, re-read when the open file or album changes (`build_strips`) |
+| a view's `image`, an item's `image` | a picture in the panel (a QR code, a thumbnail): a data: URL or a route of the module, loaded in the background as a texture |
+| a strip button's `key` | a one-letter shortcut while the strip shows (`panels.strip_key` from `App.on_key`) |
+| an entry's `thumb_url`, an entry kind `opens="select"` | the tile's thumbnail from the module's route; a click only selects it (a packed archive file) |
+| `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, `album_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
+| `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |
+| `host.offer_client_service` | what the window can do with the server: `device_pairing` (Server > Pair this app) |
+| `register_controls_pane` (tab) | a controls tab: the panel the module names with `desktop=`, else an offer to open the web app |
 
-What a module draws with its own JS (its controls tab's body, the music and
-video players, the comic reader, the map, the pipeline graph, the model picker)
-has no desktop equivalent yet. Those tabs say so, and Server > Open the web app
-opens the same server in the browser.
+A module that draws a pane of its own on the web page (a template and script: the music
+player, the map) names the panel this app draws instead (`desktop=`); the ones that
+predate that rule still say "no desktop version yet" and offer the web app
+(tests/test_module_ui_kit.py lists them).
 
 ## Layout of the code
 
@@ -86,7 +94,8 @@ opens the same server in the browser.
 |---|---|---|
 | `client.py` | session (cookie + CSRF, or API key), JSON / bytes helpers, bulk job follow-up | no |
 | `server.py` | find, start, stop the local server | no |
-| `schema.py` | API payloads -> widget and status specs | no |
+| `schema.py` | API payloads -> widget and status specs, panel form state and view blocks | no |
+| `panels.py` | declared panels drawn: blocks, views, forms, actions, dialogs | yes |
 | `layout.py` | masonry, visible tiles, hit tests, arrow-key order, region boxes | no |
 | `imaging.py` | image bytes -> texture buffers | no |
 | `app.py` | the window: columns, keys, sign-in, Settings, Modules | yes |

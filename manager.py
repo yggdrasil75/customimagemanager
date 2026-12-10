@@ -9801,7 +9801,7 @@ def _kid(x) -> str:
 
 def _tr_ui(kind, e) -> dict:
     """! @brief One declared-UI entry with its texts in the request's language, under
-    "<module>.<kind>.<id>." (left_tabs, controls_tabs, buttons, sections, import_tabs,
+    "<module>.<kind>.<id>." (left_tabs, controls_tabs, buttons, sections, panels,
     tile_badges); the declared English is the default, so nothing changes until a
     catalog has the key."""
     e = dict(e)
@@ -9825,23 +9825,45 @@ def _tr_ui(kind, e) -> dict:
         e["actions"] = [dict(a, **{k: tr(f"{s}actions.{_kid(a.get('id'))}.{k}", a.get(k))
                                    for k in ("label", "title", "confirm", "lead") if a.get(k)})
                         for a in e.get("actions") or []]
-    elif kind == "import_tabs":
-        t = f"import_tabs.{_kid(e['tab'])}."
-        e["title"] = tr(t + "title", e.get("title"))
-        e["intro"] = tr(t + "intro", e.get("intro"))
-        e["sourcesLabel"] = tr(t + "sources", e.get("sourcesLabel"))
-        e["addLabel"] = tr(t + "add", e.get("addLabel"))
-        fields = []
-        for f in e.get("fields") or []:
-            f = dict(f)
-            fk = f"{t}fields.{_kid(f.get('key'))}."
-            for k in ("label", "help", "placeholder"):
-                f[k] = tr(fk + k, f.get(k))
-            if isinstance(f.get("options"), list):
-                f["options"] = [[o[0], tr(f"{fk}options.{_kid(o[0])}", o[1])]
-                                if isinstance(o, (list, tuple)) and len(o) > 1 else o for o in f["options"]]
-            fields.append(f)
-        e["fields"] = fields
+    elif kind == "panels":
+        # panels.<id>.title / .blocks.<block>.text / .fields.<key>.label|help|placeholder
+        # (+ .options.<value>) / .actions.<id>.label|title|confirm|busy|ask
+        pn = f"panels.{_kid(e['id'])}."
+        e["title"] = tr(pn + "title", e.get("title"))
+        blocks = []
+        for b in e.get("blocks") or []:
+            b = dict(b)
+            bns = _module_ns(b["module_id"]) + pn if b.get("module_id") else None
+
+            def btr(key, val, bns=bns):
+                return (_tr(bns + key, val) if bns else tr(pn + key, val)) \
+                    if isinstance(val, str) and val else val
+            if b.get("text"):
+                b["text"] = btr(f"blocks.{_kid(b['id'])}.text", b["text"])
+            if b.get("title"):
+                b["title"] = btr(f"blocks.{_kid(b['id'])}.title", b["title"])
+            if b.get("type") == "form":
+                fields = []
+                for f in b.get("fields") or []:
+                    f = dict(f)
+                    fk = f"fields.{_kid(f.get('key'))}."
+                    for k in ("label", "help", "placeholder"):
+                        f[k] = btr(fk + k, f.get(k))
+                    f["options"] = [[o[0], btr(f"{fk}options.{_kid(o[0])}", o[1])] for o in f.get("options") or []]
+                    fields.append(f)
+                b["fields"] = fields
+                acts = []
+                for a in b.get("actions") or []:
+                    a = dict(a)
+                    ak = f"actions.{_kid(a.get('id'))}."
+                    for k in ("label", "title", "confirm", "busy"):
+                        a[k] = btr(ak + k, a.get(k))
+                    if a.get("ask"):
+                        a["ask"] = dict(a["ask"], label=btr(ak + "ask", a["ask"].get("label")))
+                    acts.append(a)
+                b["actions"] = acts
+            blocks.append(b)
+        e["blocks"] = blocks
     elif kind == "tile_badges":
         bt = f"tile_badges.{_kid(e.get('field'))}."
         e["text"] = tr(bt + "text", e.get("text"))
@@ -9850,10 +9872,22 @@ def _tr_ui(kind, e) -> dict:
 
 def _module_ui() -> dict:
     """! @brief The declared UI of the enabled modules (host.add_button, add_settings_section,
-    register_left_pane / register_controls_pane tabs, add_tile_badge) for the page's
-    module_ui.js, its texts in the request's language (_tr_ui)."""
-    return {k: [_tr_ui(k, e) for e in v if not e["module_id"] or module_registry.is_enabled(e["module_id"])]
-            for k, v in module_host.ui.items()}
+    add_panel, register_left_pane / register_controls_pane tabs, add_tile_badge, ...) for
+    every front end (module_ui.js, module_panels.js, the desktop app), its texts in the
+    request's language (_tr_ui). Blocks another module added to a panel (extend_panel)
+    go with that module."""
+    on = lambda e: not e.get("module_id") or module_registry.is_enabled(e["module_id"])
+    out = {}
+    for k, v in module_host.ui.items():
+        rows = []
+        for e in v:
+            if not on(e):
+                continue
+            if k == "panels":
+                e = dict(e, blocks=[b for b in e["blocks"] if on(b)])
+            rows.append(_tr_ui(k, e))
+        out[k] = rows
+    return out
 
 @app.route("/api/module_ui")
 def api_module_ui():

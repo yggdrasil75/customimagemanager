@@ -142,3 +142,24 @@ def test_os_backend_falls_back_without_send2trash(host):
         assert svc["backend"]() == ("os" if svc["send2trash"] else "internal")
     finally:
         host.set_config("trash_backend", old or "internal", save=False)
+
+
+def test_declared_bin_and_delete_forever(client, upload):
+    """! The bin is a declared dialog (items with their stored thumbnail, Restore / Delete
+    forever) opened from the gallery header; Delete forever in the bulk bar skips it."""
+    ui = client.get("/api/module_ui").get_json()
+    assert next(b for b in ui["buttons"] if b["id"] == "trash_open")["opens"] == "trash_bin"
+    p = next(p for p in ui["panels"] if p["id"] == "trash_bin")
+    a = upload(name="bin_g.png", seed=708, folder=FOLDER)
+    post_json(client, "/api/bulk_delete", {"filenames": [a]})
+    v = client.get(p["blocks"][0]["url"]).get_json()
+    it = next(i for i in v["items"] if i["lines"][0] == a)
+    assert it["image"].startswith("/api/trash/thumb/")
+    assert [x["url"] for x in it["actions"]] == ["/api/trash/restore", "/api/trash/purge"]
+    assert post_json(client, it["actions"][0]["url"], it["actions"][0]["body"])["message"]
+    assert _listed(client, a)
+    btn = next(b for b in ui["buttons"] if b["id"] == "trash_forever")
+    assert btn["confirm"] and btn["needs"] == "selection"
+    assert post_json(client, btn["url"], {"filenames": [a]})["message"]
+    assert not os.path.exists(media_path(a)) and not _listed(client, a)
+    assert len([i for i in _trash(client)["items"] if i["rel_path"] == a]) == 0

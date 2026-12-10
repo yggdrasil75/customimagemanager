@@ -122,3 +122,23 @@ def test_info_section(client):
     assert srv is not None
     labels = {r["label"] for r in srv["rows"]}
     assert {"Files", "Uptime"} <= labels
+
+
+def test_declared_panel_views(client, host):
+    """! The tab is a declared panel: bars as items, a source table with Pause / Resume per
+    row (re-read every 3 s), and the server view."""
+    host.thread_manager.register_source("stats_test_ui", lambda: None, lambda j: None)
+    p = next(p for p in client.get("/api/module_ui").get_json()["panels"] if p["id"] == "stats_panel")
+    urls = {b["id"]: b.get("url") for b in p["blocks"]}
+    v = client.get(urls["jobs"]).get_json()
+    assert v["live"] and v["items"][0]["title"] and v["state"]
+    row = next(r for r in v["table"]["rows"] if r["cells"][0] == "stats_test_ui")
+    act = row["actions"][0]
+    assert act["url"] == "/api/stats/jobs/pause" and act["body"] == {"source": "stats_test_ui"}
+    assert client.post(act["url"], json=act["body"]).get_json()["message"]
+    v = client.get(urls["jobs"]).get_json()
+    row = next(r for r in v["table"]["rows"] if r["cells"][0] == "stats_test_ui")
+    assert row["tone"] == "warn" and row["actions"][0]["url"] == "/api/stats/jobs/resume"
+    client.post("/api/stats/jobs/resume", json={"source": "stats_test_ui"})
+    s = client.get(urls["server"]).get_json()
+    assert s["lines"] and s["items"][0]["title"]

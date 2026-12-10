@@ -10,10 +10,11 @@ thumbnails in memory. Pages load one after another as the end comes into view
 """
 
 from collections import OrderedDict
+import webbrowser
 
 import dearpygui.dearpygui as dpg
 
-from . import imaging, layout, schema
+from . import imaging, layout, panels, schema
 from .client import path_url
 
 THUMB_CACHE = 600         # thumbnail textures kept (those on screen always are)
@@ -147,6 +148,22 @@ class GalleryPane:
         dpg.delete_item("album_tools", children_only=True)
         for b in schema.buttons_for(self.app.module_ui, ("album_tools",), needs="album"):
             self.app.declared_button(b, "album_tools")
+        self.album_strips = panels.build_strips(self.app, "album_tools", "album_tools")
+        self.build_panel_tabs()
+
+    def build_panel_tabs(self):
+        """! @brief A left tab per declared panel placed "left" (add_panel): drawn from its
+        declaration, like every module UI in this window."""
+        for t in list(dpg.get_item_children("left_tabs", 1) or []):
+            if str(dpg.get_item_alias(t) or "").startswith("ptab_"):
+                dpg.delete_item(t)
+        self.panel_views = {}
+        for spec in schema.panels_at(self.app.module_ui, "left"):
+            tag = "ptab_" + spec["id"]
+            with dpg.tab(label=schema.plain(spec.get("title") or spec["id"]), parent="left_tabs", tag=tag):
+                with dpg.child_window(border=False, height=-1) as box:
+                    pass
+            self.panel_views[tag] = panels.PanelView(self.app, spec, box, width=560)
 
     def load(self, reset=True):
         """! @brief List from the first page (reset) or append the next one."""
@@ -183,7 +200,7 @@ class GalleryPane:
             self.next_page = page + 1
             for e in new:
                 self.entries.append(e)
-                self.masonry.add(*((2, 3) if e.get("kind") == "book" else (e.get("width") or 0, e.get("height") or 0)))
+                self.masonry.add(*layout.tile_size(e, self.kinds()))
             self.dirty = True
             self.update_info()
             if a._nav_after_load is not None:          # Right pressed on the last loaded file
@@ -211,7 +228,7 @@ class GalleryPane:
         self.entries, self.masonry = [], layout.Masonry(self.width or 400)
         for e in files or []:
             self.entries.append(e)
-            self.masonry.add(*((2, 3) if e.get("kind") == "book" else (e.get("width") or 0, e.get("height") or 0)))
+            self.masonry.add(*layout.tile_size(e, self.kinds()))
         self.total, self.next_page = len(self.entries), 1
         self.dirty = True
         dpg.set_y_scroll("gallery_scroll", 0)
@@ -220,10 +237,17 @@ class GalleryPane:
     def more_to_load(self):
         return len(self.entries) < self.total and self.next_page * self.page_size < self.total
 
+    def kinds(self):
+        """! @brief {kind: declaration} of the entry kinds modules declared (add_entry_kind)."""
+        return {k["kind"]: k for k in self.app.module_ui.get("entry_kinds", [])}
+
     def keys(self):
-        """! @brief Keys of the loaded files that open in the viewer (not comics / books / tracks)."""
+        """! @brief Keys of the loaded files that open in the viewer: not audio (it plays in
+        the system player), not a module kind that opens some other way."""
+        kinds = self.kinds()
         return [schema.entry_key(e) for e in self.entries if not schema.is_container(e)
-                and e.get("kind") not in ("book", "audio", "comic")]
+                and e.get("kind") != "audio"
+                and (e.get("kind") not in kinds or kinds[e["kind"]].get("opens") == "viewer")]
 
     def entry(self, key):
         return next((e for e in self.entries if schema.entry_key(e) == key), None)
@@ -300,6 +324,8 @@ class GalleryPane:
 
     def set_album(self, name):
         self.album = name or ""
+        for v in getattr(self, "album_strips", []) + getattr(self.app.viewer, "strips", []):
+            v.refresh()
         info = next((x for x in self.app.albums if x.get("name") == self.album), {})
         dpg.configure_item("gallery_album_bar", show=bool(self.album))
         dpg.set_value("gallery_album_name", "Album: " + self.album)
@@ -307,6 +333,11 @@ class GalleryPane:
         self.load()
 
     def on_tab(self, tab):
+        alias = dpg.get_item_alias(tab) if isinstance(tab, int) else tab
+        view = getattr(self, "panel_views", {}).get(alias)
+        if view is not None:
+            view.refresh()
+            return
         if tab == dpg.get_alias_id("tab_albums") or tab == "tab_albums":
             self.app.bg(lambda: self.app.client.get("/api/albums"),
                         lambda d: self.render_albums(d.get("albums", [])))
@@ -359,7 +390,7 @@ class GalleryPane:
         def go():
             a.set_selection(set())
             a.post("/api/bulk_delete", {"filenames": names}, label="delete", then=lambda r: self.load())
-        a.confirm("Delete {} file(s)? With the trash module on they go to the trash.".format(len(names)), go)
+        a.confirm("Delete {} file(s)? (Where the server keeps a trash, they go there.)".format(len(names)), go)
 
     def select_all_matching(self):
         """! @brief Every file the search matches, every page (gallery.js selectAllMatching)."""
@@ -391,7 +422,7 @@ class GalleryPane:
         w = int(w) - 14
         if w > 50 and abs(w - self.width) > 2:
             self.width = w
-            self.masonry = layout.masonry_for(self.entries, w)
+            self.masonry = layout.masonry_for(self.entries, w, kinds=self.kinds())
             self.dirty = True
         top = dpg.get_y_scroll("gallery_scroll")
         band = (int(top) // 100, int(h) // 100)
@@ -440,8 +471,9 @@ class GalleryPane:
             if kind in ("video",) or (e.get("filename") or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                 dpg.draw_text((x + tw / 2 - 8, y + th / 2 - 12), ">", size=26, color=(255, 255, 255, 200),
                               parent="grid_tiles")
-            elif kind in ("comic", "book"):
-                dpg.draw_text((x + 4, y + 4), kind, size=13, color=(250, 204, 21), parent="grid_tiles")
+            elif kind in self.kinds() and self.kinds()[kind].get("badge"):
+                dpg.draw_text((x + 4, y + 4), schema.plain(self.kinds()[kind]["badge"]), size=13,
+                              color=(250, 204, 21), parent="grid_tiles")
         self.drawn = (int(top) // 100, int(view_h) // 100, len(shown))
         self.dirty = False
         self.hover = None
@@ -468,7 +500,8 @@ class GalleryPane:
 
     def click(self):
         """! @brief A left click on the grid (gallery.js handleGalleryClick): open, Ctrl toggles,
-        Shift extends from the last clicked file; comics and books open as folders."""
+        Shift extends from the last clicked file; an entry of a kind declared to open as a
+        folder (or a container entry) opens its folder, one declared "web" the web app."""
         if not dpg.is_item_hovered("gallery_draw"):
             return
         x, y = dpg.get_drawing_mouse_pos()
@@ -476,10 +509,19 @@ class GalleryPane:
         if i is None or i >= len(self.entries):
             return
         e, a = self.entries[i], self.app
-        if schema.is_container(e):
+        how = (self.kinds().get(e.get("kind")) or {}).get("opens")
+        if schema.is_container(e) or (how == "folder" and e.get("folder")):
             self.set_folder(e["folder"])
             return
+        if how == "web":
+            webbrowser.open(a.api_url)
+            return
         key = schema.entry_key(e)
+        if how == "select":               # nothing to open (a packed archive entry): it selects
+            a.set_selection(a.selected ^ {key})
+            a.anchor = key
+            self.dirty = True
+            return
         ctrl = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
         shift = dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
         if shift:
@@ -516,7 +558,8 @@ class GalleryPane:
         c, v, cw = a.client, a.state.get("thumb_v", ""), max(64, min(320, int(self.masonry.col_w * 1.5)))
 
         def work():
-            status, data = c.get_bytes(path_url("/api/thumb/", rel, v=v))
+            # an entry's own thumbnail route (schema.entry_thumb), else the core's
+            status, data = c.get_bytes(rel if rel.startswith("/api/") else path_url("/api/thumb/", rel, v=v))
             im = imaging.decode(data, cw) if status == 200 else None
             return imaging.to_texture(im) if im is not None else None
 

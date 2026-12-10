@@ -26,6 +26,8 @@ import json as _json
 import time as _time
 from flask import jsonify, request
 
+from modules import ui_kit as _ui
+
 ## @brief The app's media-type registry (host.media), bound by the first importer's register.
 _MT = None
 
@@ -298,6 +300,9 @@ class Importer:
         _register_shared(host)
         base, ep = f"/api/import/{fetcher_id}", f"import_{fetcher_id}"
         for rule, fn, methods, level in (("/state", self.api_state, ["GET"], "read"),
+                                         ("/view", self.api_view, ["GET"], "read"),
+                                         ("/save_form", self.api_save_form, ["POST"], "write"),
+                                         ("/failures_view", self.api_failures_view, ["POST"], "read"),
                                          ("/save", self.api_save, ["POST"], "write"),
                                          ("/run", self.api_run, ["POST"], "write"),
                                          ("/delete", self.api_delete, ["POST"], "write"),
@@ -370,7 +375,11 @@ class Importer:
         return self._jsonify(body)
 
     def api_save(self):
-        d = self._request.get_json(silent=True) or {}
+        out, code = self._save(self._request.get_json(silent=True) or {})
+        return self._jsonify(out), code
+
+    def _save(self, d):
+        """! @brief Save a source ({id, config, secrets, run_now}). @return (reply, status)."""
         sid = int(d.get("id") or 0)
         prev = self.source(sid) if sid else None
         cfg = {k: v for k, v in (d.get("config") or {}).items()}
@@ -381,7 +390,7 @@ class Importer:
         try:
             cfg, secrets, label, prompt = self.validate(cfg, secrets, sid or None)
         except ValueError as e:
-            return self._jsonify({"ok": False, "error": str(e)}), 400
+            return {"ok": False, "error": str(e)}, 400
         now = self._time.time()
         if sid:
             self.update_source(sid, label=label, config=cfg, secrets=secrets, status="needs sign-in" if prompt else "")
@@ -401,7 +410,7 @@ class Importer:
                             enabled=not prompt, queued_now=bool(d.get("run_now")))
         if d.get("run_now") and not prompt:
             self._fetch().enqueue(self.target(sid), folder, self.fid)
-        return self._jsonify({"ok": True, "id": sid, "prompt": prompt})
+        return {"ok": True, "id": sid, "prompt": self._prompt(sid, prompt)}, 200
 
     def api_run(self):
         d = self._request.get_json(silent=True) or {}
@@ -446,7 +455,127 @@ class Importer:
             self.update_source(src["id"], status="")
             self._fetch().watch(self.target(src["id"]), folder_template(src["config"].get("folder"), self.default_folder),
                                 float(src["config"].get("every_h") or 0) or None, self.fid, enabled=True)
+        if res.get("prompt"):
+            res = dict(res, prompt=self._prompt(src["id"], res["prompt"]))
         return self._jsonify({"ok": True, **res})
+
+    def _prompt(self, sid, prompt):
+        """! @brief A validator's prompt ({message, label, button, action, field}) with where
+        its answer goes, so any front end can ask it (modules/ui_kit.py: prompt)."""
+        if not prompt:
+            return prompt
+        return dict(prompt, url=f"/api/import/{self.fid}/action",
+                    body={"id": sid, "action": prompt.get("action")})
+
+    # -- the declared Settings tab (fetch's panels.add_import_tab) --------------------------
+    def _spec(self):
+        return (self._fetch().import_specs or {}).get(self.fid) or {"fields": [], "common": True}
+
+    def api_view(self):
+        """! @brief The tab's status view: one item per source with its state and actions."""
+        t = self.host.core.t
+        T = lambda key, default, **p: t("fetch.ui.imp." + key, default, **p)
+        f = self._fetch()
+        try:
+            f.reconcile()
+        except Exception as e:
+            self.host.logger.warning(f"import {self.fid}: reconcile: {e}")
+        base, form = f"/api/import/{self.fid}", "source"
+        watches = {w["target"]: w for w in f.watches(self.fid)}
+        jobs = f.jobs(self.fid, 60)
+        items, live = [], False
+        for r in self.host.db().execute("SELECT * FROM import_sources WHERE fetcher=? ORDER BY id",
+                                        (self.fid,)).fetchall():
+            src = self._public(r)
+            tgt = self.target(r["id"])
+            w = watches.get(tgt)
+            j = next((x for x in jobs if x["target"] == tgt), None)
+            led = {x["status"]: x["n"] for x in self.host.db().execute(
+                "SELECT status, COUNT(*) n FROM fetch_items WHERE fetcher=? AND scope LIKE ? GROUP BY status",
+                (self.fid, f"{r['id']}:%"))}
+            active = bool(j and j["status"] in ("pending", "downloading"))
+            live = live or active
+            lines = [T("imported", "imported {n}", n=led.get("done", 0))
+                     + (", " + T("ingesting", "{n} ingesting", n=led["queued"]) if led.get("queued") else "")]
+            if led.get("failed"):
+                lines.append({"text": T("failed_n", "{n} failed", n=led["failed"]), "tone": "danger"})
+            if j:
+                st = {"pending": "queued", "downloading": "running"}.get(j["status"], j["status"])
+                when = self._time.strftime("%Y-%m-%d %H:%M", self._time.localtime(j["updated"])) if j["updated"] else ""
+                lines.append("{} {} | {}{}".format(T("st." + st, st), when,
+                                                   T("handed", "handed over {n}", n=j["downloaded"] + (
+                                                       " / {}".format(j["total"]) if j["total"] else "")),
+                                                   " | " + j["message"] if j.get("message") else ""))
+                if j.get("error"):
+                    lines.append({"text": j["error"], "tone": "danger"})
+            else:
+                lines.append(T("never_run", "never run"))
+            fill = dict(src["config"], id=r["id"])
+            acts = []
+            if r["status"]:
+                acts.append(_ui.row_action(T("sign_in_again", "Sign in again"), fill=form, values=fill))
+            elif active:
+                acts.append(_ui.row_action(t("common.stop", "Stop"), url="/api/fetch/cancel", body={"id": j["id"]}))
+            else:
+                acts.append(_ui.row_action(T("import_now", "Import now"), url=base + "/run", body={"id": r["id"]},
+                                           variant="ok"))
+            if led.get("failed"):
+                acts.append(_ui.row_action(T("retry_failed", "Retry failed"), url=base + "/run",
+                                           body={"id": r["id"], "retry_failed": True}))
+                acts.append(_ui.row_action(T("failures", "Failures"), url=base + "/failures_view",
+                                           body={"id": r["id"]}))
+            acts.append(_ui.row_action(t("common.edit", "Edit"), fill=form, values=fill))
+            acts.append(_ui.row_action(t("common.remove", "Remove"), url=base + "/delete", body={"id": r["id"]},
+                                       confirm=T("remove_confirm", "Remove {name}?", name=src["label"]),
+                                       variant="danger"))
+            items.append({"title": src["label"] or tgt, "tone": "danger" if r["status"] else None,
+                          "badge": r["status"] or (T("every_n_h", "every {n}h", n=w["every_h"])
+                                                   if w and w["enabled"] else T("manual", "manual")),
+                          "badge_tone": "danger" if r["status"] else None, "lines": lines,
+                          "progress": {"done": j["downloaded"], "total": j["total"]}
+                          if active and j["total"] else None, "actions": acts})
+        view = {"items": items, "empty": T("none_yet", "None yet."), "live": live}
+        if self.file_source:
+            root = import_root(self.host)
+            entries = []
+            if os.path.isdir(root):
+                for n in sorted(os.listdir(root)):
+                    if not n.startswith(".") and (os.path.isdir(os.path.join(root, n)) or n.lower().endswith(".zip")):
+                        entries.append([n, n + ("" if os.path.isdir(os.path.join(root, n)) else " (zip)")])
+            view["options"] = {"paths": [["", T("choose", "choose...") if os.path.isdir(root)
+                                          else T("folder_missing", "{root} does not exist", root=root)]] + entries}
+        if self.state_extra:
+            extra = self.state_extra() or {}
+            if extra.get("note"):
+                view["note"] = str(extra["note"])
+        return self._jsonify(view)
+
+    def api_save_form(self):
+        """! @brief The tab's form saved: secrets (password fields) apart from the config;
+        ?run=1 imports right away. Answers like /save (a prompt asks for a 2FA code)."""
+        d = self._request.get_json(silent=True) or {}
+        spec = self._spec()
+        secret = {f["key"] for f in spec["fields"] if f.get("secret")}
+        cfg = {k: v for k, v in d.items() if k not in secret and k not in ("id", "filename")}
+        secrets = {k: v for k, v in d.items() if k in secret}
+        body = {"id": int(d.get("id") or 0), "config": cfg, "secrets": secrets,
+                "run_now": self._request.args.get("run") == "1"}
+        data, code = self._save(body)
+        if data.get("ok") and not data.get("prompt"):
+            t = self.host.core.t
+            data["message"] = t("fetch.ui.imp." + ("started" if body["run_now"] else "saved"),
+                                "Saved.", title=self.fid)
+        return self._jsonify(data), code
+
+    def api_failures_view(self):
+        """! @brief A source's failed items as a view (shown in a popup)."""
+        sid = int((self._request.get_json(silent=True) or {}).get("id") or 0)
+        rows = self.host.db().execute("SELECT name, item_key, error, attempts FROM fetch_items "
+                                      "WHERE fetcher=? AND scope LIKE ? AND status='failed' "
+                                      "ORDER BY updated DESC LIMIT 300", (self.fid, f"{sid}:%")).fetchall()
+        return self._jsonify({"ok": True, "view": {"table": {
+            "head": ["item", "tries", "error"],
+            "rows": [[r["name"] or r["item_key"], r["attempts"], r["error"]] for r in rows]}}})
 
     def api_failures(self):
         sid = int(self._request.args.get("id") or 0)

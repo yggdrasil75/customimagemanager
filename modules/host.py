@@ -13,6 +13,8 @@ import time
 import inspect
 from flask import Response, g, has_request_context, jsonify, request
 
+from . import ui_kit
+
 ## @brief The kinds a table can be (see add_table): rebuildable, an index of the
 # files, or data that exists only in the DB.
 TABLE_KINDS = ("cache", "mirrored", "state")
@@ -122,7 +124,10 @@ class Host:
         # declarative UI (see "Declared UI" below): the core's module_ui.js renders
         # these; a module needs no JS of its own for them
         self.ui = {"buttons": [], "sections": [], "left_tabs": [], "controls_tabs": [],
-                   "tile_badges": [], "import_tabs": []}
+                   "tile_badges": [], "panels": [], "entry_kinds": [],
+                   "client_services": [], "custom_ui": []}
+        # the kit modules build panels with (host.kit.form(...)), see modules/ui_kit.py
+        self.kit = ui_kit
         # every route added through add_route: {"rule", "endpoint", "module_id"}
         # (the API documentation groups endpoints by the module that owns them)
         self.routes = []
@@ -482,15 +487,25 @@ class Host:
             out.append((key, mod, where))
         return out
 
-    def register_centre_pane(self, template):
-        """! @brief Add a centre-pane partial (pair with registerMediaMode in JS)."""
+    def register_centre_pane(self, template, *, desktop=None):
+        """! @brief Add a centre-pane partial (pair with registerMediaMode in JS).
+        @param desktop  the panel (add_panel, web=False) the desktop app draws instead."""
         self.centre_panes.append({"template": template,
                                   "module_id": self._current_module})
+        self._custom_ui("centre pane", template, desktop)
 
-    def register_app_modal(self, template):
-        """! @brief Add a modal partial from this module's templates/, rendered into app.html."""
+    def register_app_modal(self, template, *, desktop=None):
+        """! @brief Add a modal partial from this module's templates/, rendered into app.html.
+        @param desktop  the panel the desktop app draws instead (see register_left_pane)."""
         self.app_modals.append({"template": template,
                                 "module_id": self._current_module})
+        self._custom_ui("dialog", template, desktop)
+
+    def _custom_ui(self, kind, name, desktop):
+        """! @brief Note UI a module draws itself on the web page, and the panel the desktop
+        app draws for it (None: none yet - tests/test_module_ui_kit.py lists those)."""
+        self.ui["custom_ui"].append({"kind": kind, "id": str(name), "desktop": desktop,
+                                     "module_id": self._current_module})
 
     def register_search_provider(self, fn, *, feature=None):
         """! @brief Add non-image search results to the gallery.
@@ -528,15 +543,20 @@ class Host:
             "module_id": self._current_module}
 
     def register_left_pane(self, template, *, tab_id=None, label=None, feature=None,
-                           pane_id=None, controls_tab=None, group=None):
+                           pane_id=None, controls_tab=None, group=None, desktop=None):
         """! @brief Add a left-column pane partial and, with `tab_id`, the tab that shows it
         (the page registers it; a module's JS adds behaviour with registerLeftTab({id, onShow})).
         @param feature      permission gating the tab (default tab.<tab_id>).
         @param pane_id      the pane element's id (default <tab_id>_pane).
         @param controls_tab a controls tab shown only while this tab is active.
         @param group        "tools" puts the tab under the bar's More menu always (training
-                            and admin panes); None takes a bar slot while one fits."""
+                            and admin panes); None takes a bar slot while one fits.
+        @param desktop      the id of the panel (add_panel(..., web=False)) the desktop app
+                            draws for this module-drawn pane. Prefer a panel for both front
+                            ends (add_panel) over a template; a module that must draw its own
+                            web UI still gives the desktop app one."""
         self.left_panes.append({"template": template, "module_id": self._current_module})
+        self._custom_ui("left pane", tab_id or template, desktop)
         self._ref_feature(feature, f"left tab {tab_id}")
         if tab_id:
             self.ui["left_tabs"].append({"id": tab_id, "label": label or tab_id, "feature": feature,
@@ -544,7 +564,7 @@ class Host:
                                          "group": group, "module_id": self._current_module})
 
     def register_controls_pane(self, tab_id, template, *, feature=None, label=None,
-                               mode_tab=False, loader=None):
+                               mode_tab=False, loader=None, desktop=None):
         """! @brief Add a controls-pane partial, rendered server-side as #controls_pane_<tab_id>,
         and, with `label`, the tab that shows it (the page registers it; a module's JS adds
         behaviour with registerControlsTab({id, onShow})).
@@ -553,7 +573,9 @@ class Host:
         @param mode_tab  shown only while a left tab claims it (controls_tab=).
         @param loader    name of a page global whose .load(filename) fills the pane when
                          the tab shows (the metadata editors: "exifEditor").
+        @param desktop   the panel the desktop app draws for it (see register_left_pane).
         """
+        self._custom_ui("controls pane", tab_id, desktop)
         self._ref_feature(feature, f"controls tab {tab_id}")
         self.controls_panes.append({
             "tab_id": tab_id, "template": template, "feature": feature,
@@ -576,7 +598,7 @@ class Host:
         rule = f"/api/ui/{mod}/{kind}/{uid}/{name}"
 
         def view():
-            body = request.get_json(silent=True) or {}
+            body = dict(request.args) if request.method == "GET" else (request.get_json(silent=True) or {})
             try:
                 out = fn(body)
             except Exception as e:  # a failing handler answers, it doesn't 500
@@ -590,13 +612,13 @@ class Host:
                 out = {"message": out}
             out.setdefault("success", True)
             return jsonify(out)
-        view.__name__ = f"ui_{kind}_{uid}_{name}"
+        view.__name__ = f"ui_{kind}_{uid}_{name}".replace("/", "_")
         self.add_route(rule, view, feature=feature, level=level, methods=list(methods))
         return rule
 
     def add_button(self, area, uid, label, *, url=None, run=None, needs="file", feature=None,
                    level="write", variant="secondary", title=None, confirm=None, on_done=None,
-                   busy=None, options=None, web_call=None):
+                   busy=None, options=None, web_call=None, opens=None, desktop=None):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
         `viewer_toggles`, `gallery_bulk`, `gallery_tools`, `album_tools`, ...) that POSTs to
         `url` (one of the module's routes, usually) or to a route made here for `run`.
@@ -613,20 +635,27 @@ class Host:
                         "reload" (the gallery), "show_files" (the reply's `files`, gallery
                         entries, replace the gallery listing) or None.
         @param web_call instead of a POST: a call the web page runs to open this module's
-                        own web UI (a dialog in its static JS), e.g. "gdlOpen()". A front
-                        end without that UI (the desktop app) offers to open the web app.
-                        Prefer url / run: only those work everywhere.
+                        own web UI (a dialog in its static JS), e.g. "dupesOpen()". Give
+                        `desktop` too, or the desktop app can only offer the web app.
+                        Prefer url / run / opens: those work everywhere.
         @param confirm  a question asked before running.
         @param busy     the label while running (default: label + "...").
+        @param opens    instead of a POST: open the dialog panel with this id (add_panel,
+                        place="dialog") in every front end, with what `needs` names
+                        (filename / filenames / album) as the dialog's context.
+        @param desktop  with web_call: the dialog panel the desktop app opens instead.
         """
         self._ref_feature(feature, f"button {uid}")
-        if url is None and web_call is None:
+        if web_call is not None:
+            self._custom_ui("button", uid, desktop)
+        if url is None and web_call is None and opens is None:
             url = self._ui_route("button", uid, "run", run, feature=feature, level=level)
         self.ui["buttons"].append({
             "area": area, "id": uid, "label": label, "url": url, "needs": needs,
             "feature": feature, "variant": variant, "title": title, "confirm": confirm,
             "on_done": on_done, "busy": busy, "options": list(options or []),
-            "web_call": web_call, "module_id": self._current_module})
+            "web_call": web_call, "opens": opens or (desktop if web_call else None),
+            "module_id": self._current_module})
 
     def add_settings_section(self, pane, uid, *, title=None, text=None, status_url=None,
                              status=None, actions=(), poll=None, feature=None, order=100,
@@ -678,21 +707,105 @@ class Host:
             "feature": feature, "status_url": status_url, "actions": acts, "mount": mount,
             "module_id": self._current_module})
 
-    def add_import_tab(self, tab_id, label, *, fetcher, title, fields, intro="", sources_label="Sources",
-                       add_label="Add", icon="\U0001f4e5", admin_only=True, common=True):
-        """! @brief A library-importer settings tab (Immich, Takeout, iCloud...): the tab plus
-        the shared importer UI of the fetch module (its ImportKit), described here.
-        @param fetcher  the fetch source id (/api/import/<fetcher>/...).
-        @param fields   [{"key", "label", "kind": text|number|toggle|select|path, "default"?,
-                         "help"?, "secret"?, "placeholder"?, "options"?: [[value, label]]}].
-        @param intro    HTML shown above the sources.
-        @param common   add the shared schedule fields.
+    # -- panels: declared UI made of blocks (modules/ui_kit.py) ----------------
+    def add_panel(self, pid, title, *, place, blocks, feature=None, level="read", icon="",
+                  order=100, admin_only=False, group="modules", web=True):
+        """! @brief A panel every front end draws from this declaration: blocks (text, a status
+        view, forms with actions) in a place (left tab, controls tab, Settings tab or pane,
+        dialog, or a host such as the web trainer's sub-tabs). See modules/ui_kit.py.
+        @param feature  the permission to see it (read) and that run= actions need.
+        @param web      False: only the desktop app draws it (the counterpart of a pane the
+                        module draws itself on the web page, see register_left_pane).
+        Callables in the blocks (status(fn), action(run=fn), form(fields_url=fn)) get
+        routes under /api/ui/<module>/panel/<id>/..., gated on `feature`.
         """
-        self.add_settings_tab(tab_id, label, icon=icon, admin_only=admin_only)
-        self.ui["import_tabs"].append({
-            "tab": tab_id, "fetcher": fetcher, "title": title, "intro": intro, "fields": list(fields),
-            "sourcesLabel": sources_label, "addLabel": add_label, "common": common,
-            "module_id": self._current_module})
+        where = ui_kit.parse_place(place)
+        if any(p["id"] == pid for p in self.ui["panels"]):
+            raise ValueError(f"panel {pid!r} is already declared")
+        self._ref_feature(feature, f"panel {pid}")
+        out = []
+        for i, b in enumerate(blocks or ()):
+            out.append(self._panel_block(pid, b, i, feature))
+        if where["kind"] == "settings" and not where["arg"]:
+            self.add_settings_tab(pid, title, icon=icon, admin_only=admin_only, group=group)
+        self.ui["panels"].append({"id": pid, "title": title, "place": place, "where": where,
+                                  "blocks": out, "feature": feature, "level": level, "icon": icon,
+                                  "order": order, "web": bool(web), "module_id": self._current_module})
+        return pid
+
+    def extend_panel(self, pid, blocks):
+        """! @brief Add blocks to another module's panel (gallery-dl's site login in the Fetch
+        dialog). They show only while the adding module is on; the panel must be declared
+        already (put its module in your MANIFEST "requires")."""
+        panel = next((p for p in self.ui["panels"] if p["id"] == pid), None)
+        if panel is None:
+            raise ValueError(f"extend_panel: no panel {pid!r}")
+        n = len(panel["blocks"])
+        for i, b in enumerate(blocks or ()):
+            blk = self._panel_block(pid, b, n + i, panel["feature"])
+            blk["module_id"] = self._current_module
+            panel["blocks"].append(blk)
+
+    def _panel_block(self, pid, b, i, feature):
+        """! @brief A block as stored: callables become routes of the registering module."""
+        b = dict(b)
+        kind = b.get("type")
+        bid = b.get("id") or f"b{i}"
+        b["id"] = bid
+        if kind == "status":
+            if callable(b["url"]):
+                fn = b["url"]
+                b["url"] = self._panel_route(pid, f"{bid}/view", lambda body, fn=fn: fn(),
+                                             feature=feature, level="read", methods=("GET",))
+        elif kind == "form":
+            if callable(b.get("fields_url")):
+                fn = b["fields_url"]
+                b["fields_url"] = self._panel_route(
+                    pid, f"{bid}/fields", lambda body, fn=fn: fn(body.get("values") or {}, body.get("changed")),
+                    feature=feature, level="read")
+            acts = []
+            for a in b.get("actions") or ():
+                acts.append(self._panel_action(pid, bid, a, feature))
+            b["actions"] = acts
+        elif kind != "text":
+            raise ValueError(f"panel {pid}: unknown block type {kind!r}")
+        return b
+
+    def _panel_action(self, pid, bid, a, feature):
+        a = dict(a)
+        if a.get("run") is not None:
+            a["url"] = self._panel_route(pid, f"{bid}/{a['id']}", a["run"], feature=feature,
+                                         level=a.get("level", "write"))
+        a.pop("run", None)
+        return a
+
+    def _panel_route(self, pid, name, fn, *, feature, level, methods=("POST",)):
+        """! @brief A route for a panel callable (shares _ui_route's reply handling)."""
+        return self._ui_route("panel", pid, name, fn, feature=feature, level=level, methods=methods)
+
+    def add_entry_kind(self, kind, *, label=None, aspect=None, opens="folder", badge=None):
+        """! @brief How front ends treat gallery entries of a kind a module lists (search
+        provider entries with "kind": "comic"): the tile's shape and what a click does.
+        @param aspect  (w, h) of the tile when the entry has no size of its own (books 2:3).
+        @param opens   "folder" (open the entry's folder), "viewer" (the file viewer),
+                       "web" (the web app; a module reader), "system" (the OS's app) or
+                       "select" (nothing to open - a packed archive entry: a click selects it).
+        An entry may carry `thumb_url` (a GET route of the module, "/api/...") for its
+        tile when /api/thumb has nothing for it.
+        @param badge   text drawn on the tile (default: label).
+        """
+        if opens not in ("folder", "viewer", "web", "system", "select"):
+            raise ValueError(f"entry kind {kind}: opens must be folder | viewer | web | system | select")
+        self.ui["entry_kinds"].append({"kind": kind, "label": label or kind,
+                                       "aspect": list(aspect) if aspect else None, "opens": opens,
+                                       "badge": badge if badge is not None else (label or kind),
+                                       "module_id": self._current_module})
+
+    def offer_client_service(self, name, **spec):
+        """! @brief Something a front end may do with this server that a module provides
+        (the desktop app pairs for the encrypted link through "device_pairing":
+        save_url=, key_url=). Front ends know the service names, never the module."""
+        self.ui["client_services"].append({"name": name, **spec, "module_id": self._current_module})
 
     def add_tile_badge(self, field, text, *, title=None, tone="accent", feature=None, when=None):
         """! @brief A badge on every gallery tile whose row has `field` (a file enricher's

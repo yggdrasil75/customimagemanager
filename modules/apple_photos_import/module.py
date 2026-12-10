@@ -56,7 +56,7 @@ def register(host):
         """! @brief This module's text `key` ("apple_photos_import.<key>" in locales/)."""
         return host.core.t("apple_photos_import." + key, None, **params)
 
-    host.add_import_tab(
+    fetch.add_import_tab(
         "icloud_import", "iCloud Photos", fetcher="icloud", title="iCloud Photos",
         sources_label="Apple IDs", add_label="Sign in with an Apple ID",
         intro="Pulls your iCloud Photos library straight from iCloud - no Mac or iPhone app needed - and, with a "
@@ -79,7 +79,7 @@ def register(host):
             {"key": "keep_days", "label": "...but keep the last (days) in iCloud", "kind": "number", "default": 30},
             {"key": "keep_favorites", "label": "...and never remove favourites", "kind": "toggle", "default": True},
         ])
-    host.add_import_tab(
+    fetch.add_import_tab(
         "apple_export_import", "Apple export import", fetcher="apple_export", title="Import Apple's data export",
         sources_label="Exports", add_label="Add an export (or a folder exports arrive in)",
         intro="Imports Apple's data export: privacy.apple.com → <i>Request a copy of your data</i> → <b>iCloud "

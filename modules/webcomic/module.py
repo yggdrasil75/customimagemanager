@@ -61,7 +61,7 @@ def register(host):
         return
     fetch = host.get_service("fetch")
 
-    host.add_import_tab(
+    fetch.add_import_tab(
         TAB, "Webcomics", fetcher=FETCHER, title="Webcomic subscriptions",
         sources_label="Webcomics", add_label="Follow a webcomic", icon="\U0001f4d6", common=False,
         intro="Paste the URL of the page to start from (usually page 1) and, ideally, the page after it: the "

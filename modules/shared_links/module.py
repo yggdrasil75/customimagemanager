@@ -25,6 +25,7 @@ import zipfile
 from datetime import datetime, timezone
 
 from flask import jsonify, request, render_template, send_file, abort, make_response
+from modules import ui_kit as ui
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -43,7 +44,7 @@ MANIFEST = {
     "requires":    [],
     "pip":         [],
     "pip_optional": ["qrcode"],
-    "assets":      ["shared_links.css", "shared_links.js"],
+    "assets":      [],
 }
 
 FEATURE = "shared_links"
@@ -378,9 +379,11 @@ def register(host):
         return jsonify({"success": True, "links": [_public(r) for r in rows]})
 
     def api_create():
-
         """! @brief POST /api/shared_links/create: a new album or files link."""
-        data = request.get_json(silent=True) or {}
+        return _create(request.get_json(silent=True) or {})
+
+    def _create(data):
+        """! @brief Create a link from {kind, album | files, title, ...}. @return a reply."""
         kind = str(data.get("kind") or "").strip()
         if kind not in KINDS:
             return jsonify({"success": False, "error": tr("msg.bad_kind")}), 400
@@ -409,9 +412,11 @@ def register(host):
         return jsonify({"success": True, "link": _public(links.get(token))})
 
     def api_update():
-
         """! @brief POST /api/shared_links/update: change a link's fields (omitted fields keep)."""
-        data = request.get_json(silent=True) or {}
+        return _update(request.get_json(silent=True) or {})
+
+    def _update(data):
+        """! @brief Change a link's fields ({token, ...}; omitted fields keep). @return a reply."""
         row = links.get(str(data.get("token") or ""))
         if row is None:
             return jsonify({"success": False, "error": tr("msg.unknown_link")}), 404
@@ -458,7 +463,7 @@ def register(host):
             return jsonify({"success": False, "error": tr("msg.not_yours")}), 403
         host.db().execute("DELETE FROM shared_links WHERE token=?", (row["token"],))
         host.db().commit()
-        return jsonify({"success": True})
+        return jsonify({"success": True, "message": tr("ui.deleted")})
 
     def api_qr(token):
 
@@ -667,7 +672,126 @@ def register(host):
     host.on("file.deleted", lambda rel_path, **kw: links.drop_file(rel_path))
     host.on("file.renamed", lambda old_rel, new_rel, **kw: links.repoint(old_rel, new_rel))
 
-    host.add_asset("shared_links.css", kind="css")
-    host.add_asset("shared_links.js")
+    _declare_ui(host, tr, links, api_list, _create, _update, _public)
     host.provide_service("shared_links", {"get": links.get, "members": links.members, "url": _url})
     host.logger.info("shared_links module registered")
+
+def _declare_ui(host, tr, links, list_route, create, update, public):
+    """! @brief Shared links' UI, declared (no script, no CSS): "Share link" on the bulk bar
+    (the selection), the editor (the open file) and the album bar (the open album) opens
+    the link dialog with that target; saving shows the URL and its QR code. Settings >
+    Account & sharing lists the links with Edit / Delete."""
+    def T(key, **p):
+        return tr("ui." + key, **p)
+
+    def Tn(key, n):
+        return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
+
+    def when(t):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "-"
+
+    def target():
+        """! @brief The dialog's target from its context: a link (edit), files or an album."""
+        a = request.args
+        if a.get("token"):
+            return {"token": a["token"]}
+        files = ui.arg_list(a, "filenames") or ([a["filename"]] if a.get("filename") else [])
+        if files:
+            return {"files": files}
+        return {"album": a.get("album") or ""}
+
+    def dialog():
+        t = target()
+        if "token" in t:
+            row = links.get(t["token"])
+            if row is None:
+                return {"state": tr("msg.unknown_link"), "state_tone": "danger",
+                        "forms": {"link": {"hidden": True}}}
+            link = public(row)
+            days = max(0, int((link["expires"] - time.time()) / 86400 + 0.999)) if link.get("expires") else None
+            return {"state": T("edit_title"), "lines": [link["url"]],
+                    "note": T("f.pw_unchanged") if link.get("has_password") else None,
+                    "forms": {"link": {"values": {
+                        "title": link.get("title") or "", "description": link.get("description") or "",
+                        "expires_days": days, "allow_download": bool(link["allow_download"]),
+                        "allow_upload": bool(link["allow_upload"]), "show_metadata": bool(link["show_metadata"])}}}}
+        if t.get("files"):
+            return {"state": Tn("n_files", len(t["files"]))}
+        if t.get("album"):
+            return {"state": T("target_album", album=t["album"]), "forms": {"link": {"values": {"title": t["album"]}}}}
+        return {"state": T("select_first"), "state_tone": "warn", "forms": {"link": {"hidden": True}}}
+
+    def save(body):
+        days = body.get("expires_days")
+        data = {k: body.get(k) for k in ("title", "description", "allow_download", "allow_upload", "show_metadata")
+                if k in body}
+        data["expires_days"] = float(days) if days not in (None, "", 0, "0") else None
+        pw = str(body.get("password") or "")
+        if body.get("token"):
+            data["token"] = body["token"]
+            if pw == "-":
+                data["password"] = ""
+            elif pw:
+                data["password"] = pw
+            r = update(data)
+        else:
+            files = body.get("filenames") or ([body["filename"]] if body.get("filename") else [])
+            data.update({"kind": "files", "files": files} if files else {"kind": "album", "album": body.get("album")})
+            if pw:
+                data["password"] = pw
+            r = create(data)
+        resp = r[0] if isinstance(r, tuple) else r
+        d = resp.get_json() or {}
+        if not d.get("success"):
+            return {"success": False, "error": d.get("error") or T("save_failed")}
+        link = d["link"]
+        return {"view": {"state": T("copy_prompt"), "pre": link["url"], "link": {"url": link["url"], "label": T("open")},
+                         "image": {"src": "/api/shared_links/{}/qr.png".format(link["token"]), "alt": T("qr_missing")}}}
+
+    host.add_panel("share_link", T("share_link"), place="dialog", feature=FEATURE, blocks=[
+        ui.status(dialog, id="target"),
+        ui.form("link", [
+            ui.field("title", T("f.title"), placeholder=T("f.title_ph")),
+            ui.field("description", T("f.description"), "textarea", rows=2),
+            ui.field("password", T("f.password"), placeholder=T("f.none")),
+            ui.field("expires_days", "{} ({})".format(T("f.expires_in"), T("f.days")), "number", min=0,
+                     placeholder=T("f.never")),
+            ui.field("allow_download", T("f.allow_download"), "toggle", default=True),
+            ui.field("allow_upload", T("f.allow_upload"), "toggle", default=False),
+            ui.field("show_metadata", T("f.show_metadata"), "toggle", default=True),
+        ], actions=[ui.action("save", T("create"), run=save, variant="primary", on_done="close")]),
+    ])
+    for area, needs, tip in (("gallery_bulk", "selection", "share_selection_tip"),
+                             ("editor_actions", "file", "share_file_tip"),
+                             ("album_tools", "album", "share_album_tip")):
+        host.add_button(area, "share_" + needs, T("share_link"), opens="share_link", needs=needs,
+                        feature=FEATURE, title=T(tip))
+
+    def mine():
+        items = []
+        for l in list_route().get_json().get("links") or []:
+            what = T("list.album", album=l["album"]) if l["kind"] == "album" else Tn("n_files", l.get("count") or 0)
+            flags = ", ".join(T("list.flag_" + f) for f, on in (
+                ("download", l["allow_download"]), ("upload", l["allow_upload"]),
+                ("metadata", l["show_metadata"]), ("password", l["has_password"])) if on)
+            meta = " | ".join(x for x in (
+                T("list.created", when=when(l["created"])) + (" " + T("list.by", user=l["created_by"])
+                                                              if l.get("created_by") else ""),
+                T("list.expires", when=when(l["expires"])) if l.get("expires") else T("list.never_expires"),
+                T("list.views.{}".format("one" if l.get("views") == 1 else "other"), n=l.get("views") or 0),
+                flags) if x)
+            items.append({"title": "{} - {}".format(l.get("title") or l.get("album") or T("list.untitled"), what),
+                          "badge": T("list.expired") if l.get("expired") else None, "badge_tone": "danger",
+                          "lines": [l["url"], meta],
+                          "actions": [ui.row_action(host.core.t("common.edit", "Edit"), open="share_link",
+                                                    context={"token": l["token"]}),
+                                      ui.row_action(host.core.t("common.delete", "Delete"),
+                                                    url="/api/shared_links/delete", body={"token": l["token"]},
+                                                    variant="danger", confirm=T("delete_confirm"))]})
+        return {"items": items, "empty": T("list.empty")}
+
+    host.add_panel("shared_links_list", T("list.heading"), place="settings:sharing", feature=FEATURE, blocks=[
+        ui.text(T("list.heading"), id="heading", tone="ok"),
+        ui.text(T("list.intro"), id="intro"),
+        ui.status(mine, id="links"),
+    ])

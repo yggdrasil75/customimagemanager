@@ -34,6 +34,8 @@ import time
 
 from flask import jsonify, request
 
+from modules import ui_kit as ui
+
 import model_registry
 
 MANIFEST = {
@@ -44,7 +46,7 @@ MANIFEST = {
     "core":        False,
     "requires":    [],
     "pip":         [],
-    "assets":      ["stats.js"],
+    "assets":      [],
 }
 
 FEATURE = "stats"
@@ -127,7 +129,6 @@ def register(host):
             value   TEXT NOT NULL DEFAULT '{}',
             updated REAL NOT NULL DEFAULT 0
         );""", kind="cache")
-    host.add_asset("stats.js")
 
     measure_lock = threading.Lock()
     measuring = {"on": False}
@@ -387,7 +388,8 @@ def register(host):
             ok = tm.pause_source(name)
         if not ok:
             return jsonify({"success": False, "error": "unknown source '%s'" % name}), 404
-        return jsonify({"success": True, "source": name, "paused": tm.paused_sources()})
+        return jsonify({"success": True, "source": name, "paused": tm.paused_sources(),
+                        "message": core.t("stats.ui." + ("resumed" if resume else "paused_src"), None, name=name)})
 
     def api_pause():
         """! @brief Pause a worker source (admin)."""
@@ -427,6 +429,8 @@ def register(host):
     host.add_route("/api/stats/measure", api_measure, methods=["POST"], feature=FEATURE, level="write",
                    admin=True)
 
+    _declare_ui(host, api_jobs, api_server)
+
     # -- Settings -> Info ------------------------------------------------------------
     def _info_section():
         counts = library_counts()
@@ -445,3 +449,143 @@ def register(host):
     host.provide_service("stats", {"server_stats": server_stats, "measure_library": measure_library,
                                    "library_bytes": library_bytes})
     log.info("stats module registered")
+
+
+def _fmt_bytes(b):
+    """! @brief 1536 -> "1.5 KB"."""
+    b, i, units = float(b or 0), 0, ("B", "KB", "MB", "GB", "TB")
+    while b >= 1024 and i < len(units) - 1:
+        b, i = b / 1024, i + 1
+    return "{:.1f} {}".format(b, units[i]) if i else "{} B".format(int(b))
+
+
+def _fmt_secs(s):
+    """! @brief Seconds as "1.23 s"; "-" when unknown."""
+    return "-" if s is None else ("{} s".format(round(s)) if s >= 100 else "{:.2f} s".format(s))
+
+
+def _fmt_uptime(s):
+    """! @brief Seconds as "2d 03h 04m"."""
+    s = max(0, int(s or 0))
+    d, h, m = s // 86400, (s % 86400) // 3600, (s % 3600) // 60
+    return ("{}d ".format(d) if d else "") + "{:02d}h {:02d}m".format(h, m)
+
+
+def R(x):
+    """! @brief round() for display: an unbounded figure (inf headroom) stays as it is."""
+    try:
+        return round(x)
+    except (OverflowError, ValueError, TypeError):
+        return x
+
+
+def _declare_ui(host, jobs_route, server_route):
+    """! @brief Settings > Stats & jobs, declared (no script): Jobs - the memory / VRAM /
+    pool bars, a summary, every worker source with Pause / Resume, what runs now and the
+    recent jobs, re-read every 3 s - and Server: counts, storage bars, DB, users, models."""
+    def T(key, **p):
+        return host.core.t("stats.ui." + key, None, **p)
+
+    def C(key):
+        return T("col." + key)
+
+    def bar(label, used, total, text):
+        return {"title": label, "lines": [text], "progress": {"done": used, "total": total} if total else None,
+                "tone": "danger" if total and used / total > 0.9 else None}
+
+    def when(t):
+        return time.strftime("%H:%M:%S", time.localtime(t)) if t else "-"
+
+    def jobs():
+        d = jobs_route().get_json()
+        st, p = d["status"], d.get("pressure") or {}
+        items = [bar(T("memory"), st["rss_mb"] + st["committed_mb"], st["mem_budget_mb"],
+                     T("mem_text", used=R(st["rss_mb"]), committed=R(st["committed_mb"]),
+                       budget=st["mem_budget_mb"], headroom=R(st["mem_headroom_mb"])))
+                 if st.get("mem_budget_mb", 0) > 0 else
+                 bar(T("memory"), 0, 0, T("mem_no_budget", used=R(st.get("rss_mb") or 0)))]
+        if st.get("vram_budget_mb", 0) > 0:
+            items.append(bar(T("vram"), st["committed_vram_mb"], st["vram_budget_mb"],
+                             T("vram_text", used=R(st["committed_vram_mb"]), budget=st["vram_budget_mb"],
+                               headroom=R(st["vram_headroom_mb"]))))
+        items.append(bar(T("pool"), p.get("busy") or 0, p.get("spare") or 0,
+                         T("pool_text", busy=p.get("busy") or 0, spare=p.get("spare") or 0,
+                           total=st.get("max_slots") or 0, reserved=st.get("reserved") or 0)
+                         + (T("saturated") if p.get("saturated") else "")))
+        sources = d.get("sources") or {}
+        names = sorted(sources)            # a stable order: Pause never moves under the pointer
+        rows, running = [], []
+        for n in names:
+            s = sources[n]
+            for j in s.get("running_jobs") or []:
+                running.append((n, j))
+            state = T("paused") if s.get("paused") else (T("error") if s.get("last_error") else "")
+            rows.append({"cells": [n, s.get("running") or "", s["done"], s["failed"], _fmt_secs(s.get("avg_seconds")),
+                                   _fmt_secs(s.get("last_seconds")), _fmt_secs(s.get("max_seconds")), state],
+                         "tone": "warn" if s.get("paused") else ("danger" if s.get("last_error") else
+                                                                 (None if s.get("running") else "muted")),
+                         "actions": [ui.row_action(T("resume" if s.get("paused") else "pause"),
+                                                   url="/api/stats/jobs/" + ("resume" if s.get("paused") else "pause"),
+                                                   body={"source": n}, variant="ok" if s.get("paused") else "warn")]})
+        running.sort(key=lambda x: -(x[1].get("seconds") or 0))
+        q = d.get("upload_queue") or {}
+        paused_n = sum(1 for n in names if sources[n].get("paused"))
+        summary = " - ".join(x for x in (
+            T("sum_running", n=len(running)),
+            T("sum_busy", n=sum(1 for n in names if sources[n].get("running")), total=len(names))
+            + (", " + T("n_paused", n=paused_n) if paused_n else ""),
+            T("sum_queue") + " " + (", ".join("{} {}".format(k, v) for k, v in q.items()) or T("empty"))) if x)
+        hist = d.get("history") or []
+        return {"state": summary, "live": True, "items": items,
+                "lines": [T("gpu_line", gpu=st.get("gpu_kind") or T("none"), state=T("idle" if st.get("idle") else "active"),
+                            s=R(st.get("seconds_since_activity") or 0))],
+                "table": {"head": [C("source"), C("running"), C("done"), C("failed"), C("avg"), C("last"), C("max"),
+                                   C("state")], "rows": rows} if rows else None,
+                "rows": [{"label": n, "value": "{} - {}".format(j.get("key") or "", _fmt_secs(j.get("seconds")))}
+                         for n, j in running[:20]],
+                "log": [{"at": j.get("started"), "text": "{} {} {} {}".format(
+                    j["source"], j.get("key") or "", _fmt_secs(j.get("seconds")),
+                    T("ok") if j.get("ok") else (j.get("error") or "")[:60])} for j in hist[:30]],
+                "note": None if names else T("no_sources")}
+
+    def server():
+        d = server_route().get_json()
+        lib, disk, dbi = d.get("library") or {}, d.get("disk") or {}, d.get("db") or {}
+        users, models = d.get("users") or {}, d.get("models") or {}
+        items = [bar(T("drive"), disk.get("used") or 0, disk.get("total") or 0,
+                     T("drive_text", used=_fmt_bytes(disk.get("used")), free=_fmt_bytes(disk.get("free")),
+                       total=_fmt_bytes(disk.get("total"))))]
+        if d.get("app"):
+            items.append(bar(T("app"), d["app"].get("total") or 0, disk.get("total") or 0,
+                             T("app_text", total=_fmt_bytes(d["app"].get("total")),
+                               outside=_fmt_bytes(d["app"].get("outside")))))
+        items.append(bar(T("library"), lib.get("bytes") or 0, disk.get("total") or 0,
+                         T("measuring") if lib.get("bytes") is None else
+                         "{} ({})".format(_fmt_bytes(lib["bytes"]), lib.get("source") or "")))
+        mods = d.get("modules") or {}
+        lines = [T("files", n=lib.get("files") or 0, images=lib.get("images") or 0, videos=lib.get("videos") or 0,
+                   audio=lib.get("audio") or 0, books=lib.get("books") or 0),
+                 T("db_line", size=_fmt_bytes(dbi.get("bytes")), path=dbi.get("path") or "",
+                   thumbs=_fmt_bytes(dbi.get("thumbs_bytes"))),
+                 T("users_line", users="-" if users.get("count") is None else users["count"],
+                   mods=mods.get("enabled") or 0, mods_total=mods.get("total") or 0, models=models.get("loaded") or 0,
+                   models_total=models.get("registered") or 0, mb=models.get("loaded_mb") or 0)]
+        lines += ["  {} - {} MB{}".format(m["key"], R(m["cost_mb"]), " (gpu)" if m.get("gpu") else "")
+                  for m in models.get("items") or []]
+        lines.append(T("uptime", t=_fmt_uptime(d.get("uptime_seconds")))
+                     + (T("version", v=d["version"]) if d.get("version") is not None else "")
+                     + "; Python {}; {}".format(d.get("python"), d.get("platform")))
+        usage = users.get("usage") or []
+        return {"lines": lines, "items": items,
+                "table": {"head": [T("per_user"), C("files"), C("size"), C("limit")], "rows": [
+                    [u["username"] + (T("is_admin") if u.get("is_admin") else "") + (T("orphan") if u.get("orphan") else ""),
+                     u["files"], _fmt_bytes(u["bytes"]),
+                     T("of_limit", limit=_fmt_bytes(u["limit_bytes"]), pct=u["percent"])
+                     if u.get("limit_bytes") is not None else T("no_limit")] for u in usage]} if usage else None}
+
+    host.add_panel("stats_panel", "Stats & jobs", place="settings:" + TAB, feature=FEATURE, blocks=[
+        ui.text(T("jobs"), id="jobs_h", tone="ok"),
+        ui.status(jobs, id="jobs", poll=3),
+        ui.text(T("server"), id="server_h", tone="ok"),
+        ui.status(server, id="server"),
+    ])

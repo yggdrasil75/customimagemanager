@@ -571,8 +571,13 @@ function renderGallery(files){
     div.id=`t_${sid}`;
     div.dataset.filename=f;
     div.dataset.kind=isVideoFile(f)?'video':'image';
-    div.dataset.src=`/api/thumb/${encodeURIComponent(f)}${window.CIM_THUMB_V?'?v='+window.CIM_THUMB_V:''}`;
-    div.addEventListener('click', e => handleGalleryClick(e, f));
+    // a module's entry may bring its own thumbnail route; a kind declared opens "select"
+    // (host.add_entry_kind: nothing to open, a packed archive entry) only selects
+    const ek=item.kind && ((window.CIM_MODULE_UI||{}).entry_kinds||[]).find(k=>k.kind===item.kind);
+    div.dataset.src=(typeof item.thumb_url==='string' && item.thumb_url.startsWith('/api/')) ? item.thumb_url
+      : `/api/thumb/${encodeURIComponent(f)}${window.CIM_THUMB_V?'?v='+window.CIM_THUMB_V:''}`;
+    if(ek && ek.opens==='select') div.addEventListener('click', () => { toggleSelect(f); lastClickedFile=f; });
+    else div.addEventListener('click', e => handleGalleryClick(e, f));
     div.style.aspectRatio=(item.width&&item.height)?`${item.width}/${item.height}`:'1/1';
     div.innerHTML=`<div class="skeleton"></div>
       <img alt="">

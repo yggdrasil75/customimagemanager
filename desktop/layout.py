@@ -75,14 +75,20 @@ class Masonry:
         return i if ry <= y <= ry + rh else None
 
 
-def masonry_for(entries, width, column=COLUMN, gap=GAP):
-    """! @brief A Masonry with one tile per gallery entry (its width / height; books 2:3)."""
+def tile_size(e, kinds=None):
+    """! @brief A gallery entry's (width, height): its own, else its declared kind's aspect
+    (host.add_entry_kind: books 2:3). @param kinds  {kind: declaration}."""
+    k = (kinds or {}).get(e.get("kind"))
+    if k and k.get("aspect") and not (e.get("width") and e.get("height") and e.get("kind") != k["kind"]):
+        return tuple(k["aspect"])
+    return e.get("width") or 0, e.get("height") or 0
+
+
+def masonry_for(entries, width, column=COLUMN, gap=GAP, kinds=None):
+    """! @brief A Masonry with one tile per gallery entry (tile_size)."""
     m = Masonry(width, column, gap)
     for e in entries:
-        if e.get("kind") == "book":
-            m.add(2, 3)
-        else:
-            m.add(e.get("width") or 0, e.get("height") or 0)
+        m.add(*tile_size(e, kinds))
     return m
 
 

@@ -8,9 +8,6 @@
   },
   "ui": {
     "jobs": "Jobs",
-    "tab_sources": "Sources",
-    "tab_running": "Running",
-    "tab_recent": "Recent",
     "server": "Server",
     "resumed": "Resumed {name}",
     "paused_src": "Paused {name}",
@@ -43,7 +40,10 @@
       "elapsed": "elapsed",
       "started": "started",
       "time": "time",
-      "result": "result"
+      "result": "result",
+      "files": "files",
+      "size": "size",
+      "limit": "limit"
     },
     "no_sources": "No worker sources registered.",
     "nothing_running": "Nothing running.",

@@ -138,7 +138,22 @@ def test_admin_views(app, client, auth_on):
 
 def test_feature_and_tab_registered(host, app):
     assert any(t.get("id") == "sessions" for t in host.settings_tabs)
-    assert any(a["module_id"] == "sessions" and a["filename"] == "sessions.js" for a in host.assets)
+    # a declared panel, not a script: every front end draws it
+    assert not any(a["module_id"] == "sessions" for a in host.assets)
+    assert any(p["id"] == "sessions" and p["where"]["kind"] == "settings" for p in host.ui["panels"])
     cat = app.features.catalog() if hasattr(app, "features") else host.core.features.catalog()
     keys = {f["key"] for s in cat["sections"] for f in s["features"]}
     assert "sessions" in keys
+
+
+def test_panel_lists_my_devices_and_acts_on_them(app, client, host):
+    """The panel's view lists the caller's sessions with Rename / Log out; its admin form
+    shows for an admin only; actions post to the module's routes."""
+    p = next(p for p in client.get("/api/module_ui").get_json()["panels"] if p["id"] == "sessions")
+    urls = {b["id"]: b.get("url") for b in p["blocks"]}
+    v = client.get(urls["mine"]).get_json()
+    assert v["success"] and "items" in v
+    if v["items"]:
+        acts = {a["url"] for a in v["items"][0]["actions"]}
+        assert {"/api/sessions/label", "/api/sessions/revoke"} <= acts
+    assert "hidden" in v["forms"]["admin"]

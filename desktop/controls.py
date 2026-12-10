@@ -7,15 +7,16 @@ description (ext area description_tools), the AI picker, the modules' AI tools
 (ext area ai_tools), Reconcile and the status line. Edits save by themselves a
 moment after the last change (gallery.js triggerAutosave).
 
-Module controls tabs (register_controls_pane) are server-rendered HTML the
-window cannot draw; their tabs say so and open the web app.
+Module controls tabs that are declared panels (add_panel place "controls") are drawn
+here (panels.py); a pane a module draws with its own page script shows the panel it
+declared for the desktop, else offers the web app.
 """
 
 import webbrowser
 
 import dearpygui.dearpygui as dpg
 
-from . import layout, schema
+from . import layout, panels, schema
 
 AUTOSAVE = 1.0             # seconds after the last edit
 AMBER = (245, 158, 11)
@@ -34,9 +35,24 @@ class ControlsPane:
         self.pending = None          # the file an unsaved edit belongs to
 
     def build(self, parent):
-        with dpg.tab_bar(tag="controls_tabs", parent=parent):
+        with dpg.tab_bar(tag="controls_tabs", parent=parent, callback=lambda s, v: self.on_tab(v)):
             with dpg.tab(label="Editor", tag="controls_tab_main"):
                 self.build_editor()
+
+    def on_tab(self, tab):
+        """! @brief A controls tab shown: a declared panel re-reads its views for the open file."""
+        alias = dpg.get_item_alias(tab) if isinstance(tab, int) else tab
+        view = getattr(self, "panel_views", {}).get(alias)
+        if view is not None:
+            view.refresh()
+
+    def file_opened(self):
+        """! @brief The open file changed: the strips and the visible panel tab follow it."""
+        for v in getattr(self, "strips", []):
+            v.refresh()
+        cur = dpg.get_value("controls_tabs")
+        if cur is not None:
+            self.on_tab(cur)
 
     def build_editor(self):
         a = self.app
@@ -93,23 +109,36 @@ class ControlsPane:
     # -- what the modules declare -------------------------------------------------------
     def declared(self):
         a = self.app
+        self.strips = []
         for area, holder in (("editor_actions", "editor_actions_ext"), ("description_tools", "description_tools")):
             dpg.delete_item(holder, children_only=True)
             for b in schema.buttons_for(a.module_ui, (area,), needs="file"):
                 a.declared_button(b, holder)
+            self.strips += panels.build_strips(a, area, holder)
         dpg.delete_item("ext_ai_tools", children_only=True)
         for b in schema.buttons_for(a.module_ui, ("ai_tools",), needs="file"):
             with dpg.group(horizontal=True, parent="ext_ai_tools"):
                 a.declared_button(b, dpg.last_container())
-        # module controls tabs: drawn by their own JS on the web page
+        # module controls tabs: declared panels drawn here; a pane a module draws with its
+        # own page script shows its desktop panel (register_controls_pane(desktop=)), else
+        # offers the web app
         for t in list(dpg.get_item_children("controls_tabs", 1) or []):
             if dpg.get_item_alias(t) not in ("controls_tab_main",) and dpg.get_item_type(t).endswith("mvTab"):
                 dpg.delete_item(t)
+        self.panel_views = {}
+        covered = {c["id"] for c in a.module_ui.get("custom_ui", []) if c.get("desktop")}
         for t in a.module_ui.get("controls_tabs", []):
+            if t["id"] in covered or schema.panel(a.module_ui, t["id"]):
+                continue
             with dpg.tab(label=schema.plain(t.get("label") or t["id"]), parent="controls_tabs"):
-                dpg.add_text("This tab is drawn by the {} module's own page script.".format(t.get("module_id")),
-                             wrap=300, color=MUTED)
+                dpg.add_text("This tab has no desktop version yet.", wrap=300, color=MUTED)
                 dpg.add_button(label="Open it in the web app", callback=lambda: webbrowser.open(a.api_url))
+        for spec in schema.panels_at(a.module_ui, "controls"):
+            tag = "ctab_" + spec["id"]
+            with dpg.tab(label=schema.plain(spec.get("title") or spec["id"]), parent="controls_tabs", tag=tag):
+                with dpg.child_window(border=False) as box:
+                    pass
+            self.panel_views[tag] = panels.PanelView(a, spec, box, with_file=True, width=300)
         dpg.configure_item("album_pick", items=[x["name"] for x in a.albums])
         a.bg(lambda: a.client.get("/api/ai/actions"), self.set_ai_groups, lambda e: None)
 
@@ -181,7 +210,7 @@ class ControlsPane:
 
         def go():
             a.post("/api/delete", {"filename": key}, label="delete", then=lambda r: a.after_delete(key))
-        a.confirm("Delete {}? With the trash module on it goes to the trash.".format(key), go)
+        a.confirm("Delete {}? (Where the server keeps a trash, it goes there.)".format(key), go)
 
     def ready(self):
         """! @brief True once the open file's metadata is in: an edit before that would be

@@ -9,12 +9,22 @@
   "msg": {
     "url_key_required": "Immich URL and API key are required"
   },
-  "import_tabs": {
+  "panels": {
     "immich_import": {
-      "title": "Import from Immich",
-      "intro": "Copies an Immich library here: originals (checked against Immich's own checksums), albums, tags, named people with their face boxes, favourites, archived items, dates with time zone and GPS. Create an API key in Immich under <i>Account settings → API keys</i>. With a check interval it keeps syncing: each run only asks Immich for what changed since the last one, and adds new album memberships to photos already imported.",
-      "sources": "Immich accounts",
-      "add": "Add an Immich account",
+      "blocks": {
+        "heading": {
+          "text": "Import from Immich"
+        },
+        "intro": {
+          "text": "Copies an Immich library here: originals (checked against Immich's own checksums), albums, tags, named people with their face boxes, favourites, archived items, dates with time zone and GPS. Create an API key in Immich under Account settings → API keys. With a check interval it keeps syncing: each run only asks Immich for what changed since the last one, and adds new album memberships to photos already imported."
+        },
+        "sources": {
+          "text": "Immich accounts"
+        },
+        "source": {
+          "title": "Add an Immich account"
+        }
+      },
       "fields": {
         "url": {
           "label": "Immich URL",

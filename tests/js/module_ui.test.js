@@ -91,7 +91,7 @@ test("a declared tile badge marks tiles whose row has the field", async () => {
 
 test("a section renders pre / link, fills an action's select from the view and keeps polling while live", async () => {
   const b = page({});
-  b.api.on("/api/module_ui", { buttons: [], left_tabs: [], controls_tabs: [], tile_badges: [], import_tabs: [],
+  b.api.on("/api/module_ui", { buttons: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [],
     sections: [{ pane: "k", id: "s", title: null, text: null, poll: 1, order: 1, feature: null, mount: null,
       status_url: "/api/k/status",
       actions: [{ id: "dl", label: "Download", url: "/api/k/download", variant: null, title: null, confirm: null, options_from: "builds" }],

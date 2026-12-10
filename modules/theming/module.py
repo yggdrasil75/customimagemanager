@@ -19,7 +19,11 @@ GET /api/theme -> {themes, selected, defaults, can_choose}; the picks are the
 user settings "layout" / "palette" / "scheme".
 """
 
+import re
+
 from flask import g, jsonify
+
+from . import gen_palette_light as gpl
 
 # Registered by manager.py before any plugin, so theme modules find the service.
 
@@ -42,6 +46,24 @@ def clean_scheme(v, blank="auto"):
     return v
 
 
+_SHADES = (50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950)
+_RAMP_ROLES = ("accent", "accent2", "accent3", "danger", "ok", "warn")
+_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _check_ramps(ramps):
+    """! @brief {role: [11 hex colours]} checked (roles of the contract, #rrggbb)."""
+    out = {}
+    for role, vals in (ramps or {}).items():
+        vals = list(vals or ())
+        if role not in _RAMP_ROLES:
+            raise ValueError(f"palette ramp role {role!r}: one of {_RAMP_ROLES}")
+        if len(vals) != len(_SHADES) or not all(isinstance(v, str) and _HEX.match(v) for v in vals):
+            raise ValueError(f"palette ramp {role!r}: {len(_SHADES)} #rrggbb colours, 50..950")
+        out[role] = [v.lower() for v in vals]
+    return out
+
+
 class ThemeRegistry:
     """! @brief The `theming` service theme modules register into."""
 
@@ -49,24 +71,50 @@ class ThemeRegistry:
         self._host = host
         self._themes = {k: {} for k in KINDS}  # kind -> id -> spec
 
-    def register(self, kind, theme_id, label, *, description="", default=False, roles=()):
+    def register(self, kind, theme_id, label, *, description="", default=False, roles=(), ramps=None):
         """! @brief Register a theme.
         @param kind      "layout" or "palette".
         @param theme_id  the body attribute value (lowercase letters, digits, _ -).
         @param default   the last-resort fallback.
         @param roles     roles this layout is the default for ("admin" = admins).
+        @param ramps     a palette's colours as data: {role: [11 hex colours, 50..950]} for
+                         roles of the contract (accent, accent2, accent3, danger, ok, warn).
+                         The core makes the page's CSS from them (dark ramps, and the light
+                         scheme's inverted ones) and gives them to every front end in
+                         /api/theme; the palette module ships no stylesheet.
         """
         if kind not in KINDS:
             raise ValueError(f"theme kind must be one of {KINDS}")
         theme_id = str(theme_id or "").strip().lower()
         if not theme_id or set(theme_id) - _ID_OK:
             raise ValueError("theme id: lowercase letters, digits, _ and - only")
+        if ramps is not None:
+            if kind != "palette":
+                raise ValueError("only a palette has ramps")
+            ramps = _check_ramps(ramps)
         self._themes[kind][theme_id] = {
             "id": theme_id, "label": label or theme_id, "description": description or "",
             "default": bool(default), "roles": [str(r) for r in roles or ()],
             "module_id": self._host._current_module,
         }
+        if ramps:
+            self._themes[kind][theme_id]["ramps"] = ramps
         return theme_id
+
+    def palette_css(self):
+        """! @brief The CSS of every palette registered with ramps: its dark ramps, the light
+        scheme's inverted ones and the dark "islands" inside a light page (the viewer)."""
+        parts = []
+        for t in self._themes["palette"].values():
+            if not t.get("ramps"):
+                continue
+            ramp = {(r, sh): v for r, vals in t["ramps"].items() for sh, v in zip(_SHADES, vals)}
+            pid = t["id"]
+            light = f'body[data-scheme="light"][data-palette="{pid}"]'
+            parts.append(gpl.block(f'body[data-palette="{pid}"]', ramp))
+            parts.append(gpl.block(light, gpl.invert(ramp)))
+            parts.append(gpl.block(", ".join(f"{light} {i}" for i in gpl.ISLANDS), ramp))
+        return "\n".join(parts)
 
     def themes(self, kind=None):
         if kind:
@@ -183,7 +231,7 @@ def register(host):
     def api_theme_get():
         sel, defaults, can = _selected()
         return jsonify({"success": True, "themes": reg.themes(), "selected": sel,
-                        "defaults": defaults, "can_choose": can})
+                        "defaults": defaults, "can_choose": can, "palette_css": reg.palette_css()})
 
     host.add_route("/api/theme", api_theme_get, methods=["GET"])
     host.add_asset("theming.js")

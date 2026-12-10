@@ -409,6 +409,7 @@ function openAlbumGallery(album) {
   currentPage = 0;
   safeClearSelection();
   loadGallery();
+  document.dispatchEvent(new CustomEvent('cim:album-changed', { detail: { album } }));
 }
 
 /** @brief Drop the album filter and go back to normal folder browsing.
@@ -418,6 +419,7 @@ function exitAlbumView(reload = true) {
   const wasAlbum = (galleryModalMode === 'album');
   galleryModalMode = 'gallery';
   currentAlbum = '';
+  if (wasAlbum) document.dispatchEvent(new CustomEvent('cim:album-changed', { detail: { album: '' } }));
 
   const bar = document.getElementById('gallery_album_bar');
   if (bar) { bar.classList.add('hidden'); bar.classList.remove('flex'); }

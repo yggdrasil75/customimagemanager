@@ -119,7 +119,8 @@
     "activate_failed": "activate failed",
     "subtab": "IQA",
     "subtab_title": "Pretrain and benchmark the Personal IQA scorer sizes from labelled datasets on disk.",
-    "left_tab": "IQA train"
+    "left_tab": "IQA train",
+    "benched": "Benchmarked {n} size(s)."
   },
   "msg": {
     "needs_personal_iqa": "personal_iqa module (and torch) required",

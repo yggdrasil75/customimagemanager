@@ -42,11 +42,14 @@ def test_every_declared_field_has_a_widget(client):
 
 
 def test_declared_buttons_are_runnable_by_any_front_end(client):
-    """Every host.add_button() posts to a route or opens a module's web dialog (web_call),
-    and finishes in a way desktop/app.py run_button knows."""
-    buttons = client.get("/api/module_ui").get_json()["buttons"]
-    for b in buttons:
-        assert b.get("url") or b.get("web_call"), b
+    """Every host.add_button() posts to a route, opens a declared dialog panel (opens) or a
+    module's web dialog (web_call), and finishes in a way desktop/app.py run_button knows."""
+    ui = client.get("/api/module_ui").get_json()
+    panels = {p["id"]: p for p in ui["panels"]}
+    for b in ui["buttons"]:
+        assert b.get("url") or b.get("web_call") or b.get("opens"), b
+        if b.get("opens"):
+            assert panels[b["opens"]]["where"]["kind"] == "dialog", b
         assert b.get("on_done") in (None, "apply", "refile", "reload", "show_files"), b
 
 
@@ -496,3 +499,31 @@ def test_one_click_pairing_is_refused_over_plain_http(window, plain_remote):
     assert _until(d, lambda: d.url in d.cfg.get("link_always", [])), \
         "paired (the server said both modules are on): this server uses the link from now on"
     assert calls
+
+def test_window_draws_declared_panels(window):
+    """Declared panels (host.add_panel) are drawn from /api/module_ui alone: a dialog a
+    declared button opens, a Settings page, and a left tab - their views read and their
+    forms filled from them."""
+    import dearpygui.dearpygui as dpg
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and schema.panel(d.module_ui, "fetch"))
+    assert any(b.get("opens") == "fetch" for b in schema.buttons_for(d.module_ui, ("header_tools",)))
+    view = d.open_panel("fetch")
+    st = view.forms["add"][0]
+    assert _until(d, lambda: st.options.get("fetchers")), "the view's options reached the form"
+    assert _until(d, lambda: "_for" in st.vals), "fields_url answered on the first draw"
+    assert d.open_panel("no_such_panel") is None
+    # the same declaration as a left tab: drawn into the left tab bar and refreshed on show
+    spec = dict(schema.panel(d.module_ui, "fetch_watch"), id="kit_left", where={"kind": "left", "arg": None})
+    d.module_ui["panels"].append(spec)
+    d.gallery.build_panel_tabs()
+    assert dpg.does_item_exist("ptab_kit_left")
+    pv = d.gallery.panel_views["ptab_kit_left"]
+    d.gallery.on_tab("ptab_kit_left")
+    assert _until(d, lambda: len(dpg.get_item_children(pv.status[0][1], 1) or []) > 0), "view drawn"
+    # a Settings page holding a panel
+    d.open_settings()
+    assert _until(d, lambda: any(p["id"] == "fetch_watch" for p in getattr(d, "pages", [])))
+    d.show_page("fetch_watch")
+    assert "fetch_watch" in [p["id"] for p in d.pages if p.get("panels")]

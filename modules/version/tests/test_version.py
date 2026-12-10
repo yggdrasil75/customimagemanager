@@ -245,3 +245,23 @@ def test_settings_declared(host, app):
     assert set(keys) == {"version_check_enabled", "version_check_hours", "version_repo"}
     assert all(f["pane"] == "module" for f in keys.values())
     assert app.state.get("version_repo") == vm.DEFAULT_REPO
+
+
+def test_info_panel_view(client, monkeypatch, fake_root, clean_state):
+    """! Settings > Info's declared panel: the update banner (warn + release link), one
+    item per release, and the Check form that only an admin sees."""
+    (fake_root / "VERSION").write_text("1.0.0-dev")
+    (fake_root / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n- a thing\n\n"
+        "## [0.9.0] - 2026-10-01\n\n### Fixed\n- a bug\n")
+    monkeypatch.setattr(vm.urllib.request, "urlopen", _fake_urlopen({
+        "/releases/latest": {"tag_name": "v1.1.0", "html_url": "https://x/rel",
+                             "published_at": "2026-05-01T00:00:00Z"}}, []))
+    p = next(p for p in client.get("/api/module_ui").get_json()["panels"] if p["id"] == "version")
+    assert p["place"] == "settings:info"
+    assert client.post("/api/version/check", json={}).get_json()["message"]
+    v = client.get({b["id"]: b.get("url") for b in p["blocks"]}["changelog"]).get_json()
+    assert v["state_tone"] == "warn" and "v1.1.0" in v["state"] and v["link"]["url"] == "https://x/rel"
+    assert [i["title"].split()[0] for i in v["items"]] == ["Unreleased", "0.9.0"]
+    assert v["items"][1]["lines"] == ["Fixed: a bug"]
+    assert "hidden" in v["forms"]["admin"]
