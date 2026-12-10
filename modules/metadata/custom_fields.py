@@ -344,7 +344,7 @@ class Registry:
         @param kw     the other EXIFField attributes (values, length, count, note, ...).
         """
         fld = exif_fields.declare_tag(group, exif_fields.EXIFField(int(tag_id), name, dtype, **kw))
-        exiv2_keys.reset_names()
+        exiv2_keys.learn_tag(group, fld.tag_id)
         return fld
 
     def declare_iptc_dataset(self, key):

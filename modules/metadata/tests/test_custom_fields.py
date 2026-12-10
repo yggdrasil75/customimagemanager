@@ -66,6 +66,45 @@ def svc(host):
     return s
 
 
+@pytest.fixture(autouse=True)
+def _undeclare(app, host):
+    """! What a test declares (EXIF tags, XMP namespaces, fields, IPTC datasets,
+    containers) is process-wide: take it back out so later tests (stacks, the index)
+    see the stock schema - a declared indexed field would be read for every file
+    indexed afterwards."""
+    from modules.metadata import exif_fields, exiv2_keys, xmp_export, xmp_fields
+    reg = host.get_service("metadata").registry
+    groups = {g.name: {f.tag_id for f in g.fields} for g in exif_fields.EXIF_GROUPS}
+    namespaces = list(xmp_fields.XMP_NAMESPACES)
+    by_token = dict(xmp_fields.NS_BY_TOKEN)
+    ns_fields = {id(ns): list(ns.fields) for ns in namespaces}
+    open_ns = set(xmp_fields.OPEN_NAMESPACES)
+    fields, iptc, containers = dict(reg.fields), set(reg.iptc_writable), dict(reg.containers)
+    writers = dict(app._container_writers)
+    yield
+    for g in exif_fields.EXIF_GROUPS:
+        for f in list(g.fields):
+            if f.tag_id not in groups.get(g.name, ()):
+                exif_fields.undeclare_tag(g.name, f.tag_id)
+                exiv2_keys.forget_tag(g.name, f.tag_id)
+    for ns in namespaces:
+        ns.fields[:] = ns_fields[id(ns)]
+    xmp_fields.XMP_NAMESPACES[:] = namespaces
+    xmp_fields.NS_BY_TOKEN.clear()
+    xmp_fields.NS_BY_TOKEN.update(by_token)
+    xmp_fields.OPEN_NAMESPACES.clear()
+    xmp_fields.OPEN_NAMESPACES.update(open_ns)
+    xmp_export._SCHEMA = None
+    reg.fields.clear()
+    reg.fields.update(fields)
+    reg.iptc_writable.clear()
+    reg.iptc_writable.update(iptc)
+    reg.containers.clear()
+    reg.containers.update(containers)
+    app._container_writers.clear()
+    app._container_writers.update(writers)
+
+
 # -- PNG text chunks --------------------------------------------------------------------
 def test_png_text_round_trip_keeps_every_other_chunk(tmp_path):
     from modules.metadata import png_text
@@ -233,3 +272,15 @@ def test_http_read_write_check_each_key(app, client, media):
     assert r.status_code == 200 and r.get_json()["success"]
     cat = client.get("/api/metadata/fields").get_json()
     assert {"xmp", "exif", "iptc", "png"} <= {c["name"] for c in cat["containers"]}
+
+
+def test_zz_declarations_do_not_outlive_their_test(svc):
+    """! (Runs after the tests above.) Their EXIF tag, namespace and fields are gone, so
+    the rest of the suite indexes and writes with the stock schema."""
+    from modules.metadata import exif_fields, exiv2_keys, xmp_fields
+    assert exif_fields.field_lookup("Image", "CimTestTag") is None
+    assert "cimtestns" not in xmp_fields.NS_BY_TOKEN and "cimtestns" not in xmp_fields.OPEN_NAMESPACES
+    assert not any(n.startswith("cimtest") for n in svc.registry.fields)
+    assert "Iptc.Application2.Headline" not in svc.registry.iptc_writable
+    raw = exif_fields.field_lookup("Image", "OriginalRawFileName")
+    assert exiv2_keys.exiv2_key("Image", raw).startswith("Exif.Image.")

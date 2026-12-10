@@ -110,8 +110,11 @@ KINDS = ("raw", "burst", "manual", "split")
 MERGE_FORMATS = {"jxl": ".jxl", "gif": ".gif", "webp": ".webp", "apng": ".apng"}
 MAX_SPLIT_FRAMES = 500
 MAX_MERGE_FRAMES = 500
-# names of the raw a developed image came from, in metadata_index (ns, tag)
-_RAW_TAGS = (("exif", "OriginalRawFileName"), ("xmp", "crs:RawFileName"), ("xmp", "crd:RawFileName"))
+# names of the raw a developed image came from, in metadata_index (ns, tag); the EXIF tag
+# also by its sidecar home (a JXL's .xmp keeps it as tiff:OriginalRawFileName), so the
+# link holds when the reader does not fold it back into EXIF
+_RAW_TAGS = (("exif", "OriginalRawFileName"), ("xmp", "tiff:OriginalRawFileName"),
+             ("xmp", "crs:RawFileName"), ("xmp", "crd:RawFileName"))
 _EPOCH = "COALESCE(d_original_epoch, d_capture_epoch, d_actual_epoch, d_digitized_epoch)"
 _RAW_EPOCH = "COALESCE(d_original_epoch, d_capture_epoch, d_actual_epoch)"
 _DEDUP_POLL_S = 30.0

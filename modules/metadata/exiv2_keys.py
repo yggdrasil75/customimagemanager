@@ -50,6 +50,28 @@ _ids = None        # {(group, exiv2 tag name): tag_id}
 _xmp_map = {}      # exiv2 key -> [xmp keys exiv2 converts it to]
 
 
+def _probe_one(group, tag_id):
+    """! @brief exiv2's name for one tag id (it lists a tag written by its hex key under
+    its own name), or the hex form when exiv2 has none."""
+    hexkey = f"Exif.{group}.0x{tag_id:04x}"
+    # "65 0" is a valid UTF-16 'A': pyexiv2 decodes the XP* tags on read
+    for probe in ("1", "65 0"):
+        if pyexiv2 is None:
+            break
+        try:
+            img = pyexiv2.ImageData(_EXV)
+            try:
+                img.modify_exif({hexkey: probe})
+                keys = [k for k in img.read_exif() if k.startswith(f"Exif.{group}.")]
+            finally:
+                img.close()
+            if len(keys) == 1:
+                return keys[0].split(".", 2)[2]
+        except Exception:
+            pass
+    return f"0x{tag_id:04x}"
+
+
 def _probe_names():
     """! @brief exiv2's name for every schema tag id, learned once in memory."""
     global _names, _ids
@@ -59,34 +81,34 @@ def _probe_names():
         names, ids = {}, {}
         for g in efields.EXIF_GROUPS:
             for f in g.fields:
-                hexkey = f"Exif.{g.name}.0x{f.tag_id:04x}"
-                name = None
-                # "65 0" is a valid UTF-16 'A': pyexiv2 decodes the XP* tags on read
-                for probe in ("1", "65 0"):
-                    if pyexiv2 is None or name:
-                        break
-                    try:
-                        img = pyexiv2.ImageData(_EXV)
-                        try:
-                            img.modify_exif({hexkey: probe})
-                            keys = [k for k in img.read_exif() if k.startswith(f"Exif.{g.name}.")]
-                        finally:
-                            img.close()
-                        if len(keys) == 1:
-                            name = keys[0].split(".", 2)[2]
-                    except Exception:
-                        name = None
-                name = name or f"0x{f.tag_id:04x}"
+                name = _probe_one(g.name, f.tag_id)
                 names[(g.name, f.tag_id)] = name
                 ids[(g.name, name)] = f.tag_id
         _names, _ids = names, ids
 
 
-def reset_names():
-    """! @brief Forget the learned names (a module declared a tag after the first probe)."""
-    global _names, _ids
+def learn_tag(group, tag_id):
+    """! @brief Add one tag a module declared after the first probe to the learned names.
+    The maps are extended in place, never dropped: a reader on another thread always
+    finds them (forgetting them all would leave it a None to look up)."""
+    if _names is None:
+        return                  # the first probe will see it
+    name = _probe_one(group, tag_id)
     with _lock:
-        _names = _ids = None
+        _names[(group, tag_id)] = name
+        _ids[(group, name)] = tag_id
+
+
+def forget_tag(group, tag_id):
+    """! @brief Drop a declared tag from the learned names (exif_fields.undeclare_tag)."""
+    with _lock:
+        if _names is None:
+            return
+        name = _names.pop((group, tag_id), None)
+        if name is not None and _ids.get((group, name)) == tag_id:
+            del _ids[(group, name)]
+        for k in [k for k in _xmp_map if k in (f"Exif.{group}.{name}", f"Exif.{group}.0x{tag_id:04x}")]:
+            del _xmp_map[k]
 
 
 def exiv2_key(group, field):

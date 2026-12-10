@@ -1690,6 +1690,13 @@ def declare_tag(group_name, fld):
     grp.fields.append(fld)
     return fld
 
+
+def undeclare_tag(group_name, tag_id):
+    """! @brief Take a tag declare_tag added back out (a module unloaded; the tests)."""
+    grp = GROUP_BY_NAME.get(group_name)
+    if grp is not None:
+        grp.fields[:] = [f for f in grp.fields if f.tag_id != tag_id]
+
 def field_lookup(group_name, tag_name):
     """! @brief The field for (group, tag), or None."""
     grp = GROUP_BY_NAME.get(group_name)

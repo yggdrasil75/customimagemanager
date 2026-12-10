@@ -215,6 +215,11 @@ def test_raw_pairing_from_exif_original_raw_file_name(client, host, upload):
     res = host.update_file(dev, exif={"OriginalRawFileName": "P2000.RW2"}, history=False)
     assert res["success"] and not res["exif"]["rejected"], res
     host.core.index_file(dev, force=True)
+    # the link is in the index (as EXIF, or by its sidecar home) before pairing is asked
+    raw_rows = [tuple(r) for r in host.db().execute(
+        "SELECT ns, tag, value FROM metadata_index WHERE rel_path=? AND tag LIKE '%Raw%'", (dev,))]
+    assert ("exif", "OriginalRawFileName", "P2000.RW2") in raw_rows \
+        or ("xmp", "tiff:OriginalRawFileName", "P2000.RW2") in raw_rows, (dev, res, raw_rows)
     st = _stack_of(client, jpg)["stack"]
     assert st and st["kind"] == "raw" and {m["filename"] for m in st["members"]} == {jpg, dev}
 
