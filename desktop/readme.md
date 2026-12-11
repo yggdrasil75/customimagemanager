@@ -77,6 +77,7 @@ draw each kind of declaration:
 | `host.add_panel(place="area:<area>")` | a strip in that button area (the viewer's toggles, the album bar, the editor's actions): the view's buttons and short lines, re-read when the open file or album changes (`build_strips`) |
 | a view's `image`, an item's `image` | a picture in the panel (a QR code, a thumbnail): a data: URL or a route of the module, loaded in the background as a texture |
 | a strip button's `key` | a one-letter shortcut while the strip shows (`panels.strip_key` from `App.on_key`) |
+| `host.add_gallery_view` | an entry of the view switcher beside Select all: the grid lists the view's route (paging, Select all with `all=1`); module buttons declared `views=` show in those views only |
 | an entry's `thumb_url`, an entry kind `opens="select"` | the tile's thumbnail from the module's route; a click only selects it (a packed archive file) |
 | `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, `album_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
 | `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |

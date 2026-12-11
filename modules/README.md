@@ -673,10 +673,14 @@ a route of yours or a data: URL - twofactor's QR code) and each item an `image` 
 thumbnail: the trash bin); a reply's `view` opens in a window of its own (backup codes
 shown once), its `reload: true` reloads the front end (signed out here).
 
-A list of your own in the gallery: a header button with `run=` and `on_done="show_files"`
-returns gallery entries; an entry may bring its own thumbnail route (`thumb_url`) and a
-kind (`add_entry_kind(kind, opens="select")`: nothing to open, a click selects it) - the
-archive lists packed files this way, with a tile badge from a field of the entry.
+A list of your own in the gallery: `host.add_gallery_view(id, label, list_fn)` adds a
+mode to the gallery's view switcher (beside Grid) whose files `list_fn(args)` returns
+(`args`: the listing's q / folder / album plus `offset` / `limit`; `{files, total}`).
+The grid draws them as its own listing - tiles, selection, the bulk bar, the pager,
+Select all - so there is no view to write; `add_button(..., views=["trash"])` keeps a
+button to the views it belongs in. An entry may bring its own thumbnail route
+(`thumb_url`) and a kind (`add_entry_kind(kind, opens="select")`: nothing to open, a
+click selects it) - the archive's packed files and the trash bin's items work this way.
 
 **No module styling.** Panels are drawn in the app's own look in both front ends, so a
 module ships no CSS for them; colours are roles (`ok` / `warn` / `danger` / `muted`
@@ -702,8 +706,8 @@ host.add_button("header_tools", "fetch", "Fetch", opens="fetch", needs=None)   #
 `fetch` (dialog, watched fetches, defaults, every importer's tab), `gallerydl` (Fetch
 sites), `album_activity` (area strips + a scoped dialog), `twofactor` (an enrolment
 flow), `shared_links` (a dialog opened for the selection / file / album), `archive` and
-`favorites` (gallery listings, bulk choices, a keyed strip), `trash` (a dialog of items
-with thumbnails), `stats` (bars, a polled table with row buttons), `backup`, `api_keys`,
+`favorites` and `trash` (gallery views with view-scoped bulk buttons, a keyed strip),
+`stats` (bars, a polled table with row buttons), `backup`, `api_keys`,
 `sessions`, `quotas` and `version` are complete examples. Texts translate under `panels.<id>.` in your locales
 (`title`, `blocks.<block>.text`, `fields.<key>.label|help|placeholder`,
 `actions.<id>.label|title|confirm`).

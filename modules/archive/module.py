@@ -656,20 +656,24 @@ def register(host):
         return jsonify({"success": True, "count": n, "archived": bool(body.get("archived", True)),
                         "message": tr("ui.archived_n" if body.get("archived", True) else "ui.unarchived_n", n=n)})
 
-    def _int_arg(name, default, lo, hi):
-        """! @brief A clamped integer query argument."""
+    def _int_arg(args, name, default, lo, hi):
+        """! @brief A clamped integer argument."""
         try:
-            v = int(request.args.get(name, default))
+            v = int(args.get(name, default))
         except (TypeError, ValueError):
             v = default
         return max(lo, min(hi, v))
 
     def api_list():
+        """! @brief GET: the archive's rows (_list) for the request's arguments."""
+        return _list(request.args)
+
+    def _list(args):
         """! @brief The archive view's rows: live archived files in the grid's scope plus
-        packed ones (folder and free text only)."""
-        q = (request.args.get("q") or "").strip()
-        folder = (request.args.get("folder") or "").strip()
-        album = (request.args.get("album") or "").strip()
+        packed ones (folder and free text only); args q, folder, album, offset, limit."""
+        q = (args.get("q") or "").strip()
+        folder = (args.get("folder") or "").strip()
+        album = (args.get("album") or "").strip()
         if q.lower().startswith("sem:") or q.startswith("~"):
             return jsonify({"success": False, "error": tr("msg.no_semantic")}), 400
         where_sql, params, text, _structured = core.files_where(q, folder, album)
@@ -700,8 +704,8 @@ def register(host):
                       + (" WHERE " + " AND ".join(pclauses) if pclauses else ""))
         union = f"{live_sql} UNION ALL {packed_sql}"
         all_params = live_params + list(pparams)
-        offset = _int_arg("offset", 0, 0, 10 ** 9)
-        limit = _int_arg("limit", 500, 1, MAX_LIMIT)
+        offset = _int_arg(args, "offset", 0, 0, 10 ** 9)
+        limit = _int_arg(args, "limit", 500, 1, MAX_LIMIT)
         d = db()
         total = d.execute(f"SELECT COUNT(*) FROM ({union})", all_params).fetchone()[0]
         rows = d.execute(f"SELECT * FROM ({union}) ORDER BY archived_at DESC, rel_path LIMIT ? OFFSET ?",
@@ -797,7 +801,7 @@ def register(host):
     host.add_route("/api/archive/restore", api_restore, methods=["POST"], feature=FEATURE,
                    level="write", action="archive_restore")
 
-    _declare_ui(host, tr, api_list, api_status, _archive, _unarchive, restore)
+    _declare_ui(host, tr, _list, api_status, _archive, _unarchive, restore)
 
     host.provide_service("archive", {"archive": _archive, "unarchive": _unarchive, "restore": restore,
                                      "run_policy": run_policy, "run_pack": run_pack, "tag": TAG})
@@ -813,11 +817,11 @@ def _bytes(n):
 
 
 def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore):
-    """! @brief The archive's UI, declared (no script ships): Archive on the viewer and the
-    bulk bar (with Unarchive / Restore as its other choices), "Archive" in the gallery
-    header listing archived and packed files in the gallery (packed ones are entries of
-    kind "archived": their stored thumbnail, a "packed" badge, a click selects), and the
-    counts with Run policy / Pack now in Settings > Archive."""
+    """! @brief The archive's UI, declared (no script ships): "Archive" in the gallery's
+    view switcher listing archived and packed files in the grid (packed ones are entries
+    of kind "archived": their stored thumbnail, a "packed" badge, a click selects);
+    Archive on the viewer and the bulk bar, Unarchive / Restore on the bulk bar in the
+    archive view; the counts with Run policy / Pack now in Settings > Archive."""
     def T(key, **p):
         return tr("ui." + key, **p)
 
@@ -828,36 +832,40 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
         n = archive([body["filename"]], reason="manual", user=host.current_user())
         return {"message": T("archived_n", n=n)}
 
-    def bulk(body):
-        rels = [str(f) for f in body.get("filenames") or [] if f]
-        if not rels:
-            return {"success": False, "error": tr("msg.no_files")}
-        how = body.get("option") or "archive"
-        if how == "unarchive":
-            return {"message": T("unarchived_n", n=unarchive(rels))}
-        if how == "restore":
-            return {"message": T("restored_n", n=restore(rels).get("unarchived", 0))}
-        return {"message": T("archived_n", n=archive(rels, reason="manual", user=host.current_user()))}
+    def rels_of(body):
+        return [str(f) for f in body.get("filenames") or [] if f]
 
-    def listing(_body):
-        d = list_route().get_json()
+    def bulk_archive(body):
+        return {"message": T("archived_n", n=archive(rels_of(body), reason="manual", user=host.current_user()))}
+
+    def bulk_unarchive(body):
+        return {"message": T("unarchived_n", n=unarchive(rels_of(body)))}
+
+    def bulk_restore(body):
+        return {"message": T("restored_n", n=restore(rels_of(body)).get("unarchived", 0))}
+
+    def listing(args):
+        r = list_route(args)
+        d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
+        if d.get("success") is False:
+            return r
         files = []
         for f in d.get("files") or []:
             if f["packed"]:
                 f = dict(f, kind="archived", archive_packed=True,
                          thumb_url="/api/archive/thumb/" + f["filename"])
             files.append(dict(f, tags=f.get("tags") or []))
-        return {"files": files, "message": T("summary_short", total=d.get("total", len(files)))}
+        return {"files": files, "total": d.get("total", len(files))}
 
+    host.add_gallery_view("archive", T("archive"), listing, feature=FEATURE, title=T("view_title"))
     host.add_button("viewer_toggles", "archive_one", T("archive"), run=one, needs="file", feature=FEATURE,
                     title=T("archive_one_title"), on_done="reload")
-    host.add_button("gallery_bulk", "archive_bulk", T("archive"), run=bulk, needs="selection", feature=FEATURE,
-                    title=T("archive_title"), on_done="reload",
-                    options=[{"value": "archive", "label": T("archive")},
-                             {"value": "unarchive", "label": T("unarchive")},
-                             {"value": "restore", "label": T("restore")}])
-    host.add_button("header_tools", "archive_view", T("archive"), run=listing, needs=None, feature=FEATURE,
-                    level="read", title=T("view_title"), on_done="show_files")
+    host.add_button("gallery_bulk", "archive_bulk", T("archive"), run=bulk_archive, needs="selection",
+                    feature=FEATURE, title=T("archive_title"), on_done="reload", views=["grid"])
+    host.add_button("gallery_bulk", "archive_unarchive", T("unarchive"), run=bulk_unarchive, needs="selection",
+                    feature=FEATURE, title=T("unarchive_title"), on_done="reload", views=["archive"])
+    host.add_button("gallery_bulk", "archive_restore", T("restore"), run=bulk_restore, needs="selection",
+                    feature=FEATURE, title=T("restore_title"), on_done="reload", views=["archive"])
 
     def view():
         st = status_route().get_json()

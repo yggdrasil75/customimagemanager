@@ -327,6 +327,9 @@ document.addEventListener('click',e=>{
 // "gallery-item" + data-filename get the grid's selection/current-file styling
 // from refreshSelectionUI; handleGalleryClick gives them ctrl/shift select.
 // A view that sets galleryFiles to what it shows gets shift-range for free.
+// A view with `source` (host.add_gallery_view: archive, favorites, trash) has no
+// mount: the grid itself lists that route's files - same tiles, selection, bulk bar
+// and pager - with the listing's own arguments.
 window._galleryViews = window._galleryViews || {};
 let galleryView = 'grid';
 let _wantedGalleryView = new URLSearchParams(location.search).get('view') || 'grid';
@@ -375,6 +378,16 @@ document.addEventListener('click',e=>{
   if(!(btn && btn.contains(e.target))) toggleGalleryViewMenu(false);
 });
 
+/** @brief A view whose files the grid lists from a module's route (spec.source). */
+function _listingView(id){ return id==='grid' || !!(window._galleryViews[id]||{}).source; }
+
+/** @brief Buttons declared for some gallery views only (add_button views=). */
+function applyGalleryViewButtons(){
+  document.querySelectorAll('[data-gviews]').forEach(el=>
+    el.classList.toggle('hidden', !el.dataset.gviews.split(' ').includes(galleryView)));
+}
+window.applyGalleryViewButtons=applyGalleryViewButtons;
+
 function registerGalleryView(spec){
   if(!spec || !spec.id || spec.id==='grid') return;
   window._galleryViews[spec.id]=spec;
@@ -392,12 +405,14 @@ function setGalleryView(id){
   if(prev && prev.unmount){ try{ prev.unmount(); }catch(e){ console.error(e); } }
   if(host) host.innerHTML='';
   galleryView=id;
-  const grid=(id==='grid');
+  const grid=_listingView(id);
   ['gallery_pager_bar','gallery_scroll','dropzone'].forEach(eid=>
     document.getElementById(eid)?.classList.toggle('view-hidden', !grid));
   host?.classList.toggle('hidden', grid);
   _renderGalleryViewSwitch();
-  if(grid){ loadGallery(); return; }
+  applyGalleryViewButtons();
+  if(typeof selectedFiles!=='undefined' && selectedFiles.clear){ selectedFiles.clear(); if(typeof refreshSelectionUI==='function') refreshSelectionUI(); }
+  if(grid){ currentPage=0; loadGallery(); return; }
   syncUrl();
   const v=window._galleryViews[id];
   try{ v.mount(host, galleryQuery()); }catch(e){ console.error(id+' mount', e); }
@@ -423,12 +438,13 @@ function syncUrl(){
 async function loadGallery(){
   syncUrl();
   renderFolderCrumbs();
-  if(galleryView!=='grid'){
+  if(!_listingView(galleryView)){
     // A module view owns the result set: hand it the new scope instead.
     const v=window._galleryViews[galleryView];
     if(v && v.refresh){ try{ v.refresh(galleryQuery()); }catch(e){ console.error(e); } }
     return;
   }
+  const listUrl=galleryView==='grid' ? '/api/list' : window._galleryViews[galleryView].source;
   const params=new URLSearchParams({page:currentPage,q:currentSearch,folder:currentFolder});
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
   // When the gallery modal was opened from an album, scope the listing to that
@@ -442,7 +458,8 @@ async function loadGallery(){
   _lastListedSearch=currentSearch;
   const prevFile=window.currentFile||'';
   if(searchChanged && prevFile) params.set('contains', prevFile);
-  const data=await fetch('/api/list?'+params).then(r=>r.json());
+  const data=await fetch(listUrl+'?'+params).then(r=>r.json());
+  if(listUrl!==(galleryView==='grid' ? '/api/list' : (window._galleryViews[galleryView]||{}).source)) return;  // switched meanwhile
   if(data.success===false){
     // Semantic search (sem:/~ prefix) can fail with a helpful message; show it
     // and clear the grid rather than silently rendering nothing.
@@ -477,12 +494,13 @@ async function _libCatchUp(){
   if(_pointerDown){ _libTimer=setTimeout(_libCatchUp, 1000); return; }  // mid-click/drag: soon
   _libLast=Date.now();
   if(typeof loadFolders==='function') loadFolders();
-  if(galleryView!=='grid' || !_gridIsListing) return;
+  if(!_listingView(galleryView) || !_gridIsListing) return;
+  const listUrl=galleryView==='grid' ? '/api/list' : window._galleryViews[galleryView].source;
   const params=new URLSearchParams({page:currentPage,q:currentSearch,folder:currentFolder});
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
   if(typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum) params.set('album', currentAlbum);
   let data;
-  try{ data=await fetch('/api/list?'+params).then(r=>r.json()); }catch(e){ return; }
+  try{ data=await fetch(listUrl+'?'+params).then(r=>r.json()); }catch(e){ return; }
   if(!data || data.success===false || !_gridIsListing) return;
   const sig=_sigOf(data);
   if(sig===_listSig) return;                 // the change was elsewhere
@@ -820,7 +838,10 @@ async function selectAllMatching(){
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
   if(typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum)
     params.set('album', currentAlbum);
-  const d=await fetch('/api/list_all?'+params).then(r=>r.json());
+  // a module's gallery view (archive, trash...) lists every file of its own with all=1
+  const src=galleryView!=='grid' && (window._galleryViews[galleryView]||{}).source;
+  if(src) params.set('all','1');
+  const d=await fetch((src||'/api/list_all')+'?'+params).then(r=>r.json());
   if(!d.success){ showToast(d.error||_t('gallery.select_all_failed')); return; }
   d.filenames.forEach(f=>selectedFiles.add(f));
   refreshSelectionUI();

@@ -149,15 +149,18 @@ def test_pack_restore_and_repack(client, upload, host, settings):
         r = client.get(f"/api/archive/thumb/{fn}")
         assert r.status_code == 200 and r.mimetype.startswith("image/")
     assert not _listed(client, a)
-    # the gallery header's "Archive" button lists them as entries of kind "archived"
+    # the gallery's "Archive" view lists them in the grid as entries of kind "archived"
     # (select only) with the stored snapshot as their thumbnail and a "packed" badge
     ui = client.get("/api/module_ui").get_json()
-    btn = next(x for x in ui["buttons"] if x["id"] == "archive_view")
-    assert btn["on_done"] == "show_files" and btn["needs"] is None
+    view = next(v for v in ui["gallery_views"] if v["id"] == "archive")
+    assert not any(b["id"] == "archive_view" for b in ui["buttons"])     # no header button
     assert any(k["kind"] == "archived" and k["opens"] == "select" for k in ui["entry_kinds"])
-    shown = {e["filename"]: e for e in client.post(btn["url"], json={}).get_json()["files"]}
+    d = client.get(view["url"], query_string={"page": 0}).get_json()
+    assert d["page"] == 0 and d["page_size"] and d["total"] >= 1
+    shown = {e["filename"]: e for e in d["files"]}
     assert shown[a]["kind"] == "archived" and shown[a]["archive_packed"]
     assert client.get(shown[a]["thumb_url"]).status_code == 200
+    assert a in client.get(view["url"], query_string={"all": 1}).get_json()["filenames"]
 
     # restore two of three: back on disk at the same path, sidecar too, indexed, unarchived
     j = client.post("/api/archive/restore", json={"filenames": [a, b]}).get_json()
@@ -212,11 +215,13 @@ def test_restore_suffixes_when_target_exists(client, upload, host, settings):
 def test_bulk_button_archives_unarchives_and_panel_counts(client, upload, host):
     fn = upload("arc_bulk.png", seed=30)
     ui = client.get("/api/module_ui").get_json()
-    btn = next(x for x in ui["buttons"] if x["id"] == "archive_bulk")
-    assert [o["value"] for o in btn["options"]] == ["archive", "unarchive", "restore"]
-    assert client.post(btn["url"], json={"filenames": [fn], "option": "archive"}).get_json()["message"]
+    btns = {x["id"]: x for x in ui["buttons"]}
+    # Archive in the plain gallery; Unarchive / Restore while the archive view shows
+    assert btns["archive_bulk"]["views"] == ["grid"]
+    assert btns["archive_unarchive"]["views"] == btns["archive_restore"]["views"] == ["archive"]
+    assert client.post(btns["archive_bulk"]["url"], json={"filenames": [fn]}).get_json()["message"]
     assert _archived(client, fn)
-    client.post(btn["url"], json={"filenames": [fn], "option": "unarchive"})
+    client.post(btns["archive_unarchive"]["url"], json={"filenames": [fn]})
     assert not _archived(client, fn)
     p = next(p for p in ui["panels"] if p["id"] == "archive_panel")
     v = client.get(p["blocks"][0]["url"]).get_json()

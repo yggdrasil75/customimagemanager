@@ -43,7 +43,6 @@ import threading
 import time
 
 from flask import request, jsonify, g, Response, has_request_context
-from modules import ui_kit as ui
 
 from optional_deps import optional_import
 
@@ -343,10 +342,14 @@ def register(host):
 
     # -- routes --------------------------------------------------------------
     def api_list():
-        """! @brief Page of the viewer's trash items, newest first."""
+        """! @brief GET: a page of the viewer's trash items (_list)."""
+        return _list(request.args)
+
+    def _list(args, cap=500):
+        """! @brief Page of the viewer's trash items, newest first (args offset, limit)."""
         try:
-            offset = max(0, int(request.args.get("offset", 0)))
-            limit = max(1, min(500, int(request.args.get("limit", 200))))
+            offset = max(0, int(args.get("offset", 0)))
+            limit = max(1, min(cap, int(args.get("limit", 200))))
         except ValueError:
             return jsonify({"success": False, "error": tr("msg.bad_offset")}), 400
         sql, params = scope_clause()
@@ -368,10 +371,21 @@ def register(host):
         return Response(bytes(row["thumb"]), mimetype="image/jpeg",
                         headers={"Cache-Control": "private, max-age=86400"})
 
+    def ids_of(body):
+        """! @brief Item ids of a request: `ids`, or the trash view's entries selected in the
+        gallery (`filenames` "trash/<id>/<name>", the bulk bar's buttons)."""
+        ids = list(body.get("ids") or [])
+        for fn in body.get("filenames") or []:
+            parts = str(fn).split("/")
+            if len(parts) >= 3 and parts[0] == "trash" and parts[1]:
+                ids.append(parts[1])
+        return ids
+
     def api_restore():
-        """! @brief Restore items: {ids}. @return restored [{id, rel_path}] and errors [{id, error}]."""
+        """! @brief Restore items: {ids} or {filenames} (trash view entries).
+        @return restored [{id, rel_path}] and errors [{id, error}]."""
         body = request.json or {}
-        rows = fetch_items(body.get("ids"))
+        rows = fetch_items(ids_of(body))
         restored, errors = [], []
         for row in rows:
             try:
@@ -388,9 +402,9 @@ def register(host):
         return jsonify({"success": True, "restored": restored, "errors": errors, "message": msg})
 
     def api_purge():
-        """! @brief Delete items forever: {ids}."""
+        """! @brief Delete items forever: {ids} or {filenames} (trash view entries)."""
         body = request.json or {}
-        rows = fetch_items(body.get("ids"))
+        rows = fetch_items(ids_of(body))
         for row in rows:
             purge_row(row)
         core.audit("trash_purge", f"purged={len(rows)}")
@@ -426,65 +440,49 @@ def register(host):
     host.add_route("/api/trash/empty", api_empty, methods=["POST"], feature="trash",
                    level="write", action="trash_empty")
 
-    _declare_ui(host, tr, api_list, api_status)
+    _declare_ui(host, tr, _list)
 
     host.provide_service("trash", {"sweep": sweep, "trash_dir": trash_dir,
                                    "backend": backend, "send2trash": _HAVE_SEND2TRASH})
     host.logger.info("trash module registered (backend=%s)" % backend())
 
 
-def _bytes(n):
-    """! @brief 1536 -> "1.5 KB"."""
-    n, i, units = float(n or 0), 0, ("B", "KB", "MB", "GB", "TB")
-    while n >= 1024 and i < len(units) - 1:
-        n, i = n / 1024, i + 1
-    return "{:.1f} {}".format(n, units[i]) if i else "{} B".format(int(n))
-
-
-def _declare_ui(host, tr, list_route, status_route):
-    """! @brief The trash bin's UI, declared (no script, no CSS): "Trash" in the gallery
-    header opens the bin as a dialog - totals, Restore all / Empty trash, each item with
-    its stored thumbnail, Restore and Delete forever - and "Delete forever" in the bulk
-    bar deletes the selection without passing through the bin."""
+def _declare_ui(host, tr, list_route):
+    """! @brief The trash bin's UI, declared (no script, no CSS): "Trash" in the gallery's
+    view switcher lists the bin in the grid (entries "trash/<id>/<name>" of kind
+    "trashed": their stored thumbnail, a click selects) with Restore / Delete forever on
+    the bulk bar and Empty trash in the header while it shows; in the plain gallery
+    "Delete forever" deletes the selection without passing through the bin."""
     def T(key, **p):
         return tr("ui." + key, **p)
 
     def Tn(key, n):
         return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
 
-    def when(ts):
-        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
+    host.add_entry_kind("trashed", label=T("trash"), opens="select")
+    host.add_tile_badge("trash_os_bin", T("os_bin"), tone="warn", feature="trash")
 
-    def view():
-        lst = list_route().get_json()        # the dialog's GET carries no offset: the newest 200
-        st = status_route().get_json()
-        items = []
-        for it in lst.get("items") or []:
-            meta = T("deleted_by", when=when(it["deleted_at"]), who=it["deleted_by"]) if it.get("deleted_by") \
-                else T("deleted_at", when=when(it["deleted_at"]))
-            acts = [ui.row_action(T("restore"), url="/api/trash/restore", body={"ids": [it["id"]]}, variant="ok")] \
-                if it["restorable"] else []
-            acts.append(ui.row_action(T("delete_forever"), url="/api/trash/purge", body={"ids": [it["id"]]},
-                                      variant="danger", confirm=Tn("purge_confirm", 1)))
-            items.append({"title": it["name"], "image": "/api/trash/thumb/" + str(it["id"]),
-                          "badge": None if it["restorable"] else T("os_bin"),
-                          "lines": [it["rel_path"], "{} - {}".format(meta, _bytes(it["size"]))], "actions": acts})
-        total = lst.get("total") or 0
-        state = Tn("items", total) + ", " + _bytes(lst.get("bytes")) + \
-            (T("os_bin_suffix") if st.get("backend") == "os" else "") + \
-            (T("kept_days", n=st["retention_days"]) if st.get("retention_days") else "")
-        ids = [it["id"] for it in lst.get("items") or [] if it["restorable"]]
-        actions = []
-        if ids:
-            actions.append(ui.row_action(T("restore_all"), url="/api/trash/restore", body={"ids": ids}, variant="ok"))
-        if total:
-            actions.append(ui.row_action(T("empty_trash"), url="/api/trash/empty", variant="danger",
-                                         confirm=T("empty_confirm", n=total)))
-        return {"state": state, "items": items, "empty": T("empty"), "actions": actions}
+    def listing(args):
+        r = list_route(args, cap=10 ** 7)
+        d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
+        if d.get("success") is False:
+            return r
+        files = [{"filename": "trash/{}/{}".format(it["id"], it["name"]), "kind": "trashed",
+                  "thumb_url": "/api/trash/thumb/{}".format(it["id"]), "width": it.get("width") or 0,
+                  "height": it.get("height") or 0, "tags": [], "rel_path": it["rel_path"],
+                  "deleted_at": it["deleted_at"], "trash_os_bin": not it["restorable"]}
+                 for it in d.get("items") or []]
+        return {"files": files, "total": d.get("total", len(files))}
 
-    host.add_panel("trash_bin", T("trash"), place="dialog", feature="trash", blocks=[ui.status(view, id="bin")])
-    host.add_button("header_tools", "trash_open", T("trash"), opens="trash_bin", needs=None, feature="trash",
-                    title=T("trash_tip"))
+    host.add_gallery_view("trash", T("trash"), listing, feature="trash", title=T("trash_tip"))
+    host.add_button("gallery_bulk", "trash_restore", T("restore"), url="/api/trash/restore", needs="selection",
+                    feature="trash", variant="ok", on_done="reload", views=["trash"])
+    host.add_button("gallery_bulk", "trash_purge", T("delete_forever"), url="/api/trash/purge", needs="selection",
+                    feature="trash", variant="danger", on_done="reload", views=["trash"],
+                    confirm=T("forever_confirm_any"))
+    host.add_button("header_tools", "trash_empty", T("empty_trash"), url="/api/trash/empty", needs=None,
+                    feature="trash", variant="danger", on_done="reload", views=["trash"],
+                    confirm=T("empty_confirm_all"))
 
     def forever(body):
         files = [str(f) for f in body.get("filenames") or [] if f]
@@ -503,4 +501,4 @@ def _declare_ui(host, tr, list_route, status_route):
 
     host.add_button("gallery_bulk", "trash_forever", T("delete_forever"), run=forever, needs="selection",
                     feature="data.delete", variant="danger", title=T("delete_forever_tip"),
-                    confirm=T("forever_confirm_any"), on_done="reload")
+                    confirm=T("forever_confirm_any"), on_done="reload", views=["grid"])

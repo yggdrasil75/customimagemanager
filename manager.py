@@ -9864,6 +9864,10 @@ def _tr_ui(kind, e) -> dict:
                 b["actions"] = acts
             blocks.append(b)
         e["blocks"] = blocks
+    elif kind == "gallery_views":
+        gv = f"gallery_views.{_kid(e['id'])}."
+        for k in ("label", "title"):
+            e[k] = tr(gv + k, e.get(k))
     elif kind == "tile_badges":
         bt = f"tile_badges.{_kid(e.get('field'))}."
         e["text"] = tr(bt + "text", e.get("text"))

@@ -110,16 +110,29 @@
       // dialog panel (module_panels.js); else the button posts
       const spec = { label: b.label, id, onclick: b.web_call || (b.opens ? `cimUiOpen('${id}')` : `cimUiRun('${id}', this)`),
         feature: b.feature || undefined, variant: b.variant || "secondary", title: b.title || undefined };
+      // views: only in those gallery views (gallery.js shows / hides [data-gviews])
+      const gv = b.views && b.views.length ? ` data-gviews="${esc(b.views.join(" "))}"` : "";
       if (b.options && b.options.length) {
         // [select][button] as one control; the select is read when the button runs
         const sel = `<select data-ui-option class="text-xs bg-gray-700 border border-gray-600 rounded px-1 py-1 text-white">`
           + b.options.map(o => `<option value="${esc(o.value)}">${esc(o.label || o.value)}</option>`).join("") + `</select>`;
-        const html = `<span class="contents"${b.feature ? ` data-feature="${esc(b.feature)}"` : ""}>${sel}${cimButton({ size: "sm", ...spec })}</span>`;
+        const html = `<span class="contents"${gv}${b.feature ? ` data-feature="${esc(b.feature)}"` : ""}>${sel}${cimButton({ size: "sm", ...spec })}</span>`;
         registerControlButton(b.area, html);
+      } else if (gv) {
+        registerControlButton(b.area, `<span class="contents"${gv}>${cimButton({ size: "sm", ...spec })}</span>`);
       } else {
         registerControlButton(b.area, spec);
       }
     }
+    if (window.applyGalleryViewButtons) applyGalleryViewButtons();
+  }
+
+  /** @brief host.add_gallery_view: a mode of the gallery's view switcher whose files a
+   *  module's route lists; the gallery draws them as its own listing (gallery.js). */
+  function galleryViews(list) {
+    if (!window.registerGalleryView) return;
+    for (const v of list) registerGalleryView({ id: v.id, label: v.label, title: v.title || undefined,
+      feature: v.feature || undefined, source: v.url });
   }
 
   /** @brief An action replied reconnect: true (the server restarts): wait for a server
@@ -302,6 +315,7 @@
     }
     if (!ui || !ui.buttons) return;
     buttons(ui.buttons || []);
+    galleryViews(ui.gallery_views || []);
     tabs(ui);
     badges(ui.tile_badges || []);
     const byPane = {};

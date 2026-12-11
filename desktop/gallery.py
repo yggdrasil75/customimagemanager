@@ -43,6 +43,8 @@ class GalleryPane:
         self.folder = ""
         self.include_subfolders = False
         self.album = ""
+        self.view = "grid"           # "grid" or a module's gallery view (add_gallery_view)
+        self.view_ids = {"Gallery": "grid"}
         self.tree = {}
         self.masonry = layout.Masonry(400)
         self.tex = OrderedDict()     # thumbnail rel -> (texture, w, h)
@@ -118,6 +120,9 @@ class GalleryPane:
             dpg.add_button(label="Upload files", small=True, callback=lambda: a.pick("dlg_files"))
             dpg.add_button(label="Upload folder", small=True, callback=lambda: a.pick("dlg_folder"))
             dpg.add_button(label="Select all", small=True, callback=self.select_all_matching)
+            # the gallery's view switcher: the plain listing and the modules' views
+            dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=110,
+                          show=False, callback=lambda s, a: self.set_view(self.view_ids.get(a, "grid")))
             dpg.add_text("", tag="showing_info", color=MUTED)
         with dpg.child_window(tag="gallery_scroll", border=False, height=-1):
             with dpg.drawlist(tag="gallery_draw", width=400, height=10):
@@ -138,18 +143,45 @@ class GalleryPane:
         for f in self.app.state.get("search_quick_filters") or []:
             dpg.add_button(label=schema.plain(f.get("label", "?")), parent="quick_filters_list", width=-1,
                            callback=lambda s, a, u=f.get("query", ""): self.apply_quick(u))
-        dpg.delete_item("header_tools", children_only=True)
-        for b in schema.buttons_for(self.app.module_ui, ("header_tools",)):
-            self.app.declared_button(b, "header_tools")
-        dpg.delete_item("gallery_bulk", children_only=True)
-        for b in schema.buttons_for(self.app.module_ui, ("gallery_bulk", "gallery_tools"), needs="selection"):
-            with dpg.group(horizontal=True, parent="gallery_bulk"):
-                self.app.declared_button(b, dpg.last_container())
+        views = self.app.module_ui.get("gallery_views", [])
+        self.view_ids = {"Gallery": "grid", **{schema.plain(v["label"]): v["id"] for v in views}}
+        dpg.configure_item("gallery_view_combo", items=list(self.view_ids), show=bool(views))
+        if self.view != "grid" and not schema.gallery_view(self.app.module_ui, self.view):
+            self.view = "grid"
+        dpg.set_value("gallery_view_combo", next(k for k, v in self.view_ids.items() if v == self.view))
+        self.build_view_buttons()
         dpg.delete_item("album_tools", children_only=True)
         for b in schema.buttons_for(self.app.module_ui, ("album_tools",), needs="album"):
             self.app.declared_button(b, "album_tools")
         self.album_strips = panels.build_strips(self.app, "album_tools", "album_tools")
         self.build_panel_tabs()
+
+    def build_view_buttons(self):
+        """! @brief The header's and the bulk bar's module buttons for the view showing
+        (a button declared views= shows in those only: the trash's Restore)."""
+        ui, view = self.app.module_ui, self.view
+        dpg.delete_item("header_tools", children_only=True)
+        for b in schema.buttons_for(ui, ("header_tools",), view=view):
+            self.app.declared_button(b, "header_tools")
+        dpg.delete_item("gallery_bulk", children_only=True)
+        for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
+            with dpg.group(horizontal=True, parent="gallery_bulk"):
+                self.app.declared_button(b, dpg.last_container())
+
+    def set_view(self, vid):
+        """! @brief Show the plain listing ("grid") or a module's gallery view: the grid
+        lists that view's route with the same search, folder, album and paging."""
+        if vid == self.view:
+            return
+        self.view = vid
+        self.app.set_selection(set())
+        self.build_view_buttons()
+        self.load()
+
+    def list_url(self):
+        """! @brief The listing's route: the core's, or the module view's."""
+        v = schema.gallery_view(self.app.module_ui, self.view) if self.view != "grid" else None
+        return v["url"] if v else "/api/list"
 
     def build_panel_tabs(self):
         """! @brief A left tab per declared panel placed "left" (add_panel): drawn from its
@@ -218,7 +250,8 @@ class GalleryPane:
         def failed(e):
             self.loading = False
             a.fail(e)
-        a.bg(lambda: a.client.get("/api/list", **params), done, failed)
+        url = self.list_url()
+        a.bg(lambda: a.client.get(url, **params), done, failed)
 
     def show_files(self, files):
         """! @brief A button's result list (on_done "show_files") in place of the listing,
@@ -404,7 +437,10 @@ class GalleryPane:
                 a.notify(d.get("error") or "select all failed", (248, 113, 113))
                 return
             a.set_selection(set(d.get("filenames", [])))
-        a.bg(lambda: a.client.get("/api/list_all", **params), done)
+        url = self.list_url()
+        if url != "/api/list":
+            params["all"] = 1                    # a module view lists every file of its own
+        a.bg(lambda: a.client.get("/api/list_all" if url == "/api/list" else url, **params), done)
 
     def on_selection(self):
         n = len(self.app.selected)

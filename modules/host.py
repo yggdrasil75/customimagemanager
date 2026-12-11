@@ -124,7 +124,7 @@ class Host:
         # declarative UI (see "Declared UI" below): the core's module_ui.js renders
         # these; a module needs no JS of its own for them
         self.ui = {"buttons": [], "sections": [], "left_tabs": [], "controls_tabs": [],
-                   "tile_badges": [], "panels": [], "entry_kinds": [],
+                   "tile_badges": [], "panels": [], "entry_kinds": [], "gallery_views": [],
                    "client_services": [], "custom_ui": []}
         # the kit modules build panels with (host.kit.form(...)), see modules/ui_kit.py
         self.kit = ui_kit
@@ -618,7 +618,7 @@ class Host:
 
     def add_button(self, area, uid, label, *, url=None, run=None, needs="file", feature=None,
                    level="write", variant="secondary", title=None, confirm=None, on_done=None,
-                   busy=None, options=None, web_call=None, opens=None, desktop=None):
+                   busy=None, options=None, web_call=None, opens=None, desktop=None, views=None):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
         `viewer_toggles`, `gallery_bulk`, `gallery_tools`, `album_tools`, ...) that POSTs to
         `url` (one of the module's routes, usually) or to a route made here for `run`.
@@ -644,6 +644,9 @@ class Host:
                         place="dialog") in every front end, with what `needs` names
                         (filename / filenames / album) as the dialog's context.
         @param desktop  with web_call: the dialog panel the desktop app opens instead.
+        @param views    gallery views the button shows in ("grid" is the plain gallery;
+                        add_gallery_view ids); every view when None. The trash bin's
+                        Restore shows in the trash view only.
         """
         self._ref_feature(feature, f"button {uid}")
         if web_call is not None:
@@ -655,7 +658,52 @@ class Host:
             "feature": feature, "variant": variant, "title": title, "confirm": confirm,
             "on_done": on_done, "busy": busy, "options": list(options or []),
             "web_call": web_call, "opens": opens or (desktop if web_call else None),
-            "module_id": self._current_module})
+            "views": list(views) if views else None, "module_id": self._current_module})
+
+    def add_gallery_view(self, uid, label, list_fn, *, feature=None, title=None, level="read"):
+        """! @brief A mode of the gallery's view switcher (beside Grid) whose files come
+        from the module: the archive, favorites, the trash bin. The gallery draws them as
+        it draws its own listing - tiles, selection, the bulk bar, paging - so a module
+        needs no view of its own.
+        @param list_fn  fn(args) -> {files, total} (or a Flask reply): args are the
+                        listing's own (q, folder, album, recursive) plus `offset` and
+                        `limit` for the page asked; files are gallery entries (thumb_url,
+                        kind and badge fields as for show_files). "Select all" asks every
+                        file: offset 0 and a limit past the end.
+        @param title    the switcher entry's tooltip.
+        """
+        self._ref_feature(feature, f"gallery view {uid}")
+        mod = self._current_module or "core"
+        url = f"/api/ui/{mod}/view/{uid}/list"
+
+        def view():
+            args = dict(request.args)
+            size = int(self.config.get("page_size") or 200)
+            every = args.pop("all", None) not in (None, "", "0")
+            try:
+                page = max(0, int(args.pop("page", 0) or 0))
+            except ValueError:
+                page = 0
+            args.update(offset=0, limit=10 ** 7) if every else args.update(offset=page * size, limit=size)
+            try:
+                out = list_fn(args)
+            except Exception as e:
+                self.logger.error(f"gallery view {mod}/{uid}: {e}")
+                return jsonify({"success": False, "error": str(e)})
+            if isinstance(out, tuple) or isinstance(out, Response):
+                resp = out[0] if isinstance(out, tuple) else out
+                if (out[1] if isinstance(out, tuple) and len(out) > 1 else resp.status_code) >= 400:
+                    return out
+                out = resp.get_json() or {}
+            files = out.get("files") or []
+            if every:
+                return jsonify({"success": True, "filenames": [f["filename"] for f in files]})
+            return jsonify({"success": True, "files": files, "total": int(out.get("total") or len(files)),
+                            "page": page, "page_size": size})
+        view.__name__ = f"ui_view_{mod}_{uid}"
+        self.add_route(url, view, feature=feature, level=level, methods=["GET"])
+        self.ui["gallery_views"].append({"id": uid, "label": label, "title": title, "url": url,
+                                         "feature": feature, "module_id": self._current_module})
 
     def add_settings_section(self, pane, uid, *, title=None, text=None, status_url=None,
                              status=None, actions=(), poll=None, feature=None, order=100,

@@ -95,3 +95,33 @@ test("a module's entry: its own thumbnail route; a kind declared opens 'select' 
   assert.ok(b.run(`selectedFiles.has("p/x.jpg")`), "a click selects it");
   b.run(`selectedFiles.clear(); window.CIM_MODULE_UI.entry_kinds = [];`);
 });
+
+test("a module's gallery view (add_gallery_view) lists its route in the grid itself", async () => {
+  b.run(`currentSearch=""; currentFolder=""; currentPage=2; selectedFiles.clear();`);
+  b.api.on("/api/ui/trash/view/trash/list", { success: true, total: 1, page: 0, page_size: 200,
+    files: [{ filename: "trash/1a-ff/x.jpg", kind: "trashed", thumb_url: "/api/trash/thumb/1a-ff", width: 4, height: 4, tags: [] }] });
+  b.api.on("/api/list", { success: true, files: [{ filename: "a.jxl", kind: "image", width: 4, height: 4, tags: [] }],
+    total: 1, page: 0, page_size: 200 });
+  const bar = b.document.createElement("span");
+  bar.innerHTML = '<span data-gviews="trash" id="gv_only_trash"></span><span data-gviews="grid" id="gv_only_grid"></span>';
+  b.document.body.appendChild(bar);
+  b.run(`registerGalleryView({id: "trash", label: "Trash", source: "/api/ui/trash/view/trash/list"})`);
+  b.run(`setGalleryView("trash")`);
+  await b.tick(20);
+  const q = b.api.last("/api/ui/trash/view/trash/list").query;
+  assert.equal(q.page, "0", "a new view starts on its first page");
+  assert.ok(!$("gallery_scroll").classList.contains("view-hidden"), "the grid stays: no view of its own");
+  assert.equal($("gallery_grid").querySelector(".gallery-item").dataset.src, "/api/trash/thumb/1a-ff");
+  assert.ok(!$("gv_only_trash").classList.contains("hidden") && $("gv_only_grid").classList.contains("hidden"));
+  b.api.on("/api/ui/trash/view/trash/list", { success: true, filenames: ["trash/1a-ff/x.jpg"] });
+  await b.run(`selectAllMatching()`);
+  await b.tick(10);
+  assert.equal(b.api.last("/api/ui/trash/view/trash/list").query.all, "1");
+  assert.ok(b.run(`selectedFiles.has("trash/1a-ff/x.jpg")`));
+  b.run(`setGalleryView("grid")`);
+  await b.tick(20);
+  assert.ok($("gv_only_trash").classList.contains("hidden") && !$("gv_only_grid").classList.contains("hidden"));
+  assert.equal($("gallery_grid").querySelector(".gallery-item").dataset.filename, "a.jxl");
+  bar.remove();
+  b.run(`delete window._galleryViews.trash; selectedFiles.clear();`);
+});

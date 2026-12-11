@@ -231,15 +231,23 @@ def status_blocks(view):
             "lists": lists}
 
 
-def buttons_for(module_ui, areas, needs=None):
+def buttons_for(module_ui, areas, needs=None, view=None):
     """! @brief Declared buttons of the given control areas (host.add_button).
     @param needs  keep only buttons needing this ("file", "selection", "album", None = any).
+    @param view   the gallery view showing ("grid", an add_gallery_view id): a button
+                  declared for some views only (views=) is left out of the others.
     """
     out = []
     for b in (module_ui or {}).get("buttons", []):
-        if b.get("area") in areas and (needs is None or b.get("needs") == needs):
+        if b.get("area") in areas and (needs is None or b.get("needs") == needs) \
+                and (view is None or not b.get("views") or view in b["views"]):
             out.append(b)
     return out
+
+
+def gallery_view(module_ui, vid):
+    """! @brief The declaration of a module's gallery view (host.add_gallery_view), or None."""
+    return next((v for v in (module_ui or {}).get("gallery_views", []) if v["id"] == vid), None)
 
 
 def button_body(button, current=None, selection=(), album="", option=None):

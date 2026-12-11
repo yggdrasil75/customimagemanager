@@ -340,3 +340,14 @@ def test_form_columns_is_one_to_three():
     assert ui.form("f")["columns"] == 1
     with pytest.raises(ValueError):
         ui.form("f", columns=4)
+
+
+def test_buttons_for_a_gallery_view():
+    """! A button declared views= shows in those gallery views only (the trash's Restore)."""
+    mui = {"buttons": [{"area": "gallery_bulk", "id": "a", "needs": "selection", "views": None},
+                       {"area": "gallery_bulk", "id": "r", "needs": "selection", "views": ["trash"]},
+                       {"area": "gallery_bulk", "id": "g", "needs": "selection", "views": ["grid"]}],
+           "gallery_views": [{"id": "trash", "url": "/api/ui/trash/view/trash/list"}]}
+    ids = lambda v: [b["id"] for b in schema.buttons_for(mui, ("gallery_bulk",), view=v)]
+    assert ids("grid") == ["a", "g"] and ids("trash") == ["a", "r"] and len(ids(None)) == 3
+    assert schema.gallery_view(mui, "trash")["url"].endswith("/list") and schema.gallery_view(mui, "x") is None

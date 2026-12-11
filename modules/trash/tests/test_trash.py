@@ -144,21 +144,25 @@ def test_os_backend_falls_back_without_send2trash(host):
         host.set_config("trash_backend", old or "internal", save=False)
 
 
-def test_declared_bin_and_delete_forever(client, upload):
-    """! The bin is a declared dialog (items with their stored thumbnail, Restore / Delete
-    forever) opened from the gallery header; Delete forever in the bulk bar skips it."""
+def test_trash_view_and_delete_forever(client, upload):
+    """! "Trash" in the gallery's view switcher lists the bin in the grid (entries with
+    their stored thumbnail, select only); Restore / Delete forever / Empty trash show in
+    that view only; Delete forever in the plain gallery skips the bin."""
     ui = client.get("/api/module_ui").get_json()
-    assert next(b for b in ui["buttons"] if b["id"] == "trash_open")["opens"] == "trash_bin"
-    p = next(p for p in ui["panels"] if p["id"] == "trash_bin")
+    btns = {b["id"]: b for b in ui["buttons"]}
+    assert "trash_open" not in btns and not any(p["id"] == "trash_bin" for p in ui["panels"])
+    assert btns["trash_restore"]["views"] == btns["trash_purge"]["views"] == btns["trash_empty"]["views"] == ["trash"]
+    assert btns["trash_forever"]["views"] == ["grid"]
+    view = next(v for v in ui["gallery_views"] if v["id"] == "trash")
     a = upload(name="bin_g.png", seed=708, folder=FOLDER)
     post_json(client, "/api/bulk_delete", {"filenames": [a]})
-    v = client.get(p["blocks"][0]["url"]).get_json()
-    it = next(i for i in v["items"] if i["lines"][0] == a)
-    assert it["image"].startswith("/api/trash/thumb/")
-    assert [x["url"] for x in it["actions"]] == ["/api/trash/restore", "/api/trash/purge"]
-    assert post_json(client, it["actions"][0]["url"], it["actions"][0]["body"])["message"]
+    e = next(f for f in client.get(view["url"]).get_json()["files"] if f["rel_path"] == a)
+    assert e["kind"] == "trashed" and e["thumb_url"].startswith("/api/trash/thumb/")
+    assert e["filename"] in client.get(view["url"], query_string={"all": 1}).get_json()["filenames"]
+    # the bulk bar's Restore gets the selected entries' names
+    assert post_json(client, btns["trash_restore"]["url"], {"filenames": [e["filename"]]})["message"]
     assert _listed(client, a)
-    btn = next(b for b in ui["buttons"] if b["id"] == "trash_forever")
+    btn = btns["trash_forever"]
     assert btn["confirm"] and btn["needs"] == "selection"
     assert post_json(client, btn["url"], {"filenames": [a]})["message"]
     assert not os.path.exists(media_path(a)) and not _listed(client, a)

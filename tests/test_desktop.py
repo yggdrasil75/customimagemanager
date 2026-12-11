@@ -553,3 +553,27 @@ def test_window_draws_a_form_in_columns(window):
     assert len(dpg.get_item_children(tables[0], 0) or []) == 2, "two columns"
     view.changed("k", "p3", "read")
     assert st.values()["p3"] == "read"
+
+
+def test_window_gallery_view_switcher(window):
+    """The modules' gallery views (add_gallery_view: archive, favorites, trash) are a
+    switcher beside Select all: picking one lists its route in the same grid, and the
+    bulk bar keeps the buttons declared for that view."""
+    import dearpygui.dearpygui as dpg
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui.get("gallery_views"))
+    g = d.gallery
+    labels = dpg.get_item_configuration("gallery_view_combo")["items"]
+    assert labels[0] == "Gallery" and len(labels) == 1 + len(d.module_ui["gallery_views"])
+    vid = d.module_ui["gallery_views"][0]["id"]
+    g.set_view(vid)
+    assert g.list_url() == schema.gallery_view(d.module_ui, vid)["url"]
+    assert _until(d, lambda: not g.loading), "the view's listing came back"
+    shown = {dpg.get_item_label(b) for grp in dpg.get_item_children("gallery_bulk", 1) or []
+             for b in dpg.get_item_children(grp, 1) or []}
+    want = {schema.plain(b["label"]) for b in schema.buttons_for(d.module_ui, ("gallery_bulk", "gallery_tools"),
+                                                                    needs="selection", view=vid)}
+    assert want <= shown
+    g.set_view("grid")
+    assert g.list_url() == "/api/list"
