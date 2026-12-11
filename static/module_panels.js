@@ -139,8 +139,34 @@
         }
       }
     }
+    /** @brief A form in columns (ui.form columns=): its ungrouped fields and buttons in
+     *  one wrapping row, then each group a block the columns never split. */
+    renderColumns(fs) {
+      const cols = +this.spec.columns, head = fs.filter(f => !f.group && f.kind !== "hidden");
+      const groups = [];
+      for (const f of fs) {
+        if (!f.group || f.kind === "hidden") continue;
+        let g = groups.find(x => x.name === f.group);
+        if (!g) groups.push(g = { name: f.group, fields: [] });
+        g.fields.push(f);
+      }
+      const row = f => `<label data-row="${esc(f.key)}" data-grp="${esc(f.group || "")}" class="flex items-center justify-between gap-2 text-xs text-gray-300 py-0.5"${f.help ? ` title="${esc(f.help)}"` : ""}>`
+        + `<span class="truncate text-gray-400">${esc(f.label || f.key)}</span>${this.control(f).replace(" flex-1", "")}</label>`;
+      let h = this.spec.title ? `<div class="text-xs font-bold text-gray-300 mb-1">${esc(this.spec.title)}</div>` : "";
+      h += `<div class="flex flex-wrap items-center gap-2 mb-2 text-xs">`
+        + head.map(f => `<label data-row="${esc(f.key)}" data-grp="" class="flex items-center gap-1 text-gray-400"${f.help ? ` title="${esc(f.help)}"` : ""}>`
+          + `${f.kind === "toggle" ? "" : esc(f.label || f.key)} ${this.control(f).replace(" flex-1", "")}${f.kind === "toggle" ? " " + esc(f.label || f.key) : ""}</label>`).join("")
+        + this.spec.actions.map(a => btnHtml({ label: a.label, variant: a.variant || "secondary",
+            title: a.title || undefined, attrs: { "data-act": a.id } })).join("") + `</div>`;
+      if (this.note) h += `<div class="text-[10px] text-gray-500 my-1" data-note>${esc(this.note)}</div>`;
+      h += `<div class="gap-8" style="column-width:18rem;column-count:${cols}">${groups.map(g =>
+        `<div data-group="${esc(g.name)}" class="mb-3" style="break-inside:avoid">`
+        + `<div class="text-[11px] font-bold text-gray-300">${esc(g.name)}</div>${g.fields.map(row).join("")}</div>`).join("")}</div>`;
+      return h;
+    }
     render() {
       const fs = this.fields();
+      if (+this.spec.columns > 1) return this.wire(fs, this.renderColumns(fs));
       let group = null, h = this.spec.title ? `<div class="text-xs font-bold text-gray-300 mb-1">${esc(this.spec.title)}</div>` : "";
       for (const f of fs) {
         if (f.kind === "hidden") continue;
@@ -157,6 +183,9 @@
       if (this.spec.actions.length) h += `<div class="flex flex-wrap gap-2 mt-2">${this.spec.actions.map(a =>
         btnHtml({ label: a.label, variant: a.variant || "secondary", title: a.title || undefined,
                   attrs: { "data-act": a.id } })).join("")}</div>`;
+      this.wire(fs, h);
+    }
+    wire(fs, h) {
       this.el.innerHTML = h;
       this.el.querySelectorAll("[data-k]").forEach(inp => {
         const key = inp.dataset.k, f = fs.find(x => x.key === key);

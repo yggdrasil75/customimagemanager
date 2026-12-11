@@ -515,10 +515,19 @@ def _declare_ui(host, jobs_route, server_route):
         sources = d.get("sources") or {}
         names = sorted(sources)            # a stable order: Pause never moves under the pointer
         rows, running = [], []
+
+        def active(s):
+            return s.get("running") or s.get("done") or s.get("failed") or s.get("paused") or s.get("last_error")
+
+        # a source that never ran is a count in the note, not a row each (still in name
+        # order: a re-sort every poll would move Pause under the pointer)
+        shown = [n for n in names if active(sources[n])]
+        idle = len(names) - len(shown)
         for n in names:
-            s = sources[n]
-            for j in s.get("running_jobs") or []:
+            for j in sources[n].get("running_jobs") or []:
                 running.append((n, j))
+        for n in shown:
+            s = sources[n]
             state = T("paused") if s.get("paused") else (T("error") if s.get("last_error") else "")
             rows.append({"cells": [n, s.get("running") or "", s["done"], s["failed"], _fmt_secs(s.get("avg_seconds")),
                                    _fmt_secs(s.get("last_seconds")), _fmt_secs(s.get("max_seconds")), state],
@@ -543,10 +552,17 @@ def _declare_ui(host, jobs_route, server_route):
                                    C("state")], "rows": rows} if rows else None,
                 "rows": [{"label": n, "value": "{} - {}".format(j.get("key") or "", _fmt_secs(j.get("seconds")))}
                          for n, j in running[:20]],
-                "log": [{"at": j.get("started"), "text": "{} {} {} {}".format(
-                    j["source"], j.get("key") or "", _fmt_secs(j.get("seconds")),
-                    T("ok") if j.get("ok") else (j.get("error") or "")[:60])} for j in hist[:30]],
-                "note": None if names else T("no_sources")}
+                # the history lives in its own window: here it pushed the rest off screen
+                "actions": [ui.row_action(T("recent_jobs", n=len(hist)), open="stats_recent")] if hist else [],
+                "note": T("idle_sources", n=idle) if idle else (None if names else T("no_sources"))}
+
+    def recent():
+        hist = jobs_route().get_json().get("history") or []
+        return {"live": True, "table": {"head": [C("source"), "", C("last"), C("state")], "rows": [
+            {"cells": [j["source"], j.get("key") or "", _fmt_secs(j.get("seconds")),
+                       T("ok") if j.get("ok") else (j.get("error") or "")[:80]],
+             "tone": None if j.get("ok") else "danger"} for j in hist]} if hist else None,
+                "note": None if hist else T("no_recent")}
 
     def server():
         d = server_route().get_json()
@@ -583,6 +599,8 @@ def _declare_ui(host, jobs_route, server_route):
                      T("of_limit", limit=_fmt_bytes(u["limit_bytes"]), pct=u["percent"])
                      if u.get("limit_bytes") is not None else T("no_limit")] for u in usage]} if usage else None}
 
+    host.add_panel("stats_recent", T("recent_title"), place="dialog", feature=FEATURE,
+                   blocks=[ui.status(recent, id="recent", poll=3)])
     host.add_panel("stats_panel", "Stats & jobs", place="settings:" + TAB, feature=FEATURE, blocks=[
         ui.text(T("jobs"), id="jobs_h", tone="ok"),
         ui.status(jobs, id="jobs", poll=3),

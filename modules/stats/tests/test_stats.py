@@ -125,20 +125,28 @@ def test_info_section(client):
 
 
 def test_declared_panel_views(client, host):
-    """! The tab is a declared panel: bars as items, a source table with Pause / Resume per
-    row (re-read every 3 s), and the server view."""
+    """! The tab is a declared panel: bars as items, a table of the sources that have
+    done something (Pause / Resume per row, re-read every 3 s; the rest a count), the job
+    history behind a button in its own window - never inline, where it pushed the rest
+    off screen - and the server view."""
     host.thread_manager.register_source("stats_test_ui", lambda: None, lambda j: None)
-    p = next(p for p in client.get("/api/module_ui").get_json()["panels"] if p["id"] == "stats_panel")
+    ui = client.get("/api/module_ui").get_json()
+    p = next(p for p in ui["panels"] if p["id"] == "stats_panel")
     urls = {b["id"]: b.get("url") for b in p["blocks"]}
     v = client.get(urls["jobs"]).get_json()
-    assert v["live"] and v["items"][0]["title"] and v["state"]
-    row = next(r for r in v["table"]["rows"] if r["cells"][0] == "stats_test_ui")
-    act = row["actions"][0]
-    assert act["url"] == "/api/stats/jobs/pause" and act["body"] == {"source": "stats_test_ui"}
-    assert client.post(act["url"], json=act["body"]).get_json()["message"]
+    assert v["live"] and v["items"][0]["title"] and v["state"] and "log" not in v
+    rows = (v.get("table") or {}).get("rows") or []
+    assert not any(r["cells"][0] == "stats_test_ui" for r in rows)       # never ran: counted only
+    assert v["note"]
+    assert client.post("/api/stats/jobs/pause", json={"source": "stats_test_ui"}).get_json()["message"]
     v = client.get(urls["jobs"]).get_json()
     row = next(r for r in v["table"]["rows"] if r["cells"][0] == "stats_test_ui")
     assert row["tone"] == "warn" and row["actions"][0]["url"] == "/api/stats/jobs/resume"
+    assert [r["cells"][0] for r in v["table"]["rows"]] == sorted(r["cells"][0] for r in v["table"]["rows"])
     client.post("/api/stats/jobs/resume", json={"source": "stats_test_ui"})
+    rec = next(p for p in ui["panels"] if p["id"] == "stats_recent")
+    assert rec["place"] == "dialog"
+    r = client.get(rec["blocks"][0]["url"]).get_json()
+    assert r.get("table") or r.get("note")
     s = client.get(urls["server"]).get_json()
     assert s["lines"] and s["items"][0]["title"]

@@ -144,3 +144,26 @@ test("a view's image draws only a module route or a data: URL", async () => {
   await b.tick(40);
   assert.equal(panel(b).querySelector("img"), null, "a foreign URL is not loaded");
 });
+
+test("a form in columns: ungrouped fields and buttons in one row, groups flow in columns", async () => {
+  const b = page({});
+  const cols = { id: "c", title: "Cols", place: "left:tools", where: { kind: "left", arg: "tools", host: null },
+    feature: null, web: true, module_id: "t", order: 1, blocks: [
+      { type: "form", id: "k", title: null, fields_url: null, depends: [], columns: 2, fields: [
+        F("name", "Name", "text"),
+        F("p1", "Feature one", "select", { options: [["", "-"], ["read", "Read"]], group: "Library" }),
+        F("p2", "Feature two", "select", { options: [["", "-"], ["read", "Read"]], group: "Library" }),
+        F("p3", "Feature three", "select", { options: [["", "-"], ["read", "Read"]], group: "Admin" }),
+      ], actions: [{ id: "make", label: "Create", url: "/api/t/make" }] }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [],
+    panels: [cols] });
+  await b.tick(60);
+  const el = b.document.getElementById("panel_pane_c");
+  const grid = el.querySelector("[style*='column-count:2']");
+  assert.ok(grid, "the groups sit in a two-column flow");
+  assert.deepEqual([...grid.querySelectorAll("[data-group]")].map(g => g.dataset.group), ["Library", "Admin"]);
+  assert.equal(grid.querySelector("[data-group='Library']").querySelectorAll("select").length, 2);
+  const head = el.querySelector("[data-act='make']").parentElement;
+  assert.ok(head.querySelector("[data-k='name']"), "the name box and the Create button share the head row");
+  assert.ok(!grid.contains(head));
+});

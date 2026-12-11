@@ -143,6 +143,9 @@ class PanelView:
         spec = st.spec
         if spec.get("title"):
             dpg.add_text(schema.plain(spec["title"]), parent=g, color=WARN)
+        if int(spec.get("columns") or 1) > 1:
+            self.draw_columns(fid, st, g)
+            return
         group = None
         for f in st.fields():
             if not st.shown(f):
@@ -155,14 +158,49 @@ class PanelView:
         if st.note:
             dpg.add_text(st.note, parent=g, wrap=self.width, color=MUTED)
         if spec.get("actions"):
-            row = dpg.add_group(horizontal=True, parent=g)
-            for a in spec["actions"]:
-                b = dpg.add_button(label=schema.plain(a.get("label", a["id"])), parent=row,
-                                   tag=_tag("act_{}_{}".format(fid, a["id"])), user_data=a["id"],
-                                   callback=lambda s, x, u=(fid, a): self.run_action(*u, s))
-                if a.get("title"):
-                    with dpg.tooltip(b):
-                        dpg.add_text(a["title"], wrap=360)
+            self.draw_actions(fid, spec, dpg.add_group(horizontal=True, parent=g))
+
+    def draw_actions(self, fid, spec, row):
+        for a in spec["actions"]:
+            b = dpg.add_button(label=schema.plain(a.get("label", a["id"])), parent=row,
+                               tag=_tag("act_{}_{}".format(fid, a["id"])), user_data=a["id"],
+                               callback=lambda s, x, u=(fid, a): self.run_action(*u, s))
+            if a.get("title"):
+                with dpg.tooltip(b):
+                    dpg.add_text(a["title"], wrap=360)
+
+    def draw_columns(self, fid, st, g):
+        """! @brief A form in columns (ui.form columns=): the ungrouped fields and the
+        buttons first, then the groups dealt into that many table columns, the shortest
+        column taking the next group (a group is never split)."""
+        shown = [f for f in st.fields() if st.shown(f) and f["kind"] != "hidden"]
+        for f in shown:
+            if not f.get("group"):
+                self.draw_field(fid, st, f, g, compact=True)
+        if st.spec.get("actions"):
+            self.draw_actions(fid, st.spec, dpg.add_group(horizontal=True, parent=g))
+        if st.note:
+            dpg.add_text(st.note, parent=g, wrap=self.width, color=MUTED)
+        groups = {}
+        for f in shown:
+            if f.get("group"):
+                groups.setdefault(f["group"], []).append(f)
+        n = min(int(st.spec["columns"]), max(1, len(groups)))
+        cols, size = [[] for _ in range(n)], [0] * n
+        for name, fs in groups.items():
+            i = size.index(min(size))
+            cols[i].append((name, fs))
+            size[i] += len(fs) + 1
+        with dpg.table(parent=g, header_row=False, borders_innerV=False, policy=dpg.mvTable_SizingStretchSame):
+            for _ in range(n):
+                dpg.add_table_column()
+            with dpg.table_row():
+                for col in cols:
+                    with dpg.group() as cell:
+                        for name, fs in col:
+                            dpg.add_text(name, color=WARN)
+                            for f in fs:
+                                self.draw_field(fid, st, f, cell, compact=True)
 
     def disable(self, fid, off):
         st, g = self.forms[fid]
@@ -175,13 +213,21 @@ class PanelView:
                     if isinstance(aid, str) and dpg.get_item_type(b).endswith("mvButton"):
                         dpg.configure_item(b, enabled=aid not in off)
 
-    def draw_field(self, fid, st, f, g):
+    def draw_field(self, fid, st, f, g, compact=False):
+        """! @brief One field: its label above the control, or (`compact`: a form in
+        columns) beside a narrow one."""
         key, kind, val = f["key"], f["kind"], st.vals.get(f["key"])
 
         def changed(_s, a, _u=None, key=key):
             self.changed(fid, key, a)
-        with dpg.group(parent=g):
+
+        def w(width):
+            return 110 if compact else width
+        with dpg.group(parent=g, horizontal=compact and kind not in ("textarea", "checks")) as box:
             label = schema.plain(f.get("label") or key)
+            if compact and f.get("help"):
+                with dpg.tooltip(box):
+                    dpg.add_text(f["help"], wrap=360)
             if kind == "toggle":
                 dpg.add_checkbox(label=label, default_value=bool(val), callback=changed)
             else:
@@ -195,10 +241,10 @@ class PanelView:
                         num = float(val if val not in (None, "") else 0)
                     except (TypeError, ValueError):
                         num = 0.0
-                    dpg.add_input_double(default_value=num, width=200, format="%.6g", callback=changed)
+                    dpg.add_input_double(default_value=num, width=w(200), format="%.6g", callback=changed)
                 elif kind == "select":
                     opts = st.options_of(f)
-                    dpg.add_combo([lab for _, lab in opts], width=320,
+                    dpg.add_combo([lab for _, lab in opts], width=w(320),
                                   default_value=next((lab for v, lab in opts if str(v) == str(val)), ""),
                                   callback=lambda s, a, o=opts: self.changed(
                                       fid, key, next((v for v, lab in o if lab == a), a)))
@@ -216,9 +262,9 @@ class PanelView:
                                              callback=toggled)
                 else:
                     dpg.add_input_text(default_value="" if kind == "password" else schema.display_value(val),
-                                       password=kind == "password", width=480, hint=f.get("placeholder") or "",
+                                       password=kind == "password", width=w(480), hint=f.get("placeholder") or "",
                                        callback=changed)
-            if f.get("help"):
+            if f.get("help") and not compact:
                 dpg.add_text(f["help"], wrap=self.width, color=MUTED)
 
     def changed(self, fid, key, value):

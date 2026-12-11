@@ -258,7 +258,7 @@ def _declare_ui(host, signed_in, list_route, create_from):
                      default="all"),
             ui.field("expires_days", "{} ({})".format(T("expires_in"), T("days")), "number", min=1,
                      placeholder=T("never_placeholder")),
-        ], fields_url=perm_fields, depends=["__never__"], actions=[
+        ], fields_url=perm_fields, depends=["__never__"], columns=2, actions=[
             ui.action("create", T("create"), run=create, variant="primary", on_done="clear", level="read"),
             ui.action("all", T("all_perms"), run=fill("all"), level="read"),
             ui.action("none", T("clear"), run=fill(""), level="read"),

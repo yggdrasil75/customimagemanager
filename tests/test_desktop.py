@@ -527,3 +527,29 @@ def test_window_draws_declared_panels(window):
     assert _until(d, lambda: any(p["id"] == "fetch_watch" for p in getattr(d, "pages", [])))
     d.show_page("fetch_watch")
     assert "fetch_watch" in [p["id"] for p in d.pages if p.get("panels")]
+
+def test_window_draws_a_form_in_columns(window):
+    """A form declared with columns= (API keys' permissions): its groups dealt into a
+    table of that many columns, the head fields and buttons above it, every field still
+    bound to the form's values."""
+    import dearpygui.dearpygui as dpg
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and schema.panel(d.module_ui, "fetch"))
+    f = lambda k, g=None: {"key": k, "label": k, "kind": "select", "default": "", "help": None,
+                           "placeholder": None, "options": [["", "-"], ["read", "Read"]],
+                           "options_from": None, "show": [], "group": g}
+    spec = {"id": "cols_dlg", "title": "Cols", "place": "dialog", "where": {"kind": "dialog", "arg": None},
+            "feature": None, "module_id": "t", "order": 1, "blocks": [
+                {"type": "form", "id": "k", "title": None, "fields_url": None, "depends": [], "columns": 2,
+                 "fields": [dict(f("name"), kind="text", options=[]), f("p1", "A"), f("p2", "A"), f("p3", "B")],
+                 "actions": [{"id": "make", "label": "Create", "url": "/api/none"}]}]}
+    d.module_ui["panels"].append(spec)
+    view = d.open_panel("cols_dlg")
+    st, g = view.forms["k"]
+    kids = dpg.get_item_children(g, 1) or []
+    tables = [k for k in kids if dpg.get_item_type(k).endswith("mvTable")]
+    assert len(tables) == 1
+    assert len(dpg.get_item_children(tables[0], 0) or []) == 2, "two columns"
+    view.changed("k", "p3", "read")
+    assert st.values()["p3"] == "read"

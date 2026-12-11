@@ -333,3 +333,10 @@ def test_entry_thumb_route_and_select_kind():
     assert h.ui["entry_kinds"][0]["opens"] == "select"
     with pytest.raises(ValueError):
         Host.add_entry_kind(h, "x", opens="explode")
+
+
+def test_form_columns_is_one_to_three():
+    assert ui.form("f", [ui.field("a", "A", group="G")], columns=2)["columns"] == 2
+    assert ui.form("f")["columns"] == 1
+    with pytest.raises(ValueError):
+        ui.form("f", columns=4)

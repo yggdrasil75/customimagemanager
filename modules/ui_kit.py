@@ -153,17 +153,23 @@ def action(id, label, *, url=None, run=None, confirm=None, ask=None, variant="se
             "variant": variant, "title": title, "busy": busy, "on_done": on_done, "level": level}
 
 
-def form(id, fields=(), *, actions=(), fields_url=None, depends=(), title=None):
+def form(id, fields=(), *, actions=(), fields_url=None, depends=(), title=None, columns=1):
     """! @brief Inputs and their buttons.
     @param fields_url  a route (or fn(values, changed) -> {fields, values?, note?}) for
                        fields worked out from the values (a fetcher's options).
     @param depends     keys whose change asks fields_url again (every change when empty
                        and fields_url is set: only the first render asks).
+    @param columns     2 or 3 for a form of many short grouped fields (a permission per
+                       feature): its ungrouped fields sit in one wrapping row with the
+                       buttons, then the groups flow in that many columns where there is
+                       room, a group never split between two.
     """
     keys = [f["key"] for f in fields]
     if len(keys) != len(set(keys)):
         raise ValueError(f"form {id}: a field key repeats")
-    return {"type": "form", "id": id, "title": title, "fields": list(fields),
+    if columns not in (1, 2, 3):
+        raise ValueError(f"form {id}: columns is 1, 2 or 3")
+    return {"type": "form", "id": id, "title": title, "fields": list(fields), "columns": columns,
             "actions": list(actions), "fields_url": fields_url, "depends": list(depends)}
 
 

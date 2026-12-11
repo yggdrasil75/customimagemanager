@@ -70,6 +70,10 @@
     "is_admin": " (admin)",
     "orphan": " (no account)",
     "of_limit": "of {limit} ({pct}%)",
-    "no_limit": "no limit"
+    "no_limit": "no limit",
+    "recent_jobs": "Recent jobs ({n})",
+    "recent_title": "Recent jobs",
+    "idle_sources": "{n} more source(s) have not run yet.",
+    "no_recent": "No jobs have finished yet."
   }
 }
