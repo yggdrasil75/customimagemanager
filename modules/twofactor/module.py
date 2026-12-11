@@ -370,12 +370,15 @@ def _declare_ui(host, tr, status_route, admin_route):
     state with Set up / Regenerate, the confirm-code form while an enrolment is pending,
     Disable (password, or a code for LDAP accounts), and every account for an admin."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     def when(ts):
+        """! @brief A date and time for a timestamp, or "-"."""
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
     def view():
+        """! @brief The two-factor panel view."""
         d = status_route().get_json()
         if not d.get("available"):
             return {"lines": [d.get("note") or T("auth_off")], "forms": {"confirm": {"hidden": True}}}
@@ -402,6 +405,7 @@ def _declare_ui(host, tr, status_route, admin_route):
         return out
 
     def accounts():
+        """! @brief The accounts list for admins."""
         if not host.is_admin():
             return {}
         r = admin_route()

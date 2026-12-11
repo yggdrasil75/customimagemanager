@@ -23,6 +23,7 @@
   const btnHtml = o => (typeof cimButton === "function" ? cimButton({ size: "sm", ...o })
     : `<button type="button" class="px-2 py-1 rounded bg-gray-700 text-xs"${o.attrs ? Object.entries(o.attrs).map(([k, v]) => ` ${k}="${esc(v)}"`).join("") : ""}>${esc(o.label)}</button>`);
 
+  /** @brief Fetch a module route and return its JSON (errors as {success: false, error}). */
   async function call(url, body, method) {
     const opt = method === "GET" || body === undefined ? {} :
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) };
@@ -233,6 +234,7 @@
   }
 
   // -- a view ------------------------------------------------------------------------
+  /** @brief A chart block as an inline SVG. */
   function chartSvg(c) {
     const pts = (c.series || []).flatMap(s => s.points || []);
     if (pts.length < 2) return "";
@@ -254,6 +256,7 @@
     return `<svg viewBox="0 0 ${W} ${H}" class="mt-2 w-full bg-gray-950 border border-gray-700 rounded">${out.join("")}</svg>`;
   }
   const bar = p => p && p.total ? `<div class="h-1.5 bg-gray-700 rounded mt-1"><div class="h-1.5 bg-green-500 rounded" style="width:${Math.min(100, Math.round(100 * p.done / p.total))}%"></div></div>` : "";
+  /** @brief A row's action buttons; `reg` records each so its click can find it. */
   function rowButtons(acts, reg) {
     return (acts || []).map(a => { const i = reg.push(a) - 1;
       const attrs = { "data-row-act": i };
@@ -473,6 +476,7 @@
     }
   }
 
+  /** @brief Show a view in a modal dialog. */
   function showViewDialog(title, view) {
     const dlg = modal(title);
     const reg = [];
@@ -498,6 +502,7 @@
   const PANELS = {}, HOSTS = {}, WAITING = {};
   const inst = {};
 
+  /** @brief The left pane tab of a panel placed on the left. */
   function leftPane(spec) {
     const id = "panel_pane_" + spec.id;
     let el = document.getElementById(id);
@@ -511,6 +516,7 @@
     return el;
   }
 
+  /** @brief Put a panel into a left pane tab (its own or a shared group). */
   function placeLeft(spec, group) {
     const el = leftPane(spec);
     const p = inst[spec.id] = new Panel(spec, el);
@@ -518,6 +524,7 @@
       paneId: el.id, group: group || undefined, onShow: () => p.refresh() });
   }
 
+  /** @brief Put a panel into the controls pane. */
   function placeControls(spec) {
     const bodies = document.getElementById("controls_tab_bodies");
     let el = document.getElementById("controls_pane_" + spec.id);
@@ -533,6 +540,7 @@
       onShow: fn => { p.filename = fn || null; p.refresh(); } });
   }
 
+  /** @brief Put a panel into a Settings tab, or into a mount box of one. */
   function placeSettings(spec, pane) {
     const show = () => {
       const el = document.getElementById("settings_pane_module_" + pane) || document.querySelector(`[data-settings-pane="${pane}"]`);
@@ -555,6 +563,7 @@
     document.addEventListener("cim:settings-tab", ev => { if (String(ev.detail || "") === pane) show(); });
   }
 
+  /** @brief Put a panel where its `place` says. */
   function place(spec, w) {
     if (w.kind === "left") placeLeft(spec, w.arg);
     else if (w.kind === "controls") placeControls(spec);
@@ -619,8 +628,10 @@
     p.refresh();
     return p;
   }
+  /** @brief Re-read every open drawer. */
   function refreshDrawers() { for (const d of Object.values(DRAWERS)) d.p.refresh(); }
 
+  /** @brief Open a panel as a dialog or drawer with a context (the selection, the open file). */
   function open(pid, context) {
     const spec = PANELS[pid];
     if (!spec) return;
@@ -638,6 +649,7 @@
   // -- area strips: one Panel per copy of the area in the page (an area can be drawn in
   // several places), re-read when the file or the album changes
   const STRIPS = [];
+  /** @brief Draw a panel into every copy of an area strip. */
   function placeArea(spec, area) {
     STRIPS.push(spec);
     if (window.registerControlButton)
@@ -657,9 +669,9 @@
       });
     }
   }
+  const VIEW_STRIPS = [];
   /** @brief A strip above the grid while gallery view `vid` shows (place "view:<id>"):
    *  the view's totals and buttons, re-read on entering it and after each listing. */
-  const VIEW_STRIPS = [];
   function placeViewStrip(spec, vid) {
     const scroll = document.getElementById("gallery_scroll");
     if (!scroll) return;
@@ -680,11 +692,18 @@
     VIEW_STRIPS.push({ vid, el, p });
     refreshViewStrips();
   }
+  /** @brief Re-read the strips of the gallery view now showing, in the grid's scope. */
   function refreshViewStrips() {
     const cur = typeof galleryView !== "undefined" ? galleryView : "grid";
+    // the strip speaks of what the grid lists: it gets the listing's q / folder / album
+    let scope = {};
+    try { if (typeof galleryQuery === "function") scope = galleryQuery(); } catch (e) { /* no gallery */ }
     for (const s of VIEW_STRIPS) {
       s.el.classList.toggle("hidden", s.vid !== cur);
-      if (s.vid === cur) s.p.refresh();
+      if (s.vid !== cur) continue;
+      s.p.extra = {};
+      for (const [k, v] of Object.entries(scope)) if (v) s.p.extra[k] = v === true ? 1 : v;
+      s.p.refresh();
     }
   }
   document.addEventListener("cim:gallery-view", refreshViewStrips);
@@ -692,11 +711,13 @@
   if (window.registerFileMetaHook) registerFileMetaHook(() => { refreshStrips(); refreshDrawers(); });
   document.addEventListener("cim:album-changed", () => { refreshStrips(); refreshDrawers(); });
 
+  /** @brief Register a mount point a panel can be drawn into. */
   function registerHost(id, fn) {
     HOSTS[id] = fn;
     for (const spec of (WAITING[id] || []).splice(0)) placeInHost(spec, spec.where);
   }
 
+  /** @brief Load /api/module_ui and place every declared panel. */
   function init() {
     const ui = window.CIM_MODULE_UI;
     const go = u => {

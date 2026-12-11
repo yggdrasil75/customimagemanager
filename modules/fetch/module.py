@@ -216,6 +216,7 @@ def clean_options(schema, values):
 class FetchRegistry:
     """! @brief Holds registered fetchers and dispatches a target to the right one."""
     def __init__(self, host=None):
+        """! @brief An empty registry."""
         self._fetchers = {}          # id -> fetcher
         self._host = host
         self.import_specs = {}       # fetcher id -> {fields, common, tab} (add_import_tab)
@@ -871,6 +872,7 @@ def register(host):
                 "fetchers": who}, 200
 
     def api_fetch_add():
+        """! @brief POST /api/fetch/add: queue targets."""
         out, code = _add(request.get_json(force=True, silent=True) or {})
         return jsonify(out), code
 
@@ -931,6 +933,7 @@ def register(host):
         return jsonify(out), code
 
     def _defaults(d):
+        """! @brief Read, save or reset a fetcher's default options."""
         f = registry.get((d.get("fetcher") or "").strip())
         if f is None:
             return {"success": False, "error": tr("msg.unknown_fetcher")}, 400

@@ -340,6 +340,8 @@ class Desktop:
         with dpg.handler_registry():
             dpg.add_key_press_handler(callback=lambda s, k: self.on_key(k))
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=lambda: self.on_click())
+            dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right,
+                                        callback=lambda: self.client and self.gallery.right_click())
 
     # -- columns and keys -------------------------------------------------------------
     def layout_columns(self):

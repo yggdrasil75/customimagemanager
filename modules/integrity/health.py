@@ -471,6 +471,7 @@ def register(host, tab, deep):
     repair_src = {"registered": False}
 
     def _repair_claim():
+        """! @brief Claim the next queued repair, one per file at a time."""
         try:
             rel = repair_queue.popleft()
         except IndexError:
@@ -482,6 +483,7 @@ def register(host, tab, deep):
         return {"rel": rel, "key": key}
 
     def _repair_handle(job):
+        """! @brief Run one claimed repair job."""
         rel = job["rel"]
         try:
             r = repair(rel)

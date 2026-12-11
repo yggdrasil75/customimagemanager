@@ -242,7 +242,7 @@
       box = document.createElement("div");
       box.id = sid; box.dataset.uiSection = sec.id; box.style.order = sec.order;
       const top = !sec.mount && sec.placement === "top";
-      box.className = sec.mount ? "mt-2" : top ? "mb-4 border-b border-gray-700 pb-3" : "mt-4 border-t border-gray-700 pt-3";
+      box.className = sec.mount ? "mt-2 w-full" : top ? "mb-4 border-b border-gray-700 pb-3" : "mt-4 border-t border-gray-700 pt-3";
       if (sec.feature) box.setAttribute("data-feature", sec.feature);
       const btn = typeof cimButton === "function" ? cimButton
         : (o => `<button type="button" id="${o.id}" class="px-3 py-1.5 rounded bg-blue-600 text-white text-sm">${esc(o.label)}</button>`);

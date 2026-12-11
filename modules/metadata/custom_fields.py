@@ -30,13 +30,13 @@ import shutil
 import tempfile
 import threading
 
+from optional_deps import optional_import
+
 from . import (exif_fields, exif_import, exiv2_keys, iptc_import, png_text,
                xmp_export, xmp_fields, xmp_import)
 
-try:
-    import pyexiv2
-except Exception:  # pragma: no cover
-    pyexiv2 = None
+# xmp_import already reports a missing pyexiv2; this probe stays quiet.
+pyexiv2, _HAVE_PYEXIV2 = optional_import("pyexiv2", quiet=True)
 
 
 class Container:
@@ -44,6 +44,7 @@ class Container:
 
     def __init__(self, name, *, read, write=None, applies=None, canon=None, writable=None,
                  feature=None, label=None, module_id=None, description=""):
+        """! @brief A metadata container with its read and write functions."""
         self.name = name
         self.label = label or name
         self.description = description
@@ -56,15 +57,18 @@ class Container:
         self._writable = writable      # fn(canonical) -> bool
 
     def applies(self, path):
+        """! @brief True when the file can hold this container."""
         try:
             return True if self._applies is None else bool(self._applies(path))
         except Exception:
             return False
 
     def canon(self, key):
+        """! @brief A key in this container's canonical form."""
         return key if self._canon is None else self._canon(key)
 
     def writable(self, ckey):
+        """! @brief True when a canonical key can be written."""
         if self._writable is None:
             return True
         try:
@@ -73,9 +77,11 @@ class Container:
             return False
 
     def read(self, path, ckeys=None):
+        """! @brief Read canonical keys of a file (all when None)."""
         return self._read(path, ckeys) if self.applies(path) else {}
 
     def info(self):
+        """! @brief The container as JSON for the catalog."""
         return {"name": self.name, "label": self.label, "description": self.description,
                 "feature": self.feature, "module_id": self.module_id,
                 "writable": self.write is not None}
@@ -83,15 +89,18 @@ class Container:
 
 # -- codecs: raw container value <-> the field's value ---------------------------------
 def _b64json_decode(raw):
+    """! @brief Decode base64 JSON."""
     return json.loads(base64.b64decode(str(raw).strip()).decode("utf-8"))
 
 
 def _b64json_encode(v):
+    """! @brief Encode a value as base64 JSON."""
     return base64.b64encode(json.dumps(v, ensure_ascii=False, separators=(",", ":"))
                             .encode("utf-8")).decode("ascii")
 
 
 def _to_bool(raw):
+    """! @brief A raw value as a bool."""
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -111,10 +120,12 @@ class Home:
     """! @brief One place a declared field lives, with its own codec."""
 
     def __init__(self, container, key, decode, encode):
+        """! @brief A field's home: container, key and codec."""
         self.container, self.key, self.decode, self.encode = container, key, decode, encode
 
     @property
     def ref(self):
+        """! @brief The home as "container:key"."""
         return f"{self.container}:{self.key}"
 
 
@@ -123,11 +134,13 @@ class Field:
 
     def __init__(self, name, homes, *, label, feature, merge, write_to, index, module_id,
                  description):
+        """! @brief A registered custom field."""
         self.name, self.homes, self.label, self.feature = name, homes, label, feature
         self.merge, self.write_to, self.index = merge, write_to, index
         self.module_id, self.description = module_id, description
 
     def info(self):
+        """! @brief The field as JSON for the catalog."""
         return {"name": self.name, "label": self.label, "description": self.description,
                 "feature": self.feature, "module_id": self.module_id,
                 "homes": [h.ref for h in self.homes], "write_to": self.write_to}
@@ -175,6 +188,7 @@ def _xmp_display(token):
 
 
 def _xmp_read(path, ckeys):
+    """! @brief Read XMP keys of a file."""
     raw, _src = xmp_import._read_raw_xmp(path)
     raw = raw or {}
     if ckeys is None:
@@ -183,6 +197,7 @@ def _xmp_read(path, ckeys):
 
 
 def _exif_canon(key):
+    """! @brief An EXIF key in canonical form, or None."""
     k = str(key or "").strip()
     if not k:
         return None
@@ -193,6 +208,7 @@ def _exif_canon(key):
 
 
 def _exif_read(path, ckeys):
+    """! @brief Read EXIF keys of a file."""
     vals = exif_import.read_values(path)
     raw = None
     out = {}
@@ -208,11 +224,13 @@ def _exif_read(path, ckeys):
 
 
 def _exif_writable(ckey):
+    """! @brief True when an EXIF key can be written."""
     _g, f = exif_fields.field_by_tagname(ckey)
     return f is not None and f.writable
 
 
 def _iptc_canon(key):
+    """! @brief An IPTC key in canonical form, or None."""
     k = str(key or "").strip()
     if not k:
         return None
@@ -220,6 +238,7 @@ def _iptc_canon(key):
 
 
 def _iptc_read(path, ckeys):
+    """! @brief Read IPTC keys of a file."""
     raw, _src = iptc_import._read_raw_iptc(path)
     raw = raw or {}
     if ckeys is None:
@@ -228,6 +247,7 @@ def _iptc_read(path, ckeys):
 
 
 def _png_read(path, ckeys):
+    """! @brief Read PNG text keys of a file."""
     try:
         return png_text.read_text(path, ckeys)
     except png_text.PNGError:
@@ -264,6 +284,7 @@ class Registry:
     """! @brief Containers and declared fields; the `metadata` service wraps one."""
 
     def __init__(self, update_file=None, logger=None):
+        """! @brief An empty registry with the built-in containers."""
         self._update_file = update_file
         self._log = logger
         self._lock = threading.Lock()
@@ -274,6 +295,7 @@ class Registry:
 
     # -- containers -------------------------------------------------------------------
     def _builtin(self):
+        """! @brief Register the built-in containers."""
         self.containers["xmp"] = Container(
             "xmp", label="XMP", feature="meta.xmp", read=_xmp_read, canon=_xmp_canon,
             writable=lambda k: xmp_export._normalize_token(k) is not None,
@@ -477,6 +499,7 @@ class Registry:
         return {"values": values, "unknown": unknown}
 
     def _field_value(self, fld, got):
+        """! @brief A field's value from the values read from its homes."""
         found = {}
         for h in fld.homes:
             raw = (got.get(h.container) or {}).get(h.key)
@@ -559,13 +582,16 @@ class Registry:
         dels = [k for k, v in patch.items() if v is None]
 
         def apply(tmp):
+            """! @brief Write the values into the temp copy."""
             with pyexiv2.Image(tmp) as img:
                 img.modify_iptc({**sets, **{k: None for k in dels}})
 
         def verify(tmp):
+            """! @brief True when the temp copy reads back the written values."""
             with pyexiv2.Image(tmp) as img:
                 back = img.read_iptc() or {}
             def norm(x):
+                """! @brief A value as a list of strings."""
                 return [str(i) for i in x] if isinstance(x, list) else [str(x)]
             for k, v in sets.items():
                 if k not in back or norm(back[k]) != norm(v):

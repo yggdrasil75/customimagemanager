@@ -235,9 +235,10 @@ test("a gallery view's strip (place view:<id>) shows above the grid only in that
   const strip = b.document.querySelector('[data-view-strip="archive"]');
   assert.ok(strip, "the strip sits above the grid");
   assert.ok(strip.classList.contains("hidden"), "hidden in the plain gallery");
-  b.run(`setGalleryView("archive")`);
+  b.run(`currentSearch = "cats"; setGalleryView("archive")`);
   await b.tick(40);
   assert.ok(!strip.classList.contains("hidden"));
+  assert.equal(b.api.last("/api/t/strip").query.q, "cats", "the strip gets the listing's scope");
   assert.match(strip.textContent, /3 archived/);
   const before = b.api.find("/api/ui/t/view/archive/list").length;
   strip.querySelector("[data-row-act]").click();

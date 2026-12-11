@@ -87,8 +87,7 @@
     "restore": "Restore",
     "restore_title": "Unpack (when packed) and unarchive the selected files",
     "archive_one_title": "Archive this file",
-    "summary_short": "{total} archived file(s).",
-    "summary_counts": "{archived} archived ({packed} packed), live {live}, packs {packs} for {original} of originals"
+    "summary": "{total} shown, {archived} archived ({packed} packed), live {live}, packs {packs} for {original} of originals"
   },
   "msg": {
     "no_files": "No files given.",

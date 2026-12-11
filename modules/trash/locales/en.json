@@ -56,7 +56,6 @@
     "delete_forever_tip": "Delete the selected files without passing through the trash bin",
     "restore_all": "Restore all",
     "forever_confirm_any": "Delete the selected files forever, skipping the trash bin?",
-    "empty_confirm_all": "Empty the trash? Every item in it is deleted forever.",
     "restore_selected": "Restore selected"
   }
 }

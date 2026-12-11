@@ -74,6 +74,7 @@ def register(host):
     bench_cache = {}           # size -> {params, ms_per_image_cpu, ms_per_image_gpu} (Bench)
 
     def _join_required(d):
+        """! @brief Join a list of required packages into one text."""
         if isinstance(d.get("required"), list):
             d["required"] = ",".join(str(x) for x in d["required"])
 
@@ -178,17 +179,21 @@ def register(host):
     # the UI: one declared panel, drawn by the web page (a Trainer sub-tab when that module
     # is on, else a left tab under More) and by the desktop app (a left tab)
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     def f3(x):
+        """! @brief A number with three decimals, or "-"."""
         return "-" if x is None else "{:.3f}".format(float(x))
 
     def fmt_n(n):
+        """! @brief A count as a short text."""
         if n is None:
             return "-"
         return "{:.2f}M".format(n / 1e6) if n >= 1e6 else "{:.1f}k".format(n / 1e3) if n >= 1e3 else str(n)
 
     def view():
+        """! @brief The IQA training panel view."""
         st = api_status().get_json()
         p = bd.progress
         running = bool(p.get("running"))

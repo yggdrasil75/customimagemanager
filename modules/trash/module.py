@@ -466,24 +466,42 @@ def _declare_ui(host, tr, list_route, status_route, ids_of, purge_ids):
     Empty trash; Restore on the bulk bar there. "Delete forever" on the bulk bar deletes
     the selection without passing through the bin (bin items: for good)."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     def Tn(key, n):
+        """! @brief A translated count string (one / other)."""
         return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
 
     host.add_entry_kind("trashed", label=T("trash"), opens="select")
-    host.add_tile_badge("trash_os_bin", T("os_bin"), tone="warn", feature="trash")
+
+    def when(ts):
+        """! @brief A date and time for a timestamp, or ""."""
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else ""
 
     def listing(args):
+        """! @brief The trash view's gallery listing."""
         r = list_route(args, cap=10 ** 7)
         d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
         if d.get("success") is False:
             return r
-        files = [{"filename": "trash/{}/{}".format(it["id"], it["name"]), "kind": "trashed",
-                  "thumb_url": "/api/trash/thumb/{}".format(it["id"]), "width": it.get("width") or 0,
-                  "height": it.get("height") or 0, "tags": [], "rel_path": it["rel_path"],
-                  "deleted_at": it["deleted_at"], "trash_os_bin": not it["restorable"]}
-                 for it in d.get("items") or []]
+        files = []
+        for it in d.get("items") or []:
+            ids = {"ids": [it["id"]]}
+            acts = [ui.row_action(T("restore"), url="/api/trash/restore", body=ids, variant="ok")] \
+                if it["restorable"] else []
+            acts.append(ui.row_action(T("delete_forever"), url="/api/trash/purge", body=ids, variant="danger",
+                                      confirm=Tn("purge_confirm", 1)))
+            # each tile as the bin drew it: name, deleted date and size, its own buttons
+            files.append({"filename": "trash/{}/{}".format(it["id"], it["name"]), "kind": "trashed",
+                          "title": it["name"], "thumb_url": "/api/trash/thumb/{}".format(it["id"]),
+                          "width": it.get("width") or 0, "height": it.get("height") or 0, "tags": [],
+                          "rel_path": it["rel_path"], "deleted_at": it["deleted_at"],
+                          "caption": [it["name"], "{} - {}{}".format(when(it["deleted_at"]), _bytes(it["size"]),
+                                                                      "" if it["restorable"] else " - " + T("os_bin"))],
+                          "hint": it["rel_path"] + "\n" + (T("deleted_by", when=when(it["deleted_at"]), who=it["deleted_by"])
+                                                           if it.get("deleted_by") else T("deleted_at", when=when(it["deleted_at"]))),
+                          "actions": acts})
         return {"files": files, "total": d.get("total", len(files))}
 
     host.add_gallery_view("trash", T("trash"), listing, feature="trash", title=T("trash_tip"))
@@ -491,17 +509,19 @@ def _declare_ui(host, tr, list_route, status_route, ids_of, purge_ids):
                     needs="selection", feature="trash", variant="ok", on_done="reload", views=["trash"])
 
     def totals():
+        """! @brief The trash view's strip: totals and Empty trash."""
         st = status_route().get_json()
         line = Tn("items", st.get("count") or 0) + ", " + _bytes(st.get("bytes")) + \
             (T("os_bin_suffix") if st.get("backend") == "os" else "") + \
             (T("kept_days", n=st["retention_days"]) if st.get("retention_days") else "")
         return {"lines": [line], "actions": [ui.row_action(T("empty_trash"), url="/api/trash/empty", variant="danger",
-                                                           confirm=T("empty_confirm_all"))]}
+                                                           confirm=T("empty_confirm", n=st.get("count") or 0))]}
 
     # over the grid while the trash view shows, as the view's own bar was
     host.add_panel("trash_bar", T("trash"), place="view:trash", feature="trash", blocks=[ui.status(totals, id="totals")])
 
     def forever(body):
+        """! @brief Delete the selected items forever."""
         files = [str(f) for f in body.get("filenames") or [] if f]
         ids = ids_of({"filenames": files})
         if ids:                              # bin items (the trash view): for good

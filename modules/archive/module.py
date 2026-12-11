@@ -823,28 +823,35 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
     a strip of the counts with Run policy / Pack now; Archive on the viewer and the bulk
     bar, Unarchive / Restore on the bulk bar in the archive view."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     host.add_entry_kind("archived", label=T("packed"), opens="select")
     host.add_tile_badge("archive_packed", T("packed"), tone="warn", feature=FEATURE)
 
     def one(body):
+        """! @brief Archive the open file."""
         n = archive([body["filename"]], reason="manual", user=host.current_user())
         return {"message": T("archived_n", n=n)}
 
     def rels_of(body):
+        """! @brief The selected filenames of a bulk action body."""
         return [str(f) for f in body.get("filenames") or [] if f]
 
     def bulk_archive(body):
+        """! @brief Archive the selected files."""
         return {"message": T("archived_n", n=archive(rels_of(body), reason="manual", user=host.current_user()))}
 
     def bulk_unarchive(body):
+        """! @brief Unarchive the selected files."""
         return {"message": T("unarchived_n", n=unarchive(rels_of(body)))}
 
     def bulk_restore(body):
+        """! @brief Restore the selected files from their packs."""
         return {"message": T("restored_n", n=restore(rels_of(body)).get("unarchived", 0))}
 
     def listing(args):
+        """! @brief The archive view's gallery listing."""
         r = list_route(args)
         d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
         if d.get("success") is False:
@@ -868,10 +875,14 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
                     feature=FEATURE, title=T("restore_title"), on_done="reload", views=["archive"])
 
     def view():
+        """! @brief The archive view's strip: counts in scope, policy and pack state."""
         st = status_route().get_json()
         c, b = st["counts"], st["bytes"]
         pol, pack = st["policy"], st["pack"]
-        lines = [T("summary_counts", archived=c["archived"], packed=c["packed"], live=_bytes(b["live"]),
+        # "N shown": the archive view's listing in the grid's scope (the strip gets it)
+        r = list_route(dict(request.args, offset=0, limit=1))
+        shown = ((r[0] if isinstance(r, tuple) else r).get_json() or {}).get("total", 0)
+        lines = [T("summary", total=shown, archived=c["archived"], packed=c["packed"], live=_bytes(b["live"]),
                    packs=_bytes(b["packs"]), original=_bytes(b["packed_original"])),
                  (T("policy_on", hours=pol["archive_policy_interval_hours"]) if pol["archive_policy_enabled"]
                   else T("policy_off")) + ", " +

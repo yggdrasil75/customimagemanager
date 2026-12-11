@@ -685,6 +685,7 @@ class Host:
         url = f"/api/ui/{mod}/view/{uid}/list"
 
         def view():
+            """! @brief The gallery view's listing route (page or all filenames)."""
             args = dict(request.args)
             size = int(self.config.get("page_size") or 200)
             every = args.pop("all", None) not in (None, "", "0")
@@ -835,6 +836,7 @@ class Host:
         return b
 
     def _panel_action(self, pid, bid, a, feature):
+        """! @brief Wrap a panel action as a POST route and return its spec."""
         a = dict(a)
         if a.get("run") is not None:
             a["url"] = self._panel_route(pid, f"{bid}/{a['id']}", a["run"], feature=feature,
@@ -1541,6 +1543,7 @@ class FeatureDenied(PermissionError):
     """! @brief A feature action the requester may not run (or this machine can't)."""
 
     def __init__(self, feature, level, reason=None):
+        """! @brief Remember what was denied and why."""
         self.feature, self.level, self.reason = feature, level, reason
         super().__init__(reason or f"{level} on {feature!r} not permitted")
 
@@ -1549,12 +1552,15 @@ class _FeatureAPI:
     """! @brief A feature's actions as methods; each call goes through Host.call_feature."""
 
     def __init__(self, host, key):
+        """! @brief The actions of feature `key` on `host`."""
         self._host, self._key = host, key
 
     def __getattr__(self, action):
+        """! @brief The action as a callable that goes through call_feature."""
         if action.startswith("_") or action not in self._host.feature_actions.get(self._key, {}):
             raise AttributeError(f"feature {self._key!r} has no action {action!r}")
         return functools.partial(self._host.call_feature, self._key, action)
 
     def __dir__(self):
+        """! @brief The feature's action names."""
         return sorted(self._host.feature_actions.get(self._key, {}))

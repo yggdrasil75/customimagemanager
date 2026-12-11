@@ -305,6 +305,7 @@ def _custom_fields(host, registry, dates_api, tr):
         return registry.write(rel, fp, values, **kw)
 
     def _mod():
+        """! @brief The id of the module making the current call."""
         return host._current_module
 
     api = SimpleNamespace(
@@ -329,12 +330,15 @@ def _custom_fields(host, registry, dates_api, tr):
     host.provide_service("metadata", api)
 
     def _denied(keys, level):
+        """! @brief The keys whose features the requester lacks `level` on."""
         return [k for k in keys if not all(host.can(f, level) for f in registry.features_for(k))]
 
     def api_fields_catalog():
+        """! @brief GET the custom field catalog."""
         return jsonify({"success": True, **registry.catalog()})
 
     def api_fields_read():
+        """! @brief POST: read custom fields of a file."""
         data = request.get_json(force=True, silent=True) or {}
         keys = data.get("fields") or data.get("keys") or []
         if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
@@ -348,6 +352,7 @@ def _custom_fields(host, registry, dates_api, tr):
                         "denied": denied})
 
     def api_fields_write():
+        """! @brief POST: write custom fields of a file."""
         data = request.get_json(force=True, silent=True) or {}
         values = data.get("values")
         if not isinstance(values, dict):

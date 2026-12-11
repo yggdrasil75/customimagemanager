@@ -485,19 +485,24 @@ def _declare_ui(host, jobs_route, server_route):
     height with three tabs - Sources with Pause / Resume, Running, Recent - scrolling
     inside it; re-read every 3 s) and Server (counts, storage bars, DB, users, models)."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return host.core.t("stats.ui." + key, None, **p)
 
     def C(key):
+        """! @brief A translated column header."""
         return T("col." + key)
 
     def bar(label, used, total, text):
+        """! @brief A usage bar item."""
         return {"title": label, "lines": [text], "progress": {"done": used, "total": total} if total else None,
                 "tone": "danger" if total and used / total > 0.9 else None}
 
     def when(t):
+        """! @brief A clock time for a timestamp, or "-"."""
         return time.strftime("%H:%M:%S", time.localtime(t)) if t else "-"
 
     def jobs():
+        """! @brief The jobs view."""
         d = jobs_route().get_json()
         st, p = d["status"], d.get("pressure") or {}
         items = [bar(T("memory"), st["rss_mb"] + st["committed_mb"], st["mem_budget_mb"],
@@ -562,6 +567,7 @@ def _declare_ui(host, jobs_route, server_route):
                 "tabs": tabs}
 
     def server():
+        """! @brief The server stats view."""
         d = server_route().get_json()
         lib, disk, dbi = d.get("library") or {}, d.get("disk") or {}, d.get("db") or {}
         users, models = d.get("users") or {}, d.get("models") or {}

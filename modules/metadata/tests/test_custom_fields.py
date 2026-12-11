@@ -3,22 +3,20 @@
 else, module-declared XMP namespaces / EXIF tags / IPTC datasets written through
 update_file, declared multi-home fields, the filtered read, and the HTTP API's
 per-key permissions."""
-import io
 import os
 import struct
-import zlib
 
 import pytest
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from cimtest import signed_in_as
+from modules.metadata import exif_fields, exiv2_keys, png_text, xmp_export, xmp_fields
 
 pyexiv2 = pytest.importorskip("pyexiv2")
 
 
 def _png(path, text=None):
     img = Image.new("RGB", (16, 12), (10, 120, 200))
-    from PIL import PngImagePlugin
     info = PngImagePlugin.PngInfo()
     for k, v in (text or {}).items():
         info.add_text(k, v)
@@ -72,7 +70,6 @@ def _undeclare(app, host):
     containers) is process-wide: take it back out so later tests (stacks, the index)
     see the stock schema - a declared indexed field would be read for every file
     indexed afterwards."""
-    from modules.metadata import exif_fields, exiv2_keys, xmp_export, xmp_fields
     reg = host.get_service("metadata").registry
     groups = {g.name: {f.tag_id for f in g.fields} for g in exif_fields.EXIF_GROUPS}
     namespaces = list(xmp_fields.XMP_NAMESPACES)
@@ -107,7 +104,6 @@ def _undeclare(app, host):
 
 # -- PNG text chunks --------------------------------------------------------------------
 def test_png_text_round_trip_keeps_every_other_chunk(tmp_path):
-    from modules.metadata import png_text
     p = _png(str(tmp_path / "a.png"), text={"parameters": "steps: 20", "keep": "me"})
     before = [c for c in _chunk_types(p) if c[0] not in (b"tEXt", b"zTXt", b"iTXt")]
     res = png_text.write_text(p, {"chara": "eyJhIjoxfQ==", "parameters": None, "note": "café ☃"})
@@ -124,7 +120,6 @@ def test_png_text_round_trip_keeps_every_other_chunk(tmp_path):
 
 
 def test_png_write_refuses_a_damaged_file_and_leaves_it(tmp_path):
-    from modules.metadata import png_text
     p = _png(str(tmp_path / "bad.png"))
     data = bytearray(open(p, "rb").read())
     data[-20] ^= 0xFF  # flip a byte inside the last IDAT: its CRC no longer matches
@@ -136,7 +131,6 @@ def test_png_write_refuses_a_damaged_file_and_leaves_it(tmp_path):
 
 
 def test_png_invalid_keyword_is_skipped(tmp_path):
-    from modules.metadata import png_text
     p = _png(str(tmp_path / "k.png"))
     res = png_text.write_text(p, {" bad": "x", "ok": "y", "b" * 80: "z"})
     assert res["success"] and res["written"] == ["ok"]
@@ -277,7 +271,6 @@ def test_http_read_write_check_each_key(app, client, media):
 def test_zz_declarations_do_not_outlive_their_test(svc):
     """! (Runs after the tests above.) Their EXIF tag, namespace and fields are gone, so
     the rest of the suite indexes and writes with the stock schema."""
-    from modules.metadata import exif_fields, exiv2_keys, xmp_fields
     assert exif_fields.field_lookup("Image", "CimTestTag") is None
     assert "cimtestns" not in xmp_fields.NS_BY_TOKEN and "cimtestns" not in xmp_fields.OPEN_NAMESPACES
     assert not any(n.startswith("cimtest") for n in svc.registry.fields)

@@ -469,6 +469,7 @@ class Importer:
 
     # -- the declared Settings tab (fetch's panels.add_import_tab) --------------------------
     def _spec(self):
+        """! @brief This importer's declared Settings tab spec."""
         return (self._fetch().import_specs or {}).get(self.fid) or {"fields": [], "common": True}
 
     def api_view(self):

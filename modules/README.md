@@ -681,8 +681,12 @@ Select all - so there is no view to write; `add_button(..., views=["trash"])` ke
 button to the views it belongs in. An entry may bring its own thumbnail route
 (`thumb_url`) and a kind (`add_entry_kind(kind, opens="select")`: nothing to open, a
 click selects it) - the archive's packed files and the trash bin's items work this way.
-A panel placed `view:<view id>` is a strip over the grid while that view shows (the
-archive's counts with Run policy / Pack now, the trash's totals with Empty trash).
+An entry may also carry `title` (the tile's label), `hint` (its tooltip), `caption`
+(lines drawn on the tile) and `actions` (row actions as buttons on the tile - on the
+desktop, a right click): the trash bin's name / date / size with Restore and Delete
+forever per item. A panel placed `view:<view id>` is a strip over the grid while that
+view shows, its requests carrying the listing's q / folder / album (the archive's "N
+shown" and counts with Run policy / Pack now, the trash's totals with Empty trash).
 
 More places and keys a module's own page used to need:
 - `place="drawer"`: a side panel that leaves the page usable and follows the open file

@@ -125,3 +125,30 @@ test("a module's gallery view (add_gallery_view) lists its route in the grid its
   bar.remove();
   b.run(`delete window._galleryViews.trash; selectedFiles.clear();`);
 });
+
+test("a module entry's caption and own buttons on its tile; a select-only tile selects alone", async () => {
+  b.run(`window.CIM_MODULE_UI = Object.assign({}, window.CIM_MODULE_UI || {},
+    { entry_kinds: [{ kind: "trashed", label: "Trash", opens: "select", aspect: null, badge: null }] });
+    selectedFiles.clear();
+    renderGallery([
+      {filename:"trash/1a/x.jpg",kind:"trashed",title:"x.jpg",hint:"p/x.jpg",width:4,height:4,tags:[],
+       caption:["x.jpg","2026-12-01 10:00 - 4 KB"],
+       actions:[{label:"Restore",url:"/api/trash/restore",body:{ids:["1a"]},variant:"ok"}]},
+      {filename:"trash/2b/y.jpg",kind:"trashed",width:4,height:4,tags:[]}])`);
+  const tiles = $("gallery_grid").querySelectorAll(".gallery-item");
+  assert.match(tiles[0].textContent, /2026-12-01 10:00 - 4 KB/);
+  assert.equal(tiles[0].title, "p/x.jpg");
+  tiles[0].dispatchEvent(new b.window.MouseEvent("click", { bubbles: true }));
+  tiles[1].dispatchEvent(new b.window.MouseEvent("click", { bubbles: true }));
+  assert.equal(b.run(`JSON.stringify([...selectedFiles])`), '["trash/2b/y.jpg"]', "a plain click: that one alone");
+  tiles[0].dispatchEvent(new b.window.MouseEvent("click", { bubbles: true, ctrlKey: true }));
+  assert.equal(b.run(`selectedFiles.size`), 2);
+  b.run(`selectedFiles.clear()`);
+  b.api.on("POST /api/trash/restore", { success: true, message: "restored" });
+  b.api.on("/api/list", { success: true, files: [], total: 0, page: 0, page_size: 200 });
+  tiles[0].querySelector("[data-tile-act]").click();
+  await b.tick(20);
+  assert.equal(JSON.stringify(b.api.last("/api/trash/restore", "POST").body), '{"ids":["1a"]}');
+  assert.equal(b.run(`selectedFiles.size`), 0, "a tile's button does not select it");
+  b.run(`selectedFiles.clear(); window.CIM_MODULE_UI.entry_kinds = [];`);
+});

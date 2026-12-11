@@ -184,8 +184,15 @@ class GalleryPane:
     def build_view_strips(self):
         """! @brief The shown view's strips above the grid (add_panel place "view:<id>")."""
         dpg.delete_item("gallery_view_strips", children_only=True)
-        self.view_strips = panels.build_view_strips(self.app, self.view, "gallery_view_strips") \
+        self.view_strips = panels.build_view_strips(self.app, self.view, "gallery_view_strips", self.scope()) \
             if self.view != "grid" else []
+
+    def scope(self):
+        """! @brief What the grid lists (search, folder, album): a view strip speaks of it."""
+        out = {k: v for k, v in (("q", self.query), ("folder", self.folder), ("album", self.album)) if v}
+        if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
+            out["recursive"] = 1
+        return out
 
     def list_url(self):
         """! @brief The listing's route: the core's, or the module view's."""
@@ -246,6 +253,7 @@ class GalleryPane:
             self.update_info()
             for v in getattr(self, "view_strips", []):   # a view's totals follow its listing
                 if v.alive():
+                    v.extra = self.scope()
                     v.refresh()
             if a._nav_after_load is not None:          # Right pressed on the last loaded file
                 n, a._nav_after_load = a._nav_after_load, None
@@ -525,6 +533,20 @@ class GalleryPane:
             elif kind in self.kinds() and self.kinds()[kind].get("badge"):
                 dpg.draw_text((x + 4, y + 4), schema.plain(self.kinds()[kind]["badge"]), size=13,
                               color=(250, 204, 21), parent="grid_tiles")
+            # a module entry's own lines on its tile (a trash item's name, date and size);
+            # its buttons are a right click away (tile_menu)
+            cap = [str(c) for c in e.get("caption") or []][:3]
+            if cap:
+                ch = 15 * len(cap) + 4 + (12 if e.get("actions") else 0)
+                dpg.draw_rectangle((x, y + th - ch), (x + tw, y + th), fill=(17, 24, 39, 215), color=(0, 0, 0, 0),
+                                   parent="grid_tiles")
+                for n, line in enumerate(cap):
+                    dpg.draw_text((x + 5, y + th - ch + 2 + 15 * n), line[: max(4, int(tw // 7))], size=12,
+                                  color=(209, 213, 219) if n == 0 else (156, 163, 175), parent="grid_tiles")
+                if e.get("actions"):
+                    dpg.draw_text((x + 5, y + th - 14), "right click: " + ", ".join(
+                        schema.plain(a.get("label", "")) for a in e["actions"])[: max(4, int(tw // 6))],
+                        size=11, color=(107, 114, 128), parent="grid_tiles")
         self.drawn = (int(top) // 100, int(view_h) // 100, len(shown))
         self.dirty = False
         self.hover = None
@@ -549,6 +571,30 @@ class GalleryPane:
                            parent="grid_hover")
         dpg.draw_text((x + 5, y + th - 16), name[: max(4, int(tw // 7))], size=13, parent="grid_hover")
 
+    def right_click(self):
+        """! @brief A right click on a tile with buttons of its own (a trash item's Restore /
+        Delete forever): them, in a menu at the pointer."""
+        if not dpg.is_item_hovered("gallery_draw"):
+            return
+        x, y = dpg.get_drawing_mouse_pos()
+        i = self.masonry.hit(x, y)
+        if i is None or i >= len(self.entries) or not self.entries[i].get("actions"):
+            return
+        e, a = self.entries[i], self.app
+        if dpg.does_item_exist("tile_menu"):
+            dpg.delete_item("tile_menu")
+        with dpg.window(tag="tile_menu", popup=True, no_title_bar=True, pos=dpg.get_mouse_pos(local=False)):
+            for c in e.get("caption") or []:
+                dpg.add_text(str(c), color=MUTED)
+            for act in e["actions"]:
+                def run(_s=None, _a=None, act=act):
+                    """! @brief Run one tile action from the right-click menu (confirming first when it asks)."""
+                    dpg.delete_item("tile_menu")
+                    go = lambda: a.post(act["url"], dict(act.get("body") or {}),
+                                        label=schema.plain(act.get("label", "")), then=lambda r: self.load())
+                    a.confirm(act["confirm"], go) if act.get("confirm") else go()
+                dpg.add_button(label=schema.plain(act.get("label", "?")), width=-1, callback=run)
+
     def click(self):
         """! @brief A left click on the grid (gallery.js handleGalleryClick): open, Ctrl toggles,
         Shift extends from the last clicked file; an entry of a kind declared to open as a
@@ -568,13 +614,19 @@ class GalleryPane:
             webbrowser.open(a.api_url)
             return
         key = schema.entry_key(e)
-        if how == "select":               # nothing to open (a packed archive entry): it selects
-            a.set_selection(a.selected ^ {key})
+        ctrl = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
+        shift = dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
+        if how == "select":               # nothing to open (a bin or packed item): it selects
+            if shift and a.anchor:
+                every = [schema.entry_key(x) for x in self.entries]
+                a.set_selection(a.selected | set(layout.span(every, a.anchor, key)))
+            elif ctrl:
+                a.set_selection(a.selected ^ {key})
+            else:                         # this one alone (again: none)
+                a.set_selection(set() if a.selected == {key} else {key})
             a.anchor = key
             self.dirty = True
             return
-        ctrl = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
-        shift = dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
         if shift:
             a.set_selection(a.selected | set(layout.span(self.keys(), a.anchor, key)))
         elif ctrl:

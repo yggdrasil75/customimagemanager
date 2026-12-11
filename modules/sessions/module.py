@@ -314,12 +314,15 @@ def _declare_ui(host, tr, list_route, all_route):
     T = lambda key, **p: tr("ui." + key, **p)
 
     def Tn(key, n, **p):
+        """! @brief A translated count string (one / other)."""
         return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n, **p)
 
     def when(ts):
+        """! @brief A date and time for a timestamp, or "-"."""
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
     def ago(ts):
+        """! @brief A short "time ago" text for a timestamp."""
         s = max(0, time.time() - (ts or 0)) if ts else None
         if s is None:
             return "-"
@@ -332,6 +335,7 @@ def _declare_ui(host, tr, list_route, all_route):
         return T("d_ago", n=int(s // 86400))
 
     def item(x, mine):
+        """! @brief A session as a list item."""
         name = x["label"] + " (" + x["device"] + ")" if x["label"] else x["device"]
         acts = []
         if mine:
@@ -350,6 +354,7 @@ def _declare_ui(host, tr, list_route, all_route):
                 "actions": acts}
 
     def view():
+        """! @brief The sessions panel view."""
         d = list_route().get_json() or {}
         if not d.get("success"):
             return {"lines": [d.get("error") or T("load_failed")]}

@@ -530,6 +530,7 @@ function _autoSelectAfterSearch(prevFile, data){
 /** @brief Render a fixed result set (cluster members / similar / outliers) in the grid. */
 function renderGallery(files){
   _gridIsListing=false;     // loadGallery sets it again after a regular listing
+  window._tileActs=[];      // the tiles' own buttons (_tileCaption), redrawn below
   // Books and comics are not part of the image multi-select / bulk-op set:
   // "confirm all boxes" or "run pose" over an epub is meaningless, and letting
   // them into galleryFiles would put them in range of every bulk action.
@@ -596,16 +597,26 @@ function renderGallery(files){
     const ek=item.kind && ((window.CIM_MODULE_UI||{}).entry_kinds||[]).find(k=>k.kind===item.kind);
     div.dataset.src=(typeof item.thumb_url==='string' && item.thumb_url.startsWith('/api/')) ? item.thumb_url
       : `/api/thumb/${encodeURIComponent(f)}${window.CIM_THUMB_V?'?v='+window.CIM_THUMB_V:''}`;
-    if(ek && ek.opens==='select') div.addEventListener('click', () => { toggleSelect(f); lastClickedFile=f; });
-    else div.addEventListener('click', e => handleGalleryClick(e, f));
+    if(ek && ek.opens==='select') div.addEventListener('click', e => {
+      if(e.target.closest('[data-tile-act]')) return;
+      if(e.ctrlKey || e.metaKey || (e.shiftKey && lastClickedFile)) return handleGalleryClick(e, f);
+      // plain click: this one alone (again: none), as the trash's own grid did
+      const only=selectedFiles.size===1 && selectedFiles.has(f);
+      selectedFiles.clear(); if(!only) selectedFiles.add(f);
+      lastClickedFile=f; refreshSelectionUI();
+    });
+    else div.addEventListener('click', e => { if(!e.target.closest('[data-tile-act]')) handleGalleryClick(e, f); });
     div.style.aspectRatio=(item.width&&item.height)?`${item.width}/${item.height}`:'1/1';
+    if(item.hint) div.title=item.hint;      // a module entry's tooltip (a trash item's path)
     div.innerHTML=`<div class="skeleton"></div>
       <img alt="">
       ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':''}
       ${item.tags.length?`<span class="tag-badge">${item.tags.length}</span>`:''}
       ${typeof starBadge==='function'?starBadge(item):''}
-      <span class="label">${f.split('/').pop()}</span>
+      <span class="label">${_esc(item.title||f.split('/').pop())}</span>
+      ${_tileCaption(item)}
       <span class="sel-check hidden absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 border-2 border-white flex items-center justify-center text-[8px] font-bold text-white">✓</span>`;
+    div.querySelectorAll('[data-tile-act]').forEach(btn=>btn.addEventListener('click', ev=>{ ev.stopPropagation(); tileAction(btn); }));
     if(typeof runGalleryTileHooks==='function') runGalleryTileHooks(div, item);
     grid.appendChild(div);
     io.observe(div);
@@ -738,6 +749,34 @@ window.CIMNav=(function(){
 if(typeof attachViewerSwipe==='function') attachViewerSwipe();
 
 // -- Selection --------------------------------------------------------------
+/** @brief A module entry's own lines and buttons on its tile (a trash item's name, date
+ *  and size with Restore / Delete forever): `caption` [text], `actions` [row action
+ *  {label, url, body, confirm, variant}] - a button posts and the listing reloads. */
+function _tileCaption(item){
+  const lines=Array.isArray(item.caption)?item.caption:[], acts=Array.isArray(item.actions)?item.actions:[];
+  if(!lines.length && !acts.length) return '';
+  window._tileActs=window._tileActs||[];
+  const btns=acts.map(a=>{ window._tileActs.push(a);
+    return `<button type="button" data-tile-act="${window._tileActs.length-1}"
+      class="px-1.5 py-0.5 rounded text-[10px] ${a.variant==='danger'?'bg-red-700 hover:bg-red-600':a.variant==='ok'?'bg-green-700 hover:bg-green-600':'bg-gray-700 hover:bg-gray-600'} text-white">${_esc(a.label)}</button>`; }).join('');
+  return `<div class="absolute inset-x-0 bottom-0 bg-gray-900/85 px-1.5 py-1 text-[10px] leading-tight text-gray-300 pointer-events-none">`
+    + lines.map((l,i)=>`<div class="truncate ${i?'text-gray-500':''}">${_esc(l)}</div>`).join('')
+    + (btns?`<div class="flex gap-1 mt-0.5 pointer-events-auto">${btns}</div>`:'')+`</div>`;
+}
+/** @brief Run a tile action button (confirming first when it asks), then reload. */
+async function tileAction(el){
+  const a=(window._tileActs||[])[+el.dataset.tileAct]; if(!a || !a.url) return;
+  if(a.confirm && !confirm(a.confirm)) return;
+  el.disabled=true;
+  let d=null;
+  try{ d=await fetch(a.url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(a.body||{})}).then(r=>r.json()); }
+  catch(e){ d={success:false,error:String(e)}; }
+  el.disabled=false;
+  if(typeof showToast==='function') showToast(d.success===false ? (d.error||_t('errors.request_failed')) : (d.message||''));
+  if(d.success!==false) loadGallery();
+}
+window.tileAction=tileAction;
+
 function handleGalleryClick(e, f){
   if(e.ctrlKey || e.metaKey){
     // Ctrl/Cmd: toggle this file in the selection set

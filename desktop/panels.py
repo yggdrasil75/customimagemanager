@@ -8,12 +8,16 @@ its routes and what their replies mean all come from /api/module_ui.
 
 The GUI-free half (form state, view blocks, conditions, bodies) is in schema.py.
 """
+import base64
+import io
 import urllib.parse
 import webbrowser
 
 import dearpygui.dearpygui as dpg
+from PIL import Image
 
 from . import schema
+from .imaging import to_texture
 
 MUTED, WARN, ERR, OK = (140, 146, 158), (252, 211, 77), (248, 113, 113), (74, 222, 128)
 COLORS = ((96, 165, 250), (244, 114, 182), (52, 211, 153), (251, 191, 36), (167, 139, 250), (248, 113, 113))
@@ -21,11 +25,13 @@ _seq = [0]
 
 
 def _tag(prefix):
+    """! @brief A fresh, unique DearPyGui tag starting with `prefix`."""
     _seq[0] += 1
     return "{}_{}".format(prefix, _seq[0])
 
 
 def tone(t):
+    """! @brief The RGBA color of a kit tone name."""
     return schema.TONES.get(t, schema.TONES[None])
 
 
@@ -87,6 +93,7 @@ class PanelView:
                     dpg.add_spacer(height=6, parent=cell)
 
     def alive(self):
+        """! @brief True while the panel's root item still exists."""
         return dpg.does_item_exist(self.root)
 
     # -- status views ---------------------------------------------------------------------
@@ -106,6 +113,7 @@ class PanelView:
                         lambda e, g=g: self.show_view(None, g, {"success": False, "error": str(e)}))
 
     def show_view(self, block, g, view):
+        """! @brief Redraw a status block's group from a fresh view."""
         if not dpg.does_item_exist(g):
             return
         v = schema.view_blocks(view)
@@ -146,12 +154,14 @@ class PanelView:
             self.polling = True
 
             def again():
+                """! @brief Poll the view again after its interval."""
                 self.polling = False
                 self.refresh()
             self.app.after(float(block["poll"]), again)
 
     # -- forms ----------------------------------------------------------------------------
     def draw_form(self, fid):
+        """! @brief Redraw a form's fields from its current state."""
         st, g = self.forms[fid]
         if not dpg.does_item_exist(g):
             return
@@ -188,6 +198,7 @@ class PanelView:
         draw_blocks(self.app, g, v["blocks"], None, self.width)
 
     def draw_actions(self, fid, spec, row):
+        """! @brief Draw a form's action buttons into `row`."""
         for a in spec["actions"]:
             b = dpg.add_button(label=schema.plain(a.get("label", a["id"])), parent=row,
                                tag=_tag("act_{}_{}".format(fid, a["id"])), user_data=a["id"],
@@ -231,6 +242,7 @@ class PanelView:
                                 self.draw_field(fid, st, f, cell, compact=True)
 
     def disable(self, fid, off):
+        """! @brief Enable or disable a form's inputs while an action runs."""
         st, g = self.forms[fid]
         if not dpg.does_item_exist(g):
             return
@@ -247,9 +259,11 @@ class PanelView:
         key, kind, val = f["key"], f["kind"], st.vals.get(f["key"])
 
         def changed(_s, a, _u=None, key=key):
+            """! @brief Store a field's new value."""
             self.changed(fid, key, a)
 
         def w(width):
+            """! @brief An input width, narrowed for compact forms."""
             return 110 if compact else width
         with dpg.group(parent=g, horizontal=compact and kind not in ("textarea", "checks")) as box:
             label = schema.plain(f.get("label") or key)
@@ -282,6 +296,7 @@ class PanelView:
                     opts = st.options_of(f)
 
                     def toggled(_s, a, v, picked=picked, opts=opts):
+                        """! @brief Add or drop one option of a multi-choice field."""
                         picked.add(str(v)) if a else picked.discard(str(v))
                         self.changed(fid, key, [o for o, _l in opts if str(o) in picked])
                     with dpg.group(horizontal=True):
@@ -296,6 +311,7 @@ class PanelView:
                 dpg.add_text(f["help"], wrap=self.width, color=MUTED)
 
     def changed(self, fid, key, value):
+        """! @brief A field changed: store the value, then refresh dependent fields."""
         st, _g = self.forms[fid]
         f = next((x for x in st.fields() if x["key"] == key), {})
         if f.get("kind") == "number" and isinstance(value, float) and value.is_integer():
@@ -315,12 +331,14 @@ class PanelView:
             self.draw_form(fid)     # a field's conditions flipped
 
     def ask_fields(self, fid, changed):
+        """! @brief Ask the module for fields that depend on the changed values."""
         st, _g = self.forms[fid]
         if not self.app.client:
             return
         c, body = self.app.client, {"values": st.values(), "changed": changed}
 
         def done(d):
+            """! @brief Merge the dependent fields the module answered with and redraw."""
             if schema.reply_ok(d) and self.alive():
                 st.apply(d)
                 self.draw_form(fid)
@@ -328,13 +346,16 @@ class PanelView:
 
     # -- actions ----------------------------------------------------------------------------
     def run_action(self, fid, a, sender=None):
+        """! @brief Run a form action: ask, confirm, then post the form's values."""
         st = self.forms[fid][0] if fid in self.forms else None
 
         def post(extra=None):
+            """! @brief Post the form's values with the action's extra body."""
             body = schema.action_body(st.values() if st else {}, self.context(), base=extra)
             self.post(a, body, st, sender)
 
         def go():
+            """! @brief Ask for a value first when the action wants one, else post."""
             if a.get("ask"):
                 ask_value(self.app, a["ask"], lambda v: post({a["ask"]["field"]: v}))
             else:
@@ -345,6 +366,7 @@ class PanelView:
             go()
 
     def row_action(self, a):
+        """! @brief Run a row action of a list or strip item (open, ask, confirm, post)."""
         if a.get("open"):
             spec = schema.panel(self.app.module_ui, a["open"])
             if spec is not None:
@@ -365,10 +387,12 @@ class PanelView:
             return
 
         def post(extra=None):
+            """! @brief Post the row action's body with the panel's context."""
             self.post(a, schema.action_body({}, self.context(), base=dict(a.get("body") or {}, **(extra or {}))),
                       None, None)
 
         def go():
+            """! @brief Ask for a value first when the row action wants one, else post."""
             if a.get("ask"):
                 ask_value(self.app, a["ask"], lambda v: post({a["ask"]["field"]: v}))
             else:
@@ -379,6 +403,7 @@ class PanelView:
             go()
 
     def post(self, a, body, st, sender):
+        """! @brief Post an action off the UI thread and apply its reply."""
         c = self.app.client
         if not c:
             return
@@ -387,15 +412,18 @@ class PanelView:
             dpg.configure_item(sender, label=schema.plain(a.get("busy") or label + "..."), enabled=False)
 
         def work(url=a["url"], body=body):
+            """! @brief The POST itself (worker thread)."""
             r = c.post(url, body)
             return c.await_job(r, lambda j: None)
 
         def done(r):
+            """! @brief Apply the action's reply on the UI thread."""
             if sender and dpg.does_item_exist(sender):
                 dpg.configure_item(sender, label=label, enabled=True)
             self.reply(r, a, st)
 
         def failed(e):
+            """! @brief Report a failed action on the UI thread."""
             if sender and dpg.does_item_exist(sender):
                 dpg.configure_item(sender, label=label, enabled=True)
             self.app.fail(e)
@@ -415,6 +443,7 @@ class PanelView:
         p = d.get("prompt")
         if isinstance(p, dict) and p.get("url") and p.get("field"):
             def answered(v):
+                """! @brief Post the prompt's answer to the action's url."""
                 self.post({"label": p.get("button") or label, "url": p["url"], "on_done": (a or {}).get("on_done")},
                           dict(p.get("body") or {}, **{p["field"]: v}), st, None)
             if p.get("message"):
@@ -549,6 +578,7 @@ def ask_value(app, spec, then):
                                  callback=lambda: ok())
 
         def ok():
+            """! @brief Hand the typed value to the caller and close the prompt."""
             v = dpg.get_value(inp)
             dpg.delete_item(win)
             then(v)
@@ -561,7 +591,6 @@ def ask_value(app, spec, then):
 def image_bytes(app, src):
     """! @brief A view image's bytes: a data: URL decoded, or a GET of the module's route."""
     if src.startswith("data:"):
-        import base64
         head, _, data = src.partition(",")
         return base64.b64decode(data) if head.endswith(";base64") else urllib.parse.unquote_to_bytes(data)
     if not app.client:
@@ -572,9 +601,6 @@ def image_bytes(app, src):
 
 def _image_texture(app, src, size):
     """! @brief (w, h, buf) of a view picture `size` px wide (runs off the UI thread)."""
-    import io
-    from PIL import Image
-    from .imaging import to_texture
     im = Image.open(io.BytesIO(image_bytes(app, src))).convert("RGBA")
     im.thumbnail((size, size * 4), Image.NEAREST if max(im.size) <= size else Image.LANCZOS)
     if im.width < size:                  # small codes scale up without blurring
@@ -588,11 +614,13 @@ def _draw_image(app, parent, src, alt, size):
     slot = dpg.add_group(parent=parent)
 
     def done(r):
+        """! @brief Show the picture once its texture is ready."""
         if dpg.does_item_exist(slot):
             w, h, buf = r
             dpg.add_image(dpg.add_static_texture(w, h, buf, parent="texreg"), parent=slot)
 
     def failed(_e):
+        """! @brief Show the alt text when the picture can't be loaded."""
         if dpg.does_item_exist(slot) and alt:
             dpg.add_text(alt, parent=slot, color=MUTED)
 
@@ -636,6 +664,7 @@ def open_dialog(app, spec, context=None):
         pos = (vw // 2 - w // 2, vh // 2 - h // 2)
 
     def closed():
+        """! @brief Forget the drawer when its window closes."""
         _DRAWERS.pop(spec["id"], None)
         dpg.delete_item(win)
     with dpg.window(tag=win, label=schema.plain(spec.get("title") or spec["id"]), width=w, height=h,
@@ -675,14 +704,14 @@ def strip_key(app, letter):
     return False
 
 
-def build_view_strips(app, vid, parent):
+def build_view_strips(app, vid, parent, scope=None):
     """! @brief The strips of gallery view `vid` (add_panel place "view:<id>") above the
     grid: drawn when the view is picked, re-read after its listings.
     @return their PanelViews."""
     views = []
     for spec in schema.panels_at(app.module_ui, "view"):
         if (spec.get("where") or {}).get("arg") == vid:
-            v = PanelView(app, spec, parent, compact=True, width=600)
+            v = PanelView(app, spec, parent, compact=True, width=600, extra=scope)
             v.view_strip = True
             v.refresh()
             views.append(v)

@@ -49,14 +49,17 @@ def option_fields(schema, prefix=OPT):
 
 
 def prefixed(values, prefix=OPT):
+    """! @brief Form values with `prefix` put on every key."""
     return {prefix + k: v for k, v in (values or {}).items()}
 
 
 def unprefixed(values, prefix=OPT):
+    """! @brief The form values that carry `prefix`, without it."""
     return {k[len(prefix):]: v for k, v in (values or {}).items() if k.startswith(prefix)}
 
 
 def lines_of(text):
+    """! @brief The non-blank lines of a text."""
     return [x.strip() for x in str(text or "").replace("\r", "").split("\n") if x.strip()]
 
 
@@ -67,6 +70,7 @@ def register(host, k):
     reg = k.registry
 
     def label_of(fid):
+        """! @brief A fetcher's label, or its id."""
         f = reg.get(fid) if fid else None
         return (k.attr(f, "label") or fid) if f else (fid or "")
 
@@ -74,6 +78,7 @@ def register(host, k):
     TONE = {"pending": "muted", "downloading": "warn", "done": "ok", "error": "danger", "canceled": "muted"}
 
     def dialog_view():
+        """! @brief The Fetch dialog view."""
         fs = reg.available_fetchers()
         on = [f for f in fs if f["available"] and f["url"]]
         off = [f for f in fs if not f["available"] and f["url"]]
@@ -123,10 +128,12 @@ def register(host, k):
         return k.attr(f, "id"), T("ui.fetched_with", "Fetched with {name}.", name=k.attr(f, "label") or k.attr(f, "id"))
 
     def section_preset(pub, folder):
+        """! @brief The library preset of the section a folder lies in."""
         sec = host.core.library_section(str(folder or "").strip("/") + "/x")[0] if folder else None
         return next((p for p in pub["presets"] if sec and sec in (p.get("sections") or [])), None)
 
     def dialog_fields(values, changed):
+        """! @brief The Fetch dialog's fields for the fetcher the values pick."""
         fid, note = effective(values)
         f = reg.get(fid) if fid else None
         hidden = ui.field("_for", "", "hidden")
@@ -159,6 +166,7 @@ def register(host, k):
         return {"fields": fields, "values": out, "note": note}
 
     def dialog_add(body):
+        """! @brief Queue the dialog's targets."""
         targets = lines_of(body.get("urls"))
         if not targets:
             return {"success": False, "error": T("ui.enter_one_url", "Enter at least one URL.")}
@@ -182,6 +190,7 @@ def register(host, k):
         return {"message": msg, "form": {"id": "add", "values": {"urls": ""}}}
 
     def dialog_defaults(body):
+        """! @brief Save the dialog's options as the fetcher's defaults."""
         fid = body.get("_for") or ""
         if not fid:
             return {"success": False, "error": T("ui.pick_fetcher", "Pick a fetcher (or enter a URL) first.")}
@@ -212,9 +221,11 @@ def register(host, k):
 
     # -- Settings > Watched fetches -----------------------------------------------------
     def when(ts):
+        """! @brief A date and time for a timestamp, or "never"."""
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else T("ui.never", "never")
 
     def watch_view():
+        """! @brief The watch list view."""
         rows = host.db().execute("SELECT * FROM fetch_watch ORDER BY id").fetchall()
         items = []
         for w in rows:
@@ -238,6 +249,7 @@ def register(host, k):
         return {"items": items, "empty": T("ui.no_watches", "No watched fetches.")}
 
     def watch_save(body):
+        """! @brief Add or update a watched target."""
         if not body.get("id"):
             return {"success": False, "error": T("ui.pick_watch", "Pick a watch (Edit) first.")}
         out = k.watch_post({"id": int(body["id"]), "every_h": body.get("every_h"),
@@ -259,6 +271,7 @@ def register(host, k):
 
     # -- Settings > Fetch defaults --------------------------------------------------------
     def defaults_view():
+        """! @brief The fetcher defaults view."""
         fs = [f for f in reg.all() if k.schema(f)]
         opts = []
         for f in fs:
@@ -273,6 +286,7 @@ def register(host, k):
         return view
 
     def defaults_fields(values, changed):
+        """! @brief The defaults form's fields for the chosen fetcher."""
         f = reg.get(values.get("fetcher") or "")
         if f is None:
             return {"fields": []}
@@ -283,10 +297,12 @@ def register(host, k):
         return out
 
     def defaults_save(body):
+        """! @brief Save the chosen fetcher's defaults."""
         out, _c = k.defaults({"fetcher": body.get("fetcher"), "values": unprefixed(body)})
         return out if not out.get("success") else {"message": T("ui.saved", "Saved.")}
 
     def defaults_reset(body):
+        """! @brief Reset the chosen fetcher's defaults."""
         out, _c = k.defaults({"fetcher": body.get("fetcher"), "reset": True})
         if not out.get("success"):
             return out

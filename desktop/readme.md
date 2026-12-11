@@ -81,6 +81,7 @@ draw each kind of declaration:
 | view `tabs` / `sections`, panel `columns`, form `result`, filter fields | a tab bar in a fixed-height box; collapsing headers; a table of columns; the result under the form's buttons; a field whose value re-reads the views |
 | album `notes`, user columns | a line under the album in the album list (the users table is web only) |
 | `host.add_gallery_view` | an entry of the view switcher beside Select all: the grid lists the view's route (paging, Select all with `all=1`); module buttons declared `views=` show in those views only |
+| an entry's `caption` / `actions` | lines drawn on the tile; its buttons in a menu on a right click |
 | an entry's `thumb_url`, an entry kind `opens="select"` | the tile's thumbnail from the module's route; a click only selects it (a packed archive file) |
 | `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, `album_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
 | `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |

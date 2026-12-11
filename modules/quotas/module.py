@@ -353,6 +353,7 @@ def register(host):
     # the UI, declared (no script ships): the signed-in account's usage in Settings > User
     # settings, and every account's usage in Settings > Users
     def fmt(b):
+        """! @brief A byte count as a short size text."""
         b, units, i = float(b or 0), ["B", "KB", "MB", "GB", "TB"], 0
         while b >= 1024 and i < len(units) - 1:
             b /= 1024
@@ -360,6 +361,7 @@ def register(host):
         return (str(int(round(b))) if i == 0 else "{:.1f}".format(b)) + " " + units[i]
 
     def used_text(r):
+        """! @brief A user's storage column text."""
         if r.get("is_admin"):
             return tr("ui.admin_used", used=fmt(r["used_bytes"]))
         if r.get("limit_bytes") is None:
@@ -367,6 +369,7 @@ def register(host):
         return "{} / {} ({}%)".format(fmt(r["used_bytes"]), fmt(r["limit_bytes"]), r["percent"])
 
     def my_view():
+        """! @brief The signed-in user's quota view."""
         u = _request_user() or {}
         r = _report(u.get("username") or "", host.is_admin())
         if r["limit_bytes"] is None and not r["used_bytes"]:

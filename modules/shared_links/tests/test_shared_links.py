@@ -7,6 +7,7 @@ non-creator check swaps g.user for a non-admin account the way the ownership
 tests do."""
 import contextlib
 import io
+import json
 import os
 import time
 import zipfile
@@ -318,7 +319,6 @@ def test_declared_dialog_creates_and_edits(client, upload, links):
     """! "Share link" opens a declared dialog with the button's target (the selection here:
     a list in the context, JSON in the GET); saving shows the URL with its QR code; the
     Settings list edits a link through the same dialog."""
-    import json
     a = upload("sl_dialog.png", seed=81)
     ui = client.get("/api/module_ui").get_json()
     btn = next(b for b in ui["buttons"] if b["id"] == "share_selection")

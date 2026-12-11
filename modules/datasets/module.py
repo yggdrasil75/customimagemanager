@@ -16,7 +16,7 @@ pretrainers pick it up on their next build.
 """
 import os
 
-from flask import jsonify
+from flask import jsonify, request
 from modules import ui_kit as ui
 from werkzeug.utils import secure_filename
 
@@ -121,20 +121,24 @@ def _declare_ui(host, fetch, root):
     """! @brief Settings > Datasets content, declared (no script ships): a box for links,
     the zoos with Download / Re-fetch per dataset, and this fetcher's rows of the queue."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return host.core.t("datasets.ui." + key, None, **p)
 
     def queue(targets):
+        """! @brief Queue dataset targets on the fetch queue."""
         targets = [t if t.lower().startswith(ds.PREFIX) else ds.PREFIX + t for t in targets]
         n = sum(fetch.enqueue(t, "", "datasets") for t in targets)
         return {"message": T("queued.{}".format("one" if n == 1 else "other"), n=n)}
 
     def from_links(body):
+        """! @brief Queue the links typed into the form, one per line."""
         lines = [l.strip() for l in str(body.get("links") or "").splitlines() if l.strip()]
         if not lines:
             return {"success": False, "error": T("enter_link")}
         return queue(lines)
 
     def intro():
+        """! @brief The intro line naming the dataset folder."""
         return {"lines": [T("intro", dir=root)]}
 
     def zoos():
@@ -154,6 +158,7 @@ def _declare_ui(host, fetch, root):
         return {"sections": sections}
 
     def queued():
+        """! @brief The datasets on the fetch queue, newest first."""
         rows = host.db().execute("SELECT * FROM fetch_queue WHERE fetcher='datasets' ORDER BY id DESC LIMIT 50"
                                  ).fetchall()
         busy = any(r["status"] in ("pending", "downloading") for r in rows)
@@ -165,7 +170,7 @@ def _declare_ui(host, fetch, root):
                 "empty": T("nothing_queued"), "live": busy}
 
     def api_queue():
-        from flask import request
+        """! @brief POST /api/datasets/queue: queue one target."""
         t = str((request.get_json(silent=True) or {}).get("target") or "").strip()
         return jsonify(queue([t]) if t else {"success": False, "error": T("enter_link")})
 

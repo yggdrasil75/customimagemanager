@@ -297,13 +297,15 @@ def register(host):
                             "account can see them.")
 
     def arrange_status():
+        """! @brief The Arrange section's status lines."""
         st = state
         lines = [tr("ui.arranging")] if st["running"] else []
         if st["queue"]:
-            lines.append("{} queued".format(len(st["queue"])))
+            lines.append(tr("ui.queued", n=len(st["queue"])))
         return {"lines": lines, "busy": st["running"]}
+    # under the Libraries setting, where the button always was
     host.add_settings_section("media", "public_library_arrange", title=None, status=arrange_status, poll=2,
-                              feature=FEATURE, actions=[{
+                              feature=FEATURE, mount="module_settings_fields_media_libraries", actions=[{
                                   "id": "arrange", "label": "Arrange now", "url": "/api/public_library/arrange",
                                   "title": "Rename what is already in the public movies, tv, music and books "
                                            "folders into the Plex / Jellyfin layout"}])

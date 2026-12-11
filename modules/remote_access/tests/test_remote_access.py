@@ -34,6 +34,7 @@ from cimtest import png_bytes
 
 import upload as up
 from desktop import route
+from desktop import schema as dschema
 
 
 def _priv():
@@ -869,7 +870,6 @@ def test_the_desktop_app_pairs_and_works_over_the_link(app, client, host, tmp_pa
     local) is reached over the link by itself."""
     dpg = pytest.importorskip("dearpygui.dearpygui", exc_type=ImportError)
     import desktop.app as desktop_app       # only importable with dearpygui (skipped above)
-    from desktop import schema as dschema
     monkeypatch.setattr(desktop_app, "CONFIG_PATH", str(tmp_path / "config.json"))
     lpath = str(tmp_path / "link.json")
     loop = asyncio.new_event_loop()

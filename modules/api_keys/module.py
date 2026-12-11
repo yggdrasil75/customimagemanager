@@ -187,19 +187,24 @@ def _declare_ui(host, signed_in, list_route, create_from):
     keys with Revoke, and a form for a new key - one level per permission the account
     holds, worked out by the server - whose new key shows once in a popup."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return host.core.t("api_keys.ui." + key, None, **p)
 
     def Tn(key, n):
+        """! @brief A translated count string (one / other)."""
         return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
 
     def when(ts):
+        """! @brief A date for a timestamp, or "never"."""
         return time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else T("never")
 
     def mine():
+        """! @brief The signed-in user's keys as the list route returns them."""
         r = list_route()
         return r.get_json() if not isinstance(r, tuple) else None
 
     def view():
+        """! @brief The API keys panel: the user's keys and the create form."""
         if not signed_in():
             return {"lines": [T("sign_in")], "forms": {"new": {"hidden": True}}}
         d = mine() or {}
@@ -229,6 +234,7 @@ def _declare_ui(host, signed_in, list_route, create_from):
         return {"fields": fields}
 
     def create(body):
+        """! @brief Create a key with the permissions ticked in the form."""
         perms = {k[5:]: v for k, v in body.items() if k.startswith("perm:") and v}
         days = body.get("expires_days")
         r = create_from({"name": body.get("name"), "scope": body.get("scope") or "all", "perms": perms,
@@ -241,7 +247,9 @@ def _declare_ui(host, signed_in, list_route, create_from):
         return {"form": {"id": "new", "result": {"state": T("copy_now"), "state_tone": "warn", "pre": d["key"]}}}
 
     def fill(level):
+        """! @brief An action that ticks every permission at `level`."""
         def run(_body):
+            """! @brief Tick every permission at the chosen level."""
             d = mine() or {}
             mx = d.get("max") or {}
             vals = {"perm:" + f["key"]: (mx.get(f["key"]) if level == "all" else "")

@@ -364,11 +364,13 @@ def _declare_ui(host, tr, list_route, user, set_many=None):
     toggles (key f), a heart badge on favorite tiles, Favorite / Unfavorite for the
     selection, and "Favorites" in the gallery header listing them in the gallery."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     host.add_tile_badge("favorite", "\u2665", title=T("favorites"), tone="danger", feature=FEATURE)
 
     def heart():
+        """! @brief The open file's favorite button state."""
         rel = str(request.args.get("filename") or "")
         if not rel:
             return {"hidden": True}
@@ -383,6 +385,7 @@ def _declare_ui(host, tr, list_route, user, set_many=None):
                    blocks=[ui.status(heart, id="heart")])
 
     def listing(args):
+        """! @brief The favorites view's gallery listing."""
         r = list_route(args)
         d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
         if d.get("success") is False:
@@ -393,7 +396,10 @@ def _declare_ui(host, tr, list_route, user, set_many=None):
     host.add_gallery_view("favorites", T("favorites"), listing, feature=FEATURE, title=T("view_tip"))
 
     def bar():
-        n = host.db().execute("SELECT COUNT(*) FROM favorites WHERE username=?", (user(),)).fetchone()[0]
+        # the favorites in the grid's scope (the strip gets the listing's q / folder / album)
+        """! @brief The favorites view's strip: how many favorites are in scope."""
+        r = list_route(dict(request.args, offset=0, limit=1))
+        n = ((r[0] if isinstance(r, tuple) else r).get_json() or {}).get("total", 0)
         return {"lines": ["\u2665 " + T("favorites"), T("files.{}".format("one" if n == 1 else "other"), n=n)]}
 
     # over the grid while the favorites view shows, as the view's own bar was

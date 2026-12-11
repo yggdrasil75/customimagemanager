@@ -8,6 +8,8 @@ import subprocess
 
 import pytest
 
+from modules.music import music_lib as ml
+
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 
 _KEY = {"mp3": "TXXX:cimtest", "flac": "CIMTEST", "ogg": "CIMTEST",
@@ -22,7 +24,6 @@ def _tone(path, ext):
 
 @pytest.mark.parametrize("ext", sorted(_KEY))
 def test_raw_tag_round_trip(tmp_path, ext):
-    from modules.music import music_lib as ml
     p = str(tmp_path / f"t.{ext}")
     _tone(p, ext)
     key = _KEY[ext]
@@ -36,7 +37,6 @@ def test_raw_tag_round_trip(tmp_path, ext):
 
 
 def test_binary_id3_frame_is_refused_and_file_untouched(tmp_path):
-    from modules.music import music_lib as ml
     p = str(tmp_path / "t.mp3")
     _tone(p, "mp3")
     before = open(p, "rb").read()

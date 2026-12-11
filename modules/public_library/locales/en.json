@@ -22,6 +22,7 @@
     "arrange": "Arrange now",
     "arranging": "Arranging in the background...",
     "publish": "Publish",
-    "publish_title": "Move the selected private items into the public movies / tv / music / books libraries"
+    "publish_title": "Move the selected private items into the public movies / tv / music / books libraries",
+    "queued": "{n} queued"
   }
 }

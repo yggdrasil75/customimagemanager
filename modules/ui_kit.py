@@ -83,7 +83,8 @@ Placements (`place`):
   "view:<gallery view>"     the same strip above the grid while that gallery view
                             (host.add_gallery_view) shows: its totals and its own
                             buttons (the archive's Run policy, the trash's Empty trash);
-                            re-read on entering the view and after every listing
+                            re-read on entering the view and after every listing, with
+                            the listing's q / folder / album / recursive as arguments
 
 Context: every request of a panel carries what the front end has open - `album` (an
 album is open in the gallery) and, for controls / area panels and dialogs opened from

@@ -161,6 +161,10 @@ def test_trash_view_and_delete_forever(client, upload):
     post_json(client, "/api/bulk_delete", {"filenames": [a]})
     e = next(f for f in client.get(view["url"]).get_json()["files"] if f["rel_path"] == a)
     assert e["kind"] == "trashed" and e["thumb_url"].startswith("/api/trash/thumb/")
+    # the tile as the bin drew it: name, date and size, its own Restore / Delete forever
+    assert e["caption"][0] == e["title"] and len(e["caption"]) == 2 and a in e["hint"]
+    assert [x["url"] for x in e["actions"]] == ["/api/trash/restore", "/api/trash/purge"]
+    assert e["actions"][1]["confirm"]
     assert e["filename"] in client.get(view["url"], query_string={"all": 1}).get_json()["filenames"]
     # the bulk bar's Restore gets the selected entries' names
     assert post_json(client, btns["trash_restore"]["url"], {"filenames": [e["filename"]]})["message"]

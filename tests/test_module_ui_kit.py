@@ -15,6 +15,7 @@ import glob
 import os
 import re
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 
 import pytest
 from flask import Flask
@@ -24,6 +25,7 @@ from desktop import schema
 from modules import ui_kit as ui
 from modules.config_registry import ConfigRegistry
 from modules.host import Host
+from modules.iqa_train import module as iqt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -286,7 +288,6 @@ def test_converted_modules_ship_no_ui_code():
 def test_iqa_train_panel_declares_and_answers_without_its_model():
     """The module needs torch to load in the app; its panel is plain declarations, so it can
     be checked on a bare host: the view answers even with no personal scorer."""
-    from modules.iqa_train import module as iqt
     h, app = _host()
     h._current_module = "iqa_train"
     iqt.register(h)
@@ -317,7 +318,6 @@ def test_row_action_key_and_context_lists():
     with pytest.raises(ValueError):
         ui.row_action("F", url="/x", key="ctrl+f")
     q = schema.context_query({"filenames": ["a,b.jpg", "c.jpg"], "album": "", "filename": "x.jpg"})
-    from urllib.parse import parse_qs
     args = {k: v[0] for k, v in parse_qs(q).items()}
     assert "album" not in args and ui.arg_list(args, "filenames") == ["a,b.jpg", "c.jpg"]
     assert ui.arg_list(args, "filename") == ["x.jpg"] and ui.arg_list(args, "none") == []

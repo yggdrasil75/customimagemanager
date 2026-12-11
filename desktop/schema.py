@@ -9,6 +9,7 @@ only has to know a handful of widget kinds.
 """
 
 import json
+import urllib.parse
 
 ## @brief Widget kinds a renderer must draw; anything else the server sends is shown read-only.
 KINDS = ("text", "textarea", "number", "int", "toggle", "select", "combo", "rows", "checks", "readonly")
@@ -369,6 +370,7 @@ def cond_ok(conds, vals):
 
 
 def _empty(f):
+    """! @brief A field's empty value: its default, else the kind's blank."""
     return f.get("default") if f.get("default") is not None else (
         [] if f["kind"] == "checks" else False if f["kind"] == "toggle" else "")
 
@@ -379,6 +381,7 @@ class FormState:
     an action posts. The renderer redraws from it."""
 
     def __init__(self, spec):
+        """! @brief Form state for a form block spec."""
         self.spec = spec
         self.dyn = []
         self.vals = {f["key"]: _empty(f) for f in spec.get("fields", [])}
@@ -388,6 +391,7 @@ class FormState:
         self.result = None
 
     def fields(self):
+        """! @brief The form's fields: declared ones, then dependent ones the module added."""
         return list(self.spec.get("fields", [])) + list(self.dyn)
 
     def options_of(self, f):
@@ -395,6 +399,7 @@ class FormState:
         return _options(f.get("options") or self.options.get(f.get("options_from") or "", []))
 
     def shown(self, f):
+        """! @brief True when a field is drawn (not hidden, its show condition met)."""
         return f["kind"] != "hidden" and cond_ok(f.get("show"), self.vals)
 
     def values(self):
@@ -450,6 +455,7 @@ class FormState:
             self.options = dict(self.options, **d["options"])
 
     def clear(self):
+        """! @brief Forget which fields the user touched."""
         self.touched = set()
         self.vals = {f["key"]: _empty(f) for f in self.fields()}
 
@@ -520,8 +526,6 @@ def panel_context(extra=None, filename=None, album=None):
 def context_query(ctx):
     """! @brief A panel's context as a status GET's query: lists (the selection a dialog was
     opened for) as JSON, read back with ui_kit.arg_list (module_panels.js does the same)."""
-    import json
-    import urllib.parse
     return urllib.parse.urlencode({k: json.dumps(v) if isinstance(v, (list, dict)) else v
                                    for k, v in (ctx or {}).items() if v not in (None, "")})
 

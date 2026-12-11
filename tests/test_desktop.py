@@ -22,6 +22,11 @@ import portable
 from desktop import imaging, layout, schema
 from desktop.client import Client, path_url
 from desktop.server import ServerManager, is_local, is_up, launch_steps, port_of
+from optional_deps import optional_import
+
+dpg, HAVE_DPG = optional_import("dearpygui.dearpygui", quiet=True)
+if HAVE_DPG:
+    from desktop import panels as dpanels
 
 
 
@@ -381,7 +386,6 @@ def _until(d, cond, seconds=30):
 
 
 def test_window_browses_navigates_and_saves(window, upload):
-    import dearpygui.dearpygui as dpg
     d = window
     names = [upload("w{}.png".format(i), seed=40 + i, folder="deskui/inner") for i in range(3)]
     d.start()
@@ -449,7 +453,6 @@ def plain_remote(window, monkeypatch):
 
 
 def _confirm_button(label):
-    import dearpygui.dearpygui as dpg
     for child in dpg.get_item_children("confirm_win", 1) or []:
         for item in dpg.get_item_children(child, 1) or [child]:
             if dpg.get_item_label(item) == label:
@@ -458,7 +461,6 @@ def _confirm_button(label):
 
 
 def test_plain_http_asks_before_the_password_is_sent(window, plain_remote):
-    import dearpygui.dearpygui as dpg
     d = window
     dpg.set_value("lg_pass", "secret")
     d.start()
@@ -471,7 +473,6 @@ def test_plain_http_asks_before_the_password_is_sent(window, plain_remote):
 
 
 def test_sign_in_anyway_is_remembered(window, plain_remote):
-    import dearpygui.dearpygui as dpg
     d = window
     dpg.set_value("lg_pass", "secret")
     d.start()
@@ -482,7 +483,6 @@ def test_sign_in_anyway_is_remembered(window, plain_remote):
 
 
 def test_one_click_pairing_is_refused_over_plain_http(window, plain_remote):
-    import dearpygui.dearpygui as dpg
     d = window
     calls, state = plain_remote
     d.cfg["plain_http_ok"] = [dpg.get_value("lg_url").strip().rstrip("/")]
@@ -504,7 +504,6 @@ def test_window_draws_declared_panels(window):
     """Declared panels (host.add_panel) are drawn from /api/module_ui alone: a dialog a
     declared button opens, a Settings page, and a left tab - their views read and their
     forms filled from them."""
-    import dearpygui.dearpygui as dpg
     d = window
     d.start()
     assert _until(d, lambda: d.client is not None and schema.panel(d.module_ui, "fetch"))
@@ -532,7 +531,6 @@ def test_window_draws_a_form_in_columns(window):
     """A form declared with columns= (API keys' permissions): its groups dealt into a
     table of that many columns, the head fields and buttons above it, every field still
     bound to the form's values."""
-    import dearpygui.dearpygui as dpg
     d = window
     d.start()
     assert _until(d, lambda: d.client is not None and schema.panel(d.module_ui, "fetch"))
@@ -559,7 +557,6 @@ def test_window_gallery_view_switcher(window):
     """The modules' gallery views (add_gallery_view: archive, favorites, trash) are a
     switcher beside Select all: picking one lists its route in the same grid, and the
     bulk bar keeps the buttons declared for that view."""
-    import dearpygui.dearpygui as dpg
     d = window
     d.start()
     assert _until(d, lambda: d.client is not None and d.module_ui.get("gallery_views"))
@@ -583,7 +580,6 @@ def test_window_view_strips_drawers_and_tabs(window):
     """The pieces the module tabs needed, drawn here too: a gallery view's strip above the
     grid (the archive's counts and Pack now), a drawer at the right edge that the same
     opener closes, and a view's tabs in a tab bar."""
-    import dearpygui.dearpygui as dpg
     d = window
     d.start()
     assert _until(d, lambda: d.client is not None and d.module_ui.get("gallery_views"))
@@ -602,10 +598,23 @@ def test_window_view_strips_drawers_and_tabs(window):
     assert d.open_panel("dr_test", {"scope": "file"}) is None and not dpg.does_item_exist(v.parent)
     with dpg.window(tag="tabs_probe"):
         pass
-    from desktop import panels as dpanels
     dpanels.draw_blocks(d, "tabs_probe", schema.view_blocks(
         {"tabs": [{"id": "a", "label": "A", "view": {"lines": ["x"]}}, {"id": "b", "label": "B", "view": {}}]})["blocks"],
         tabs={"open": "b"})
     bars = [k for k in dpg.get_item_children("tabs_probe", 1) if dpg.get_item_type(k).endswith("mvTabBar")]
     assert bars and dpg.get_item_user_data(dpg.get_value(bars[0])) == "b"
     dpg.delete_item("tabs_probe")
+
+
+def test_window_draws_tile_captions(window):
+    """A module entry's caption lines (a trash item's name, date and size) are drawn on its
+    tile; its buttons are noted there and come up on a right click."""
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None)
+    d.gallery.show_files([{"filename": "trash/1a/x.jpg", "kind": "trashed", "width": 40, "height": 40, "tags": [],
+                           "caption": ["x.jpg", "2026-12-01 - 4 KB"],
+                           "actions": [{"label": "Restore", "url": "/api/trash/restore", "body": {"ids": ["1a"]}}]}])
+    assert _until(d, lambda: not d.gallery.dirty)
+    texts = [dpg.get_item_configuration(t).get("text") for t in dpg.get_item_children("grid_tiles", 2) or []]
+    assert "x.jpg" in texts and any(str(t).startswith("right click: Restore") for t in texts)

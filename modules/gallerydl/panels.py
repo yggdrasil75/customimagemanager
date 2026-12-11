@@ -84,6 +84,7 @@ def register(host, k):
     T = lambda key, default, **p: host.core.t("gallerydl." + key, default, **p)
 
     def exif_tags():
+        """! @brief The EXIF tags the metadata schema offers for mapping."""
         schemas = host.get_service("metadata_schema") or {}
         try:
             return [f["name"] for g in schemas.get("exif", lambda: {})().get("groups", [])
@@ -113,6 +114,7 @@ def register(host, k):
         return {"id": "site", "fields": fields, "values": vals, "note": " ".join([note] + state).strip()}
 
     def resolve(text):
+        """! @brief The site a typed name or URL refers to."""
         text = str(text or "").strip()
         if text.startswith(("http://", "https://")):
             site = k.site_of(text) or ""
@@ -122,6 +124,7 @@ def register(host, k):
         return text
 
     def sites_view():
+        """! @brief The configured sites list."""
         items = []
         for s in k.known_sites():
             rec = k.fields_rec(s)
@@ -138,12 +141,14 @@ def register(host, k):
         return {"items": items, "empty": T("ui.no_sites", "No sites yet: add one by a URL of it.")}
 
     def load(body):
+        """! @brief Load a site's settings into the form."""
         site = resolve(body.get("site"))
         if not site:
             return {"success": False, "error": T("ui.unknown_site", "No gallery-dl extractor knows that site.")}
         return {"form": site_form(site)}
 
     def check(body):
+        """! @brief Check which site a URL belongs to."""
         url = str(body.get("url") or "").strip()
         if not url:
             return {"success": False, "error": T("msg.no_url", "Give a URL of one post of the site.")}
@@ -157,6 +162,7 @@ def register(host, k):
                                           n=len(found.get("fields") or [])))}
 
     def save(body):
+        """! @brief Save a site's settings."""
         site = resolve(body.get("site"))
         if not site:
             return {"success": False, "error": T("ui.pick_site", "Name the site (or load one) first.")}
@@ -171,6 +177,7 @@ def register(host, k):
         return {"message": T("ui.saved", "Saved {site}.", site=site), "form": site_form(site)}
 
     def api_site_form():
+        """! @brief POST the site form's fields for a site."""
         site = resolve((request.get_json(silent=True) or {}).get("site"))
         if not site:
             return jsonify({"success": False, "error": T("ui.unknown_site", "unknown site")}), 400

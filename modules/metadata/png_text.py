@@ -64,6 +64,7 @@ def _chunks(data):
 
 
 def _inflate(blob):
+    """! @brief Inflate a zlib stream."""
     d = zlib.decompressobj()
     text = d.decompress(blob, MAX_TEXT)
     if d.unconsumed_tail:
@@ -111,6 +112,7 @@ def _valid_keyword(kw):
 
 
 def _chunk(ctype, body):
+    """! @brief A PNG chunk with its length and CRC."""
     return struct.pack(">I", len(body)) + ctype + body + \
         struct.pack(">I", zlib.crc32(ctype + body) & 0xFFFFFFFF)
 
@@ -176,6 +178,7 @@ def write_text(path, patch):
     touched = set(sets) | dels
 
     def _kw(ctype, body):
+        """! @brief A text chunk's keyword, or None."""
         return body.partition(b"\x00")[0].decode("latin-1") if ctype in TEXT_TYPES else None
 
     present = {_kw(t, b) for t, b, _r in chunks} - {None}

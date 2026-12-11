@@ -31,7 +31,7 @@ badge on tiles.
 """
 import time
 
-from flask import jsonify, request
+from flask import has_request_context, jsonify, request
 
 from modules import ui_kit as ui
 
@@ -465,12 +465,15 @@ def _declare_ui(host, db, user, likes, comment):
     """! @brief The module's UI as declarations: the album banner and viewer strips, the
     Activity dialog and the tile badge. Every front end draws them; no script ships."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return host.core.t("album_activity.ui." + key, None, **p)
 
     def Tn(key, n):
+        """! @brief A translated count string (one / other)."""
         return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
 
     def ago(ts):
+        """! @brief A short "time ago" text for a timestamp."""
         s = max(0, time.time() - (ts or 0))
         if s < 60:
             return T("just_now")
@@ -490,13 +493,16 @@ def _declare_ui(host, db, user, likes, comment):
         return album if db().execute("SELECT 1 FROM albums WHERE name=?", (album,)).fetchone() else ""
 
     def in_album(album, rel):
+        """! @brief True when `rel` is a member of `album`."""
         return bool(rel) and db().execute("SELECT 1 FROM album_members WHERE album=? AND rel_path=?",
                                           (album, rel)).fetchone() is not None
 
     def heart(lk):
+        """! @brief The like count with a filled or empty heart."""
         return ("\u2665 " if lk["mine"] else "\u2661 ") + str(lk["count"])
 
     def album_strip():
+        """! @brief The album's like and comment strip above the grid."""
         album = seen(request.args.get("album"))
         if not album:
             return {"hidden": True}
@@ -510,6 +516,7 @@ def _declare_ui(host, db, user, likes, comment):
                           title=T("show_comments"))]}
 
     def viewer_strip():
+        """! @brief The viewer strip: likes and comments of the open file in its album."""
         album = seen(request.args.get("album"))
         rel = request.args.get("filename") or ""
         if not album or not in_album(album, rel):
@@ -524,6 +531,7 @@ def _declare_ui(host, db, user, likes, comment):
                           title=T("photo_comments"))]}
 
     def activity_view():
+        """! @brief The album's activity feed for the drawer."""
         album = seen(request.args.get("album"))
         if not album:
             return {"lines": [T("open_album")]}
@@ -555,6 +563,7 @@ def _declare_ui(host, db, user, likes, comment):
                 "empty": T("no_comments_file" if scope == "file" else "no_comments")}
 
     def post(body):
+        """! @brief Post a comment on the album or on the open file."""
         rel = body.get("filename") if body.get("scope") == "file" else None
         r = comment({"album": body.get("album"), "rel_path": rel, "text": body.get("text")})
         resp = r[0] if isinstance(r, tuple) else r
@@ -577,7 +586,6 @@ def _declare_ui(host, db, user, likes, comment):
     def enrich(dbc, rels):
         """! @brief Comment counts per file in the album the gallery lists (the listing's
         `album`), for the tile badge; outside an album, none."""
-        from flask import has_request_context
         album = request.args.get("album", "") if has_request_context() else ""
         if not album or host.album_level(album) is None:
             return {}

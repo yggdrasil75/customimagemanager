@@ -682,12 +682,15 @@ def _declare_ui(host, tr, links, list_route, create, update, public):
     the link dialog with that target; saving shows the URL and its QR code. Settings >
     Account & sharing lists the links with Edit / Delete."""
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     def Tn(key, n):
+        """! @brief A translated count string (one / other)."""
         return T("{}.{}".format(key, "one" if n == 1 else "other"), n=n)
 
     def when(t):
+        """! @brief A date and time for a timestamp, or "-"."""
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "-"
 
     def target():
@@ -701,6 +704,7 @@ def _declare_ui(host, tr, links, list_route, create, update, public):
         return {"album": a.get("album") or ""}
 
     def dialog():
+        """! @brief The share dialog for the selection or the open file."""
         t = target()
         if "token" in t:
             row = links.get(t["token"])
@@ -722,6 +726,7 @@ def _declare_ui(host, tr, links, list_route, create, update, public):
         return {"state": T("select_first"), "state_tone": "warn", "forms": {"link": {"hidden": True}}}
 
     def save(body):
+        """! @brief Create the shared link."""
         days = body.get("expires_days")
         data = {k: body.get(k) for k in ("title", "description", "allow_download", "allow_upload", "show_metadata")
                 if k in body}
@@ -768,6 +773,7 @@ def _declare_ui(host, tr, links, list_route, create, update, public):
                         feature=FEATURE, title=T(tip))
 
     def mine():
+        """! @brief The user's shared links view."""
         items = []
         for l in list_route().get_json().get("links") or []:
             what = T("list.album", album=l["album"]) if l["kind"] == "album" else Tn("n_files", l.get("count") or 0)

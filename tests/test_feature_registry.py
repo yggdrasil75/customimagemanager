@@ -6,7 +6,6 @@ startup report of gates on features nobody registered. Plus the end-to-end case:
 a character card (v2) module built only from host APIs, no core file touched."""
 import base64
 import json
-import os
 
 import pytest
 from flask import g

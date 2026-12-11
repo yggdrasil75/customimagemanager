@@ -225,5 +225,12 @@ def test_bulk_button_archives_unarchives_and_panel_counts(client, upload, host):
     assert not _archived(client, fn)
     p = next(p for p in ui["panels"] if p["id"] == "archive_panel")
     assert p["place"] == "view:archive"                                  # the view's header
+    # its "N shown" is the listing's, in the grid's scope (the strip gets q / folder)
+    client.post(btns["archive_bulk"]["url"], json={"filenames": [fn]})
+    v = client.get(p["blocks"][0]["url"], query_string={"q": "arc_bulk"}).get_json()
+    assert v["lines"][0].startswith("1 shown")
+    v = client.get(p["blocks"][0]["url"], query_string={"q": "no_such_file_xyz"}).get_json()
+    assert v["lines"][0].startswith("0 shown")
+    client.post(btns["archive_unarchive"]["url"], json={"filenames": [fn]})
     v = client.get(p["blocks"][0]["url"]).get_json()
     assert {a["url"] for a in v["actions"]} == {"/api/archive/policy/run", "/api/archive/pack/run"}

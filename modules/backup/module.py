@@ -674,18 +674,22 @@ def register(host):
     # the Settings tab's content, declared (no script ships): status, Back up now, and
     # each copy with Verify / Restore / Delete
     def T(key, **p):
+        """! @brief A translated UI string."""
         return tr("ui." + key, **p)
 
     def when(ts):
+        """! @brief A date and time for a timestamp, or "never"."""
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else T("never")
 
     def size(b):
+        """! @brief A byte count as a short size text."""
         b, i, units = float(b or 0), 0, ["B", "KB", "MB", "GB", "TB"]
         while b >= 1024 and i < len(units) - 1:
             b, i = b / 1024, i + 1
         return "{:.1f} {}".format(b, units[i]) if i else "{} B".format(int(b))
 
     def view():
+        """! @brief The backup panel view."""
         d = payload()
         lr = d["last_run"]
         lines = [T("last_run", when=when(lr["finished"])) + (" - {} ({}, {})".format(T("ok"), lr["name"], size(lr["bytes"]))
