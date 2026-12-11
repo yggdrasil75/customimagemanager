@@ -125,17 +125,15 @@
       </div>
 
       <!-- Bulk action bar - shown only when items are selected -->
-      <!-- One row of the everyday actions; everything else (untag, AI, every module's
+      <!-- One row of the everyday actions; everything else (AI, every module's
            bulk button) sits in the "More" popover, which overlays the gallery instead of
            pushing it down. -->
       <div id="bulk_bar"
         class="hidden relative px-4 py-2 bg-gray-750 border-b border-gray-600 flex items-center gap-2 flex-shrink-0">
         <span id="bulk_count" class="text-xs font-bold text-blue-300 mr-1 whitespace-nowrap"></span>
-        <input id="bulk_tag_input" type="text" placeholder="{{ t('gallery.add_tag_s_comma_separated') }}"
-          class="flex-1 min-w-[100px] bg-gray-700 text-xs px-2 py-1.5 rounded border border-gray-600 text-white focus:border-blue-400"
-          onkeydown="if(event.key==='Enter') applyBulkTag()">
-        <button onclick="applyBulkTag()" data-feature="annot.tags"
-          class="text-xs bg-blue-600 hover:bg-blue-500 px-3 py-1.5 rounded font-bold">{{ t('gallery.tag') }}</button>
+        <!-- Extension region: the bar's own controls from modules (bulk tag) via
+             registerControlButton('bulk_primary', html). -->
+        <span data-ext-area="bulk_primary" class="contents"></span>
         <button onclick="addSelectedToAlbum()" title="{{ t('gallery.add_every_selected_image_to') }}" data-feature="tab.albums.edit"
           class="text-xs bg-indigo-700 hover:bg-indigo-600 px-3 py-1.5 rounded font-bold whitespace-nowrap">📁 {{ t('gallery.album') }}</button>
         <button onclick="bulkDelete()" data-feature="data.delete" class="text-xs bg-red-700 hover:bg-red-600 px-3 py-1.5 rounded font-bold whitespace-nowrap">🗑
@@ -146,19 +144,17 @@
           {{ t('gallery.deselect') }}</button>
         <div id="bulk_more" class="hidden absolute right-2 top-full mt-1 z-40 w-[min(30rem,calc(100%-1rem))]
              max-h-[60vh] overflow-y-auto bg-gray-800 border border-gray-600 rounded shadow-xl p-2">
-          <div class="flex items-center gap-2 mb-2">
-            <input id="bulk_untag_input" type="text" placeholder="{{ t('gallery.remove_tag_s_comma_separated') }}"
-              class="flex-1 min-w-0 bg-gray-700 text-xs px-2 py-1.5 rounded border border-gray-600 text-white focus:border-amber-400"
-              onkeydown="if(event.key==='Enter') applyBulkUntag()">
-            <button onclick="applyBulkUntag()" data-feature="annot.tags"
-              class="text-xs bg-amber-700 hover:bg-amber-600 px-3 py-1.5 rounded font-bold">{{ t('gallery.untag') }}</button>
-          </div>
+          <!-- Extension region: the top of the popup (bulk untag) via
+               registerControlButton('bulk_more_top', html). -->
+          <div class="flex flex-col gap-2">
+          <span data-ext-area="bulk_more_top" class="contents"></span>
           <div class="flex flex-wrap gap-1.5">
             <button onclick="bulkBox()" data-feature="ai.autotag" title="{{ t('gallery.run_ai_box_detection_on') }}"
               class="text-xs bg-sky-700 hover:bg-sky-600 px-3 py-1.5 rounded font-bold">{{ t('gallery.ai_box') }}</button>
             <!-- Extension region: modules append bulk buttons here via
                  registerControlButton('gallery_bulk', html). -->
             <span data-ext-area="gallery_bulk" class="contents"></span>
+          </div>
           </div>
         </div>
       </div>

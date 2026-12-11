@@ -764,7 +764,8 @@ IMAGE_FIELDS = [
               note="GDAL nodata value (geospatial); read-only"),
 
     # -- Windows XP tags (UCS-2 bytes): XPTitle editable; XPComment / XPSubject fold
-    # into the description, XPKeywords into tags (manager._ingest_xp) --
+    # into the description (manager._ingest_xp); XPKeywords is a copy of the flat
+    # keyword list (keywords.py) --
     EXIFField(0x9c9b, "XPTitle", TYPE_STRING, multiline=False,
               note="Windows Explorer title (ignored by Explorer when "
                    "ImageDescription exists); editable"),
@@ -775,8 +776,8 @@ IMAGE_FIELDS = [
               note="Windows Explorer author (ignored by Explorer when Artist "
                    "exists); read-only here"),
     EXIFField(0x9c9e, "XPKeywords", TYPE_STRING, writable=False, multiline=True,
-              note="Windows Explorer keywords (semicolon-separated); ingested "
-                   "as tags at scan time, read-only here"),
+              note="Windows Explorer keywords (semicolon-separated); read "
+                   "with the flat keyword list, read-only here"),
     EXIFField(0x9c9f, "XPSubject", TYPE_STRING, writable=False, multiline=True,
               note="Windows Explorer subject; folded into the description JSON "
                    "at scan time (provenance-tracked), read-only here"),

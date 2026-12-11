@@ -132,7 +132,7 @@ def sidecar_path(media_path):
 
 def sidecar_values(media_path):
     """! @brief Description and keywords from a media file's XMP sidecar, for kinds
-    whose own container has no home for them (plain-text books, a song's free tags).
+    whose own container has no home for them (plain-text books, a song's free keywords).
     @return {"keywords": [..] or None, "description": str or None}; None = the
             sidecar doesn't hold that property (unknown, not empty).
     """
@@ -158,18 +158,19 @@ def sidecar_values(media_path):
 
 ## @brief Sidecar properties the reader folds into the description: kept equal to it.
 SIDECAR_DESC_COPIES = ("Xmp.acdsee.Caption", "Xmp.crd.Description", "Xmp.crs.Description")
-## @brief Flat keyword lists folded into the tags: kept equal to them.
+## @brief Flat keyword lists read with dc:subject: kept equal to it.
 SIDECAR_KEYWORD_COPIES = ("Xmp.acdsee.Keywords", "Xmp.prism.Keyword")
-## @brief Person-name lists folded into the tags: a name whose tag was removed is dropped
-# (names are never added: not every tag is a person).
+## @brief Person-name lists: a name no longer among the keywords is dropped
+# (names are never added: not every keyword is a person).
 SIDECAR_PERSON_COPIES = ("Xmp.expressionmedia.People", "Xmp.iptcExt.PersonInImage")
 
 
-def sync_sidecar_copies(media_path, tags, description):
+def sync_sidecar_copies(media_path, keywords, description):
     """! @brief Keep the sidecar's other description / keyword properties in step with
     dc:description / dc:subject. Only properties the sidecar already holds change.
-    (Lightroom / digiKam keyword paths are pruned by the tag tree; mwg-kw is never written.)
-    @param tags  the stored tag list (suggestions keep their "?" prefix).
+    (mwg-kw, Lightroom and digiKam paths are written by keywords.py, not here.)
+    @param keywords     the flat keyword list; None leaves the keyword / person copies.
+    @param description  the description; None leaves the description copies.
     @return {"written": [...], "deleted": [...]}. Never raises."""
     out = {"written": [], "deleted": []}
     side = sidecar_path(media_path)
@@ -181,17 +182,18 @@ def sync_sidecar_copies(media_path, tags, description):
     except Exception as e:
         log.debug(f"sidecar copies read {side}: {e}")
         return out
-    description = str(description or "").strip()
-    names = [str(t).strip() for t in tags or [] if str(t).strip()]
-    plain = {n.lstrip("?").lower() for n in names}
     patch = {}
-    for k in SIDECAR_DESC_COPIES:
-        if k in x and _langalt_text(x[k]).strip() != description:
-            patch[k] = description or None
-    for k in SIDECAR_KEYWORD_COPIES:
+    if description is not None:
+        description = str(description).strip()
+        for k in SIDECAR_DESC_COPIES:
+            if k in x and _langalt_text(x[k]).strip() != description:
+                patch[k] = description or None
+    names = [str(t).strip() for t in keywords or [] if str(t).strip()]
+    plain = {n.lower() for n in names}
+    for k in SIDECAR_KEYWORD_COPIES if keywords is not None else ():
         if k in x and _as_list(x[k]) != names:
             patch[k] = names or None
-    for k in SIDECAR_PERSON_COPIES:
+    for k in SIDECAR_PERSON_COPIES if keywords is not None else ():
         if k in x:
             have = _as_list(x[k])
             keep = [p for p in have if p.strip().lower() in plain]
@@ -218,8 +220,9 @@ def _clip_bytes(text, limit):
 
 def sync_embedded(filepath, keywords, description):
     """! @brief Make the description / keyword copies the file already holds match.
-    @param keywords     the confirmed keyword list (what dc:subject holds).
-    @param description  the description text ('' clears).
+    @param keywords     the keyword list (what dc:subject holds); None leaves the
+                        keyword copies alone.
+    @param description  the description text ('' clears); None leaves it alone.
     @return {"written": [exiv2 keys changed], "deleted": [...], "skipped": reason or ""}.
             Never raises.
     """
@@ -233,6 +236,7 @@ def sync_embedded(filepath, keywords, description):
     if os.path.splitext(filepath)[1].lower() not in WRITABLE:
         out["skipped"] = "format not writable by exiv2"
         return out
+    do_kw, do_desc = keywords is not None, description is not None
     keywords = [str(k).strip() for k in (keywords or []) if str(k).strip()]
     description = str(description or "").strip()
 
@@ -245,7 +249,7 @@ def sync_embedded(filepath, keywords, description):
 
     def put(patch, have, key, want, cur):
         """! Queue `want` for `key` when the file holds the key and the value differs."""
-        if key not in have:
+        if key not in have or not (do_kw if key in (XP_KEYWORDS, IPTC_KEYWORDS, XMP_SUBJECT) else do_desc):
             return
         if want in (None, "", []):
             patch[key] = None

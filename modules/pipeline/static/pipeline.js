@@ -20,7 +20,8 @@ async function runPipeline(){
     const d=await fetch('/api/run_pipeline',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({filename:window.currentFile})}).then(r=>r.json());
     if(d.success){
-      setTags(d.tags||[]);
+      // the run's tags were added as suggestions by the tagging module: reload its box
+      if(window.CIMTagging) window.CIMTagging.load(window.currentFile);
       document.getElementById('meta_desc').value=d.description||'';
       currentRegions=d.regions||[];
       window.currentAnalysis=d.analysis||null;

@@ -559,9 +559,9 @@ _IPTCEXT_FIELDS = [
      "Struct root (Entity+). Person heard (audio); not folded (no audio here)."),
     ("PersonHeardIdentifier", "string", True, None, "Entity.Identifier."),
     ("PersonHeardName", "langalt", True, None, "Entity.Name."),
-    # names -> persons column and tags
+    # names -> persons column
     ("PersonInImage", "string", True, "persons",
-     "Names of people shown. Folded into our persons column and tags on ingest."),
+     "Names of people shown. Folded into our persons column on ingest."),
     # its Name leaf also feeds persons
     ("PersonInImageWDetails", "string", True, None,
      "Struct root (PersonDetails+). Detailed person info; Name leaf feeds persons."),
@@ -577,7 +577,7 @@ _IPTCEXT_FIELDS = [
      "PersonDetails.PersonDescription."),
     ("PersonInImageId", "string", True, None, "PersonDetails.PersonId."),
     ("PersonInImageName", "langalt", True, "persons",
-     "PersonDetails.PersonName - person name. Folded into persons + tags."),
+     "PersonDetails.PersonName - person name. Folded into persons."),
     ("PlanningRef", "string", True, None,
      "Struct root (EntityWithRole+). Planning reference."),
     ("PlanningRefIdentifier", "string", True, None, "EntityWithRole.Identifier."),

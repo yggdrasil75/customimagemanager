@@ -280,7 +280,8 @@
     "name_required": "name required",
     "items_list": "items must be a list of rel_paths",
     "too_many_items": "at most {n} items",
-    "no_season": "No such season."
+    "no_season": "No such season.",
+    "tags_failed": "The tags could not be saved."
   },
   "left_tabs": {
     "music": "Music"

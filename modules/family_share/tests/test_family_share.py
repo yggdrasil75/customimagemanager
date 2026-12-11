@@ -13,22 +13,61 @@ from modules.family_share import crypto as fc
 MOD = "family_share"
 
 
+def _tag(app, fn, *tags):
+    """! @brief Give a library file these tags (the tagging service)."""
+    assert app.module_host.get_service("tagging").set(fn, list(tags))["success"]
+
+
+def _tag_texts(app, fn):
+    """! @brief A library file's tag texts."""
+    return [t["tag"] for t in app.module_host.get_service("tagging").get(fn)]
+
+
 # -- pure rule logic (no app) ----------------------------------------------
+class _Tags:
+    """! @brief The slice of the tagging service share_core uses, over a test table."""
+    NS = ("general", "people")
+
+    def __init__(self, db):
+        self.db = db
+
+    def parse(self, text, ns=None):
+        text = str(text or "").strip()
+        if not text:
+            return None
+        head, _, rest = text.partition(":")
+        if rest and head.lower() in self.NS:
+            return {"ns": head.lower(), "path": [rest], "text": f"{head.lower()}:{rest}"}
+        return {"ns": ns or "general", "path": [text], "text": f"{ns or 'general'}:{text}"}
+
+    def get(self, rel):
+        return [{"tag": r["tag"], "confirmed": bool(r["confirmed"])} for r in self.db.execute(
+            "SELECT tag, confirmed FROM t_tags WHERE rel_path=? ORDER BY rowid", (rel,)).fetchall()]
+
+    def files_with(self, text, confirmed=None):
+        return "SELECT rel_path FROM t_tags WHERE tkey = ?", [self.parse(text)["text"].casefold()]
+
+
 def _mem_db():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("""
-        CREATE TABLE files (rel_path TEXT PRIMARY KEY, tags TEXT, albums TEXT DEFAULT '[]',
+        CREATE TABLE files (rel_path TEXT PRIMARY KEY, albums TEXT DEFAULT '[]',
                             sha256 TEXT, description TEXT DEFAULT '');
         CREATE TABLE album_members (album TEXT, rel_path TEXT, added REAL, PRIMARY KEY(album, rel_path));
+        CREATE TABLE t_tags (rel_path TEXT, tag TEXT, confirmed INTEGER, tkey TEXT);
     """)
     db.executescript(sc.DDL)
     return db
 
 
-def _file(db, rel, tags=(), albums=(), sha="s"):
-    db.execute("INSERT INTO files(rel_path, tags, albums, sha256) VALUES (?,?,?,?)",
-               (rel, json.dumps(list(tags)), json.dumps(list(albums)), sha + rel))
+def _file(db, rel, tags=(), albums=(), sha="s", suggested=()):
+    db.execute("INSERT INTO files(rel_path, albums, sha256) VALUES (?,?,?)",
+               (rel, json.dumps(list(albums)), sha + rel))
+    tg = _Tags(db)
+    for t, conf in [(t, 1) for t in tags] + [(t, 0) for t in suggested]:
+        text = tg.parse(t)["text"]
+        db.execute("INSERT INTO t_tags VALUES (?,?,?,?)", (rel, text, conf, text.casefold()))
     for a in albums:
         db.execute("INSERT INTO album_members VALUES (?,?,0)", (a, rel))
 
@@ -50,12 +89,14 @@ def test_rules_share_and_block():
     _file(db, "trips/beach/a.jxl", tags=["family"], albums=["Beach 2026"])
     _file(db, "trips/beach/sis.jxl", tags=["family", "sister"], albums=["Beach 2026"])
     _file(db, "work/notes.jxl", tags=["family"])            # tag says family, folder says work
-    _file(db, "home/couch.jxl", tags=["?family"])           # unconfirmed AI tag
+    _file(db, "home/couch.jxl", suggested=["family"])       # unconfirmed AI tag
     _rule(db, "share", "album", "Beach 2026", [sis, cuz])
     _rule(db, "share", "tag", "family", [mom])
     _rule(db, "block", "folder", "work", [])                # everyone
-    _rule(db, "block", "tag", "sister", [cuz])              # cousins don't get sister's photos
-    want = sc.desired(db, {})
+    _rule(db, "block", "tag", "general:sister", [cuz])      # cousins don't get sister's photos
+    tg = _Tags(db)
+    assert not any(k[1] == mom for k in sc.desired(db, {}))          # tagging off: tag rules match nothing
+    want = sc.desired(db, {}, tags=tg)
     pairs = {k for k in want}
     assert ("trips/beach/a.jxl", sis) in pairs and ("trips/beach/a.jxl", cuz) in pairs
     assert ("trips/beach/a.jxl", mom) in pairs                       # tag 'family' -> mom
@@ -64,11 +105,11 @@ def test_rules_share_and_block():
     assert ("trips/beach/sis.jxl", mom) in pairs
     assert not any(k[0] == "work/notes.jxl" for k in pairs)          # block for everyone wins
     assert not any(k[0] == "home/couch.jxl" for k in pairs)          # unconfirmed tag ignored
-    assert any(k[0] == "home/couch.jxl" for k in sc.desired(db, {"match_unconfirmed_tags": True}))
+    assert any(k[0] == "home/couch.jxl" for k in sc.desired(db, {"match_unconfirmed_tags": True}, tags=tg))
     # only the rule-named album travels
     assert want[("trips/beach/a.jxl", sis)][2] == ["Beach 2026"]
     assert want[("trips/beach/a.jxl", mom)][2] == []
-    assert sc.desired(db, {"share_all_albums": True})[("trips/beach/a.jxl", mom)][2] == ["Beach 2026"]
+    assert sc.desired(db, {"share_all_albums": True}, tags=tg)[("trips/beach/a.jxl", mom)][2] == ["Beach 2026"]
 
 
 def test_folder_rules_recursive_and_root():
@@ -89,8 +130,8 @@ def test_received_not_reshared():
     _file(db, "family/q/pic.jxl", tags=["family"])
     db.execute("INSERT INTO fs_received(origin_sha, peer_id, rel_path, received) VALUES ('h', ?, 'family/q/pic.jxl', 0)", (q,))
     _rule(db, "share", "tag", "family", [p])
-    assert sc.desired(db, {}) == {}
-    assert ("family/q/pic.jxl", p) in sc.desired(db, {"reshare_received": True})
+    assert sc.desired(db, {}, tags=_Tags(db)) == {}
+    assert ("family/q/pic.jxl", p) in sc.desired(db, {"reshare_received": True}, tags=_Tags(db))
 
 
 def test_plan_transitions():
@@ -98,23 +139,27 @@ def test_plan_transitions():
     p = _peer(db, "p")
     _file(db, "a/1.jxl", tags=["t"])
     r = _rule(db, "share", "tag", "t", [p])
-    assert sc.plan(db, {})["new"] == 1
+    tg = _Tags(db)
+    assert sc.plan(db, {}, tags=tg)["new"] == 1
     row = db.execute("SELECT status FROM fs_outbox").fetchone()
     assert row["status"] == "pending"
     # pretend the worker sent it
     db.execute("UPDATE fs_outbox SET status='sent', sig=?, sha=?",
-               (sc.desired(db, {})[("a/1.jxl", p)][0], "sa/1.jxl"))
-    assert sc.plan(db, {}) == {"new": 0, "changed": 0, "revoke": 0, "dropped": 0, "desired": 1}
+               (sc.desired(db, {}, tags=tg)[("a/1.jxl", p)][0], "sa/1.jxl"))
+    assert sc.plan(db, {}, tags=tg) == {"new": 0, "changed": 0, "revoke": 0, "dropped": 0, "desired": 1}
     db.execute("UPDATE files SET description='hello'")             # metadata changed -> resend
-    assert sc.plan(db, {})["changed"] == 1
-    db.execute("UPDATE fs_outbox SET status='sent', sig=?", (sc.desired(db, {})[("a/1.jxl", p)][0],))
+    assert sc.plan(db, {}, tags=tg)["changed"] == 1
+    db.execute("UPDATE fs_outbox SET status='sent', sig=?", (sc.desired(db, {}, tags=tg)[("a/1.jxl", p)][0],))
+    db.execute("INSERT INTO t_tags VALUES ('a/1.jxl', 'general:u', 0, 'general:u')")   # a new suggestion -> resend
+    assert sc.plan(db, {}, tags=tg)["changed"] == 1
+    db.execute("UPDATE fs_outbox SET status='sent', sig=?", (sc.desired(db, {}, tags=tg)[("a/1.jxl", p)][0],))
     db.execute("UPDATE fs_rules SET enabled=0 WHERE id=?", (r,))   # rule off -> revoke
-    assert sc.plan(db, {})["revoke"] == 1
+    assert sc.plan(db, {}, tags=tg)["revoke"] == 1
     assert db.execute("SELECT status FROM fs_outbox").fetchone()["status"] == "revoke"
     db.execute("UPDATE fs_rules SET enabled=1 WHERE id=?", (r,))   # back on before it went out
-    assert sc.plan(db, {})["changed"] == 1
+    assert sc.plan(db, {}, tags=tg)["changed"] == 1
     db.execute("UPDATE fs_rules SET enabled=0 WHERE id=?", (r,))
-    assert sc.plan(db, {"revoke_on_unshare": False})["dropped"] == 1
+    assert sc.plan(db, {"revoke_on_unshare": False}, tags=tg)["dropped"] == 1
     assert db.execute("SELECT COUNT(*) c FROM fs_outbox").fetchone()["c"] == 0
 
 
@@ -123,8 +168,9 @@ def test_norm_rule_validation():
         sc.norm_rule({"mode": "share", "kind": "album", "value": "x", "peers": []})
     with pytest.raises(ValueError):
         sc.norm_rule({"mode": "share", "kind": "what", "value": "x", "peers": [1]})
-    r = sc.norm_rule({"mode": "block", "kind": "tag", "value": "?sister", "peers": []})
-    assert r["value"] == "sister" and r["peers"] == []
+    r = sc.norm_rule({"mode": "block", "kind": "tag", "value": "sister", "peers": []}, _Tags(_mem_db()))
+    assert r["value"] == "general:sister" and r["peers"] == []          # stored canonical
+    assert sc.norm_rule({"mode": "block", "kind": "tag", "value": "sister", "peers": []})["value"] == "sister"
     assert sc.norm_rule({"mode": "share", "kind": "folder", "value": "/a/b/", "peers": [2, 1]})["value"] == "a/b"
 
 
@@ -305,7 +351,7 @@ def test_inbound_push_update_revoke(client, app, peer, tmp_path):
     assert fn.startswith(f"{incoming}/sister/trips/beach/")
     try:
         m = read_meta(client, fn)
-        assert "family" in m["tags"] and "from:sister" in m["tags"]
+        assert {"general:family", "general:from:sister"} <= set(_tag_texts(app, fn))
         assert m["description"] == "us at the beach"
         assert "Beach 2026" in app._file_albums(fn)
         row = app._db().execute("SELECT * FROM fs_received WHERE origin_sha='abc123'").fetchone()
@@ -363,7 +409,7 @@ def test_outbound_refuses_unpinned_peer(client, app, peer, upload, monkeypatch):
     sent = []
     monkeypatch.setattr(pc.requests, "post", lambda *a, **k: sent.append(1))
     pid = _j(client, "/api/family_share/peers/save", {"name": "unpaired", "url": "http://u:1", "key_out": "k"})["id"]
-    fn = upload(seed=908); write_meta(client, fn, tags=["family"])
+    fn = upload(seed=908); _tag(app, fn, "family")
     rid = _j(client, "/api/family_share/rules/save", {"mode": "share", "kind": "tag", "value": "family", "peers": [pid]})["id"]
     svc = app.module_host.get_service("family_share"); svc["plan"]()
     job = svc["claim"]()
@@ -388,7 +434,7 @@ def test_outbound_wire_is_ciphertext(client, app, peer, upload, monkeypatch, tmp
         return R()
     monkeypatch.setattr(pc.requests, "post", fake_post)
     fn = upload(seed=909, folder="trips/secret")
-    write_meta(client, fn, tags=["family"], desc="SECRETCAPTION")
+    write_meta(client, fn, desc="SECRETCAPTION"); _tag(app, fn, "family")
     rid = _j(client, "/api/family_share/rules/save", {"mode": "share", "kind": "tag", "value": "family", "peers": [peer["id"]]})["id"]
     svc = app.module_host.get_service("family_share"); svc["plan"]()
     job = svc["claim"]()
@@ -422,7 +468,7 @@ def test_outbound_worker_push_and_revoke(client, app, peer, upload, monkeypatch)
     _j(client, "/api/family_share/peers/save", {"id": peer["id"], "name": "sister",
                                                  "url": "http://sister.test:5000", "key_out": "theirkey"})
     fn = upload(seed=905, folder="trips/beach")
-    write_meta(client, fn, tags=["family"], desc="beach day")
+    write_meta(client, fn, desc="beach day"); _tag(app, fn, "family")
     rid = _j(client, "/api/family_share/rules/save",
              {"mode": "share", "kind": "tag", "value": "family", "peers": [peer["id"]]})["id"]
     svc = app.module_host.get_service("family_share")
@@ -441,10 +487,11 @@ def test_outbound_worker_push_and_revoke(client, app, peer, upload, monkeypatch)
             src["handle"](job)
     drain()
     assert calls and calls[-1][0] == "push" and calls[-1][2] is True
-    assert calls[-1][3]["tags"] == ["family"] and calls[-1][3]["description"] == "beach day"
+    assert calls[-1][3]["tags"] == [{"tag": "general:family", "confirmed": True}]
+    assert calls[-1][3]["description"] == "beach day"
     assert db.execute("SELECT status FROM fs_outbox WHERE rel_path=?", (fn,)).fetchone()["status"] == "sent"
     # metadata change -> metadata-only push (no file)
-    write_meta(client, fn, tags=["family"], desc="beach day, take two")
+    write_meta(client, fn, desc="beach day, take two")
     svc["plan"]([fn]); drain()
     assert calls[-1][0] == "push" and calls[-1][2] is False
     # rule removed -> revoke goes out and the row is gone
@@ -461,7 +508,7 @@ def test_delete_revokes(client, app, peer, upload, monkeypatch):
     _j(client, "/api/family_share/peers/save", {"id": peer["id"], "name": "sister",
                                                  "url": "http://sister.test:5000", "key_out": "k"})
     fn = upload(seed=906)
-    write_meta(client, fn, tags=["family"])
+    _tag(app, fn, "family")
     rid = _j(client, "/api/family_share/rules/save",
              {"mode": "share", "kind": "tag", "value": "family", "peers": [peer["id"]]})["id"]
     svc = app.module_host.get_service("family_share"); src = svc
@@ -546,7 +593,7 @@ def test_device_upload_lands_in_device_folder_and_is_shareable(client, app, phon
     fn = r.get_json()["filename"]
     assert fn.startswith("phone/pixel/DCIM/Camera/")
     try:
-        assert "from:pixel" not in read_meta(client, fn)["tags"]          # my own photo, not "received"
+        assert not any("from:pixel" in t for t in _tag_texts(app, fn))   # my own photo, not "received"
         rid = _j(client, "/api/family_share/rules/save", {"mode": "share", "kind": "tag", "value": "family", "peers": [peer["id"]]})["id"]
         pv = client.get(f"/api/family_share/preview?peer_id={peer['id']}").get_json()
         assert fn in [f["rel_path"] for f in pv["files"]]                 # phone uploads DO flow to family
@@ -729,7 +776,7 @@ def test_relay_refused_when_off_or_unknown_recipient(client, app, hub_pair):
 def test_outbound_mailbox_route_for_peer_without_url(client, app, hub_pair, upload):
     """! @brief This instance has the URL; 'cuz' doesn't: pushes wait in our mailbox for cuz to poll."""
     sis, cuz = hub_pair
-    fn = upload(seed=921); write_meta(client, fn, tags=["family"], desc="for cuz")
+    fn = upload(seed=921); write_meta(client, fn, desc="for cuz"); _tag(app, fn, "family")
     rid = _j(client, "/api/family_share/rules/save", {"mode": "share", "kind": "tag", "value": "family", "peers": [cuz["id"]]})["id"]
     db = app._db(); db.execute("UPDATE fs_peers SET instance_id=? WHERE id=?", (cuz["instance_id"], cuz["id"])); db.commit()
     svc = app.module_host.get_service("family_share"); svc["plan"]()
@@ -814,7 +861,7 @@ def test_device_reupload_replaces_redacted_copy(client, app, phone, tmp_path):
                     data=_sealed(phone, {"origin_sha": old_sha, "origin_id": "px", "folder": "DCIM", "orig_name": "a.png",
                                          "metadata": {"tags": []}, "content_sha": old_sha}, old_bytes, tmp_path))
     old_fn = r.get_json()["filename"]
-    write_meta(client, old_fn, tags=["grandma"], desc="kept caption")
+    write_meta(client, old_fn, desc="kept caption"); _tag(app, old_fn, "grandma")
     client.post("/api/albums/add", json={"album": "Summer", "files": [old_fn]})
     r = client.post("/api/family_share/inbound/push", headers=phone["headers"], content_type="multipart/form-data",
                     data=_sealed(phone, {"origin_sha": new_sha, "origin_id": "px", "folder": "DCIM", "orig_name": "a.png",
@@ -825,7 +872,7 @@ def test_device_reupload_replaces_redacted_copy(client, app, phone, tmp_path):
         assert new_fn != old_fn and not os.path.exists(os.path.join(app.MEDIA_DIR, old_fn))
         assert os.path.basename(new_fn) == "a_1.jxl"                         # same name was taken
         m = read_meta(client, new_fn)
-        assert "grandma" in m["tags"] and m["description"] == "kept caption"
+        assert "general:grandma" in _tag_texts(app, new_fn) and m["description"] == "kept caption"
         assert "Summer" in app._file_albums(new_fn)
         assert app._db().execute("SELECT COUNT(*) FROM fs_received WHERE origin_sha=?", (old_sha,)).fetchone()[0] == 0
     finally:

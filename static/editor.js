@@ -123,13 +123,12 @@ function selectRegion(i){
   setActiveRegion(i);
   renderRegionsList();
   renderRegionEditor();
-  renderTags();                 // combined view highlights change
 }
 function closeRegionEditor(){
   selectedRegionIdx=-1;
   const ed=document.getElementById('region_editor');
   if(ed) ed.classList.add('hidden');
-  renderRegionsList(); renderTags();
+  renderRegionsList();
 }
 function renderRegionEditor(){
   const ed=document.getElementById('region_editor');
@@ -203,7 +202,7 @@ function addRegionTagsFromInput(){
     else if(rtagIsPending(b.region_tags[i])){ b.region_tags[i].confirmed=true; changed=true; }
   });
   inp.value='';
-  if(changed){ renderRegionTags(); renderTags(); triggerAutosave(); }
+  if(changed){ renderRegionTags(); triggerAutosave(); }
 }
 function renameRegionTag(i,name){
   const b=_curRegion(); if(!b) return;
@@ -212,27 +211,27 @@ function renameRegionTag(i,name){
   const t=b.region_tags[i];
   if(typeof t==='string') b.region_tags[i]={tag:nm,generated:false};
   else t.tag=nm;
-  renderRegionTags(); renderTags(); triggerAutosave();
+  renderRegionTags(); triggerAutosave();
 }
 function acceptRegionTag(i){       // confirm a generated suggestion as TRUE
   const b=_curRegion(); if(!b) return;
   const t=b.region_tags[i]; if(t&&typeof t==='object') t.confirmed=true;
-  renderRegionTags(); renderTags(); triggerAutosave();
+  renderRegionTags(); triggerAutosave();
 }
 function rejectRegionTag(i){       // mark a generated suggestion as FALSE (keep the record)
   const b=_curRegion(); if(!b) return;
   const t=b.region_tags[i]; if(t&&typeof t==='object') t.confirmed=false;
-  renderRegionTags(); renderTags(); triggerAutosave();
+  renderRegionTags(); triggerAutosave();
 }
 function removeRegionTag(i){       // drop the tag entirely
   const b=_curRegion(); if(!b) return;
   b.region_tags.splice(i,1);
-  renderRegionTags(); renderTags(); triggerAutosave();
+  renderRegionTags(); triggerAutosave();
 }
 function confirmAllRegionTags(){
   const b=_curRegion(); if(!b) return;
   (b.region_tags||[]).forEach(t=>{ if(rtagIsPending(t)) t.confirmed=true; });
-  renderRegionTags(); renderTags(); triggerAutosave();
+  renderRegionTags(); triggerAutosave();
 }
 
 // -- Popout labelling window ------------------------------------------------

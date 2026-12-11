@@ -16,6 +16,12 @@ comment in manager even said so); this wraps it as a real module. It:
 book_index.py is now part of this module (modules/books/book_index.py) and
 aliased as `book_index` via modules/__init__.py for upload.py / media_types.py
 / comic_pages.py compatibility.
+
+A book file's own metadata (format read / write, the book kind's update_file
+writer, covers in the format's slot, keywords) is the book_metadata module's;
+this module plugs its shelf into that service (field_source / on_written / claim).
+A book's tags are the tagging module's (the book editor draws its tag box; the shelf
+search asks its files_with); the books table's old `tags` column is no longer used.
 """
 
 import logging
@@ -33,7 +39,7 @@ MANIFEST = {
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
-    "requires":    [],
+    "requires":    ["book_metadata"],
     "pip":         [],  # per format: PDF, DOCX, RTF; EPUB / CBZ / text need none
     "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz", "python-docx:docx", "striprtf"],
     "assets":      ["books.js", "reader.js"],
@@ -42,7 +48,7 @@ MANIFEST = {
 
 def register(host):
     bi.bind_media(host.media)
-    bi.bind_comicinfo(lambda: host.get_service("comicinfo"))
+    bi.bind_book_metadata(lambda: host.get_service("book_metadata"))
     bi.bind_encoding(lambda: host.get_service("encoding"))
     # Teach core what a "book" is. Without this the app is a pure image gallery
     # that never sees an epub/cbz. The ext lists + mime map live with the module.
@@ -133,6 +139,7 @@ def register(host):
         "embed_available": lambda: bool(_emb("text_doc_available", lambda: False)()),
         "embed_tag":     lambda: _emb("text_space", lambda: "")(),
         "comic_pages":   lambda: host.get_service("comic_pages"),   # comics module, or None
+        "tagging":       lambda: host.get_service("tagging"),       # a book's tags, or None
         "current_user":  host.current_user,
         "files_clause":  host.files_clause,     # access policies (ownership): listings
         "check_path":    host.check_path,       # and per-book routes see only what's allowed
@@ -169,10 +176,14 @@ def register(host):
                                    "index_one": book_routes.index_one,
                                    "content": book_routes.book_content,
                                    "tag_vocabulary": book_routes.tag_vocabulary})
-    host.register_metadata_writer(
-        "book", book_routes.write_book_meta, fields=book_routes._META_KEYS,
-        claims=lambda rel: host.db().execute("SELECT 1 FROM books WHERE rel_path=?",
-                                             (rel,)).fetchone() is not None)
+    # The book kind's metadata writer is book_metadata's; the shelf gives it the books
+    # row to merge an edit onto, mirrors what was written back into the row, and claims
+    # the files only the shelf knows are books (a .txt / .pdf shelved as one).
+    bm = host.get_service("book_metadata")
+    bm.field_source(book_routes.book_fields)
+    bm.on_written(book_routes.mirror_written)
+    bm.claim(lambda rel: host.db().execute("SELECT 1 FROM books WHERE rel_path=?",
+                                           (rel,)).fetchone() is not None)
     host.provide_service("book_archive", {"comic_page_bytes": bi.comic_page_bytes,
                                           "comic_page_names": bi.comic_page_names,
                                           "render_pdf_page": bi.render_pdf_page})

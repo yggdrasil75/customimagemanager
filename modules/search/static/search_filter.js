@@ -3,9 +3,10 @@
  * kind, camera, location, favorites, archived, orientation, size). Applying it
  * writes search tokens into the box, which stays the single source of truth:
  * opening the form parses the box back into the fields, and every token the
- * form does not understand (sort:, tag:, person:, a range it can't show...) is
+ * form does not understand (sort:, tagpath:, person:, a range it can't show...) is
  * kept exactly as typed. Fields whose token no enabled module registers (read
- * from /api/info) stay hidden. */
+ * from /api/info) stay hidden: the tags row writes the tagging module's tag: / -tag:
+ * tokens, so it shows only while tagging registers them. */
 (function () {
   const T = (k, p) => _t("search.ui.f." + k, p);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
@@ -24,10 +25,15 @@
   let infoPromise = null;
   const suggested = {};         // datalist id -> true once filled
 
-  const words = s => String(s || "").split(/\s+/).filter(Boolean);
+  // tokens split on spaces outside double quotes (tag:"location:usa|north carolina")
+  const words = s => String(s || "").match(/(?:[^\s"]+|"[^"]*"?)+/g) || [];
   const list = s => String(s || "").split(",").map(x => x.trim()).filter(Boolean);
-  // A token can't hold a space: '*' (a wildcard for name: / tags:) bridges one.
+  // A token can't hold a space: '*' (a wildcard for name:) bridges one.
   const squash = s => s.trim().replace(/\s+/g, "*");
+  /** @brief A tag: token's value: quoted when it holds a space or a quote. */
+  const tagValue = t => /[\s"]/.test(t) ? `"${t.replace(/"/g, "")}"` : t;
+  /** @brief A tag: token's value without its quotes. */
+  const unquote = v => v.replace(/^"|"$/g, "").trim();
   const $ = id => document.getElementById(id);
 
   /** @brief An empty builder state. */
@@ -54,15 +60,16 @@
       return true;
     }
     const i = tok.indexOf(":"), key = low.slice(0, i), val = tok.slice(i + 1);
-    if (key === "name" || key === "tags") {
+    if (key === "name") {
       const terms = list(val);
-      if (!terms.length || val.includes("|")) return false;
-      if (key === "name") {
-        if (terms.some(t => t.startsWith("-"))) return false;
-        st.people.push(...terms.map(t => t.replace(/^\+/, "")));
-      } else {
-        terms.forEach(t => (t.startsWith("-") ? st.tagsOut : st.tagsIn).push(t.replace(/^[+-]/, "")));
-      }
+      if (!terms.length || val.includes("|") || terms.some(t => t.startsWith("-"))) return false;
+      st.people.push(...terms.map(t => t.replace(/^\+/, "")));
+      return true;
+    }
+    if (key === "tag" || key === "-tag") {
+      const t = unquote(val);
+      if (!t || t.includes(",")) return false;
+      (key === "tag" ? st.tagsIn : st.tagsOut).push(t);
       return true;
     }
     if (key === "rating" && /^>=\d+$/.test(val) && !st.rating) { st.rating = val.slice(2); return true; }
@@ -99,8 +106,7 @@
     else if (st.from) out.push(`${f}:>=${st.from}`);
     else if (st.to) out.push(`${f}:<=${st.to}`);
     if (st.people.length) out.push("name:" + st.people.map(squash).join(","));
-    const tags = [...st.tagsIn.map(t => "+" + squash(t)), ...st.tagsOut.map(t => "-" + squash(t))];
-    if (tags.length) out.push("tags:" + tags.join(","));
+    out.push(...st.tagsIn.map(t => "tag:" + tagValue(t)), ...st.tagsOut.map(t => "-tag:" + tagValue(t)));
     if (st.rating) out.push(`rating:>=${st.rating}`);
     if (st.kind) out.push(`kind:${st.kind}`);
     if (st.camera.trim()) out.push("exif:Model:" + st.camera.trim().replace(/\s+/g, "%"));
@@ -267,7 +273,7 @@
              <datalist id="sf_people_list"></datalist>`, "name:")}
          ${row(T("tags"), `<div class="flex flex-col gap-1">
              <input id="sf_tags_in" type="text" class="${inp}" placeholder="${esc(T("tags_in_ph"))}">
-             <input id="sf_tags_out" type="text" class="${inp}" placeholder="${esc(T("tags_out_ph"))}"></div>`, "tags:")}
+             <input id="sf_tags_out" type="text" class="${inp}" placeholder="${esc(T("tags_out_ph"))}"></div>`, "tag:")}
          ${row(T("rating"), `<select id="sf_rating" class="${inp}">${opts([["", T("any")], ["1", T("stars_min", { n: 1 })], ["2", T("stars_min", { n: 2 })],
              ["3", T("stars_min", { n: 3 })], ["4", T("stars_min", { n: 4 })], ["5", T("stars_5")]])}</select>`, "rating: js:rating")}
          ${row(T("media"), `<select id="sf_kind" class="${inp}">${opts(KINDS)}</select>`, "kind:")}

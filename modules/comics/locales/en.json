@@ -32,7 +32,7 @@
     "kind_folder": "folder",
     "page_of": "Page {page} / {pages}",
     "page_alt": "page {n}",
-    "source_folder": "comic.json (Title, Writer, Summary, Tags, Characters)",
+    "source_folder": "comic.json (Title, Writer, Summary, Characters); Tags: the cover page's",
     "save_failed": "Save failed: {error}",
     "meta_saved": "Comic metadata saved ({n} field(s)).",
     "cover_updated": "Cover updated.",
@@ -49,7 +49,8 @@
     "no_llm": "LLM not configured.",
     "no_pages": "No pages found in comic.",
     "file_missing": "file missing",
-    "write_failed_lc": "could not write comic.json"
+    "write_failed_lc": "could not write comic.json",
+    "tags_not_written": "tags were not written (the Tags module is off, or you may not edit tags)"
   },
   "controls_tabs": {
     "comic": "Comic"

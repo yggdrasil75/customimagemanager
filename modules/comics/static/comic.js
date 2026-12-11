@@ -211,7 +211,8 @@ async function comicRenderEditor() {
   document.getElementById('comic_meta_save').disabled = !comicState.writable;
   mount.innerHTML = '';
   for (const g of _comicSchema.groups) {
-    const fields = g.fields.filter(f => !isFolder || folderOnly.has(f.name));
+    // Tags come from the tagging module: absent from the values while it is off
+    const fields = g.fields.filter(f => (!isFolder || folderOnly.has(f.name)) && (f.name !== 'Tags' || 'Tags' in vals));
     const rows = fields.filter(f => showEmpty || (vals[f.name] || '') !== '' || folderOnly.has(f.name));
     if (!rows.length) continue;
     const sec = document.createElement('section');

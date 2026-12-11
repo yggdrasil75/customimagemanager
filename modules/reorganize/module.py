@@ -29,7 +29,6 @@ from collections import Counter
 
 from flask import jsonify, request
 
-import common
 from . import template as tpl
 
 MANIFEST = {
@@ -215,13 +214,25 @@ def register(host):
         return [r[0] for r in db.execute(
             "SELECT album FROM album_members WHERE rel_path=? ORDER BY album COLLATE NOCASE", (rel,))]
 
-    def _tags(row):
+    def _tags(rel):
+        """! @brief The file's confirmed tags from the tagging service ([] while it is off),
+        as (template text, canonical text) pairs: a general tag without "general:" (as
+        the UI shows it), any other with its namespace ("artist:Bob")."""
+        tg = host.get_service("tagging")
+        if tg is None:
+            return []
         try:
-            tags = json.loads(row.get("tags") or "[]")
-        except Exception:
-            tags = []
-        names = [common.tag_name(t) for t in tags if common.tag_is_confirmed(t)]
-        return [n for n in names if n]
+            got = [t["tag"] for t in tg.get(rel) or [] if t.get("confirmed")]
+        except Exception as e:
+            host.logger.warning(f"reorganize: tags of {rel}: {e}")
+            return []
+        out = []
+        for text in got:
+            p = tg.parse(text)
+            if p:
+                shown = "|".join(p["path"]) if p["ns"] == "general" else p["text"]
+                out.append((shown, p["text"]))
+        return out
 
     def _people(db, rel, row):
         people = [p.strip() for p in str(row.get("persons") or "").split(",") if p.strip()]
@@ -256,13 +267,18 @@ def register(host):
         name, ext = os.path.splitext(os.path.basename(rel))
         folder = os.path.dirname(rel)
         taken = _taken(db, row, abs_path)
-        tags = _tags(row)
-        albums_cache = {}
+        albums_cache, tags_cache = {}, {}
 
         def albums():
             if "v" not in albums_cache:
                 albums_cache["v"] = _albums(db, rel)
             return albums_cache["v"]
+
+        def tags():
+            """! @brief The file's (template text, canonical text) tag pairs, read once."""
+            if "v" not in tags_cache:
+                tags_cache["v"] = _tags(rel)
+            return tags_cache["v"]
 
         def people():
             return _people(db, rel, row)
@@ -280,8 +296,10 @@ def register(host):
             return " ".join(p for p in (mk, md) if p)
 
         def tag_prefix(prefix):
+            """! @brief The rest of the first tag starting with `prefix` ("artist:" ->
+            "Bob"), matched on the template text, then on the canonical text."""
             p = str(prefix or "").lower()
-            for t in tags:
+            for t in [s for s, _ in tags()] + [c for _, c in tags()]:
                 if t.lower().startswith(p):
                     return t[len(p):]
             return ""
@@ -302,7 +320,7 @@ def register(host):
             "albums": lambda: ", ".join(albums()),
             "person": lambda: (people() or [""])[0],
             "people": lambda: ", ".join(people()),
-            "tag": tags[0] if tags else "",
+            "tag": lambda: tags()[0][0] if tags() else "",
             "tag_prefix": tag_prefix,
             "make": make, "model": model, "camera": camera,
             "rating": "" if row.get("rating") is None else str(row.get("rating")),

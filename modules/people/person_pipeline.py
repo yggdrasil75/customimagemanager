@@ -429,10 +429,27 @@ def _known_names(env):
     return env["_names"]
 
 
+def _tag_leaves(rel):
+    """! @brief (namespace, last segment) of each of a file's tags, from the tagging
+    service (a pipeline path); [] while the tagging module is off."""
+    tg = pc.HOST.get_service("tagging")
+    if tg is None:
+        return []
+    out = []
+    try:
+        for t in tg.get(rel):
+            p = tg.parse(t.get("tag") or "")
+            if p and p.get("path"):
+                out.append((p["ns"], str(p["path"][-1]).strip()))
+    except Exception as e:
+        pc.access_logger.warning(f"people: tags of {rel}: {e}")
+    return out
+
+
 def _image_names(it, o, env):
     """! @brief Names the file's own metadata puts in the picture: its persons field (any
-    name), tags naming a known person (last segment of a hierarchical tag), and
-    known names written in the description."""
+    name), its people: tags (any name), other tags naming a known person (last segment
+    of a hierarchical tag), and known names written in the description."""
     meta = it.get("_meta")
     if meta is None:
         try:
@@ -451,9 +468,8 @@ def _image_names(it, o, env):
     for n in _SPLIT.split(str(meta.get("persons") or "")):
         add(n)
     if o.get("tags", True):
-        for t in meta.get("tags") or []:
-            last = re.split(r"[/|:>]", str(t))[-1].strip()
-            if last.lower() in known:
+        for ns, last in _tag_leaves(it["rel"]):
+            if ns == "people" or last.lower() in known:
                 add(last)
     if o.get("description", True) and known:
         desc = str(meta.get("description") or "").lower()

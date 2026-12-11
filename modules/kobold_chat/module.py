@@ -22,8 +22,9 @@ run again, only when the same user approves it.
 
 Permissions: `chat.use` (read) opens the pages and the read tools; viewers have
 it, uploaders do not, and accounts with the uploader role are refused outright.
-`chat.edit` (write) plus the gallery feature of the edit (annot.tags,
-annot.description, data.move, tab.albums) at write offers a proposal tool;
+`chat.edit` (write) plus the gallery feature of the edit (tagging, while the
+tagging module is on; annot.description, data.move, tab.albums) at write offers a
+proposal tool;
 viewers get none. Nothing a tool returns goes beyond what the user's gallery
 would show.
 

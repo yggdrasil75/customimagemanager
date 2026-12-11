@@ -84,7 +84,7 @@ def register(host):
         sizes = _sizes()
         try:
             n = int(host.db().execute("SELECT COUNT(*) FROM ratings WHERE user_stars IS NOT NULL").fetchone()[0])
-            n_scored = int(host.db().execute("SELECT COUNT(*) FROM files WHERE tags LIKE '%score_up%'").fetchone()[0])
+            n_scored = len(bd.score_candidates(host, host.db()))
         except Exception:
             n = n_scored = 0
         return jsonify({"success": True, **{k: v for k, v in bd.progress.items()},

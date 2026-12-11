@@ -307,7 +307,7 @@ function setPane(pane) {
 
 // A registered left tab may own a controls tab (the trainer's set editor):
 // while it is active that tab is shown and the per-image metadata tabs are
-// hidden - description/tags/AI tooling live in the Editor pane, so simply not
+// hidden - description/AI tooling live in the Editor pane, so simply not
 // showing it removes the clutter. Leaving restores the normal tab set.
 let _controlsModePrev = null;
 function applyControlsMode(tabId) {

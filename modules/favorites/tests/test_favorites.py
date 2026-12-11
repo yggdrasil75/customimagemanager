@@ -112,15 +112,34 @@ def test_token_and_enricher_flag(client, upload):
     assert read_meta(client, b)["favorite"] is False
 
 
+def _tagging(host):
+    """! @brief The tagging service; skips the test while the module is off."""
+    tg = host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module not loaded")
+    return tg
+
+
+def _has_tag(host, fn, tag):
+    """! @brief Whether the file carries `tag` (confirmed), per the tagging service
+    (False while tagging is off)."""
+    tg = host.get_service("tagging")
+    if tg is None:
+        return False
+    want = tg.parse(tag)["text"].lower()
+    return any(t["confirmed"] and t["tag"].lower() == want for t in tg.get(fn))
+
+
 def test_tag_mirror(client, host, upload):
+    _tagging(host)
     tag = host.config.get("favorites_tag")
     assert tag == "favorite"
     a = upload(seed=1331, name="ma.png", folder=FOLDER)
     _set(client, [a])
-    assert tag in read_meta(client, a)["tags"]
+    assert _has_tag(host, a, tag)
     assert a in _names(client, q=f"tag:{tag}")
     _set(client, [a], favorite=False)
-    assert tag not in read_meta(client, a)["tags"]
+    assert not _has_tag(host, a, tag)
 
 
 def test_mirror_off(client, host, upload):
@@ -129,7 +148,7 @@ def test_mirror_off(client, host, upload):
     try:
         a = upload(seed=1341, name="oa.png", folder=FOLDER)
         _set(client, [a])
-        assert "favorite" not in read_meta(client, a)["tags"]
+        assert not _has_tag(host, a, "favorite")
         assert read_meta(client, a)["favorite"] is True
     finally:
         host.set_config("favorites_tag", old, save=False)
@@ -147,7 +166,7 @@ def test_delete_drops_row(client, host, upload):
 def test_startup_check_seeds_from_tag(client, host, upload):
     tag = host.config.get("favorites_tag")
     a = upload(seed=1361, name="sa.png", folder=FOLDER)
-    host.update_file(a, add={"tags": [tag]})
+    assert _tagging(host).add(a, [tag])["success"]
     assert _rows(host, a) == []
     check = next(t["check"] for t in host.db_tables if t["module_id"] == "favorites")
     check(host.db())
@@ -195,7 +214,8 @@ def test_real_admin_listed_by_name(app, client, host, upload, accounts):
     with as_(app, adm, admin=True):
         _set(client, [a], favorite=False)
     assert _data(host, a) == [""]
-    assert "favorite" in read_meta(client, a)["tags"]     # another admin still favors it
+    if host.get_service("tagging") is not None:   # another admin still favors it
+        assert _has_tag(host, a, "favorite")
 
 
 def test_non_admin_favorite_stays_in_db(app, client, host, upload, accounts):
@@ -205,7 +225,7 @@ def test_non_admin_favorite_stays_in_db(app, client, host, upload, accounts):
         _set(client, [a])
     assert _users(host, a) == ["fav_user"]
     assert _data(host, a) is None
-    assert "favorite" not in read_meta(client, a)["tags"]
+    assert not _has_tag(host, a, "favorite")
     # a pull never touches non-admin rows, a push never writes them
     host.emit("library.sync", direction="pull", rel_paths=[a])
     host.emit("library.sync", direction="push", rel_paths=None)

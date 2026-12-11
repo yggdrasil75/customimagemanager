@@ -107,7 +107,7 @@ def test_semantic_list_ranks_by_score_cuts_tail_and_honours_negatives(app, monke
         v = np.asarray(v, np.float64); v = (v / np.linalg.norm(v)).astype(np.float32)
         db.execute("INSERT INTO image_embeddings(rel_path,dim,vec,model,mtime,updated) VALUES (?,?,?,?,?,?)",
                    (n, 3, v.tobytes(), cur, now, now))
-        db.execute("INSERT OR IGNORE INTO files(rel_path, tags, sha256, media_kind) VALUES (?, '[]', ?, 'image')", (n, n))
+        db.execute("INSERT OR IGNORE INTO files(rel_path, sha256, media_kind) VALUES (?, ?, 'image')", (n, n))
     db.commit()
     import modules.embedding as emb_mod
     text = lambda t: np.asarray(axes[t.split()[0]], np.float32)

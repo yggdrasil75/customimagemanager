@@ -165,6 +165,33 @@ def _coerce(value, dtype, is_list):
         return " ".join(str(v) for v in value)
     return str(value)
 
+def _as_declared_bags(sidecar, to_set):
+    """! @brief `to_set` with every bag-typed list written as an rdf:Bag (exiv2 writes a
+    plain list as an rdf:Seq): the property declared ('type="Bag"') before its indexed
+    items. A bag the sidecar already holds is cut from the packet first, so the new one
+    replaces it whole (exiv2 cannot re-declare an array in place).
+    @param sidecar  the XMP sidecar being written.
+    @param to_set   {full token: coerced value}, insertion order kept.
+    @return the patch to hand modify_xmp."""
+    bags = [k for k, v in to_set.items()
+            if isinstance(v, list) and _schema().get(k, ("string", False))[0] == "bag"]
+    if not bags:
+        return to_set
+    with pyexiv2.Image(sidecar) as img:
+        have = img.read_xmp() or {}
+    present = [k for k in bags if k in have]
+    if present:
+        exif_export._remove_xmp_properties(sidecar, present)
+    out = {}
+    for k, v in to_set.items():
+        if k in bags:
+            out[k] = 'type="Bag"'
+            for i, item in enumerate(v, 1):
+                out[f"{k}[{i}]"] = item
+        else:
+            out[k] = v
+    return out
+
 def write_xmp(filepath, patch):
     """! @brief Apply a {token: value} patch, to the sidecar when there is one, else the file.
     A None value deletes the property; "" / [] are skipped.
@@ -202,10 +229,13 @@ def write_xmp(filepath, patch):
 
     try:
         if to_set:
+            write = to_set
+            if target == sidecar:
+                write = _as_declared_bags(target, to_set)
             with pyexiv2.Image(target) as img:
                 if target == sidecar:
                     img.clear_exif()
-                img.modify_xmp(to_set)
+                img.modify_xmp(write)
         if to_del:
             if target == sidecar:
                 # cut from the packet: exiv2 would re-add an Exif-mapped property

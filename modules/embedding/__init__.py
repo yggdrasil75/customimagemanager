@@ -939,15 +939,14 @@ def register(host):
         if not names:
             return []
         rows = {r["rel_path"]: r for r in db.execute(
-            "SELECT rel_path, tags, description, width, height FROM files WHERE rel_path IN ("
+            "SELECT rel_path, description, width, height FROM files WHERE rel_path IN ("
             + ",".join("?" * len(names)) + ")", names).fetchall()}
         entries = []
         for n, sc in hits:
             r = rows.get(n)
             if r is None:
                 continue                          # vector for a file no longer indexed
-            entries.append({"kind": "image", "filename": n,
-                            "tags": json.loads(r["tags"] or "[]"),
+            entries.append({"kind": "image", "filename": n,       # tags: the tagging enricher
                             "description": r["description"] or "",
                             "width": r["width"] or 0, "height": r["height"] or 0,
                             "score": round(sc, 4)})
@@ -1248,13 +1247,17 @@ def register(host):
         margin = float(body.get("margin", 2.0))
         db = host.db()
 
-        def tag_of(rel):
-            row = db.execute("SELECT tags FROM files WHERE rel_path=?", (rel,)).fetchone()
-            if not row:
-                return []
-            return json.loads(row["tags"] or "[]")
+        api = host.feature_api("tagging")
 
-        summaries = _stage_build_heuristics(db, tag_of=tag_of, margin=margin)
+        def tag_of(rel):
+            """! @brief A file's confirmed tags, read as the requester (tagging feature)."""
+            try:
+                return [t["tag"] for t in api.get(rel) if t.get("confirmed")]
+            except PermissionError:
+                return []
+
+        # each cluster's most common tag; none while tagging is off
+        summaries = _stage_build_heuristics(db, tag_of=tag_of if api is not None else None, margin=margin)
         return jsonify({"success": True, "clusters": summaries})
 
     @host.route("/api/embedding/search", methods=["POST"], feature="tab.review")

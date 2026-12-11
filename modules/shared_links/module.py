@@ -29,7 +29,6 @@ from modules import ui_kit as ui
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from werkzeug.security import generate_password_hash, check_password_hash
 
-import common
 from optional_deps import optional_import
 
 qrcode, _HAVE_QR = optional_import("qrcode", quiet=True)
@@ -214,18 +213,21 @@ class Links:
         return self.serializer().dumps(token)
 
     def file_rows(self, rels, with_meta):
-        """! @brief Per-file info for the public page, in the order of `rels`."""
+        """! @brief Per-file info for the public page, in the order of `rels`; with
+        `with_meta` its date, description and confirmed tags (as leaf names, from the
+        tagging service: none while tagging is off)."""
         if not rels:
             return []
         out = {}
         for i in range(0, len(rels), 400):
             chunk = rels[i:i + 400]
             q = ("SELECT rel_path, width, height, COALESCE(media_kind,'image') AS media_kind, "
-                 f"description, tags, {_DATE_EXPR} AS taken FROM files WHERE rel_path IN (%s)"
+                 f"description, {_DATE_EXPR} AS taken FROM files WHERE rel_path IN (%s)"
                  % ",".join("?" * len(chunk)))
             for r in self.db().execute(q, chunk).fetchall():
                 out[r["rel_path"]] = r
         items = []
+        tg = self.host.get_service("tagging") if with_meta else None
         for rel in rels:
             r = out.get(rel)
             if r is None:
@@ -235,8 +237,9 @@ class Links:
                     "kind": r["media_kind"] or "image"}
             if with_meta:
                 try:
-                    tags = [common.tag_name(t) for t in json.loads(r["tags"] or "[]")]
-                except Exception:
+                    tags = tg.leaves(rel) if tg is not None else []
+                except Exception as e:
+                    self.host.logger.warning(f"shared_links: tags of {rel}: {e}")
                     tags = []
                 item.update({"date": r["taken"] or "", "description": r["description"] or "",
                              "tags": tags})

@@ -1421,7 +1421,7 @@ function fillMusicEditor(s) {
   };
   for (const k of ['rel_path', 'title', 'artist', 'albumartist', 'album', 'track', 'disc',
                    'year', 'genre', 'composer', 'comment']) set(k, s[k]);
-  set('tags', (s.tags || []).join(', '));
+  _loadMusicTags(s.rel_path);
   const t = (id, v) => { const e = _mq(id); if (e) e.textContent = v; };
   t('mt_fmt', (s.rel_path.split('.').pop() || '').toUpperCase());
   t('mt_tech', [fmtDur(s.duration), s.samplerate ? `${(s.samplerate / 1000).toFixed(1)} kHz` : '',
@@ -1443,6 +1443,34 @@ function fillMusicEditor(s) {
   if (window.refreshControlButtons) refreshControlButtons();   // module buttons (metasrc lookup)
 }
 
+/** @brief A tag as the editor shows it: the tagging page script's form when it is loaded
+ *  (general tags without "general:"), else the canonical text. */
+function _musicTagText(t) {
+  return window.CIMTagging && CIMTagging.display ? CIMTagging.display(t) : t;
+}
+
+/** @brief The track's tags from the tagging module into the editor's tag field; the field
+ *  is hidden while tagging is off (or the user may not read tags). */
+async function _loadMusicTags(rel) {
+  const inp = document.querySelector('#music_detail [data-mk="tags"]');
+  if (!inp) return;
+  const row = inp.closest('label') || inp;
+  inp.value = '';
+  inp.dataset.loaded = '';
+  let d = null;
+  try {
+    const r = await fetch('/api/tagging/file?filename=' + encodeURIComponent(rel));
+    d = r.ok ? await r.json() : null;
+  } catch (e) { d = null; }
+  if (!_musicEditSong || _musicEditSong.rel_path !== rel) return;   // another track opened meanwhile
+  const ok = !!(d && d.success);
+  row.classList.toggle('hidden', !ok);
+  if (!ok) return;
+  inp.value = (d.tags || []).map(t => _musicTagText(t.tag)).join(', ');
+  inp.disabled = !d.can_write;
+  inp.dataset.loaded = '1';
+}
+
 /** @brief Edit a row's tags without playing it: the player comes to the centre so
  *  its Track tab is on screen, and the tab shows that row. */
 function openMusicEditor(i) {
@@ -1461,15 +1489,21 @@ async function saveMusicMeta() {
   document.querySelectorAll('#music_detail [data-mk]').forEach(inp => {
     const k = inp.getAttribute('data-mk');
     let v = inp.value;
-    if (k === 'tags') v = v.split(',').map(x => x.trim()).filter(Boolean);
+    if (k === 'tags') {
+      // the tagging module's: sent only when it gave the field its tags
+      if (!inp.dataset.loaded || inp.disabled) return;
+      v = v.split(',').map(x => x.trim()).filter(Boolean);
+    }
     else if (k === 'track' || k === 'disc') v = v === '' ? null : parseInt(v, 10);
     payload[k] = v;
   });
   const r = await _musicPost('/api/music/meta', payload);
   if (!r.success) { showToastM(r.error || _t('errors.save_failed')); return; }
-  showToastM(r.file_written ? _musT('saved_file') : _musT('saved_index'));
+  showToastM(r.tags_error ? r.tags_error : (r.file_written ? _musT('saved_file') : _musT('saved_index')));
   const saved = _mq('mt_saved'); if (saved) saved.textContent = _t('common.saved');
   delete payload.rel_path;
+  delete payload.tags;                 // not a song field: the tagging module keeps them
+  _loadMusicTags(s.rel_path);          // the saved tags as the tagging module now has them
   // the song may sit in the queue and the list as separate objects: update each
   for (const arr of [musicQueue, musicListSongs])
     arr.forEach(x => { if (x.rel_path === s.rel_path) Object.assign(x, payload); });
@@ -1509,7 +1543,6 @@ window.musicGalleryTile = function (item) {
     ${pic ? `<img alt="" src="${pic}" loading="lazy"
         class="absolute inset-0" onload="musicArtLoaded(this)" onerror="this.remove()">` : ''}
     <span class="comic-badge">♪ ${fmtDur(item.duration)}</span>
-    ${item.tags && item.tags.length ? `<span class="tag-badge">${item.tags.length}</span>` : ''}
     <span class="label">${escHtml(item.title)}${item.artist ? ' - ' + escHtml(item.artist) : ''}</span>`;
   div.addEventListener('click', () => musicOpenFile(item.rel_path));
   return div;

@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from modules.music import music_lib as ml
+from modules.music_metadata import audio_tags as at
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 
@@ -27,12 +27,12 @@ def test_raw_tag_round_trip(tmp_path, ext):
     p = str(tmp_path / f"t.{ext}")
     _tone(p, ext)
     key = _KEY[ext]
-    res = ml.write_raw_tags(p, {key: "hello"})
+    res = at.write_raw_tags(p, {key: "hello"})
     assert res["success"] and res["written"] == [key], res
-    assert ml.read_raw_tags(p, [key]) == {key: "hello"}
-    assert ml.read_audio_metadata(p)["duration"] > 0.5
-    res = ml.write_raw_tags(p, {key: None})
-    assert res["success"] and ml.read_raw_tags(p, [key]) == {}
+    assert at.read_raw_tags(p, [key]) == {key: "hello"}
+    assert at.read_audio_metadata(p)["duration"] > 0.5
+    res = at.write_raw_tags(p, {key: None})
+    assert res["success"] and at.read_raw_tags(p, [key]) == {}
     assert not [f for f in os.listdir(tmp_path) if f != f"t.{ext}"], "no temp file left"
 
 
@@ -40,7 +40,7 @@ def test_binary_id3_frame_is_refused_and_file_untouched(tmp_path):
     p = str(tmp_path / "t.mp3")
     _tone(p, "mp3")
     before = open(p, "rb").read()
-    res = ml.write_raw_tags(p, {"APIC:": "x"})
+    res = at.write_raw_tags(p, {"APIC:": "x"})
     assert res["success"] and res["skipped"] and not res["written"]
     assert open(p, "rb").read() == before
 

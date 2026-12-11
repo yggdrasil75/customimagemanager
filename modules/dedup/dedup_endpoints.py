@@ -733,6 +733,23 @@ def _meta_str(v, limit=300):
     return v if len(v) <= limit else v[:limit] + f"... (+{len(v) - limit} chars)"
 
 
+def _tags_api():
+    """! @brief The `tagging` feature as the requester, or None while tagging is off."""
+    return _HOST.feature_api("tagging") if _HOST else None
+
+
+def _file_tags(rel):
+    """! @brief A file's tags [{"tag", "confirmed"}] from the tagging feature; [] while
+    tagging is off or the requester may not read tags."""
+    api = _tags_api()
+    if api is None:
+        return []
+    try:
+        return list(api.get(rel) or [])
+    except PermissionError:
+        return []
+
+
 def _blank(v):
     """! @brief None / empty string / empty container - without `in`/`==`, which
     raise on array-like EXIF values."""
@@ -837,8 +854,8 @@ def dedup_compare_meta():
 
     def _library():
         ma, mb = (read_metadata(pa) or {}), (read_metadata(pb) or {})
-        ta = sorted({str(t) for t in (ma.get("tags") or [])})
-        tb = sorted({str(t) for t in (mb.get("tags") or [])})
+        ta = sorted({t["tag"] for t in _file_tags(fa)})
+        tb = sorted({t["tag"] for t in _file_tags(fb)})
         tags.update(common=sorted(set(ta) & set(tb)),
                     only_a=sorted(set(ta) - set(tb)),
                     only_b=sorted(set(tb) - set(ta)))
@@ -1042,7 +1059,7 @@ def dedup_groups_page():
     if all_paths:
         placeholders = ",".join("?" * len(all_paths))
         file_rows = _db().execute(
-            f"SELECT rel_path, width, height, tags, description "
+            f"SELECT rel_path, width, height, description "
             f"FROM files WHERE rel_path IN ({placeholders})",
             all_paths
         ).fetchall()
@@ -1058,7 +1075,7 @@ def dedup_groups_page():
         try:
             ph = ",".join("?" * len(extra))
             music = {r["rel_path"]: r for r in _db().execute(
-                f"SELECT rel_path, duration, bitrate, samplerate, title, artist, tags FROM music "
+                f"SELECT rel_path, duration, bitrate, samplerate, title, artist FROM music "
                 f"WHERE rel_path IN ({ph})", extra).fetchall()}
         except Exception:
             music = {}
@@ -1093,7 +1110,7 @@ def dedup_groups_page():
             r = info[path]
             w, h = r["width"] or 0, r["height"] or 0
             desc = (r["description"] or "").strip()
-            tag_count = len([t for t in (r["tags"] or "").split(",") if t.strip()])
+            tag_count = sum(1 for t in _file_tags(path) if t["confirmed"])
             q, size = _quality(path)
             sr = sig_rows.get(path)
             kind = (sr["kind"] if sr is not None and sr["kind"] in ("anim", "video")
@@ -1526,6 +1543,8 @@ def _dedup_run(force):
         _HOST.set_status("Ready.")
 
 def dedup_merge():
+    """! @brief Keep `target`, fold the others' description, regions and (through the
+    tagging feature, when on and allowed) tags into it, then delete the others."""
     data   = request.json
     target = data.get("target","")
     others = [f for f in data.get("others",[]) if f]
@@ -1538,6 +1557,8 @@ def dedup_merge():
         return _dedup_merge_audio(target, tp, others, db_id)
     try:
         bm = read_metadata(tp)
+        api = _tags_api()
+        merged_tags = []                # the others' tags, added to the target (flags kept)
         _target_img = read_jxl(tp)   # capture before any file is deleted
         for other in others:
             op = get_safe_path(MEDIA_DIR, other)
@@ -1554,9 +1575,7 @@ def dedup_merge():
             except Exception:
                 pass
             om = read_metadata(op)
-            seen = {t.lower() for t in bm["tags"]}
-            for t in om["tags"]:
-                if t.lower() not in seen: bm["tags"].append(t); seen.add(t.lower())
+            merged_tags += _file_tags(other)
             d1,d2 = bm["description"].strip(), om["description"].strip()
             if d1 and d2 and d1!=d2 and d2 not in d1: bm["description"]=f"{d1}\n\n{d2}"
             elif d2 and not d1: bm["description"]=d2
@@ -1565,8 +1584,13 @@ def dedup_merge():
                            abs(r1["cx"]-r2["cx"])<0.05 and abs(r1["cy"]-r2["cy"])<0.05
                            for r1 in bm["regions"]):
                     bm["regions"].append(r2)
-        ok = update_file(tp, set={"tags": bm["tags"], "description": bm["description"],
+        ok = update_file(tp, set={"description": bm["description"],
                                   "regions": bm["regions"]}).get("success")
+        if ok and api is not None and merged_tags:
+            try:
+                ok = api.add(target, merged_tags).get("success")
+            except PermissionError:
+                pass                    # may not edit tags: the target keeps its own
         if ok:
             for other in others:
                 op = get_safe_path(MEDIA_DIR, other)
@@ -1591,9 +1615,8 @@ def dedup_merge():
 
 
 def _dedup_merge_audio(target, tp, others, db_id):
-    """! @brief Merge for tracks: tags live inside the audio file (music module), so
-    nothing is merged into the target; the others are recorded as positive
-    HEARDU samples and removed everywhere (music row, groups, signatures)."""
+    """! @brief Merge for tracks: nothing is merged into the target; the others are
+    recorded as positive HEARDU samples and removed everywhere (music row, groups, signatures)."""
     try:
         for other in others:
             op = get_safe_path(MEDIA_DIR, other)

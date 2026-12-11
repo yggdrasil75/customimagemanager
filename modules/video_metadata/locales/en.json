@@ -1,0 +1,9 @@
+{
+  "module": {
+    "name": "Video metadata",
+    "description": "Video metadata: .nfo files, subtitles and keywords of video files."
+  },
+  "errors": {
+    "no_sidecar_writer": "The metadata module cannot write keyword sidecars."
+  }
+}

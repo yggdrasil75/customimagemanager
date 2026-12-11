@@ -123,6 +123,7 @@ MANIFEST = {
     "description": "Download queue and worker that fetchers (gallery-dl, yt-dlp, ...) plug into.",
     "core":        False,
     "requires":    [],
+    "after":       ["tagging"],     # importer tabs offer the tagging fields while it is on
     "pip":         [],
     "assets":      [],
 }
@@ -229,7 +230,8 @@ class FetchRegistry:
         @param fields   [{"key", "label", "kind": text|number|toggle|select|path, "default"?,
                          "help"?, "secret"?, "placeholder"?, "options"?: [[value, label]]}].
         @param intro    help shown above the sources (simple HTML is reduced to text).
-        @param common   add the shared schedule and tagging fields.
+        @param common   add the shared schedule fields, and the tagging fields while the
+                        tagging module is on.
         Other keywords: title, sources_label, add_label, icon, admin_only.
         """
         return panels.add_import_tab(self._host, self.import_specs, tab_id, label, **kw)

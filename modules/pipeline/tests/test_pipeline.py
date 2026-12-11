@@ -1,36 +1,90 @@
 """! @file
-@brief Pipeline module: applying an analysis to a file's metadata."""
+@brief Pipeline module: applying an analysis to a file's metadata; the run's tags go to
+the tagging module as suggestions."""
+import os
+import shutil
+
 import pytest
+from PIL import Image
 from cimtest import read_meta, write_meta, box, media_path
 
 from modules.pipeline import pipeline_core as pc
 
+FOLDER = "pipeline_tags_test"
+
 
 def _analysis(**kw):
-    a = {"tags": ["outdoor", "?street"], "summary": "a man", "subjects": [
+    a = {"tags": ["outdoor", "street"], "summary": "a man", "subjects": [
         {"label": "person", "name": "", "box": {"cx": .5, "cy": .55, "w": .4, "h": .8},
          "description": "man in coat", "tags": ["coat"]}]}
     a.update(kw)
     return a
 
 
-def test_apply_writes_tags_description_subject(client, upload):
-    fn = upload(seed=501)
-    tags, desc, regions = pc._apply_pipeline_result(media_path(fn), _analysis())
-    m = read_meta(client, fn)
-    assert {"?outdoor", "?street"} <= set(m["tags"]), "AI tags land unconfirmed"
-    assert "a man" in m["description"]
-    subj = [r for r in m["regions"] if r["class_name"] == "person"]
-    assert len(subj) == 1 and subj[0]["region_type"] == "person" and subj[0]["confirmed"] is False
-    assert [t["tag"] for t in subj[0]["region_tags"]] == ["coat"]
+@pytest.fixture
+def tagging(host):
+    svc = host.get_service("tagging")
+    if svc is None:
+        pytest.skip("tagging module off")
+    return svc
 
 
-def test_existing_tags_not_duplicated(client, upload):
-    fn = upload(seed=502)
-    write_meta(client, fn, tags=["outdoor"])
-    pc._apply_pipeline_result(media_path(fn), _analysis())
-    names = [t.lstrip("?").lower() for t in read_meta(client, fn)["tags"]]
-    assert names.count("outdoor") == 1
+@pytest.fixture
+def jpeg(app, host):
+    """! @brief make(name) -> rel: a small indexed JPEG (no upload, so no cjxl needed)."""
+    made = []
+    os.makedirs(os.path.join(app.MEDIA_DIR, FOLDER), exist_ok=True)
+
+    def make(name):
+        rel = f"{FOLDER}/{name}"
+        Image.new("RGB", (16, 12), (len(name) * 9 % 255, 10, 10)).save(os.path.join(app.MEDIA_DIR, rel), "JPEG")
+        made.append(rel)
+        host.core.index_file(rel, force=True)
+        return rel
+    yield make
+    for rel in made:
+        app._purge_file_everywhere(rel)
+    shutil.rmtree(os.path.join(app.MEDIA_DIR, FOLDER), ignore_errors=True)
+
+
+def test_apply_adds_tags_as_suggestions(app, tagging, jpeg):
+    rel = jpeg("a.jpg")
+    tags, desc, _regions = pc._apply_pipeline_result(media_path(rel), _analysis())
+    got = tagging.get(rel)
+    assert {"tag": "general:outdoor", "confirmed": False} in got
+    assert {"tag": "general:street", "confirmed": False} in got, "AI tags land unconfirmed"
+    assert tags == got and "a man" in desc
+    # the subject's tags stay region tags, not file tags
+    assert not any(t["tag"] == "general:coat" for t in got)
+
+
+def test_a_confirmed_tag_is_not_downgraded_or_duplicated(tagging, jpeg):
+    rel = jpeg("b.jpg")
+    tagging.set(rel, ["Outdoor"])
+    pc._apply_pipeline_result(media_path(rel), _analysis())
+    got = [t for t in tagging.get(rel) if t["tag"].lower() == "general:outdoor"]
+    assert got == [{"tag": "general:Outdoor", "confirmed": True}]
+
+
+def test_tags_are_skipped_without_tagging(monkeypatch, tagging, jpeg):
+    rel = jpeg("c.jpg")
+    monkeypatch.setattr(pc, "_tagging", lambda: None)
+    tags, desc, _regions = pc._apply_pipeline_result(media_path(rel), _analysis())
+    assert tags == [] and "a man" in desc
+    monkeypatch.undo()
+    assert tagging.get(rel) == []
+    # a user-triggered run without the right to edit tags writes none either
+    assert pc._apply_pipeline_result(media_path(rel), _analysis(), None)[0] == []
+    assert tagging.get(rel) == []
+
+
+def test_known_context_names_come_from_tagging(tagging, jpeg):
+    rel = jpeg("d.jpg")
+    tagging.set(rel, ["character:Ana", "beach", {"tag": "location:pt|lisbon", "confirmed": False}])
+    known = pc._known_context(media_path(rel))
+    assert set(known["tags"]) == {"Ana", "beach", "lisbon"}
+    assert "Ana" in known["names"]
+    assert set(pc._metadata_context(media_path(rel))["tags"]) == {"Ana", "beach", "lisbon"}
 
 
 def test_subject_reuses_existing_person_box(client, upload):

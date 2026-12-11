@@ -50,11 +50,11 @@
         <div id="bulk_bar"
           class="hidden px-4 py-2 bg-gray-750 border-b border-gray-600 flex items-center gap-2 flex-shrink-0 flex-wrap">
           <span id="bulk_count" class="text-xs font-bold text-blue-300 mr-1"></span>
-          <input id="bulk_tag_input" type="text" placeholder="{{ t('gallery.add_tag_s_comma_separated') }}"
-            class="flex-1 min-w-[160px] bg-gray-700 text-xs px-2 py-1.5 rounded border border-gray-600 text-white focus:border-blue-400"
-            onkeydown="if(event.key==='Enter') applyBulkTag()">
-          <button onclick="applyBulkTag()" data-feature="annot.tags"
-            class="text-xs bg-blue-600 hover:bg-blue-500 px-3 py-1.5 rounded font-bold">{{ t('gallery.tag') }}</button>
+          <!-- Extension regions: the bar's own controls from modules (bulk tag) via
+               registerControlButton('bulk_primary', html); this bar has no "more"
+               popup, so what goes to the top of one (bulk untag) sits beside them. -->
+          <span data-ext-area="bulk_primary" class="contents"></span>
+          <span data-ext-area="bulk_more_top" class="contents"></span>
           <!-- Album membership for the current selection -->
           <button onclick="addSelectedToAlbum()" title="{{ t('gallery.add_every_selected_image_to') }}" data-feature="tab.albums.edit"
             class="text-xs bg-indigo-700 hover:bg-indigo-600 px-3 py-1.5 rounded font-bold">📁 {{ t('gallery.add_to_album') }}</button>

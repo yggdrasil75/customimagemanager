@@ -4,7 +4,7 @@ where the file has none unless the user overwrites, and the map's places row fol
 import os
 
 import pytest
-from cimtest import media_path, post_json, read_meta
+from cimtest import media_path, post_json
 
 from modules.metasrc.module import file_places, place_patch
 
@@ -60,13 +60,15 @@ def test_nominatim_writes_place_fields_not_tags(client, host, upload, nominatim)
     cand = j["candidates"][0]
     assert "tags" not in cand["fields"]
     assert cand["fields"]["city"] == "Raleigh" and cand["fields"]["location"] == "Pullen Park"
-    tags_before = read_meta(client, fn)["tags"]
+    tg = host.get_service("tagging")
+    tags_before = tg.get(fn) if tg is not None else None
     j = _apply(client, fn, cand)
     assert j["success"] and {"city", "state", "country", "country_code", "location"} <= set(j["written"])
     have = file_places(media_path(fn))
     assert have == {"city": "Raleigh", "state": "North Carolina", "country": "United States",
                     "country_code": "US", "location": "Pullen Park"}
-    assert read_meta(client, fn)["tags"] == tags_before
+    if tg is not None:
+        assert tg.get(fn) == tags_before
     geo = host.get_service("geo")
     if geo is not None:
         p = geo["place_of"](fn)

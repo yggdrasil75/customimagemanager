@@ -48,7 +48,6 @@ from flask import request, jsonify, send_file, Response
 
 
 from . import book_index as bi
-from . import book_meta_write as bmw
 from . import book_cover
 import hashlib
 import mimetypes
@@ -74,12 +73,35 @@ def _db():
     return CTX["db"]()
 
 
+def _bm():
+    """! @brief The book_metadata service (the book file's own metadata), or None."""
+    return bi.book_metadata()
+
+
+def _tg():
+    """! @brief The tagging service (a book file's tags), or None while tagging is off."""
+    fn = CTX.get("tagging")
+    return fn() if fn else None
+
+
+def _tag_clause(text, column="rel_path", partial=False):
+    """! @brief (sql, params) matching rows whose file carries the tag `text` (the
+    tagging service's files_with), or with `partial` a tag whose text contains it
+    (files_matching); ("", []) without tagging or a tag."""
+    tg = _tg()
+    if tg is None or not str(text or "").strip():
+        return "", []
+    find = tg.files_matching if partial else tg.files_with
+    sub, params = find(str(text).strip())
+    return f"{column} IN ({sub})", list(params)
+
+
 def _uf(*a, **kw):
     """! @brief A books-table row write through the core's update_file.
     These are the index rows (text, chunks, progress, triage, the cached
     copy of the metadata) and so are DB-only (dont_write=True). The book's own
-    metadata reaches the file through write_book_meta, the book kind's
-    writer, whenever it is edited."""
+    metadata reaches the file through the book_metadata module's writer for
+    the book kind, whenever it is edited (mirror_written keeps the row in step)."""
     kw.setdefault("dont_write", True)
     return CTX["update_file"](*a, **kw)
 
@@ -156,8 +178,9 @@ def make_cover(rel_path, abs_path, fmt, meta=None):
         return False, None
     _note_cover_style(rel_path)
     written = False
-    if fmt in bmw.COVER_FMTS and abs_path and os.path.exists(abs_path):
-        res = bmw.write_cover(abs_path, fmt, jpg)
+    bm = _bm()
+    if bm is not None and fmt in bm.cover_fmts and abs_path and os.path.exists(abs_path):
+        res = bm.write_cover(abs_path, fmt, jpg)
         if res["error"]:
             _log().warning(f"books: writing a cover into {rel_path}: {res['error']}")
         written = bool(res["written"])
@@ -236,7 +259,8 @@ def _redraw_one(rp, ap, fmt, known):
     replaced = False
     if fmt in ("epub", "opf-folder", "fb2"):
         try:
-            replaced = bmw.replace_generated_cover(ap, fmt, jpg)
+            bm = _bm()
+            replaced = bool(bm and bm.replace_generated_cover(ap, fmt, jpg))
         except Exception as e:
             _log().warning(f"books: redrawing the cover of {rp}: {e}")
     if replaced or known:
@@ -364,9 +388,9 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
         INSERT INTO books(rel_path, mtime, size, fmt, kind, reader,
                           title, sort_title, authors, series, series_index,
                           publisher, published, language, isbn, identifiers,
-                          description, subjects, tags, page_count, cover,
+                          description, subjects, page_count, cover,
                           source, added, indexed)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(rel_path) DO UPDATE SET
             mtime=excluded.mtime, size=excluded.size, fmt=excluded.fmt,
             kind=excluded.kind, reader=excluded.reader,
@@ -380,7 +404,6 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
             identifiers=excluded.identifiers,
             description=CASE WHEN books.description='' THEN excluded.description ELSE books.description END,
             subjects=excluded.subjects, page_count=excluded.page_count,
-            tags=CASE WHEN ? THEN excluded.tags ELSE books.tags END,
             cover=CASE WHEN excluded.cover!='' THEN excluded.cover ELSE books.cover END,
             source=excluded.source, indexed=excluded.indexed,
             text_status='pending'
@@ -389,11 +412,9 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
           meta["series"], meta["series_index"], meta["publisher"],
           meta["published"], meta["language"], meta["isbn"],
           json.dumps(meta["identifiers"]), meta["description"],
-          json.dumps(meta["subjects"]), json.dumps(meta.get("tags") or []),
+          json.dumps(meta["subjects"]),
           page_count, cover_name,
-          meta["source"], time.time(), time.time(),
-          # a sidecar holding the tags is their source; else the row keeps its own
-          1 if meta.get("tags") is not None else 0))
+          meta["source"], time.time(), time.time()))
 
     # The row keeps an edit the file doesn't have yet; mirror what it holds.
     kept = db.execute("SELECT authors FROM books WHERE rel_path=?", (rel_path,)).fetchone()
@@ -967,7 +988,6 @@ def _row_dict(r):
         "identifiers": json.loads(r["identifiers"] or "{}"),
         "description": r["description"],
         "subjects": json.loads(r["subjects"] or "[]"),
-        "tags": json.loads(r["tags"] or "[]"),
         "rating": r["rating"], "page_count": r["page_count"],
         "word_count": r["word_count"], "size": r["size"],
         "has_cover": bool(r["cover"]),
@@ -1074,11 +1094,11 @@ def query_comics(text: str, folder: str, structured: list | None = None) -> list
     clauses, p = folder_scope_clause("folder", folder)
     if text:
         like = f"%{text}%"
-        clauses.append("(folder LIKE ? OR title LIKE ? OR tags LIKE ? OR characters LIKE ?)")
-        p += [like, like, like, like]
+        clauses.append("(folder LIKE ? OR title LIKE ? OR characters LIKE ?)")
+        p += [like, like, like]
     where_sql, p = _where(clauses, p, "folder")
     rows = db().execute(
-        f"SELECT folder,cover,title,page_order,tags FROM comics{where_sql} ORDER BY folder", p
+        f"SELECT folder,cover,title,page_order FROM comics{where_sql} ORDER BY folder", p
     ).fetchall()
     out = []
     for r in rows:
@@ -1096,8 +1116,7 @@ def query_comics(text: str, folder: str, structured: list | None = None) -> list
             "cover": cover_rel,
             "title": r["title"] or r["folder"].split('/')[-1],
             "page_count": len(json.loads(r["page_order"] or "[]")),
-            "tags": json.loads(r["tags"] or "[]"),
-            "sort": _gallery_sort(r["folder"], tags=len(json.loads(r["tags"] or "[]"))),
+            "sort": _gallery_sort(r["folder"]),
             "width": cw, "height": ch,
         })
     return out
@@ -1124,16 +1143,17 @@ def query_books(text: str, folder: str, structured: list | None = None) -> list:
         p += dparams
     if text:
         like = f"%{text}%"
-        clauses.append("(title LIKE ? OR authors LIKE ? OR series LIKE ? "
-                       "OR tags LIKE ? OR subjects LIKE ?)")
-        p += [like] * 5
+        # a book's tags are the tagging module's: the text as a tag, when it is on
+        tsql, tp = _tag_clause(text, partial=True)
+        clauses.append("(title LIKE ? OR authors LIKE ? OR series LIKE ? OR subjects LIKE ?"
+                       + (" OR " + tsql if tsql else "") + ")")
+        p += [like] * 4 + tp
     where_sql, p = _where(clauses, p)
     rows = db().execute(
-        f"SELECT rel_path,title,authors,kind,fmt,page_count,cover,tags,rating,mtime,published "
+        f"SELECT rel_path,title,authors,kind,fmt,page_count,cover,rating,mtime,published "
         f"FROM books{where_sql} ORDER BY sort_title COLLATE NOCASE", p).fetchall()
     out = []
     for r in rows:
-        tags = json.loads(r["tags"] or "[]")
         out.append({
             "kind": "book",
             "filename": r["rel_path"],
@@ -1146,9 +1166,7 @@ def query_books(text: str, folder: str, structured: list | None = None) -> list:
             "has_cover": bool(r["cover"]),
             # the gallery's tile image (the grid knows nothing of this module's routes)
             "cover_url": ("/api/books/cover/" + quote(r["rel_path"])) if r["cover"] else "",
-            "tags": tags,
-            "sort": _gallery_sort(r["rel_path"], mtime=r["mtime"], date=r["published"] or None,
-                                  tags=len(tags)),
+            "sort": _gallery_sort(r["rel_path"], mtime=r["mtime"], date=r["published"] or None),
             "iqa_score": None,
             # Book covers are 2:3-ish; comics vary. The grid needs *an* aspect
             # ratio up front or every tile reflows once its image loads.
@@ -1158,14 +1176,11 @@ def query_books(text: str, folder: str, structured: list | None = None) -> list:
 
 
 
+## @property _META_KEYS
+# The book fields an edit may set (tags are the tagging module's, keywords its contract's).
 _META_KEYS = ("title", "series", "publisher", "published", "language", "isbn",
-              "description", "source", "series_index", "rating", "tags", "subjects",
+              "description", "source", "series_index", "rating", "subjects",
               "identifiers", "authors")
-
-
-_FILE_KEYS = ("title", "authors", "series", "series_index", "publisher", "published",
-              "language", "isbn", "identifiers", "description", "subjects", "tags",
-              "source", "rating")
 
 
 def _row_fields(r):
@@ -1180,60 +1195,33 @@ def _row_fields(r):
             "published": r["published"] or "", "language": r["language"] or "",
             "isbn": r["isbn"] or "", "identifiers": j(r["identifiers"], {}),
             "description": r["description"] or "", "subjects": j(r["subjects"], []),
-            "tags": j(r["tags"], []), "source": r["source"] or "", "rating": r["rating"] or 0}
+            "source": r["source"] or "", "rating": r["rating"] or 0}
 
 
-def write_book_meta(rp, abs_path, d, dont_write=False):
-    """! @brief The book kind's writer for core update_file(set=...).
-
-    The edited fields go into the book file itself (book_meta_write: OPF,
-    PDF Info + XMP, ComicInfo, FB2, DOCX core props, HTML head; the XMP
-    sidecar for formats with no metadata home), then into the books row. The
-    whole editable set is written, so values that only ever lived in the DB
-    reach the file on the next edit. dont_write=True updates the row only.
-    @return False when the book is unknown, else {"file_written", "target"[, "file_error"]}.
-    """
-    db = _db()
-    r = db.execute("SELECT * FROM books WHERE rel_path=?", (rp,)).fetchone()
+def book_fields(rp):
+    """! @brief The book_metadata field source: a shelved book's format and editable
+    field set (the books row), so an edit writes the whole set into the file and values
+    that only ever lived in the DB reach it. None for a file not on the shelf."""
+    r = _db().execute("SELECT * FROM books WHERE rel_path=?", (rp,)).fetchone()
     if not r:
-        return False
-    fields = _row_fields(r)
-    for k in _FILE_KEYS:
-        if k in d:
-            fields[k] = d[k]
-    if "authors" in d:
-        fields["authors"] = [a.strip() for a in (d["authors"] or []) if a and a.strip()]
-    if "series_index" in d:
-        try:
-            fields["series_index"] = float(d["series_index"]) if d["series_index"] not in (None, "") else None
-        except (TypeError, ValueError):
-            fields["series_index"] = None
-    if "rating" in d:
-        fields["rating"] = max(0, min(5, int(d["rating"] or 0)))
+        return None
+    return {"fmt": r["fmt"], "fields": _row_fields(r)}
 
-    out = {"file_written": False, "target": ""}
-    if not dont_write and abs_path and os.path.exists(abs_path):
-        res = bmw.write(abs_path, r["fmt"], fields, comicinfo=bi.comicinfo_service())
-        if res["error"]:
-            out["file_error"] = res["error"]
-            CTX["logger"].warning(f"books: {rp}: {res['error']} - using the XMP sidecar")
-        if res["written"]:
-            out.update(file_written=True, target="file")
-        else:
-            # No embedded home (or it failed): the app's XMP sidecar.
-            side = os.path.splitext(abs_path)[0] + ".xmp"
-            if not os.path.exists(side):
-                CTX["update_file"](rp, force=True)
-            sres = CTX["update_file"](rp, xmp=bmw.sidecar_patch(fields))
-            out.update(file_written=bool(sres.get("success")), target="sidecar")
 
+def mirror_written(rp, abs_path, fields, out):
+    """! @brief book_metadata's on_written hook: the fields just written into the book
+    file (or the sidecar) go into its books row too. A file not on the shelf is left
+    alone (the next index puts it there)."""
+    db = _db()
+    if not db.execute("SELECT 1 FROM books WHERE rel_path=?", (rp,)).fetchone():
+        return
     row = {k: (fields[k] or "") for k in ("title", "series", "publisher", "published", "language",
                                          "isbn", "description", "source")}
     row.update(sort_title=bi.sort_title(fields["title"] or ""), series_index=fields["series_index"],
                rating=int(fields["rating"] or 0), authors=json.dumps(fields["authors"]),
-               tags=json.dumps(fields["tags"]), subjects=json.dumps(fields["subjects"]),
+               subjects=json.dumps(fields["subjects"]),
                identifiers=json.dumps(fields["identifiers"]))
-    if out["target"] == "file":
+    if (out or {}).get("target") == "file":
         # The file changed under us: record its new stamp so the next scan
         # doesn't re-index (and re-extract text for) a book we just wrote.
         try:
@@ -1244,7 +1232,6 @@ def write_book_meta(rp, abs_path, d, dont_write=False):
     _uf(rp, table="books", set=row, commit=False)
     _set_authors(rp, fields["authors"])
     db.commit()
-    return out
 
 
 def update_meta(rp: str, d: dict) -> bool:
@@ -1258,11 +1245,12 @@ def update_meta(rp: str, d: dict) -> bool:
 # The books module reads books; it does not know what reads them. A module that
 # offers tools for the open book (the vlm module's AI tag / describe buttons in
 # the book_tag_tools / book_description_tools areas) asks for a book's content
-# here and answers the button with tags / a description for the book editor.
+# here and answers the button with tags (written through the tagging module) / a
+# description for the book editor.
 
 def book_content(rp: str, max_chars: int = 14000) -> dict | None:
     """! @brief What a tool is shown of a book, or None when it is unknown or hidden.
-    @return {"rel_path", "title", "authors", "series", "fmt", "reader", "tags",
+    @return {"rel_path", "title", "authors", "series", "fmt", "reader",
              "subjects", "description", "text", "image"} - text: the opening plus a
              spread of passages (at most max_chars); image: the first page as a BGR
              array for a paged book (comic, scan; None otherwise); text of a paged
@@ -1277,7 +1265,7 @@ def book_content(rp: str, max_chars: int = 14000) -> dict | None:
         return None
     f = _row_fields(r)
     out = {"rel_path": rp, "title": f["title"], "authors": f["authors"], "series": f["series"],
-           "fmt": r["fmt"], "reader": r["reader"], "tags": f["tags"], "subjects": f["subjects"],
+           "fmt": r["fmt"], "reader": r["reader"], "subjects": f["subjects"],
            "description": f["description"], "text": "", "image": None}
     secs = db.execute("SELECT html FROM book_sections WHERE rel_path=? ORDER BY idx",
                       (rp,)).fetchall()
@@ -1312,37 +1300,38 @@ def _first_page_bgr(rp: str, fmt: str):
 
 
 def tag_vocabulary(limit: int = 80) -> list[str]:
-    """! @brief The book tags already in use on the shelf, most used first."""
-    counts = {}
-    w, wp = _where(["tags IS NOT NULL", "tags<>''", "tags<>'[]'"], [])
-    for r in _db().execute(f"SELECT tags FROM books{w}", wp):
-        try:
-            for t in json.loads(r["tags"]) or []:
-                t = str(t).strip().lower()
-                if t:
-                    counts[t] = counts.get(t, 0) + 1
-        except (TypeError, ValueError):
-            continue
-    return [t for t, _n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
+    """! @brief The (confirmed) tags already in use on the shelf, most used first, as the
+    tagging module's canonical texts; [] while tagging is off."""
+    tg = _tg()
+    if tg is None:
+        return []
+    w, wp = _where([], [])     # the access policies: only shelves the requester sees
+    rels = [r[0] for r in _db().execute(f"SELECT rel_path FROM books{w}", wp).fetchall()]
+    used = [c for c in tg.counts(rels) if c["files"] > c["suggested"]]
+    used.sort(key=lambda c: -(c["files"] - c["suggested"]))
+    return [c["tag"] for c in used[:int(limit)]]
 
 
 ## @brief Columns a shelf search looks in (the file name too: a comic's title is often
 # its ComicInfo issue title, not the series on the file).
-_TEXT_COLS = ("title", "authors", "series", "description", "tags", "subjects", "rel_path")
+_TEXT_COLS = ("title", "authors", "series", "description", "subjects", "rel_path")
 
 
 def _text_match(q: str):
-    """! @brief (clauses, params): every word of q appears in one of _TEXT_COLS."""
+    """! @brief (clauses, params): every word of q appears in one of _TEXT_COLS or is one
+    of the book's tags (tagging module)."""
     clauses, params = [], []
     for word in (q or "").split()[:8]:
         like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        clauses.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in _TEXT_COLS) + ")")
-        params += [like] * len(_TEXT_COLS)
+        tsql, tp = _tag_clause(word, partial=True)
+        clauses.append("(" + " OR ".join([f"{c} LIKE ? ESCAPE '\\'" for c in _TEXT_COLS]
+                                         + ([tsql] if tsql else [])) + ")")
+        params += [like] * len(_TEXT_COLS) + tp
     return clauses, params
 
 
 def _title_matches(q: str, limit: int = 24) -> list:
-    """! @brief Shelf rows matching q by title / author / series / tags / file name."""
+    """! @brief Shelf rows matching q by title / author / series / tag / file name."""
     tc, tp = _text_match(q)
     if not tc:
         return []

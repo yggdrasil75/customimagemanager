@@ -187,7 +187,7 @@ def register(host):
         stem = os.path.splitext(name)[0]
         prefix = (folder + "/" if folder else "") + stem + "."
         rows = host.db().execute(
-            "SELECT rel_path, tags, duration FROM files WHERE rel_path >= ? AND rel_path < ?",
+            "SELECT rel_path, duration FROM files WHERE rel_path >= ? AND rel_path < ?",
             (prefix, prefix[:-1] + "/")).fetchall()
         out = []
         for r in rows:
@@ -209,6 +209,18 @@ def register(host):
         return {"kind": "paired", "video_rel": vrel, "offset": None, "length": size,
                 "duration": duration}
 
+    def tagged_live(vrel):
+        """! @brief The video carries a "live-photo" tag (an importer's mark; any namespace
+        or level), read through the tagging service; False while it is off."""
+        tg = host.get_service("tagging")
+        if tg is None:
+            return False
+        try:
+            return any("live-photo" in str(t.get("tag") or "").lower() for t in tg.get(vrel))
+        except Exception as e:
+            host.logger.warning(f"motion_photos: tags of {vrel}: {e}")
+            return False
+
     def pairable(still_rel, still_fp, vrow):
         """! @brief Is the same-stem video `vrow` the motion half of this still?"""
         vrel = vrow["rel_path"]
@@ -218,9 +230,7 @@ def register(host):
                                   (vrel, still_rel)).fetchone()
         if taken:
             return False
-        tags = str(vrow["tags"] or "").lower()
-        tagged = "live-photo" in tags
-        if not tagged:
+        if not tagged_live(vrel):
             dur = vrow["duration"]
             if dur is None:
                 dur = detect.file_duration(abs_of(vrel))

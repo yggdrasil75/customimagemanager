@@ -19,15 +19,16 @@ file stays the source of truth and carries its metadata to any other reader:
     docx            docProps/core.xml
     html            <title> and <meta> in <head>
     anything else   the app's XMP sidecar (<stem>.xmp): dc:* + prism:*
-                    (tags -> dc:subject, description -> dc:description)
+                    (description -> dc:description; dc:subject is the keyword
+                    contract's, keywords.py, and is never written here)
 
-Fields (the books row's editable set): title, authors, series, series_index,
-publisher, published, language, isbn, identifiers, description, subjects,
-tags, source, rating (0..5). Where a format has a tags field of its own, `tags`
-go there and `subjects` to its genre / subject field (ComicInfo Tags / Genre, FB2
-keywords / genre, DOCX cp:keywords / dc:subject); where it has one list only
-(EPUB dc:subject, PDF Keywords, HTML keywords) both land in it. Only DB-only data
-stays out of the file:
+Fields: title, authors, series, series_index, publisher, published, language,
+isbn, identifiers, description, subjects, source, rating (0..5), and `keywords`
+(only when given: the format's own keyword list, written by the keyword contract).
+Where a format has a keyword field of its own, `keywords` go there and `subjects`
+to its genre / subject field (ComicInfo Tags / Genre, FB2 keywords / genre, DOCX
+cp:keywords / dc:subject); where it has one list only (EPUB dc:subject, PDF
+Keywords, HTML keywords) both land in it. Only DB-only data stays out of the file:
 reading progress, bookmarks, text chunks, embeddings, triage decisions.
 
 write(abs_path, fmt, fields) -> {"written": bool, "target": str, "error": str}
@@ -75,9 +76,9 @@ def _register_ns():
 
 
 def _subjects(fields):
-    """! @brief subjects + tags, de-duplicated case-insensitively, order kept."""
+    """! @brief subjects + keywords, de-duplicated case-insensitively, order kept."""
     seen, out = set(), []
-    for s in list(fields.get("subjects") or []) + list(fields.get("tags") or []):
+    for s in list(fields.get("subjects") or []) + list(fields.get("keywords") or []):
         s = str(s).strip()
         if s and s.lower() not in seen:
             seen.add(s.lower())
@@ -187,7 +188,7 @@ def update_opf(opf_bytes, fields):
              (e.get(_OPF + "event") or "publication") == "publication")
         if fields["published"]:
             add(_DC + "date", fields["published"])
-    if "subjects" in fields or "tags" in fields:
+    if "subjects" in fields or "keywords" in fields:
         drop(lambda e: e.tag == _DC + "subject")
         for s in _subjects(fields):
             add(_DC + "subject", s)
@@ -224,7 +225,7 @@ def update_opf(opf_bytes, fields):
             if idx:
                 ET.SubElement(md, _OPF + "meta", {"name": "calibre:series_index", "content": idx})
             if epub3:
-                c = add(_OPF + "meta", series, property="belongs-to-collection", id="cim-series")
+                add(_OPF + "meta", series, property="belongs-to-collection", id="cim-series")
                 add(_OPF + "meta", "series", refines="#cim-series", property="collection-type")
                 if idx:
                     add(_OPF + "meta", idx, refines="#cim-series", property="group-position")
@@ -378,8 +379,8 @@ def comicinfo_patch(fields):
             p[k] = parts[i].lstrip("0") if i < len(parts) and parts[i] else ""
     if "subjects" in fields:
         p["Genre"] = ", ".join(fields["subjects"] or [])
-    if "tags" in fields:
-        p["Tags"] = ", ".join(fields["tags"] or [])
+    if "keywords" in fields:
+        p["Tags"] = ", ".join(fields["keywords"] or [])
     if "language" in fields:
         p["LanguageISO"] = fields["language"] or ""
     if "source" in fields:
@@ -471,17 +472,17 @@ def _write_fb2(path, fields):
             ann = ET.SubElement(ti, n + "annotation")
             for para in [p for p in fields["description"].split("\n") if p.strip()]:
                 ET.SubElement(ann, n + "p").text = para.strip()
-    if "tags" in fields:
-        # FB2's free tag list; title-info order: genre, author, book-title, annotation,
+    if "keywords" in fields:
+        # FB2's free keyword list; title-info order: genre, author, book-title, annotation,
         # keywords, date, ...
         for k in ti.findall(n + "keywords"):
             ti.remove(k)
-        if fields["tags"]:
+        if fields["keywords"]:
             kids = list(ti)
             after = [i for i, el in enumerate(kids)
                      if el.tag in (n + "genre", n + "author", n + "book-title", n + "annotation")]
             el = ET.Element(n + "keywords")
-            el.text = ", ".join(fields["tags"])
+            el.text = ", ".join(fields["keywords"])
             ti.insert(after[-1] + 1 if after else 0, el)
     if "language" in fields:
         setone(ti, "lang", fields["language"])
@@ -526,8 +527,8 @@ def _write_docx(path, fields):
         setone(_DC + "creator", "; ".join(fields["authors"] or []))
     if "description" in fields:
         setone(_DC + "description", fields["description"])
-    if "tags" in fields:
-        setone("{%s}keywords" % CP_NS, ", ".join(fields["tags"] or []))   # Word's "Tags"
+    if "keywords" in fields:
+        setone("{%s}keywords" % CP_NS, ", ".join(fields["keywords"] or []))   # Word's "Tags"
     if "subjects" in fields:
         setone(_DC + "subject", ", ".join(fields["subjects"] or []))
     if "language" in fields:
@@ -560,7 +561,7 @@ def _write_html(path, fields):
         head = set_meta(head, "author", ", ".join(fields["authors"] or []))
     if "description" in fields:
         head = set_meta(head, "description", fields["description"])
-    if "subjects" in fields or "tags" in fields:
+    if "subjects" in fields or "keywords" in fields:
         head = set_meta(head, "keywords", ", ".join(_subjects(fields)))
     for key, name in (("publisher", "dc.publisher"), ("published", "dc.date"),
                       ("language", "dc.language"), ("source", "dc.source"),
@@ -578,14 +579,14 @@ def _write_html(path, fields):
 def sidecar_patch(fields):
     """! @brief XMP sidecar tokens for formats without an embedded home (plain text,
     MOBI, ...). Same homes as everywhere else in the app: description is
-    dc:description, the user's tags are dc:subject (MWG Keywords), the publisher's
-    subjects prism:Genre. A field given empty maps to None, which deletes the
-    property, so a cleared value doesn't come back from the sidecar on re-index."""
+    dc:description, the publisher's subjects prism:Genre. dc:subject (the flat
+    keywords) and the keyword trees belong to the keyword contract (keywords.py,
+    through the metadata service's write_sidecar) and are left alone here. A field
+    given empty maps to None, which deletes the property, so a cleared value
+    doesn't come back from the sidecar on re-index."""
     p = {}
     if "description" in fields:
         p["dc.description"] = fields["description"] or None
-    if "tags" in fields:
-        p["dc.subject"] = list(fields["tags"] or []) or None
     if "title" in fields:
         p["dc.title"] = fields["title"] or None
     if "authors" in fields:

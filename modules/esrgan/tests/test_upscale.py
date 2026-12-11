@@ -191,7 +191,8 @@ def test_copy_keeps_metadata(client, host, custom, runner, upload):
     assert new != rel and os.path.basename(new).startswith("ups_src_x2.")
     assert _dims(host, new) == (2 * w, 2 * h)
     meta = host.core.read_metadata(media_path(new))
-    assert "harbour" in meta["tags"] and meta["description"] == "boats"
+    assert meta["description"] == "boats"
+    assert {"tag": "general:harbour", "confirmed": True} in host.get_service("tagging").get(new)
     assert host.core.file_data(new, "upscale")["source"] == rel
     # a second run picks a free name; x3 runs the x2 model twice and resizes
     new2 = _job(runner, rel, factor=3)
@@ -204,7 +205,7 @@ def test_replace_in_place(client, host, custom, runner, upload):
     w, h = _dims(host, rel)
     assert _job(runner, rel, mode="replace") == rel
     assert _dims(host, rel) == (2 * w, 2 * h)
-    assert "kept" in host.core.read_metadata(media_path(rel))["tags"]
+    assert {"tag": "general:kept", "confirmed": True} in host.get_service("tagging").get(rel)
     assert os.path.exists(media_path(os.path.join(".cim", "upscale_originals", rel)))
 
 

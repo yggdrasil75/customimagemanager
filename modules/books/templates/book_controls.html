@@ -119,25 +119,17 @@
       </div>
     </div>
 
-    <!-- tags: same interaction as the image editor, different store -->
+    <!-- tags: the tagging module's box (tagging.js draws every .tg-box; books.js loads
+         the open book into it); hidden while tagging is off or not allowed -->
     <div>
-      <div class="flex justify-between items-center mb-1">
-        <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('books.ui.ed.tags') }}</label>
-        <div class="flex items-center gap-1">
-          <span id="book_tag_count" class="text-[10px] text-gray-500"></span>
+      <div data-feature="tagging">
+        <div class="flex justify-end items-center gap-1 mb-1">
           <!-- tag tools from other modules (AI tags: vlm) -->
           <span data-book-tools="tags" class="flex items-center gap-1"></span>
         </div>
+        <div class="tg-box tg-empty-box" data-feature="tagging"></div>
       </div>
-      <div id="book_tag_list"
-        class="max-h-40 overflow-y-auto bg-gray-900 border border-gray-600 rounded p-1 flex flex-col gap-0.5"></div>
-      <div class="flex gap-1 mt-1">
-        <input id="book_tag_input" type="text" placeholder="{{ t('books.ui.ed.tag_ph') }}"
-          class="flex-1 p-1.5 bg-gray-700 rounded border border-gray-600 text-xs text-white focus:border-blue-500"
-          onkeydown="if(event.key==='Enter'){event.preventDefault();booksAddTags();}">
-        <button onclick="booksAddTags()"
-          class="text-xs bg-blue-600 hover:bg-blue-500 px-3 rounded font-bold">{{ t('common.add') }}</button>
-      </div>
+      <!-- the publisher's subjects, read-only (a click adds one as a tag) -->
       <div id="book_subjects" class="mt-1 flex flex-wrap gap-1"></div>
     </div>
 

@@ -5,11 +5,16 @@ photos, trash, dates/GPS where the file has none; a watched folder imports a
 new Takeout by itself and re-runs import nothing twice."""
 import json, os, shutil, zipfile
 import pytest
-from cimtest import png_bytes, read_meta
+from cimtest import png_bytes, read_meta, read_tags
 from modules.fetch.tests.importtest import imports, ledger, run_source  # noqa: F401  (fixture)
 
 G = "Takeout/Google Photos/"
 LONG = "a_really_long_holiday_photo_name_from_camera_2019"      # Takeout truncates long names
+
+
+def _tags(client, rel):
+    """! @brief A file's tag texts as the tagging module reads them ("general:favorite")."""
+    return {t["tag"] for t in read_tags(client, rel)}
 
 
 def _side(title, ts, **kw):
@@ -78,16 +83,17 @@ def test_takeout_import(client, app, imports):
     beach = _file(app, "beach.png")
     assert beach["d_original"] == "2019-07-20" and beach["rel_path"].startswith("google-photos/2019/")
     m = read_meta(client, beach["rel_path"])
-    assert "favorite" in m["tags"] and "people:Mom" in m["tags"] and m["description"] == "first day"
+    tags = _tags(client, beach["rel_path"])
+    assert "general:favorite" in tags and "people:Mom" in tags and m["description"] == "first day"
     assert "Beach trip" in app._file_albums(beach["rel_path"])
     xmp = open(os.path.join(app.MEDIA_DIR, os.path.splitext(beach["rel_path"])[0] + ".xmp")).read()
     assert "37,46.272" in xmp and "122,27.402" in xmp and "W" in xmp
 
     fam = _file(app, "family.png")
-    assert "archived" in read_meta(client, fam["rel_path"])["tags"]
+    assert "general:archived" in _tags(client, fam["rel_path"])
     assert "Beach trip" in app._file_albums(fam["rel_path"])           # album copy: one file, album added
     assert app._db().execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE 'google-photos/%family%'").fetchone()[0] == 1
-    assert "edited" in read_meta(client, _file(app, "cake-edited.png")["rel_path"])["tags"]
+    assert "general:edited" in _tags(client, _file(app, "cake-edited.png")["rel_path"])
     assert _file(app, "cake-edited.png")["d_original"] == "2019-07-22"  # inherits the original's sidecar
     a, b = _file(app, "IMG.png"), _file(app, "IMG(1).png")
     assert a["rel_path"] != b["rel_path"] and {a["d_original"], b["d_original"]} == {"2019-07-22", "2019-07-23"}

@@ -180,14 +180,14 @@ def test_broken_sidecar_reported_and_untouched(client, host, upload):
         f.write(junk)
     st = os.stat(side)
     os.utime(side, (st.st_atime, st.st_mtime + 20))
-    tags_before = _row(host, fn)["tags"]
+    desc_before = _row(host, fn)["description"]
     assert _svc(host)["check_cheap"](fn, _row(host, fn), {}, time.time(), 0) == "sidecar"
     assert _issue(host, fn)["kind"] == "sidecar"
     j = client.post("/api/integrity/recheck", json={"rel_path": fn}).get_json()
     assert j["success"] and j["issue"]["kind"] == "sidecar" and not j["issue"]["resolved"]
     with open(side) as f:
         assert f.read() == junk                               # never rewritten
-    assert _row(host, fn)["tags"] == tags_before              # nor indexed from
+    assert _row(host, fn)["description"] == desc_before       # nor indexed from
 
 
 def test_decode_failure_reported(client, host, upload):
@@ -281,7 +281,7 @@ def test_outside_sidecar_edit_reindexes(host, upload):
     os.utime(side, (st.st_atime, st.st_mtime + 30))                               # edited elsewhere
     assert svc["check_cheap"](fn, _row(host, fn), {}, time.time(), 0) == "reindexed"
     # an in-app write is not mistaken for an outside edit
-    assert host.update_file(fn, add={"tags": ["ig_tag"]})["success"]
+    assert host.get_service("tagging").add(fn, ["ig_tag"])["success"]
     assert svc["check_cheap"](fn, _row(host, fn), {}, time.time(), 0) == "ok"
 
 

@@ -334,7 +334,7 @@ def test_agent_tools_route_and_library_context(client, upload, llm_on, ungated):
 
 
 # -- results reach the file -----------------------------------------------------------------
-def test_numpy_model_output_is_written_to_the_file(client, upload):
+def test_numpy_model_output_is_written_to_the_file(client, host, upload):
     """! @brief Detector / pose / segmentation output carries numpy numbers; one of them used to
     fail the whole sidecar write, so nothing the pipeline found was saved."""
     fn = upload(seed=5105)
@@ -354,7 +354,10 @@ def test_numpy_model_output_is_written_to_the_file(client, upload):
     assert person["region_description"] == "Standing, one arm raised"
     code = next(r for r in m["regions"] if r["class_name"] == "barcode")
     assert code["barcode_value"] == "https://x.example"
-    assert "A man waves." in m["description"] and "?beach" in m["tags"]
+    assert "A man waves." in m["description"]
+    tg = host.get_service("tagging")
+    if tg is not None:
+        assert {"tag": "general:beach", "confirmed": False} in tg.get(fn)
 
 
 def test_a_failed_write_is_reported(client, upload, monkeypatch):

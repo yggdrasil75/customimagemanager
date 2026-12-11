@@ -115,6 +115,12 @@ class Host:
         self.search_types = {}
         # sort name -> ORDER BY expression (or a callable returning one)
         self.sort_keys = {}
+        # {"fn": fn(text) -> (sql over files, params), "module_id"}: the gallery's free
+        # text also matches these (see register_text_match)
+        self.text_matches = []
+        # queue key -> {"where", "params", "module_id"}: Review tab queues (see
+        # register_review_queue)
+        self.review_queues = {}
         # {name: {"obj", "module_id", "priority"}}
         self.services = {}
         # feature key -> {action: {"fn", "level", "description", "params", "module_id"}}
@@ -324,7 +330,7 @@ class Host:
     def update_file(self, target=None, **kw):
         """! @brief Write file metadata or a per-file DB row (core update_file).
 
-            host.update_file(rel, add={"tags": ["cat"]})
+            host.update_file(rel, add={"albums": ["Trips"]})
             host.update_file(rel, remove={"regions": lambda r: r.get("debug")})
             host.update_file(rel, exif={"Rating": 4})
             host.update_file(rel, db={"face_done": 1}, dont_write=True)
@@ -537,6 +543,40 @@ class Host:
         self.search_types[prefix] = handler
         self.search_help[prefix] = {"help": help or "", "module_id": self._current_module}
 
+    def register_text_match(self, fn):
+        """! @brief Match the gallery's free text in a field of this module's own.
+        @param fn  fn(text) -> (sql over files, params), or ("", []) for nothing; OR'ed with
+                   the file name and description in the free-text clause.
+        """
+        self.text_matches.append({"fn": fn, "module_id": self._current_module})
+
+    def text_match_clauses(self, text):
+        """! @brief Every registered text match for `text`.
+        @return ([sql, ...], params) to OR into the free-text clause; a failing matcher
+                is logged and skipped."""
+        sqls, params = [], []
+        for m in self.text_matches:
+            try:
+                sql, p = m["fn"](text) or ("", [])
+            except Exception as e:
+                self.logger.error(f"module '{m['module_id']}' text match failed: {e}")
+                continue
+            if sql:
+                sqls.append(f"({sql})")
+                params += list(p or [])
+        return sqls, params
+
+    def register_review_queue(self, key, where):
+        """! @brief A queue in the Review tab: the files matching `where`.
+        @param key    the queue's key (`/api/review_list?queue=<key>`; the web page's group
+                      is drawn by registerReviewGroup({key, ...}) in the module's JS). A key
+                      the core uses itself is replaced by this one.
+        @param where  SQL over files (a condition), or (sql, params).
+        """
+        sql, params = (where, []) if isinstance(where, str) else (where[0], list(where[1] or []))
+        self.review_queues[str(key).lower()] = {"where": sql, "params": params,
+                                                "module_id": self._current_module}
+
     def register_sort_key(self, name, expr, *, help=None):
         """! @brief Add a key for the `sort:` search token.
         @param name  the key, lowercase (`sort:name`, `sort:-name` for descending).
@@ -634,7 +674,8 @@ class Host:
         The body carries `filename` (needs "file"), `filenames` ("selection"), `album`
         ("album") or nothing (None), plus `option` when `options` is set. The reply:
         `message` (or `note`) is shown as a toast, `error` as a failure; with on_done
-        "apply", `regions`, `tags`, `description` and `flag` go into the open editor; a
+        "apply", `regions`, `description` and `flag` go into the open editor (other
+        fields, e.g. `tags`, to the modules listening to `cim:ai-result`); a
         `job` (from run_bulk) is followed to its end; a send_file() response is
         downloaded.
         @param run      fn(body) -> dict | str | None | Response, when no route exists yet.
@@ -1328,9 +1369,11 @@ class Host:
         """! @brief Add actions to the editor's AI picker and the bulk bar.
         @param source   contributor id, e.g. "vlm".
         @param list_fn  fn() -> [{"id", "label", "target"}]; target is what the
-                        action produces (description, tags, regions, flag, ...).
-        @param run_fn   fn(action_id, fp, bgr, meta) -> {regions, tags, description,
-                        flag, note} (any of them).
+                        action produces (description, regions, flag, ...; "tags" for
+                        the tagging module).
+        @param run_fn   fn(action_id, fp, bgr, meta) -> {regions, description, flag,
+                        note} (any of them), plus the fields a module applies (`tags`:
+                        the tagging module, as suggestions).
         @param feature  permission gating these actions (default ai_tooling).
         """
         self.ai_action_groups.append({"source": source, "list": list_fn, "run": run_fn,

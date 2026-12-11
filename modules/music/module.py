@@ -54,15 +54,12 @@ MANIFEST = {
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
-    "requires":    [],
-    "pip":         ["mutagen", "librosa"],
+    "requires":    ["music_metadata"],   # audio tags, cover art frames, the audio writer
+    "pip":         ["librosa"],
     "pip_optional": ["scikit-learn:sklearn", "soundfile"],   # soundfile: the radio's segment clips
     "assets":      ["music.js", "music_lyrics.js"],
 }
 
-# .mp4 overlaps with video and stays video so a real video is never misfiled as
-# a track; .m4a / .m4p (iTunes AAC, FairPlay) are audio-only by definition.
-AUDIO_EXTS = sorted(ml.MUSIC_EXTS - {".mp4"})
 _MIME = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".aac": "audio/aac",
          ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/opus",
          ".wav": "audio/wav", ".wma": "audio/x-ms-wma", ".aiff": "audio/aiff",
@@ -75,6 +72,11 @@ MUSIC_SIDECARS = {".cue", ".lrc", ".log", ".m3u", ".m3u8", ".pls", ".xspf", ".wp
 
 def register(host):
     db = host.db
+    # the audio-format layer (mutagen): tags, keywords, cover art frames, lyrics
+    amd = host.get_service("music_metadata")
+    # .mp4 overlaps with video and stays video so a real video is never misfiled as
+    # a track; .m4a / .m4p (iTunes AAC, FairPlay) are audio-only by definition.
+    AUDIO_EXTS = sorted(amd.MUSIC_EXTS - {".mp4"})
 
     def tr(key, **params):
         """! @brief This module's text `key` ("music.<key>" in locales/) in the request's language."""
@@ -231,15 +233,14 @@ def register(host):
             row = db().execute("SELECT mtime FROM music WHERE rel_path=?", (rel_path,)).fetchone()
             if row and abs(row["mtime"] - mtime) < 1e-6:
                 return False
-        m = ml.read_audio_metadata(abs_path)
+        m = amd.read_tags(abs_path)
         # a music video always has a picture: its own frame when nothing else
-        has_cover = 1 if _is_video(abs_path) or ml.read_cover(abs_path, any_image=_in_section(rel_path)) else 0
-        # Index row read from the file (tags included): DB only.
-        prev = db().execute("SELECT tags FROM music WHERE rel_path=?", (rel_path,)).fetchone()
-        old_tags = json.loads((prev["tags"] if prev else None) or "[]")
+        has_cover = 1 if _is_video(abs_path) or ml.read_cover(amd, abs_path, any_image=_in_section(rel_path)) else 0
+        # Index row read from the file: DB only. A track's tags are the tagging module's
+        # (read from the file's keywords there), never mirrored into this table.
         host.update_file(rel_path, table="music", dont_write=True, commit=False,
                          defaults={"created": time.time()},
-                         set={"tags": json.dumps(m["keywords"]), "mtime": mtime, "size": size, "duration": m["duration"],
+                         set={"mtime": mtime, "size": size, "duration": m["duration"],
                               "bitrate": m["bitrate"], "samplerate": m["samplerate"],
                               "channels": m["channels"],
                               "title": m["title"] or os.path.splitext(os.path.basename(rel_path))[0],
@@ -249,12 +250,6 @@ def register(host):
                               "composer": m["composer"], "comment": m["comment"],
                               "has_cover": has_cover})
         db().commit()
-        if old_tags and not m["keywords"]:
-            # tags from when they lived only in the database: into the file, once
-            if ml.write_audio_metadata(abs_path, {"keywords": old_tags}):
-                host.update_file(rel_path, table="music", dont_write=True,
-                                 set={"tags": json.dumps(old_tags),
-                                      "mtime": os.path.getmtime(abs_path)})
         return True
 
     # -- song pictures -----------------------------------------------------
@@ -332,13 +327,13 @@ def register(host):
             if not force and not stale and row and row["mtime"] is not None \
                     and abs(row["mtime"] - mtime) < 1e-6:
                 return False
-            got = ml.read_cover(abs_path, any_image=_in_section(rel_path))
-            ours = bool(got) and ml.generated_cover(abs_path)
+            got = ml.read_cover(amd, abs_path, any_image=_in_section(rel_path))
+            ours = bool(got) and amd.generated_cover(abs_path)
             data = got[0] if got else None
             if _gen_covers() and (not got or (ours and stale and redraw)):
                 wave = enc.song_waveform(abs_path)
                 if wave:
-                    if ml.write_cover(abs_path, wave, replace_generated=ours):
+                    if amd.write_cover(abs_path, wave, replace_generated=ours):
                         mtime = os.path.getmtime(abs_path)     # we changed it: not "changed" again
                     data, ours = wave, True
             name, w, h = "", None, None
@@ -751,7 +746,7 @@ def register(host):
                 "description": r["comment"],
                 "duration": r["duration"], "bitrate": r["bitrate"],
                 "samplerate": r["samplerate"], "channels": r["channels"],
-                "cluster": r["cluster"], "tags": json.loads(r["tags"] or "[]"),
+                "cluster": r["cluster"],
                 "has_emb": r["emb"] is not None,
                 "has_cover": _has_cover(r), "size": r["size"], "created": r["created"],
                 "song_key": _row_key(r), "video": _video_for(r["rel_path"])}
@@ -855,9 +850,8 @@ def register(host):
             for term in q.split():
                 like = f"%{term}%"
                 clauses.append("(title LIKE ? OR artist LIKE ? OR albumartist LIKE ? OR album LIKE ? "
-                               "OR genre LIKE ? OR composer LIKE ? OR year LIKE ? OR tags LIKE ? "
-                               "OR rel_path LIKE ?)")
-                params += [like] * 9
+                               "OR genre LIKE ? OR composer LIKE ? OR year LIKE ? OR rel_path LIKE ?)")
+                params += [like] * 8
         return clauses, params
 
     def status():
@@ -1183,7 +1177,7 @@ def register(host):
     def _loose_song(rp, ap):
         """! @brief row_dict's shape for an audio file outside the music sections, read
         from the file itself, its tags included."""
-        m = ml.read_audio_metadata(ap)
+        m = amd.read_tags(ap)
         try:
             size, created = os.path.getsize(ap), os.path.getmtime(ap)
         except OSError:
@@ -1194,8 +1188,8 @@ def register(host):
                                      "genre", "composer", "comment", "duration", "bitrate",
                                      "samplerate", "channels")},
                 "description": m["comment"],
-                "cluster": None, "tags": m["keywords"],
-                "has_emb": False, "has_cover": bool(ml.read_cover(ap)),
+                "cluster": None,
+                "has_emb": False, "has_cover": bool(ml.read_cover(amd, ap)),
                 "size": size, "created": created, "song_key": "", "video": None}
 
     def art(filename):
@@ -1234,7 +1228,7 @@ def register(host):
         mt = os.path.getmtime(fp)
         if _NO_COVER.get(filename) == mt:
             return jsonify({"success": False, "error": "no cover"}), 404
-        got = ml.read_cover(fp, any_image=_in_section(filename))
+        got = ml.read_cover(amd, fp, any_image=_in_section(filename))
         has = 1 if got or _is_video(fp) else 0
         known = db().execute("SELECT has_cover FROM music WHERE rel_path=?", (filename,)).fetchone()
         if known is not None and known["has_cover"] != has:
@@ -1269,11 +1263,11 @@ def register(host):
             for term in text.split():
                 like = f"%{term}%"
                 clauses.append("(title LIKE ? OR artist LIKE ? OR albumartist LIKE ? OR album LIKE ? "
-                               "OR genre LIKE ? OR tags LIKE ? OR rel_path LIKE ?)")
-                params += [like] * 7
+                               "OR genre LIKE ? OR rel_path LIKE ?)")
+                params += [like] * 6
         w, wp = where(clauses, params)
         try:
-            rows = db().execute(f"SELECT rel_path, title, artist, albumartist, album, duration, tags, "
+            rows = db().execute(f"SELECT rel_path, title, artist, albumartist, album, duration, "
                                 f"has_cover FROM music{w} ORDER BY rel_path", wp).fetchall()
         except Exception:
             return []
@@ -1283,71 +1277,79 @@ def register(host):
                  "title": r["title"] or r["rel_path"].rsplit("/", 1)[-1],
                  "artist": r["albumartist"] or r["artist"] or "", "album": r["album"] or "",
                  "duration": r["duration"] or 0, "has_cover": r["has_cover"] != 0,
-                 "tags": json.loads(r["tags"] or "[]"), "iqa_score": None,
+                 "iqa_score": None,
                  "width": 1, "height": 1} for r in rows]
     host.register_search_provider(query_music, feature="tab.music")
 
-    _TAG_KEYS = ("title", "artist", "album", "albumartist", "track", "disc",
-                 "year", "genre", "composer", "comment")
-    # Fields every media kind answers to through core update_file(set=...), both
-    # stored in the song file itself (music_lib):
-    #   description  -> the comment (ID3 COMM, Vorbis COMMENT, MP4 \xa9cmt, ASF)
-    #   tags         -> keywords (ID3 TKWD, MP4 keyw, Vorbis / ASF KEYWORDS)
-    _SHARED_KEYS = ("tags", "description")
+    ## @brief Fields /api/music/meta and the service's write_meta take: the audio writer's
+    # (music_metadata: title ... comment, plus description = the comment), all stored in
+    # the song file itself. A track's tags are the tagging module's (see _set_song_tags).
+    _META_KEYS = tuple(amd.WRITER_FIELDS)
 
-    def write_meta(rp, ap, d, dont_write=False):
-        """! @brief The audio kind's writer for core update_file(set=...): tag fields go
-        into the file (unless dont_write), user tags into its XMP sidecar, and both
-        are mirrored into the index. Returns {"file_written"} or None when the track
-        is unknown."""
-        if not ap or not os.path.exists(ap):
+    def _mirror_written(rp, ap, fields, written):
+        """! @brief music_metadata wrote (or, DB-only, accepted) format fields for a file:
+        mirror them into the index row of a track, with the file's new stamp so no
+        re-index follows, and audit the edit. A keyword-slot write (the tagging module's,
+        through the keyword contract) only moves the stamp: keywords are not indexed here."""
+        row = {k: v for k, v in fields.items() if k != "keywords"}
+        audited = sorted(row)
+        if written:
+            # the song file changed under us: its new stamp, so no re-index follows
+            try:
+                row["mtime"], row["size"] = os.path.getmtime(ap), os.path.getsize(ap)
+            except OSError:
+                pass
+        if not row or (not audited and not db().execute(
+                "SELECT 1 FROM music WHERE rel_path=?", (rp,)).fetchone()):
+            return
+        host.update_file(rp, table="music", set=row, dont_write=True)
+        if audited:
+            host.core.audit("music_meta", f"file={rp!r} fields={audited}")
+    amd.on_written(_mirror_written)
+
+    def _set_song_tags(rel, wanted):
+        """! @brief The track editor's tag list, through the tagging feature (as the
+        requester): tags no longer listed are removed, new ones added, and a suggestion
+        still listed stays a suggestion. Nothing happens while tagging is off.
+        @param wanted  the tags the editor shows: a list of tag texts or a comma-separated str.
+        @return None, or the error text."""
+        api, tg = host.feature_api("tagging"), host.get_service("tagging")
+        if api is None or tg is None:
             return None
-        d = dict(d)
-        if "description" in d and "comment" not in d:
-            d["comment"] = d.pop("description")
-        d.pop("description", None)
-        fields = {k: d[k] for k in _TAG_KEYS if k in d}
-        row = dict(fields)
-        if "tags" in d:
-            fields["keywords"] = [str(t).strip() for t in (d["tags"] or []) if str(t).strip()]
-            row["tags"] = json.dumps(ml._split_keywords(fields["keywords"]))
-        wrote = False if dont_write else (ml.write_audio_metadata(ap, fields) if fields else True)
-        if not dont_write and not wrote:
-            # the index is a cache of the file: a change the file refused isn't recorded
-            host.logger.warning(f"music: could not write {sorted(fields)} into {rp}")
-            return {"file_written": False, "file_error": "the file could not be written"}
-        if row:
-            if not dont_write:
-                # the song file changed under us: its new stamp, so no re-index follows
-                try:
-                    row["mtime"], row["size"] = os.path.getmtime(ap), os.path.getsize(ap)
-                except OSError:
-                    pass
-            host.update_file(rp, table="music", set=row, dont_write=True)
-        host.core.audit("music_meta", f"file={rp!r} fields={sorted(row)}")
-        return {"file_written": bool(wrote)}
-    host.register_metadata_writer("audio", write_meta, fields=_TAG_KEYS + _SHARED_KEYS)
-
-    # the file's raw tags as a metadata container, so any module can read and write its
-    # own keys ("audio:TXXX:mood", "audio:----:com.apple.iTunes:mood", "audio:MOOD")
-    meta_svc = host.get_service("metadata")
-    if meta_svc is not None and hasattr(meta_svc, "register_container"):
-        meta_svc.register_container(
-            "audio", read=ml.read_raw_tags, write=ml.write_raw_tags,
-            applies=lambda p: os.path.splitext(p)[1].lower() in ml.MUSIC_EXTS,
-            feature="tab.music", label="Audio tags",
-            description="ID3 frames (TIT2, TXXX:<desc>), Vorbis comments, MP4 atoms "
-                        "(----:com.apple.iTunes:<name>)")
+        if isinstance(wanted, str):
+            wanted = wanted.split(",")
+        want = {}
+        for t in wanted or []:
+            p = tg.parse(str(t))
+            if p:
+                want.setdefault(p["text"].casefold(), p["text"])
+        try:
+            have = {x["tag"].casefold(): x["tag"] for x in api.get(rel)}
+            for fn, tags in ((api.remove, [t for k, t in have.items() if k not in want]),
+                             (api.add, [t for k, t in want.items() if k not in have])):
+                if tags:
+                    res = fn(rel, tags) or {}
+                    if not res.get("success"):
+                        return res.get("error") or tr("msg.tags_failed")
+        except PermissionError as e:
+            return str(e) or tr("msg.tags_failed")
+        return None
 
     def meta():
+        """! @brief Save the track editor: the format fields into the file (the audio
+        writer), the tags through the tagging module."""
         d = request.json or {}
-        if not host.check_path(d.get("rel_path", ""), write=True):
+        rel = d.get("rel_path", "")
+        if not host.check_path(rel, write=True):
             return jsonify({"success": False, "error": "file not found"}), 404
-        res = host.update_file(d.get("rel_path", ""),
-                               set={k: d[k] for k in _TAG_KEYS + _SHARED_KEYS if k in d})
+        res = host.update_file(rel, set={k: d[k] for k in _META_KEYS if k in d})
         if not res.get("success"):
             return jsonify({"success": False, "error": res.get("error") or "file not found"}), 404
-        return jsonify({"success": True, "file_written": res.get("file_written", False)})
+        out = {"success": True, "file_written": res.get("file_written", False)}
+        err = _set_song_tags(rel, d["tags"]) if "tags" in d else None
+        if err:
+            out["tags_error"] = err
+        return jsonify(out)
 
     def stream(filename):
         fp = host.safe_path(host.media_dir, filename)
@@ -1502,9 +1504,22 @@ def register(host):
     def _seasons():
         return list(host.config.get("music_radio_seasons") or [])
 
+    def _with_tags(rows):
+        """! @brief `rows` as dicts, each with "tags": its tags' words (namespace dropped,
+        levels joined by spaces) from the tagging module's file enricher ("" while
+        tagging is off), so the seasons' word match sees them.
+        @param rows  dicts or rows with rel_path."""
+        rows = [dict(r) for r in rows]
+        stubs = [{"rel_path": r["rel_path"]} for r in rows]
+        host.enrich_file_rows(db(), stubs, path_key="rel_path")
+        for r, st in zip(rows, stubs):
+            r["tags"] = " ".join(str(t).split(":", 1)[-1].replace("|", " ")
+                                 for t in st.get("tags") or [])
+        return rows
+
     def _seasonal(rows, embs_by_path, embed_text):
-        """! @brief {rel_path: {season id}}: word match on the tags, plus (opt-in) the
-        audio model's own text tower."""
+        """! @brief {rel_path: {season id}}: word match on the title / album / genre / tags /
+        comment, plus (opt-in) the audio model's own text tower."""
         semantic_fn = None
         cutoff = float(host.config.get("music_radio_seasonal_cutoff") or 0)
         if cutoff > 0 and embed_text is not None and embs_by_path:
@@ -1518,7 +1533,7 @@ def register(host):
                 q = q / (np.linalg.norm(q) + 1e-9)
                 return [paths[int(i)] for i in np.flatnonzero(M @ q >= cutoff)]
             semantic_fn = semantic
-        return seas.classify([dict(r) for r in rows], _seasons(), semantic_fn)
+        return seas.classify(_with_tags(rows), _seasons(), semantic_fn)
 
     def _place_after_gap(order, dur, item, min_gap, after_idx, embs_by_path):
         """! @brief Insert `item` into `order` at the smoothest spot at least `min_gap`
@@ -1578,7 +1593,7 @@ def register(host):
             return [], {}, f"Fewer than 2 tracks embedded in '{space}' - press Embed first."
         w, wp = where(["emb_sig=?"], [space])
         rows = {r["rel_path"]: r for r in db().execute(
-            f"SELECT rel_path, title, artist, albumartist, album, genre, tags, comment, duration "
+            f"SELECT rel_path, title, artist, albumartist, album, genre, comment, duration "
             f"FROM music{w}", wp)}
         embs_by_path = dict(zip(paths, embs))
         dur = {p: float(rows[p]["duration"] or 240.0) for p in paths if p in rows}
@@ -1696,8 +1711,8 @@ def register(host):
         """! @brief The seasons for the radio picker: {id, name, start, end, on (today), songs}
         (songs counted by their words only: no model is loaded for this)."""
         w, wp = where()
-        rows = [dict(r) for r in db().execute(
-            f"SELECT rel_path, title, album, genre, tags, comment FROM music{w}", wp)]
+        rows = _with_tags(db().execute(
+            f"SELECT rel_path, title, album, genre, comment FROM music{w}", wp))
         tagged = seas.classify(rows, _seasons())
         out = []
         for x in _seasons():
@@ -1908,7 +1923,7 @@ def register(host):
 
     host.provide_service("music", {"index_all": index_all, "upsert": upsert, "state": state,
                                    "write_meta": lambda rp, d: host.update_file(
-                                       rp, set={k: d[k] for k in _TAG_KEYS + _SHARED_KEYS if k in d}
+                                       rp, set={k: d[k] for k in _META_KEYS if k in d}
                                    ).get("success", False),
                                    "similar_tracks": similar_tracks, "semantic_songs": semantic_songs,
                                    "radio_round": radio_round,

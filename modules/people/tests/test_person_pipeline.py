@@ -42,11 +42,12 @@ def test_registered_and_replaces_detector_sweeps(host):
     assert "detect.faces" not in host.background_sweeps and "detect.persons" not in host.background_sweeps
 
 
-def test_metadata_names_the_single_face(client, upload, app, ungated):
+def test_metadata_names_the_single_face(client, upload, app, host, ungated):
     fn = upload(seed=301)
     db = app._db()
     _known(db, "Jill Smith")
-    write_meta(client, fn, tags=["people/Jill Smith", "beach"], desc="a day out")
+    write_meta(client, fn, desc="a day out")
+    assert host.get_service("tagging").set(fn, ["people:Jill Smith", "beach"])["success"]
     _detect(fn)
     if not db.execute("SELECT COUNT(*) FROM face_regions WHERE rel_path=?", (fn,)).fetchone()[0]:
         pytest.skip("no face embedder cached the face")
@@ -62,7 +63,7 @@ def test_two_faces_two_names_go_to_the_llm(client, upload, app, host, ungated, m
     db = app._db()
     _known(db, "Ann")
     _known(db, "Bob")
-    write_meta(client, fn, tags=[], desc="Bob and Ann at the lake")
+    write_meta(client, fn, desc="Bob and Ann at the lake")
     asked = []
 
     def fake_call(prompt, img, want="text", *a, **k):
@@ -166,13 +167,13 @@ def test_user_set_gender_and_birthday_win_over_the_estimate(client, upload, app,
     assert rec["bio"]["gender"] == "female" and rec["bio"]["birthday"] == "1975-03-02", "nothing writes the record"
 
 
-def test_automation_leaves_faces_the_user_decided(client, upload, app, ungated):
+def test_automation_leaves_faces_the_user_decided(client, upload, app, host, ungated):
     """! @brief A face the user marked unknown, or moved to a person by hand, gets no name
     suggestion and is not pulled into a known person's cluster on a rescan."""
     fn = upload(seed=330)
     db = app._db()
     _known(db, "Jill Smith")
-    write_meta(client, fn, tags=["people/Jill Smith"])
+    assert host.get_service("tagging").set(fn, ["people:Jill Smith"])["success"]
     _detect(fn)
     rows = db.execute("SELECT id FROM face_regions WHERE rel_path=?", (fn,)).fetchall()
     if not rows:

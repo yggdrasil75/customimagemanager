@@ -45,20 +45,32 @@ def _run(client, what, rel):
     return client.post(f"/api/vlm/book/{what}", json={"rel_path": rel}).get_json()
 
 
-def test_book_tags_answer_for_the_editor(client, upload, prefs, fake_chat, ungated):
+def test_book_tags_are_added_as_suggestions(client, upload, prefs, fake_chat, ungated, app):
+    tg = app.module_host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
     prefs(target=".epub", mode="none")
     rel = _up(upload, _epub([f'<html><body><h1>One</h1>{_PARA}</body></html>']), "vlm_tagme.epub")
     assert _book(client, rel)
-    client.post("/api/books/meta", json={"rel_path": rel, "tags": ["space opera"]})
+    assert tg.set(rel, ["space opera"])["success"]
     j = _run(client, "tags", rel)
     assert j["success"], j
-    assert j["tags"] == ["space opera", "first contact"]
+    assert j["tags"] == ["space opera", "first contact"] and j["applied"] is True
     assert "first contact" in j["message"] and "space opera" not in j["message"]
     assert "Words of a real chapter" in fake_chat["prompt"]
     assert "Reuse these existing tags where they fit: space opera" in fake_chat["prompt"]
-    # nothing written: the book editor applies and saves the answer
-    d = client.get(f"/api/books/detail?rel_path={rel}").get_json()
-    assert d["book"]["tags"] == ["space opera"]
+    # written through the tagging module: the model's new tags are suggestions
+    got = {t["tag"]: t["confirmed"] for t in tg.get(rel)}
+    assert got == {"general:space opera": True, "general:first contact": False}, got
+
+
+def test_book_tags_need_tagging(client, upload, prefs, fake_chat, ungated, monkeypatch, app):
+    prefs(target=".epub", mode="none")
+    rel = _up(upload, _epub([f'<html><body><h1>One</h1>{_PARA}</body></html>']), "vlm_notag.epub")
+    assert _book(client, rel)
+    monkeypatch.setattr(app.module_host, "feature_api", lambda key: None)
+    j = _run(client, "tags", rel)
+    assert not j["success"] and "Tags module is off" in j["error"]
 
 
 def test_book_blurb_of_a_comic_uses_its_first_page(client, upload, prefs, fake_chat, ungated):

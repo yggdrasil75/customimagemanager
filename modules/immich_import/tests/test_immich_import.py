@@ -6,10 +6,16 @@ checksum-verified downloads; a periodic re-run asks only for changes and adds
 new album memberships to photos imported earlier."""
 import base64, hashlib, json
 import pytest
-from cimtest import png_bytes, read_meta
+from cimtest import png_bytes, read_meta, read_tags
 from modules.fetch.tests.importtest import imports, ledger, run_source  # noqa: F401
 
 import modules.immich_import.module as immich_mod
+
+
+def _tags(client, rel):
+    """! @brief A file's tag texts as the tagging module reads them ("general:favorite")."""
+    return {t["tag"] for t in read_tags(client, rel)}
+
 
 VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
@@ -123,13 +129,15 @@ def test_immich_import_and_periodic(client, app, imports, fake):
     assert a1["status"] == "done" and a1["rel_path"].startswith("immich/2024/")
     assert a1["d_original"] == "2024-07-20"
     m = read_meta(client, a1["rel_path"])
-    assert "favorite" in m["tags"] and "Beach/Sunny" in m["tags"] and m["description"] == "sunset"
+    tags = _tags(client, a1["rel_path"])
+    # Immich's hierarchical tag keeps its levels (Ann has a face box: a named region, no tag)
+    assert {"general:favorite", "general:Beach|Sunny"} <= tags and m["description"] == "sunset"
     face = [r for r in m["regions"] if r.get("region_name") == "Ann"]
     assert face and abs(face[0]["cx"] - 0.2) < 1e-3 and abs(face[0]["w"] - 0.2) < 1e-3 and abs(face[0]["h"] - 0.4) < 1e-3
     assert "Trip" in app._file_albums(a1["rel_path"])
     xmp = open(app.MEDIA_DIR + "/" + a1["rel_path"].rsplit(".", 1)[0] + ".xmp").read()
     assert "2024-07-20T09:23:45+02:00" in xmp                         # local time with the photo's offset
-    assert "archived" in read_meta(client, ledger(app, "immich", "archived.png")["rel_path"])["tags"]
+    assert "general:archived" in _tags(client, ledger(app, "immich", "archived.png")["rel_path"])
     assert ledger(app, "immich", "trashed.png")["status"] == "skipped"
     assert ledger(app, "immich", "live.mov")["status"] == "done"      # live-photo video beside its still
 

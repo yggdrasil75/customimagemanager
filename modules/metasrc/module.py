@@ -25,13 +25,23 @@ A source is a dict:
 
 A candidate is {"id", "title", "subtitle", "thumb", "fields"}; the hub adds
 "source". Fields are the kind's normalised keys:
-    photo  tags[], description, artist, source_url, and the place fields
+    photo  tags, description, artist, source_url, and the place fields
            city, state, country, country_code, location (written to
            photoshop:City / State / Country, Iptc4xmpCore:CountryCode /
            Location - the homes the map module fills - never as tags)
-    music  title, artist, album, albumartist, track, disc, year, genre, composer
+    music  title, artist, album, albumartist, track, disc, year, genre, composer,
+           tags
     book   title, authors[], series, series_index, publisher, published,
            language, isbn, description, subjects[], identifiers{}
+
+Tags (any kind) are handed to the tagging module, never written here: `tags` is
+either a list of tag texts (general, unless a text starts with a namespace tagging
+knows, "character:x") or {namespace: [text, ...]} when the source knows what kind of
+tag each is (booru categories {"character": [...], "copyright": [...], "general":
+[...]}, a music service's genres {"genre": [...]}). Applying a lookup adds them
+(confirmed, a union: a lookup never drops tags) through the `tagging` feature as the
+requester; an import pipeline hands them to the `tagging` service with
+`Registry.apply_tags`. While tagging is off they are skipped.
 """
 import hashlib
 import json
@@ -179,18 +189,67 @@ def place_patch(fields):
 
 
 def merge_fields(kind, current, fields, overwrite):
-    """! @brief Fields to actually write: with overwrite=False only fill blanks. Photo
-    tags are always unioned (a lookup adds tags, it never drops yours)."""
+    """! @brief Fields to actually write: with overwrite=False only fill blanks. Tags are
+    always passed on (tagging adds them: a lookup never drops yours)."""
     out = {}
     for k, v in (fields or {}).items():
         if v in (None, "", [], {}):
             continue
         cur = (current or {}).get(k)
-        if kind == "photo" and k == "tags":
-            have = list(cur or [])
-            out[k] = have + [t for t in v if t not in have]
-        elif overwrite or cur in (None, "", [], {}, 0):
+        if k == "tags" or overwrite or cur in (None, "", [], {}, 0):
             out[k] = v
+    return out
+
+
+def tag_groups(tags):
+    """! @brief A candidate's `tags` (see the file comment) as [(namespace or None, [text])]:
+    a list is one group without a namespace (tagging's default, general), a dict one
+    group per namespace. Empty texts and empty groups are dropped."""
+    if not tags:
+        return []
+    items = tags.items() if isinstance(tags, dict) else [(None, tags)]
+    out = []
+    for ns, names in items:
+        if isinstance(names, str):
+            names = [names]
+        names = [str(t).strip() for t in names or () if str(t or "").strip()]
+        if names:
+            out.append(((str(ns).strip() or None) if ns is not None else None, names))
+    return out
+
+
+def union_tags(a, b):
+    """! @brief Two `tags` values (list or {ns: [text]}) joined, order kept, no repeats."""
+    def _join(x, y):
+        x = list(x or [])
+        return x + [t for t in (y or []) if t not in x]
+    if isinstance(a, dict) or isinstance(b, dict):
+        out = {}
+        for ns, names in tag_groups(a) + tag_groups(b):
+            key = ns or "general"
+            out[key] = _join(out.get(key), names)
+        return out
+    return _join(a, b)
+
+
+def apply_tags(tagger, rel, tags, confirmed=True):
+    """! @brief Hand a candidate's `tags` to the tagging module: one add per namespace.
+    @param tagger     host.feature_api("tagging") (a user's apply) or
+                      host.get_service("tagging") (an import pipeline); None: skipped.
+    @param confirmed  False adds them as suggestions.
+    @return None when nothing was handed over (no tagger, no tags), else
+            {"success", "tags": [tag texts added], "error"?}."""
+    groups = tag_groups(tags)
+    if tagger is None or not groups:
+        return None
+    out = {"success": True, "tags": []}
+    for ns, names in groups:
+        res = tagger.add(rel, names, ns=ns, confirmed=confirmed) or {}
+        if res.get("success"):
+            out["tags"] += [t if ns is None else f"{ns}:{t}" for t in names]
+        else:
+            out["success"] = False
+            out.setdefault("error", res.get("error") or "tagging failed")
     return out
 
 
@@ -225,8 +284,12 @@ class Registry:
             for k, v in (source["detail"](cand_id) or {}).items():
                 if v in (None, "", [], {}):
                     continue
-                fields[k] = fields[k] + [x for x in v if x not in fields[k]] \
-                    if isinstance(v, list) and isinstance(fields.get(k), list) else v
+                if k == "tags" and fields.get(k):
+                    fields[k] = union_tags(fields[k], v)
+                elif isinstance(v, list) and isinstance(fields.get(k), list):
+                    fields[k] = fields[k] + [x for x in v if x not in fields[k]]
+                else:
+                    fields[k] = v
         return fields
 
     def best(self, kind, query, accept=None, per_source=5, log=None):
@@ -253,6 +316,10 @@ class Registry:
                         log(f"metasrc detail {s['id']}: {e}")
                 return s["id"], fields
         return None, {}
+
+    def apply_tags(self, tagger, rel, tags, confirmed=True):
+        """! @brief The module's apply_tags (for source and import modules on the service)."""
+        return apply_tags(tagger, rel, tags, confirmed)
 
     def listing(self):
         return {k: [{"id": s["id"], "label": s["label"], "available": self.available(s)}
@@ -285,7 +352,7 @@ def register(host):
             return cur
         fp = host.safe_path(host.media_dir, rel)
         m = core.read_metadata(fp)
-        return {"tags": m.get("tags") or [], "description": m.get("description") or "",
+        return {"description": m.get("description") or "",
                 "artist": m.get("artist") or "", **file_places(fp)}
 
     def _query(kind, rel, q):
@@ -334,7 +401,7 @@ def register(host):
         xmp = {k: v for k, v in (("dc.creator", [fields["artist"]] if fields.get("artist") else None),
                                  ("dc.source", fields.get("source_url"))) if v}
         xmp.update(place_patch(fields))
-        file_set = {k: fields[k] for k in ("tags", "description") if k in fields}
+        file_set = {k: fields[k] for k in ("description",) if k in fields}
         fp = host.safe_path(host.media_dir, rel)
         if xmp and not file_set and fp and not os.path.exists(os.path.splitext(fp)[0] + ".xmp"):
             # a sidecar first, so the XMP patch never rewrites the image itself
@@ -402,14 +469,29 @@ def register(host):
         except Exception as e:
             log.warning(f"metasrc detail {src['id']}: {e}")
         to_write = merge_fields(kind, _current(kind, rel), fields, bool(d.get("overwrite")))
-        if not to_write:
+        # tags go to the tagging module as the requester (skipped while it is off)
+        tags = to_write.pop("tags", None)
+        tagger = host.feature_api("tagging") if tags else None
+        if not to_write and tagger is None:
             return jsonify({"success": True, "written": {}, "note": "nothing to fill"})
-        ok, err = _write(kind, rel, to_write)
-        if not ok:
-            return jsonify({"success": False, "error": err or "write failed"}), 500
+        if to_write:
+            ok, err = _write(kind, rel, to_write)
+            if not ok:
+                return jsonify({"success": False, "error": err or "write failed"}), 500
+        out = {"success": True, "written": to_write}
+        try:
+            res = apply_tags(tagger, rel, tags)
+        except PermissionError as e:              # FeatureDenied / the file's policies
+            res = {"success": False, "tags": [], "error": str(e)}
+        if res is not None:
+            if res["tags"]:
+                to_write["tags"] = res["tags"]
+            if not res["success"]:
+                out["tags_error"] = res.get("error")
+                log.warning(f"metasrc: tags for {rel}: {res.get('error')}")
         core.audit("metasrc_apply", f"kind={kind} file={rel!r} source={d.get('source')!r} "
                                     f"fields={sorted(to_write)}")
-        return jsonify({"success": True, "written": to_write})
+        return jsonify(out)
 
     host.add_route("/api/metasrc/sources", api_sources, feature="metasrc")
     host.add_route("/api/metasrc/search", api_search, methods=["POST"], feature="metasrc")

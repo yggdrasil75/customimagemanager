@@ -2,9 +2,6 @@
 @brief Search & sort: extra gallery search tokens and `sort:` keys.
 
 Filters (prefix any with '-' to negate):
-  tags:+female,-male     all '+'/bare terms required, '-' terms excluded
-  tags:cat|dog           any of; '*' is a wildcard (tags:hair*)
-  tagcount:>5            number of tags
   ratio:16:9             aspect ratio, approximate (+/-5%); also 16/9, 16x9, 1.78
   ratio:16:9~0.1         custom relative tolerance
   ratio:>1  ratio:1.3..1.8  ratio:portrait|landscape|square|wide|ultrawide|tall
@@ -16,6 +13,9 @@ Filters (prefix any with '-' to negate):
   rating:>=4             stars (user rating, else IQA estimate)
   ext:png|jpg  path:holiday  desc:beach  artist:ann  event:wedding  lang:en
   kind:photo|video|raw   media kind (raw = developed from a camera raw)
+
+Tags are the tagging module's (tag:, -tag:, tagpath:, sort:tagcount); the filter
+builder offers its tag fields only while the tag: token is registered.
 
 The filter builder (search_filter.js, a funnel icon in the search box) writes
 these tokens from a form; GET /api/search_sort/values lists indexed metadata
@@ -34,7 +34,7 @@ MANIFEST = {
     "id":          "search_sort",
     "name":        "Search & Sort",
     "version":     "1.0.0",
-    "description": "Gallery filters (ratio, tags:+a,-b, person name, counts, "
+    "description": "Gallery filters (ratio, person name, counts, "
                    "rating, ext, text fields) and sort: keys.",
     "core":        False,
     "requires":    [],
@@ -141,15 +141,6 @@ def _terms_clause(value, one):
     return "(" + " AND ".join(clauses) + ")", params
 
 
-def tags_clause(value):
-    def one(t):
-        op, v = _like(t)
-        esc = " ESCAPE '\\'" if op == "LIKE" else ""
-        return ("EXISTS (SELECT 1 FROM json_each(files.tags) "
-                f"WHERE lower(ltrim(json_each.value,'?')) {op} ?{esc})", [v])
-    return _terms_clause(value, one)
-
-
 _KIND_ALIASES = {"photos": "photo", "images": "image", "videos": "video", "raws": "raw"}
 
 
@@ -245,10 +236,6 @@ def register(host):
                 [f"%.{e}" for e in exts])
 
     filters = {
-        "tags":     (tags_clause, "tags:+female,-male | tags:cat|dog | tags:hair* - "
-                                  "required/excluded/any-of/wildcard tags"),
-        "tagcount": (lambda v: _num_clause("json_array_length(COALESCE(NULLIF(files.tags,''),'[]'))", v, int),
-                     "tagcount:>5 | tagcount:0..3 - number of tags"),
         "ratio":    (ratio_clause, "ratio:16:9 (+/-5%) | ratio:16:9~0.1 | ratio:>1 | "
                                    "ratio:1.3..1.8 | ratio:portrait|square|landscape|wide|ultrawide|tall"),
         "orient":   (ratio_clause, "orient:portrait|landscape|square - orientation"),
@@ -288,7 +275,6 @@ def register(host):
         "mtime":    "files.mtime",
         "date":     "(COALESCE(files.d_actual,files.d_original,files.d_digitized) IS NULL), "
                     "COALESCE(files.d_actual,files.d_original,files.d_digitized)",
-        "tags":     "json_array_length(COALESCE(NULLIF(files.tags,''),'[]'))",
         "name":     person_name_expr,
         "person":   person_name_expr,
         "people":   people_count,

@@ -120,11 +120,13 @@
     "unknown_action": "Unknown AI action.",
     "not_configured": "Set the OAI endpoint and chat model first (Settings > Modules > Vision LLM).",
     "books_off": "The Books module is off.",
+    "tagging_off": "The Tags module is off.",
     "open_book": "Open a book first.",
     "no_text": "No text extracted from this book yet - run Extract first.",
     "no_tags": "no tags in the response",
     "tags_added": "Added {n} tag(s): {tags}",
     "no_new_tags": "No new tags suggested.",
+    "tags_not_permitted": "This account may not edit tags.",
     "empty_response": "empty response"
   },
   "models": {

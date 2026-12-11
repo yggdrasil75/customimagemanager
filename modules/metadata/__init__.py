@@ -1,8 +1,9 @@
 """! @file
 @brief The metadata module (core): EXIF / IPTC / XMP readers and writers, the
 editors and their controls tabs, the meta.* permissions, the schema / read
-endpoints and the metadata search index, the taken-date editor (dates.py) and
-the hierarchical tags with their tag browser (tag_tree.py, hierarchy.py).
+endpoints and the metadata search index and the taken-date editor (dates.py).
+Keywords (keywords.py): the mwg-kw keyword tree, the flat keyword list and the
+other hierarchical keyword stores, read and written for any file as plain strings.
 Custom fields (custom_fields.py): any module reads and writes its own keys in
 XMP / EXIF / IPTC / PNG text / a container it registers through the `metadata`
 service. Writes go through core update_file.
@@ -16,7 +17,7 @@ from flask import g, request, jsonify
 
 from . import (exif_fields, iptc_fields, xmp_fields,
                exif_import, iptc_import, xmp_import, exif_export, xmp_export)
-from . import custom_fields, dates, png_text, tag_tree
+from . import custom_fields, dates, keywords, png_text
 
 
 def register(host):
@@ -268,10 +269,8 @@ def register(host):
     host.register_search_type("xmp:", _meta_search("xmp"), help="xmp:<ns:tag>:<value> - XMP only, e.g. xmp:dc:creator:ann")
     host.provide_service("metadata_index", {"index_file": index_file, "reindex_all": _reindex_all})
 
-    # date / time / time-zone editor (+ the metadata.set_date service) and the
-    # hierarchical tags (tag_tree index, tagpath:, tag browser view)
+    # date / time / time-zone editor (+ the metadata.set_date service)
     dates.register(host)
-    tag_tree.register(host)
     _custom_fields(host, registry, host.get_service("metadata"), tr)
 
     host.logger.info("metadata module: features + tabs + read/schema/write + search types registered")
@@ -326,6 +325,9 @@ def _custom_fields(host, registry, dates_api, tr):
         date_fields=getattr(dates_api, "date_fields", None),
         default_date_fields=getattr(dates_api, "default_date_fields", None),
         registry=registry,
+        # the keyword contract (mwg-kw tree, flat keywords, other hierarchies): the
+        # fallback home of every file, plus read_sidecar / write_sidecar for media modules
+        keywords=keywords.Keywords(host),
     )
     host.provide_service("metadata", api)
 

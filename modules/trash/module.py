@@ -9,7 +9,8 @@ so the core only drops the thumbnail and the DB rows. Two backends:
   * internal (default): members go to `<media_dir>/.trash/<id>/` keeping their
     file names (dot-folders are invisible to the library scan). A row in
     `trash_items` keeps the original rel_path, the member names, a snapshot
-    of the files row (size, dimensions, kind, tags, description) and the
+    of the files row (size, dimensions, kind, description), the file's tags
+    (from the tagging service, while it is on; they also travel in the sidecar) and the
     thumbnail bytes, so the Trash view can show what was deleted and a
     restore puts everything back at the original path (with a " (restored)"
     suffix when the path is taken again) and re-indexes it from disk.
@@ -181,6 +182,19 @@ def register(host):
         return "deleted_by=?", [user]
 
     # -- the delete hook -------------------------------------------------------
+    def snapshot_tags(rel_path):
+        """! @brief The file's tags as JSON [{"tag", "confirmed"}] for the bin's record,
+        from the tagging service; None while tagging is off or the file has none."""
+        tg = host.get_service("tagging")
+        if tg is None:
+            return None
+        try:
+            got = tg.get(rel_path)
+        except Exception as e:
+            host.logger.debug(f"trash: no tags for {rel_path}: {e}")
+            return None
+        return json.dumps(got) if got else None
+
     def on_trash(rel_path, abs_path, members, **_kw):
         """! @brief Claim a delete: move the members into the bin and record the item.
         @return True when the members were moved away (the core skips its removal).
@@ -191,8 +205,9 @@ def register(host):
         if abs_path not in members:
             members.insert(0, abs_path)
         db = host.db()
-        row = db.execute("SELECT width, height, media_kind, tags, description "
+        row = db.execute("SELECT width, height, media_kind, description "
                          "FROM files WHERE rel_path=?", (rel_path,)).fetchone()
+        tags = snapshot_tags(rel_path)
         thumb = None
         try:
             got = core.thumb_bytes(rel_path, abs_path)
@@ -225,7 +240,7 @@ def register(host):
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item_id, rel_path, json.dumps(names), size, time.time(), viewer()[0],
              row["width"] if row else None, row["height"] if row else None,
-             row["media_kind"] if row else None, row["tags"] if row else None,
+             row["media_kind"] if row else None, tags,
              row["description"] if row else None, thumb, restorable, be))
         db.commit()
         return True
@@ -495,7 +510,7 @@ def _declare_ui(host, tr, list_route, status_route, ids_of, purge_ids):
             # each tile as the bin drew it: name, deleted date and size, its own buttons
             files.append({"filename": "trash/{}/{}".format(it["id"], it["name"]), "kind": "trashed",
                           "title": it["name"], "thumb_url": "/api/trash/thumb/{}".format(it["id"]),
-                          "width": it.get("width") or 0, "height": it.get("height") or 0, "tags": [],
+                          "width": it.get("width") or 0, "height": it.get("height") or 0,
                           "rel_path": it["rel_path"], "deleted_at": it["deleted_at"],
                           "caption": [it["name"], "{} - {}{}".format(when(it["deleted_at"]), _bytes(it["size"]),
                                                                       "" if it["restorable"] else " - " + T("os_bin"))],

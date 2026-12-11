@@ -19,7 +19,8 @@ This module owns:
   - a `movie_title` / `movie_year` enricher on file rows, a tile badge;
   - the Movies left tab (movies_pane.html + movies.js): the list, and playing a
     movie in the core's own video viewer (selectFile).
-The pure Plex helpers live in movie_import.py.
+The pure Plex layout helpers live in movie_import.py; .nfo reading, subtitle names
+and SRT to VTT come from the video_metadata service.
 """
 import json
 import os
@@ -36,7 +37,7 @@ MANIFEST = {
     "version":     "1.0.0",
     "description": "Movie library with posters, fanart, .nfo metadata and subtitles; Movies tab.",
     "core":        False,
-    "requires":    [],
+    "requires":    ["video_metadata"],
     "pip":         [],
     "assets":      ["movies.js"],
     "default_enabled": False,
@@ -86,6 +87,7 @@ def register(host):
         return host.core.t("movies." + key, None, **params)
 
     log = host.logger
+    vm = host.get_service("video_metadata")     # required: loaded before this module
     host.register_library_section(SECTION, label="Movies", kinds={"video", "image", "book"},
                                   sidecars={".nfo", ".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx", ".sup"})
     host.add_table(DDL, kind="mirrored")       # file names, .nfo and sidecars are the source
@@ -157,7 +159,7 @@ def register(host):
         own_rel = os.path.dirname(rel_path)
         main_stem = info["folder"] if info["extra"] and info["folder"] else info["stem"]
         sc = movie_import.sidecars(names, main_stem, in_folder=bool(info["folder"]), image_exts=_image_exts())
-        subs = [s for s in (movie_import.parse_subtitle(n, info["stem"]) for n in sorted(own_names)) if s]
+        subs = vm.find_subtitles(own_names, info["stem"])
         nfo_abs = os.path.join(folder_abs, sc["nfo"]) if sc["nfo"] and not info["extra"] else None
         mtime = _mtime(abs_path)
         sig = f"{mtime:.3f}|{_mtime(folder_abs):.3f}|{_mtime(own_abs):.3f}|{_mtime(nfo_abs):.3f}"
@@ -167,7 +169,7 @@ def register(host):
                 return False
         title, year, plot, genres, sortt = info["title"], info["year"], "", [], ""
         if nfo_abs:
-            nfo = movie_import.parse_nfo(_read_text(nfo_abs), roots=("movie",))
+            nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("movie",))
             title = nfo.get("title") or title
             year = nfo.get("year") or year
             plot = nfo.get("plot") or ""
@@ -436,9 +438,9 @@ def register(host):
         fp = host.safe_path(host.media_dir, filename)
         if (not fp or not os.path.exists(fp) or not host.check_path(filename)
                 or host.core.library_section(filename)[0] != SECTION
-                or os.path.splitext(filename)[1].lower() not in movie_import.SUBTITLE_EXTS):
+                or os.path.splitext(filename)[1].lower() not in vm.SUBTITLE_EXTS):
             return jsonify({"success": False, "error": host.core.t("errors.not_found", None)}), 404
-        return Response(movie_import.srt_to_vtt(_read_text(fp)), mimetype="text/vtt")
+        return Response(vm.srt_to_vtt(_read_text(fp)), mimetype="text/vtt")
 
     R, W = "read", "write"
     for rule, fn, methods, level in (

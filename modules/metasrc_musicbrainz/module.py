@@ -3,7 +3,7 @@
 MANIFEST = {
     "id": "metasrc_musicbrainz", "name": "MusicBrainz (music)", "version": "1.0.0",
     "description": "Track metadata from musicbrainz.org: title, artist, album, year, "
-                   "track/disc number, genre tags.",
+                   "track/disc number, genre (also as genre tags, with the tagging module).",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
 }
 
@@ -21,6 +21,7 @@ def register(host):
         r = reg.http_json("https://musicbrainz.org/ws/2/recording", {"query": lucene, "fmt": "json", "limit": 8})
         out = []
         for rec in r.get("recordings", []):
+            genres = [t["name"] for t in (rec.get("tags") or []) if t.get("name")]
             artist = ", ".join(a.get("name", "") for a in rec.get("artist-credit", []) if isinstance(a, dict))
             rel = (rec.get("releases") or [{}])[0]
             med = (rel.get("media") or [{}])[0]
@@ -33,7 +34,9 @@ def register(host):
                                                             if isinstance(a, dict)),
                                    "year": (rel.get("date") or "")[:4], "track": trk.get("number"),
                                    "disc": med.get("position"),
-                                   "genre": ", ".join(t["name"] for t in (rec.get("tags") or [])[:3])}})
+                                   "genre": ", ".join(genres[:3]),
+                                   # the tagging module's genre tags
+                                   "tags": {"genre": genres[:5]}}})
         return out
 
     reg.register({"id": "musicbrainz", "label": "MusicBrainz", "kind": "music", "priority": 10,

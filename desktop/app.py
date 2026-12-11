@@ -128,7 +128,8 @@ class Desktop:
         self._seq = 0
         # the open file and the selection (window.currentFile / selectedFiles)
         self.current, self.meta, self.selected, self.anchor = None, {}, set(), None
-        self.tags, self.regions, self.region_idx = [], [], -1
+        self.meta_for = None                  # the file whose metadata self.meta holds
+        self.regions, self.region_idx = [], -1
         # server data
         self.state, self.module_ui, self.modules, self.albums = {}, {}, {}, []
         # the three columns (sizes in pixels; 0 = the web page's defaults)
@@ -275,10 +276,6 @@ class Desktop:
                 dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (75, 85, 99))
                 dpg.add_theme_color(dpg.mvThemeCol_Header, (37, 99, 235, 120))
         dpg.bind_theme(t)
-        with dpg.theme() as self.theme_amber:          # an unconfirmed tag
-            with dpg.theme_component(dpg.mvButton):
-                dpg.add_theme_color(dpg.mvThemeCol_Button, (120, 72, 8))
-                dpg.add_theme_color(dpg.mvThemeCol_Text, (253, 230, 138))
         with dpg.theme(tag="theme_splitter"):
             with dpg.theme_component(dpg.mvButton):
                 dpg.add_theme_color(dpg.mvThemeCol_Button, (55, 65, 81))
@@ -883,7 +880,7 @@ class Desktop:
         """! @brief Open a file in the viewer and the editor (gallery.js selectFile)."""
         self.controls.flush()
         self.current = key
-        self.meta, self.regions, self.tags, self.region_idx = {}, [], [], -1
+        self.meta, self.meta_for, self.regions, self.region_idx = {}, None, [], -1
         self.gallery.dirty = True
         self.gallery.scroll_to(key)
         self.viewer.show(key, self.gallery.entry(key))
@@ -902,7 +899,7 @@ class Desktop:
             if self.current != key:
                 return
             self.meta = d.get("metadata") or {}
-            self.tags = layout.tag_list(self.meta.get("tags"))
+            self.meta_for = key if isinstance(d.get("metadata"), dict) else None
             self.regions = [dict(r) for r in self.meta.get("regions") or []]
             self.controls.load(self.meta)
         self.bg(lambda: self.client.post("/api/metadata", {"action": "read", "filename": key}), done)

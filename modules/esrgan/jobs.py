@@ -229,6 +229,9 @@ class Jobs:
         return cand
 
     def _copy(self, job, fp, rel, pixels, info):
+        """! @brief Store the upscaled pixels as a new file beside the source, through the
+        upload queue, with the source's description, regions, albums and tags (tags from
+        the tagging service). @return the new file's rel path."""
         host, core = self.host, self.host.core
         folder = os.path.dirname(rel)
         stem = self.unique_stem(folder, "%s_x%s" % (os.path.splitext(os.path.basename(rel))[0],
@@ -242,8 +245,10 @@ class Jobs:
             copy_metadata(fp, spool, pixels.shape[1], pixels.shape[0], xmp=False,
                           log=host.logger, opener=self._opener())
             meta = core.read_metadata(fp) or {}
-            packet = {"tags": list(meta.get("tags") or []), "description": meta.get("description") or "",
-                      "regions": list(meta.get("regions") or [])}
+            packet = {"description": meta.get("description") or "", "regions": list(meta.get("regions") or [])}
+            tg = host.get_service("tagging")        # the copy keeps the tags (none while tagging is off)
+            if tg is not None:
+                packet["tags"] = tg.get(rel)
             with contextlib.suppress(Exception):
                 albums = core.file_albums(rel)
                 if albums:

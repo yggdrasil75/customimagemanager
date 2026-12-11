@@ -279,20 +279,36 @@ def _skip_scan_reason(rel: str) -> str:
     skip_tags = {t.strip().lower() for t in str(state.get("face_skip_tags") or "").split(",") if t.strip()}
     if not skip_ai and not skip_tags:
         return ""
-    row = _db().execute("SELECT ai_generated, tags FROM files WHERE rel_path=?", (rel,)).fetchone()
+    row = _db().execute("SELECT ai_generated FROM files WHERE rel_path=?", (rel,)).fetchone()
     if not row:
         return ""
     if skip_ai and row[0]:
         return "ai_generated"
     if skip_tags:
-        try:
-            tags = {common.tag_name(t).lower() for t in json.loads(row[1] or "[]")}
-        except Exception:
-            tags = set()
-        hit = tags & skip_tags
+        hit = _file_tag_names(rel) & skip_tags
         if hit:
             return "tag:" + sorted(hit)[0]
     return ""
+
+
+def _file_tag_names(rel: str) -> set:
+    """! @brief A file's tags (confirmed or suggested), lower-cased, each as its full text
+    ("character:reimu") and, for a general tag, also without the namespace ("cat").
+    Empty while the tagging module is off (background path: the tagging service)."""
+    tg = HOST.get_service("tagging")
+    if tg is None:
+        return set()
+    out = set()
+    try:
+        for t in tg.get(rel):
+            text = str(t.get("tag") or "").strip().lower()
+            if text:
+                out.add(text)
+                if text.startswith("general:"):
+                    out.add(text[len("general:"):])
+    except Exception as e:
+        access_logger.warning(f"people: tags of {rel}: {e}")
+    return out
 
 
 def detach_excluded_faces() -> int:
@@ -1436,32 +1452,29 @@ def _person_tag_frequency(cluster_id: int) -> tuple:
     """! @brief Count image tags across every photo this person appears in.
     @return (counts, image_total) where counts is a list of {tag, count} sorted by
             count desc then name, and image_total is how many of the person's images
-            carried any tags. The '?' unconfirmed-suggestion prefix is stripped so a
-            confirmed and a suggested copy of the same tag count as one.
+            carried any tags. Confirmed tags and suggestions both count; a general tag
+            is named without its "general:" prefix. Nothing while the tagging module
+            is off or the requester may not read tags.
     """
     rels = _person_rel_paths(cluster_id)
-    if not rels:
+    api = HOST.feature_api("tagging")
+    if not rels or api is None:
         return [], 0
-    db = _db()
     counts: dict = {}
     image_total = 0
     for rel in rels:
-        row = db.execute("SELECT tags FROM files WHERE rel_path=?", (rel,)).fetchone()
-        raw = row[0] if row else None
         try:
-            tags = json.loads(raw) if raw else []
-        except Exception:
+            tags = [t.get("tag") for t in api.get(rel)]
+        except PermissionError:
+            return [], 0
+        except Exception as e:
+            access_logger.warning(f"people: tags of {rel}: {e}")
             tags = []
-        # Fall back to on-disk metadata for images not yet in the files cache.
-        if not tags:
-            fp = get_safe_path(MEDIA_DIR, rel)
-            try:
-                tags = read_metadata(fp).get("tags", []) if fp else []
-            except Exception:
-                tags = []
         seen = set()
         for t in tags:
-            name = str(t).lstrip("?").strip()
+            name = str(t or "").strip()
+            if name.lower().startswith("general:"):
+                name = name[len("general:"):].strip()
             if not name:
                 continue
             key = name.lower()
@@ -1488,7 +1501,7 @@ def api_person_tag_suggestions(cluster_id):
     have = set()
     for k in personlib.LIST_FIELDS:
         for v in desc.get("lists", {}).get(k, []):
-            have.add(str(v).lstrip("?").strip().lower())
+            have.add(str(v).strip().lower())
     counts, image_total = _person_tag_frequency(cluster_id)
     for c in counts:
         c["present"] = c["tag"].lower() in have

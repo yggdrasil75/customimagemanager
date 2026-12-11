@@ -15,8 +15,9 @@ favorites back on a sync pull (`library.sync` direction "pull" rebuilds the
 admin rows from the files, "push" writes admin rows the file is missing). A
 non-admin's favorite stays in the DB only (the backup module's DB copies keep
 it), which is why the table is "state". Optionally an admin favorite is also
-mirrored into the file as a tag (setting `favorites_tag`, default "favorite",
-the tag the Immich / Google Photos importers write for imported favorites): an
+mirrored into the file as a tag through the tagging feature while that module is on
+(setting `favorites_tag`, default "favorite", the tag the Immich / Google Photos
+importers write for imported favorites): an
 admin favorite adds the tag, removing the last admin favorite of a file removes
 it. The startup table check seeds rows from the files' data when the table is
 empty, then (legacy) seeds rows for files that carry the tag but have no row.
@@ -182,12 +183,16 @@ def register(host):
             n = _pull(None)
             if n:
                 host.logger.info(f"favorites: seeded {n} favorites from file data")
-        tag = _tag()
-        if tag:
-            rows = db.execute(
-                "SELECT rel_path FROM files WHERE EXISTS (SELECT 1 FROM json_each(files.tags) "
-                "WHERE json_each.value=?) AND rel_path NOT IN (SELECT rel_path FROM favorites)",
-                (tag,)).fetchall()
+        tag, tg = _tag(), host.get_service("tagging")
+        if tag and tg is not None:
+            sub, params = tg.files_with(tag, confirmed=True)
+            try:
+                rows = db.execute(
+                    f"SELECT rel_path FROM files WHERE rel_path IN ({sub}) "
+                    "AND rel_path NOT IN (SELECT rel_path FROM favorites)", list(params)).fetchall()
+            except Exception as e:      # the tag mirror is not built yet
+                host.logger.warning(f"favorites: could not look up tag '{tag}': {e}")
+                rows = []
             now = time.time()
             for r in rows:
                 host.update_file(r["rel_path"], table="favorites", key={"username": ""},
@@ -218,12 +223,22 @@ def register(host):
         new = (cur | {user}) if favorite else (cur - {user})
         if new != cur:
             _write_list(rel, new)
-        tag = _tag()
-        if tag:
-            if favorite:
-                host.update_file(rel, add={"tags": [tag]})
-            elif not new:
-                host.update_file(rel, remove={"tags": [tag]})
+        _mirror_tag(rel, favorite, bool(new))
+
+    def _mirror_tag(rel, favorite, any_left):
+        """! @brief Keep the mirror tag in step through the tagging feature (as the
+        requester): added on a favorite, removed with the last admin favorite. Skipped
+        while the mirror or tagging is off, or the requester may not edit tags."""
+        tag, api = _tag(), host.feature_api("tagging")
+        if not tag or api is None or (not favorite and any_left):
+            return
+        try:
+            res = api.add(rel, [tag]) if favorite else api.remove(rel, [tag])
+        except PermissionError as e:
+            host.logger.debug(f"favorites: mirror tag on {rel} skipped: {e}")
+            return
+        if not res.get("success"):
+            host.logger.warning(f"favorites: mirror tag on {rel}: {res.get('error')}")
 
     # -- routes -----------------------------------------------------------------
     def api_set():
@@ -390,7 +405,7 @@ def _declare_ui(host, tr, list_route, user, set_many=None):
         d = (r[0] if isinstance(r, tuple) else r).get_json() or {}
         if d.get("success") is False:
             return r
-        return {"files": [dict(f, tags=[], favorite=True) for f in d.get("files") or []],
+        return {"files": [dict(f, favorite=True) for f in d.get("files") or []],
                 "total": d.get("total", 0)}
 
     host.add_gallery_view("favorites", T("favorites"), listing, feature=FEATURE, title=T("view_tip"))

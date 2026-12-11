@@ -105,10 +105,10 @@ test("a new search re-queries the timeline instead of the grid", { skip }, async
   b.run(`setGalleryView('timeline')`);
   await b.tick(20);
   const before = b.api.find("/api/list").length;
-  b.run(`currentSearch="tag:dog"; loadGallery();`);
+  b.run(`currentSearch="dog"; loadGallery();`);
   await b.tick(20);
   assert.equal(b.api.find("/api/list").length, before);
-  assert.equal(b.api.last("/api/timeline/buckets").query.q, "tag:dog");
+  assert.equal(b.api.last("/api/timeline/buckets").query.q, "dog");
   b.run(`currentSearch=""; setGalleryView('grid')`);
 });
 

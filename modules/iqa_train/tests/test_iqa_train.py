@@ -136,3 +136,26 @@ def test_build_with_fake_service(tmp_path):
     assert bd.build(host, [], sizes=svc["sizes"]())["error"]
     svc["detectors"] = lambda: {"embed": True, "iqa": True, "face": False, "pose": True}
     assert "face" in bd.build(host, [], sizes=svc["sizes"]())["error"]     # refuses without a face provider
+
+def test_scored_from_tags_reads_the_tagging_service(app, host, monkeypatch):
+    """! @brief score_up / score_down tags come from the tagging service; a file with a
+    user rating, or without score tags, is left out; nothing while tagging is off."""
+    from PIL import Image
+    folder = "iqa_scored_test"
+    os.makedirs(os.path.join(app.MEDIA_DIR, folder), exist_ok=True)
+    tg = host.get_service("tagging")
+    made = []
+    try:
+        for i, tags in enumerate((["score_up:12", "score_down:3", "cat"], ["score_up:2", "views:40"], ["cat"])):
+            rel = f"{folder}/s{i}.jpg"
+            Image.new("RGB", (8, 8), (i * 40, 0, 0)).save(os.path.join(app.MEDIA_DIR, rel), "JPEG")
+            made.append(rel)
+            host.core.index_file(rel, force=True)
+            assert tg.set(rel, tags)["success"]
+        got = dict(bd.scored_from_tags(host, host.db()))
+        assert set(got) == {made[0], made[1]}
+        monkeypatch.delitem(host.services, "tagging")
+        assert bd.scored_from_tags(host, host.db()) == [] and bd.score_candidates(host, host.db()) == []
+    finally:
+        for rel in made:
+            app._purge_file_everywhere(rel)

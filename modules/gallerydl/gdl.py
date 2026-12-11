@@ -14,12 +14,12 @@ Two jobs, nothing more:
         user page descends into real per-post metadata, and returns the flat,
         sorted union of metadata keys plus the extractor category. This is what
         the settings UI shows the first time you add a site: pick which field
-        feeds `tags` vs `description`.
+        feeds `tags` (and their namespace) vs `description`.
 
   download(url, dest) -> yields (media_path, metadata_dict)
         Runs a DownloadJob into `dest` with a JSON-metadata postprocessor, then
         yields each downloaded media file paired with its parsed sidecar. The
-        caller maps that onto the library's tags/description and hands the file
+        caller maps that onto the upload's tags/description and hands the file
         to the normal ingest path.
 
 Config isolation: gallery-dl's config is process-global module state. Before
@@ -339,16 +339,19 @@ def apply_mapping(meta, mapping):
     saved per-site mapping of {source_field: target}.
 
     `target` is one of:
-      "tags"        - source becomes tags. A list is used as-is; a scalar is
-                      split on commas/whitespace. Multiple sources mapped to
-                      "tags" are concatenated (deduped, order preserved).
-      "tags:<pfx>"  - same as "tags", but every tag from this source is prefixed
-                      with <pfx> for provenance, e.g. "tags:character:" turns
-                      ["reimu","marisa"] into ["character:reimu","character:marisa"],
-                      and "tags:artist_" gives ["artist_bob"]. The prefix is
-                      literal text (whatever follows the first colon), so you
-                      choose the separator. Dedup happens after prefixing, so the
-                      same tag under two different prefixes is kept.
+      "tags"        - source becomes tags (handed to the tagging module by the
+                      upload; dropped while it is off). A list is used as-is; a
+                      scalar is split on commas/whitespace. A value that starts
+                      with a known namespace ("character:reimu") lands there, the
+                      rest in general. Multiple sources mapped to "tags" are
+                      concatenated (deduped, order preserved).
+      "tags:<ns>"   - same as "tags", but every tag from this source goes to the
+                      tagging namespace <ns>: "tags:character" turns
+                      ["reimu","marisa"] into ["character:reimu","character:marisa"].
+                      A trailing colon (the old prefix form "tags:character:") is
+                      the same namespace. An <ns> the tagging module does not know
+                      leaves "<ns>:<tag>" as a general tag. Dedup happens after
+                      namespacing, so the same tag in two namespaces is kept.
       "description" - source is appended to the description (newline-joined when
                       several sources map here). Non-str is JSON-stringified.
       "regions"     - source is a list of booru "note" dicts
@@ -383,9 +386,9 @@ def apply_mapping(meta, mapping):
             continue
         val = meta[src]
         if target == "tags" or target.startswith("tags:"):
-            # "tags" -> no prefix; "tags:<pfx>" -> literal prefix on each tag.
-            prefix = target[len("tags:"):] if target.startswith("tags:") else ""
-            out["tags"] += [prefix + t for t in _as_tags(val)]
+            # "tags" -> as the source wrote them; "tags:<ns>" -> that namespace's text form
+            ns = tag_namespace(target)
+            out["tags"] += [f"{ns}:{t}" if ns else t for t in _as_tags(val)]
         elif target == "description":
             descs.append(val if isinstance(val, str) else json.dumps(val,
                          ensure_ascii=False))
@@ -424,6 +427,13 @@ def apply_mapping(meta, mapping):
     if not out["xmp"]:
         out.pop("xmp")
     return out
+
+def tag_namespace(target):
+    """! @brief The tagging namespace of a "tags:<ns>" mapping target ("" for plain "tags").
+    The old prefix form "tags:character:" names the same namespace."""
+    if not str(target or "").startswith("tags:"):
+        return ""
+    return target[len("tags:"):].strip().rstrip(":").strip()
 
 def _as_tags(val):
     """! @brief A source value -> list of tag strings."""
@@ -504,16 +514,18 @@ if __name__ == "__main__":
         {"a": "tags", "b": "tags"})
     assert multi["tags"] == ["1girl", "solo", "sky"], multi
 
-    # tags:<prefix> prefixes each tag; same tag under different prefixes kept
+    # tags:<ns> puts each tag in a namespace (old "tags:<ns>:" alike); same tag in
+    # different namespaces kept
     pfx = apply_mapping(
         {"chars": ["reimu", "marisa"], "artist": "zun", "general": ["solo"]},
-        {"chars": "tags:character:", "artist": "tags:artist_", "general": "tags"})
+        {"chars": "tags:character:", "artist": "tags:artist", "general": "tags"})
     assert "character:reimu" in pfx["tags"] and "character:marisa" in pfx["tags"], pfx
-    assert "artist_zun" in pfx["tags"] and "solo" in pfx["tags"], pfx
-    # a bare-tag and same value prefixed coexist (dedup is post-prefix)
+    assert "artist:zun" in pfx["tags"] and "solo" in pfx["tags"], pfx
+    assert tag_namespace("tags") == "" and tag_namespace("tags:meta:") == "meta"
+    # a bare tag and the same value namespaced coexist (dedup is post-namespace)
     coex = apply_mapping({"a": ["x"], "b": ["x"]},
-                         {"a": "tags", "b": "tags:src:"})
-    assert coex["tags"] == ["x", "src:x"], coex
+                         {"a": "tags", "b": "tags:copyright"})
+    assert coex["tags"] == ["x", "copyright:x"], coex
 
     # multiple sources -> description: newline-joined
     dd = apply_mapping({"c": "char note", "d": "artist note"},

@@ -21,11 +21,11 @@
     },
     "archive_policy_tags": {
       "label": "Archive tags",
-      "help": "Comma list; a file with any of these tags is archived."
+      "help": "Comma list; a file with any of these tags is archived (needs the Tags module)."
     },
     "archive_policy_exclude_tags": {
       "label": "Never archive tags",
-      "help": "Comma list; a file with any of these tags is never auto-archived."
+      "help": "Comma list; a file with any of these tags is never auto-archived (needs the Tags module)."
     },
     "archive_policy_in_albums": {
       "label": "Archive files in albums",

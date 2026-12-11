@@ -88,7 +88,7 @@ class GalleryPane:
                                  callback=lambda s, v: self.set_subfolders(v))
                 dpg.add_group(tag="folder_tree")
         with dpg.group(horizontal=True):
-            dpg.add_input_text(tag="search_input", hint="search: words, tag:x, date:2024, sem:...", width=-60,
+            dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=-60,
                          callback=lambda s, v: self.search_typed(v))
             dpg.add_button(label="Filters", tag="quick_btn", small=True)
             with dpg.popup("quick_btn", mousebutton=dpg.mvMouseButton_Left, tag="quick_filters_pop"):
@@ -101,15 +101,9 @@ class GalleryPane:
         with dpg.group(tag="bulk_bar", show=False):
             with dpg.group(horizontal=True):
                 dpg.add_text("", tag="bulk_count", color=(147, 197, 253))
-                dpg.add_input_text(tag="bulk_tag_input", hint="add tag(s), comma separated", width=170, on_enter=True,
-                             callback=lambda: self.bulk_tag(True))
-                dpg.add_button(label="Tag", callback=lambda: self.bulk_tag(True))
                 dpg.add_button(label="More", tag="bulk_more_btn")
                 dpg.add_button(label="Clear", callback=lambda: a.set_selection(set()))
             with dpg.popup("bulk_more_btn", mousebutton=dpg.mvMouseButton_Left, tag="bulk_more"):
-                with dpg.group(horizontal=True):
-                    dpg.add_input_text(tag="bulk_untag_input", hint="remove tag(s)", width=160)
-                    dpg.add_button(label="Untag", callback=lambda: self.bulk_tag(False))
                 with dpg.group(horizontal=True):
                     dpg.add_combo(tag="bulk_album", items=[], width=160)
                     dpg.add_button(label="Add to album", callback=self.bulk_album)
@@ -306,7 +300,7 @@ class GalleryPane:
         return next((e for e in self.entries if schema.entry_key(e) == key), None)
 
     def update_entry(self, key, **fields):
-        """! @brief A saved edit shows on its tile (the tag count badge) without a reload."""
+        """! @brief A saved edit shows on its tile (its badges) without a reload."""
         e = self.entry(key)
         if e is not None:
             e.update(fields)
@@ -422,15 +416,6 @@ class GalleryPane:
                       then=lambda r: self.on_tab("tab_albums"))
 
     # -- bulk ---------------------------------------------------------------------------------
-    def bulk_tag(self, add):
-        a = self.app
-        tags = schema.parse_tags(dpg.get_value("bulk_tag_input" if add else "bulk_untag_input"))
-        if not tags or not a.selected:
-            return
-        a.post("/api/bulk_tag" if add else "/api/bulk_untag", {"filenames": sorted(a.selected), "tags": tags},
-               label="tagging" if add else "untagging", then=lambda r: a.reopen())
-        dpg.set_value("bulk_tag_input" if add else "bulk_untag_input", "")
-
     def bulk_album(self):
         a = self.app
         name = dpg.get_value("bulk_album")
@@ -518,9 +503,6 @@ class GalleryPane:
             elif key in a.selected:
                 dpg.draw_rectangle((x, y), (x + tw, y + th), color=MULTI, thickness=3, rounding=6, parent="grid_tiles")
             badges = schema.tile_badges(e, a.module_ui.get("tile_badges", []))
-            tags = e.get("tags") or []
-            if tags:
-                badges.append(str(len(tags)))
             if badges:
                 txt = " ".join(badges)
                 dpg.draw_rectangle((x + tw - 8 - 7 * len(txt), y + 4), (x + tw - 4, y + 20), fill=BADGE_BG,

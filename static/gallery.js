@@ -579,7 +579,6 @@ function renderGallery(files){
       div.innerHTML=`<div class="skeleton"></div>
         ${item.cover_url?'<img alt="">':`<div class="absolute inset-0 flex items-center justify-center text-4xl">${icon}</div>`}
         <span class="comic-badge">${icon} ${(item.fmt||'').toUpperCase()}</span>
-        ${item.tags.length?`<span class="tag-badge">${item.tags.length}</span>`:''}
         <span class="label">${_esc(item.title)}</span>`;
       grid.appendChild(div);
       if(item.cover_url) io.observe(div);
@@ -611,7 +610,6 @@ function renderGallery(files){
     div.innerHTML=`<div class="skeleton"></div>
       <img alt="">
       ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':''}
-      ${item.tags.length?`<span class="tag-badge">${item.tags.length}</span>`:''}
       ${typeof starBadge==='function'?starBadge(item):''}
       <span class="label">${_esc(item.title||f.split('/').pop())}</span>
       ${_tileCaption(item)}
@@ -860,9 +858,6 @@ function refreshSelectionUI(){
   } else {
     bar.classList.add('hidden');
     toggleBulkMore(false);
-    document.getElementById('bulk_tag_input').value='';
-    const un=document.getElementById('bulk_untag_input');
-    if(un) un.value='';
   }
   const sa=document.getElementById('btn_select_all');
   if(sa){
@@ -984,9 +979,7 @@ async function selectFile(fn, opts){
   if(_mySeq!==_selectSeq) return;
   if(d.success){
     currentRegionsFile=fn;
-    setTags(d.metadata.tags||[]);
     document.getElementById('meta_desc').value=d.metadata.description;
-    const ti=document.getElementById('tag_add_input'); if(ti) ti.value='';
     currentRegions=d.metadata.regions||[];
     currentFlag=d.metadata.flag||null;
     activeRegionIdx=-1;
@@ -1011,10 +1004,9 @@ function triggerAutosave(){
 }
 async function saveMetadata(){
   if(!window.currentFile) return;
-  const tags=currentTags.slice();
   const desc=document.getElementById('meta_desc').value;
   const r=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action:'write',filename:window.currentFile,tags,description:desc,regions:currentRegions})
+    body:JSON.stringify({action:'write',filename:window.currentFile,description:desc,regions:currentRegions})
   }).then(r=>r.json());
   if(r.success){
     const ind=document.getElementById('save_indicator');
@@ -1110,50 +1102,6 @@ const BULK_CHUNK=200;
             json:async()=>JSON.parse(text),text:async()=>text};
   };
 })();
-async function applyBulkTag(){
-  const raw = document.getElementById('bulk_tag_input').value.trim();
-  if(!raw){ document.getElementById('bulk_tag_input').focus(); return; }
-  const tags = raw.split(',').map(s=>s.trim()).filter(Boolean);
-  const files = [...selectedFiles];
-  const btn = document.querySelector('#bulk_bar button');
-  document.getElementById('bulk_tag_input').value='';
-  let d = await fetch('/api/bulk_tag',{method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({filenames:files,tags})}).then(r=>r.json());
-  d = await awaitBulk(d, j=>showToast(_t('gallery.tagging',{done:j.done,total:j.total})));
-  if(d.success){
-    showToast(_tn('gallery.tagged',d.updated,{tags:tags.join(', ')}));
-    // If current file is in the set, refresh its tag display
-    if(window.currentFile && selectedFiles.has(window.currentFile)){
-      const meta = await fetch('/api/metadata',{method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'read',filename:window.currentFile})}).then(r=>r.json());
-      if(meta.success) setTags(meta.metadata.tags||[]);
-    }
-    loadGallery();
-  } else {
-    alert(_t('gallery.tag_failed',{error:d.error||''}));
-  }
-}
-
-async function applyBulkUntag(){
-  const inp=document.getElementById('bulk_untag_input');
-  const raw=inp.value.trim();
-  if(!raw){ inp.focus(); return; }
-  const tags=raw.split(',').map(s=>s.trim()).filter(Boolean);
-  const files=[...selectedFiles];
-  inp.value='';
-  let d=await fetch('/api/bulk_untag',{method:'POST',
-    headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({filenames:files,tags})}).then(r=>r.json());
-  d=await awaitBulk(d, j=>showToast(_t('gallery.untagging',{done:j.done,total:j.total})));
-  if(d.success){
-    showToast(_tn('gallery.untagged',d.updated,{tags:tags.join(', ')}));
-    if(window.currentFile && selectedFiles.has(window.currentFile)) selectFile(window.currentFile);
-    loadGallery();
-  } else alert(_t('gallery.untag_failed',{error:d.error||''}));
-}
-
 async function bulkDelete(){
   const files=[...selectedFiles];
   if(!files.length) return;

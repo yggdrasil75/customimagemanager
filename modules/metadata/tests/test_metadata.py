@@ -270,14 +270,14 @@ def test_rating_edits_on_jxl_survive_reindex(client, host, upload):
 
 def test_sidecar_tag_delete_keeps_everything_else(client, host, upload):
     """! @brief Deleting one EXIF tag from a sidecar removes that property only:
-    regions, tags and the raw link stay."""
+    regions, the description and the raw link stay."""
     from modules.metadata import exif_import as ei
     from cimtest import media_path, box
     fn = upload(seed=932, name="keep.png")
-    host.update_file(fn, set={"tags": ["cat"], "regions": [box(confirmed=True)]})
+    host.update_file(fn, set={"description": "cat", "regions": [box(confirmed=True)]})
     host.update_file(fn, exif={"Rating": 6, "OriginalRawFileName": "K.CR2"}, history=False)
     host.update_file(fn, exif={"Rating": ""}, history=False)
     v = ei.read_values(media_path(fn))
     assert "Rating" not in v and v.get("OriginalRawFileName") == "K.CR2"
     meta = read_meta(client, fn)
-    assert "cat" in meta["tags"] and len(meta["regions"]) == 1
+    assert meta["description"] == "cat" and len(meta["regions"]) == 1

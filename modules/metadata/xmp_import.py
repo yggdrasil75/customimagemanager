@@ -2,7 +2,7 @@
 @brief Read XMP from a file's sidecar or embedded packet, merged with the
 xmp_fields.py schema for the editor (by namespace, unknown properties listed).
 Also extracts the values that fold into the app's own fields at ingest
-(description, tags, rating, artist, regions, crop). Never raises.
+(description, rating, artist, regions, crop). Never raises.
 
 open_image() is how anything reads a file through exiv2: exiv2 refuses a whole
 file when its XMP isn't well-formed XML ("XMP Toolkit error 201": control
@@ -33,7 +33,6 @@ except Exception:  # pragma: no cover
 from . import xmp_fields as xfields
 from . import iptc_fields as ifields
 from . import exif_fields as efields
-from . import hierarchy
 
 log = logging.getLogger("xmp_import")
 
@@ -442,22 +441,13 @@ def _langalt_text(value):
     lst = _as_list(value)
     return str(lst[0]) if lst else ""
 
-def _flatten_hierarchical_tag(path):
-    """! @brief The leaf of a hierarchical tag ("People/Cosplayers/Jane" -> "Jane"; "/" or a backslash)."""
-    s = str(path).strip()
-    if not s:
-        return s
-    for sep in ("\\",):
-        s = s.replace(sep, "/")
-    parts = [p.strip() for p in s.split("/") if p.strip()]
-    return parts[-1] if parts else s
-
 def folded_values(filepath):
     """! @brief XMP values that fold into the app's own fields, by fixed precedence:
     description: acdsee:Caption > dc:description > crd/crs:Description;
-    rating: acdsee:Rating > dex:Rating; tags: union of every list source
-    (dc:subject is read elsewhere).
-    @return {"description": str or None, "tags": [...], "rating": float or None}.
+    rating: acdsee:Rating > dex:Rating. Keyword sources (feeds "keywords") are not
+    folded here: the keyword contract (keywords.py) reads them.
+    @return {"description": str or None, "rating": float or None, "event": str or None,
+            "catalog_sets": [...]}.
     """
     raw, _ = _read_raw_xmp(filepath)
     feeds = xfields.feed_map()
@@ -473,28 +463,14 @@ def folded_values(filepath):
         except ValueError:
             return len(order)
 
-    desc_cands, rating_cands, tags = [], [], []
+    desc_cands, rating_cands = [], []
     event, catalog_sets = None, []
     for tag_string, value in raw.items():
         ns, prop = _split_tag(tag_string)
         target = feeds.get((ns, prop)) if ns else None
         if not target:
             continue
-        if target == "tags":
-            for x in _as_list(value):
-                s = str(x).strip()
-                if not s:
-                    continue
-                # digiKam TagsList (A/B/C) and Lightroom hierarchicalSubject (A|B|C)
-                # hold paths: the flat tags keep the leaf (the tag tree keeps the path)
-                if (ns, prop) == ("digiKam", "TagsList"):
-                    s = _flatten_hierarchical_tag(s)
-                elif (ns, prop) == ("lr", "hierarchicalSubject"):
-                    segs = hierarchy.lr_segments(s)
-                    s = segs[-1] if segs else ""
-                if s:
-                    tags.append(s)
-        elif target == "description":
+        if target == "description":
             text = _langalt_text(value)
             if text and text.strip():
                 desc_cands.append((_rank(DESC_ORDER, (ns, prop)), text.strip()))
@@ -512,7 +488,7 @@ def folded_values(filepath):
 
     description = min(desc_cands, key=lambda t: t[0])[1] if desc_cands else None
     rating = min(rating_cands, key=lambda t: t[0])[1] if rating_cands else None
-    return {"description": description, "tags": tags, "rating": rating,
+    return {"description": description, "rating": rating,
             "event": event, "catalog_sets": catalog_sets}
 
 def dc_extras(filepath):

@@ -295,6 +295,21 @@ def test_long_untagged_video_does_not_pair(app, client, host, upload):
         client.post("/api/delete", json={"filename": rel, "permanent": True})
 
 
+def test_long_video_tagged_live_photo_pairs(app, client, host, upload):
+    """! @brief An importer's "live-photo" tag (tagging service) pairs a video of any length."""
+    still = upload("clip_8.png", seed=8, folder="mp_long_tag")
+    rel = "mp_long_tag/clip_8.mp4"
+    _write(_media(app, rel), synthetic_mp4(40.0))
+    try:
+        host.core.index_file(rel, force=True)
+        assert host.get_service("tagging").set(rel, ["live-photo"])["success"]
+        host.core.index_file(still, force=True)
+        row = _row(host, still)
+        assert row and row["kind"] == "paired" and row["video_rel"] == rel
+    finally:
+        client.post("/api/delete", json={"filename": rel, "permanent": True})
+
+
 # -- library.sync pull rebuilds the mirrored rows ---------------------------------
 def test_sync_pull_rebuilds(app, client, host, upload):
     data, _ = google_motion_jpeg(synthetic_mp4(), seed=10)

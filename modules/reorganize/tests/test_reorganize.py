@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 
 import pytest
 
-from cimtest import read_meta, write_meta
 from modules.reorganize import template as tpl
 
 COLS = ("d_actual", "d_original", "d_capture", "d_digitized", "d_modified")
@@ -114,10 +113,31 @@ def test_preview_uses_dates_and_reports_in_place(client, host, upload, templates
     assert all(not i["changed"] and i["reason"] == "already in place" for i in j["items"])
 
 
+def test_preview_tag_tokens_come_from_tagging(client, host, upload, templates):
+    """! @brief {tag} is the first confirmed tag (a general one without its namespace),
+    {tag:artist:} the rest of the artist tag; suggestions are ignored."""
+    tg = host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module not loaded")
+    templates(template_image="{tag:artist:|default:NoArtist}/{tag|default:NoTag}")
+    fn = upload("rt.png", seed=34, folder=FOLDER)
+    try:
+        assert tg.add(fn, ["maybe"], confirmed=False)["success"]
+        j = _post(client, "/api/reorganize/preview", {"filenames": [fn]})
+        assert j["items"][0]["to"] == "NoArtist/NoTag/rt.jxl"
+        assert tg.set(fn, ["cat", "artist:Bob"])["success"]
+        j = _post(client, "/api/reorganize/preview", {"filenames": [fn]})
+        assert j["items"][0]["to"] == "Bob/cat/rt.jxl"
+    finally:
+        _cleanup(client, [fn])
+
+
 def test_run_moves_file_with_sidecar_and_rows(client, host, upload, templates):
     templates(template_image="{year}/{album|default:NoAlbum}", date_fallback_mtime=True)
     fn = upload("rc.png", seed=33, folder=FOLDER)
-    write_meta(client, fn, tags=["keeptag"])
+    tg = host.get_service("tagging")
+    if tg is not None:
+        assert tg.set(fn, ["keeptag"])["success"]
     _set_date(host, fn, "2020-05-06T10:00:00")
     client.post("/api/albums/create", json={"name": "ReorgAlbum"})
     assert _post(client, "/api/albums/add", {"album": "ReorgAlbum", "files": [fn]})["added"] == 1
@@ -135,7 +155,8 @@ def test_run_moves_file_with_sidecar_and_rows(client, host, upload, templates):
         assert not os.path.exists(_media(FOLDER))                           # emptied folder removed
         lst = client.get("/api/list", query_string={"folder": os.path.dirname(new)}).get_json()
         assert any(f["filename"] == new for f in lst["files"])
-        assert read_meta(client, new)["tags"] == ["keeptag"]
+        if tg is not None:
+            assert [t["tag"] for t in tg.get(new)] == ["general:keeptag"]
         members = [r[0] for r in host.db().execute(
             "SELECT rel_path FROM album_members WHERE album='ReorgAlbum'")]
         assert members == [new]                                             # album membership followed
@@ -146,7 +167,8 @@ def test_run_moves_file_with_sidecar_and_rows(client, host, upload, templates):
         j = _post(client, "/api/reorganize/undo", {})
         assert j["restored"] == 1
         assert os.path.exists(_media(fn)) and not os.path.exists(_media(new))
-        assert read_meta(client, fn)["tags"] == ["keeptag"]
+        if tg is not None:
+            assert [t["tag"] for t in tg.get(fn)] == ["general:keeptag"]
     finally:
         _cleanup(client, [new, fn])
         client.post("/api/albums/delete", json={"name": "ReorgAlbum"})

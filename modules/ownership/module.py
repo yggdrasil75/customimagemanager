@@ -104,7 +104,7 @@ SCOPES = ("public", "private", "personal")
 DELETE_FEATURES = {"data.delete", "data.move", "trash"}
 READ_ONLY_FEATURES = {"tab.albums", "shared_links", "slideshow", "export", "archive"}
 ATTR_PREFIXES = ("annot.", "meta.", "metadata", "ai.")
-ATTR_FEATURES = {"metasrc", "tab.faces", "tab.review", "favorites", "stacks", "rating"}
+ATTR_FEATURES = {"metasrc", "tab.faces", "tab.review", "favorites", "stacks", "rating", "tagging"}
 ## @brief Requests too frequent to audit reads on (thumbnails of a gallery page).
 QUIET_PREFIXES = ("/api/thumb", "/api/thumbs", "/static/")
 AUDIT_DEDUPE_S = 60

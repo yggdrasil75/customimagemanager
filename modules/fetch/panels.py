@@ -323,25 +323,33 @@ def register(host, k):
 
 
 # -- importer settings tabs (FetchRegistry.add_import_tab) --------------------------------
-## @brief The schedule and tagging fields every importer source has (common=True).
+## @brief The schedule fields every importer source has (common=True).
 COMMON = [
     {"key": "every_h", "label": "Check every (hours, 0 = only by hand)", "kind": "number", "default": 0},
+    {"key": "overwrite_dates", "label": "Let the source's dates win over the file's own", "kind": "toggle",
+     "default": False},
+]
+
+## @brief The tagging fields every importer source has while the tagging module is on: the
+# tag texts the import hands to it (a known namespace prefix such as "meta:" is kept).
+TAG_FIELDS = [
     {"key": "favorite_tag", "label": "Tag favourites as", "kind": "text", "default": "favorite",
      "help": "Empty: favourites get no tag."},
     {"key": "archived_tag", "label": "Tag archived items as", "kind": "text", "default": "archived"},
     {"key": "hidden_tag", "label": "Tag hidden items as", "kind": "text", "default": "hidden"},
     {"key": "source_tag", "label": "Also tag every import with", "kind": "text", "default": "",
      "help": "For example immich, to find everything this source brought in."},
-    {"key": "overwrite_dates", "label": "Let the source's dates win over the file's own", "kind": "toggle",
-     "default": False},
 ]
 
 
-def import_fields(fields, common=True):
+def import_fields(fields, common=True, tagging=True):
     """! @brief An importer's declared fields as ui_kit fields: secrets become password
-    inputs (never sent back), a "path" a select of what is in the import folder."""
+    inputs (never sent back), a "path" a select of what is in the import folder.
+    @param common   add the shared schedule fields.
+    @param tagging  with common, add the shared tagging fields too (the tagging module is on)."""
     out = [ui.field("id", "", "hidden")]
-    for f in list(fields) + (COMMON if common else []):
+    shared = (COMMON[:1] + (TAG_FIELDS if tagging else []) + COMMON[1:]) if common else []
+    for f in list(fields) + shared:
         kind = f.get("kind", "text")
         if f.get("secret"):
             kind = "password"
@@ -363,12 +371,14 @@ def add_import_tab(host, specs, tab_id, label, *, fetcher, title, fields, intro=
     /api/import/<fetcher>/save_form). See FetchRegistry.add_import_tab."""
     base = f"/api/import/{fetcher}"
     specs[fetcher] = {"fields": list(fields), "common": common, "tab": tab_id}
+    # the tagging fields only while the tagging module is on (fetch loads after it)
+    tag_fields = host.get_service("tagging") is not None
     host.add_panel(tab_id, label, place="settings", feature="import", icon=icon, admin_only=admin_only, blocks=[
         ui.text(title, id="heading"),
         ui.text(plain_text(intro), id="intro"),
         ui.text(sources_label, id="sources", tone="ok"),
         ui.status(base + "/view", id="list", poll=3),
-        ui.form("source", import_fields(fields, common), title=add_label, actions=[
+        ui.form("source", import_fields(fields, common, tag_fields), title=add_label, actions=[
             ui.action("save_run", "Save and import now", url=base + "/save_form?run=1", variant="ok",
                       on_done="clear"),
             ui.action("save", "Save", url=base + "/save_form", on_done="clear"),

@@ -1,0 +1,6 @@
+{
+  "module": {
+    "name": "Book metadata",
+    "description": "Reads and writes a book file's own metadata (EPUB, PDF, FB2, DOCX, HTML, ComicInfo, XMP sidecar) and its keywords."
+  }
+}

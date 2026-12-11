@@ -66,7 +66,6 @@ from . import extra as ex
 import functools
 import numpy as np
 import model_registry
-import common
 
 MANIFEST = {
     "id":          "personal_iqa",
@@ -371,6 +370,22 @@ def register(host):
                               "more": json.dumps({k: o[k] for k in _MORE})})
         return o
 
+    def _tag_names(rel_path):
+        """! @brief A library file's tag names (each tag's last segment, suggestions too)
+        from the tagging service; [] while it is off."""
+        tg = host.get_service("tagging")
+        if tg is None:
+            return []
+        names = []
+        try:
+            for t in tg.get(rel_path):
+                p = tg.parse(t.get("tag") or "")
+                if p and p.get("path"):
+                    names.append(str(p["path"][-1]))
+        except Exception as e:
+            host.logger.warning(f"personal_iqa: tags of {rel_path}: {e}")
+        return names
+
     ## @brief -- live parts (tags / faces / pose from where the app stores them) --
     def _live(db, rel_path, img=None):
         out = {k: [] for k in TOKEN_DIMS if k != "iqa"}
@@ -388,10 +403,10 @@ def register(host):
                 out["face"], out["face_raw"], pose = ex.get("face") or [], ex.get("face_raw") or [], ex.get("pose")
                 proc["face"], proc["pose"] = bool(ex.get("face_done")), bool(ex.get("pose_done"))
         elif rel_path:
-            r = db.execute("SELECT tags, COALESCE(face_done,0) fd, COALESCE(autotag_done,0) td "
+            r = db.execute("SELECT COALESCE(face_done,0) fd, COALESCE(autotag_done,0) td "
                            "FROM files WHERE rel_path=?", (rel_path,)).fetchone()
-            if r and r["tags"]:
-                names = [common.tag_name(t) for t in json.loads(r["tags"])]
+            names = _tag_names(rel_path)
+            if names:
                 out["tags"] = net.hash_tags(names)
             proc["face"], proc["tags"] = bool(r and r["fd"]), bool(r and r["td"])
             for r in db.execute("SELECT shape, cx, cy, w, h FROM face_regions WHERE rel_path=? AND shape IS NOT NULL "

@@ -2,7 +2,9 @@
 @brief family_share: rule evaluation and outbox planning.
 ======================================================================
 Pure logic over a sqlite connection - no Flask, no HTTP, no host - so it is
-testable on its own and the module.py stays thin.
+testable on its own and the module.py stays thin. Tags come from the tagging
+service, handed in as `tags` (None while the tagging module is off: then tag
+rules match nothing and files carry no tags).
 
 The question this file answers, for every (file, peer) pair:
 
@@ -15,7 +17,7 @@ and the answer is deliberately conservative:
   * any enabled BLOCK rule that matches the file vetoes it, for every peer the
     block names (a block with no peers = everyone);
   * a file that arrived FROM a peer is never re-shared unless the user opts in;
-  * tags only match when confirmed (an AI guess of "family" must not start
+  * tags only match when confirmed (an AI suggestion of "family" must not start
     sending photos around) unless the user opts in.
 
 Rules live in fs_rules, peers in fs_peers, and the planner reconciles the
@@ -27,8 +29,6 @@ import hashlib
 import json
 import os
 import time
-
-import common
 
 DDL = """
 CREATE TABLE IF NOT EXISTS fs_peers (
@@ -119,8 +119,19 @@ def norm_folder(v):
     return str(v or "").strip().strip("/").replace("\\", "/")
 
 
-def norm_rule(r):
-    """! @brief Validate/normalise a rule dict from the UI. Raises ValueError."""
+def tag_text(value, tags):
+    """! @brief A tag rule value's canonical tag text ("general:family"), or "" when the
+    tagging service is off or the value is no tag.
+    @param tags  the tagging service, or None."""
+    if tags is None:
+        return ""
+    p = tags.parse(str(value or ""))
+    return p["text"] if p else ""
+
+
+def norm_rule(r, tags=None):
+    """! @brief Validate/normalise a rule dict from the UI. Raises ValueError.
+    @param tags  the tagging service (a tag rule's value is stored canonical), or None."""
     mode = str(r.get("mode") or "share").strip().lower()
     kind = str(r.get("kind") or "").strip().lower()
     if mode not in RULE_MODES:
@@ -129,7 +140,7 @@ def norm_rule(r):
         raise ValueError("kind must be folder, album or tag")
     value = norm_folder(r.get("value")) if kind == "folder" else str(r.get("value") or "").strip()
     if kind == "tag":
-        value = common.tag_name(value)
+        value = tag_text(value, tags) or value
     if not value and not (kind == "folder" and mode == "share" and r.get("value") == "/"):
         raise ValueError("value is required")
     peers = r.get("peers") or []
@@ -148,15 +159,20 @@ def norm_rule(r):
     }
 
 
-def row_rule(row):
+def row_rule(row, tags=None):
+    """! @brief A stored rule as a dict; a tag rule gets `tag_key`, its canonical tag text
+    casefolded ("" while the tagging service is off: the rule then matches nothing)."""
     d = dict(row)
     d["peers"] = [int(p) for p in _loads(d.get("peers"), [])]
+    if d.get("kind") == "tag":
+        d["tag_key"] = tag_text(d.get("value"), tags).casefold()
     return d
 
 
-def load_rules(db, enabled_only=True):
+def load_rules(db, enabled_only=True, tags=None):
+    """! @brief The stored rules. @param tags  the tagging service, or None."""
     q = "SELECT * FROM fs_rules" + (" WHERE enabled=1" if enabled_only else "") + " ORDER BY mode DESC, id"
-    return [row_rule(r) for r in db.execute(q).fetchall()]
+    return [row_rule(r, tags) for r in db.execute(q).fetchall()]
 
 
 def load_peers(db, enabled_only=True):
@@ -167,7 +183,8 @@ def load_peers(db, enabled_only=True):
 # -- matching ----------------------------------------------------------------
 
 class FileFacts:
-    """! @brief What the rules look at for one file."""
+    """! @brief What the rules look at for one file; `tags` is the tagging service's
+    [{"tag", "confirmed"}] of the file."""
     __slots__ = ("rel_path", "folder", "tags", "albums", "sha", "description", "received")
 
     def __init__(self, rel_path, tags, albums, sha="", description="", received=False):
@@ -180,9 +197,19 @@ class FileFacts:
         self.received = bool(received)
 
     @classmethod
-    def from_row(cls, row, received=False):
-        return cls(row["rel_path"], _loads(row["tags"], []), _loads(row["albums"], []),
+    def from_row(cls, row, received=False, tags=None):
+        """! @brief The facts of a files row; tags read through the tagging service
+        (`tags`, None while it is off: no tags)."""
+        return cls(row["rel_path"], file_tags(tags, row["rel_path"]), _loads(row["albums"], []),
                    row["sha256"] or "", row["description"] or "", received)
+
+
+def file_tags(tags, rel_path):
+    """! @brief A file's [{"tag", "confirmed"}] from the tagging service; [] while it is off."""
+    if tags is None:
+        return []
+    return [{"tag": str(t.get("tag") or ""), "confirmed": bool(t.get("confirmed"))}
+            for t in (tags.get(rel_path) or [])]
 
 
 def rule_matches(rule, facts, match_unconfirmed=False):
@@ -196,11 +223,13 @@ def rule_matches(rule, facts, match_unconfirmed=False):
     if kind == "album":
         return value in facts.albums
     if kind == "tag":
-        want = value.lower()
+        want = rule.get("tag_key") or ""
+        if not want:
+            return False
         for t in facts.tags:
-            if not match_unconfirmed and not common.tag_is_confirmed(t):
+            if not match_unconfirmed and not t["confirmed"]:
                 continue
-            if common.tag_name(t).lower() == want:
+            if t["tag"].casefold() == want:
                 return True
         return False
     return False
@@ -255,7 +284,7 @@ def signature(facts, albums_sent):
     """! @brief What the peer currently holds for this file. Any change re-sends."""
     h = hashlib.sha1()
     h.update(facts.sha.encode()); h.update(b"\0")
-    h.update(json.dumps(sorted(facts.tags)).encode()); h.update(b"\0")
+    h.update(json.dumps(sorted([t["tag"], t["confirmed"]] for t in facts.tags)).encode()); h.update(b"\0")
     h.update(facts.description.encode("utf-8", "replace")); h.update(b"\0")
     h.update(json.dumps(sorted(albums_sent)).encode()); h.update(b"\0")
     h.update(os.path.dirname(facts.rel_path).encode("utf-8", "replace"))
@@ -275,11 +304,12 @@ def albums_to_send(facts, rules, peer_id, share_all_albums=False):
 
 # -- candidate scan ----------------------------------------------------------
 
-def _coarse_sql(rules):
+def _coarse_sql(rules, tags=None):
     """! @brief A cheap WHERE that over-approximates every enabled share rule, so the
     planner doesn't walk a 200k-file library in Python on every pass. Block
     rules never widen the scan (they only remove). Returns (clause, params)
-    or ("0", []) when no share rule is enabled."""
+    or ("0", []) when no share rule is enabled. A tag rule uses the tagging
+    service's subquery (`tags`; none while it is off)."""
     ors, params = [], []
     for r in rules:
         if not r.get("enabled", 1) or r["mode"] != "share":
@@ -296,9 +326,10 @@ def _coarse_sql(rules):
         elif r["kind"] == "album":
             ors.append("(rel_path IN (SELECT rel_path FROM album_members WHERE album=?))")
             params.append(r["value"])
-        elif r["kind"] == "tag":
-            ors.append("(tags LIKE ? ESCAPE '\\')")
-            params.append("%" + _like(json.dumps(r["value"])[1:-1]) + "%")
+        elif r["kind"] == "tag" and tags is not None and r.get("tag_key"):
+            sub, sub_params = tags.files_with(r["value"])
+            ors.append(f"(rel_path IN ({sub}))")
+            params += list(sub_params)
     if not ors:
         return "0", []
     return "(" + " OR ".join(ors) + ")", params
@@ -317,43 +348,46 @@ def received_paths(db):
         "WHERE f.rel_path<>'' AND COALESCE(p.kind,'peer')<>'device'").fetchall()}
 
 
-def iter_candidates(db, rules):
-    """! @brief Yield FileFacts for every file some share rule might apply to."""
-    clause, params = _coarse_sql(rules)
+def iter_candidates(db, rules, tags=None):
+    """! @brief Yield FileFacts for every file some share rule might apply to.
+    @param tags  the tagging service, or None."""
+    clause, params = _coarse_sql(rules, tags)
     if clause == "0":
         return
     got = received_paths(db)
-    q = ("SELECT rel_path, tags, albums, sha256, description FROM files "
+    q = ("SELECT rel_path, albums, sha256, description FROM files "
          f"WHERE {clause} AND sha256 IS NOT NULL AND sha256<>'' ORDER BY rel_path")
     for row in db.execute(q, params):
-        yield FileFacts.from_row(row, received=row["rel_path"] in got)
+        yield FileFacts.from_row(row, received=row["rel_path"] in got, tags=tags)
 
 
-def facts_for(db, rel_path):
-    row = db.execute("SELECT rel_path, tags, albums, sha256, description FROM files "
+def facts_for(db, rel_path, tags=None):
+    """! @brief The FileFacts of one file, or None. @param tags  the tagging service, or None."""
+    row = db.execute("SELECT rel_path, albums, sha256, description FROM files "
                      "WHERE rel_path=?", (rel_path,)).fetchone()
     if row is None:
         return None
     got = db.execute("SELECT 1 FROM fs_received f JOIN fs_peers p ON p.id=f.peer_id "
                      "WHERE f.rel_path=? AND COALESCE(p.kind,'peer')<>'device'", (rel_path,)).fetchone()
-    return FileFacts.from_row(row, received=got is not None)
+    return FileFacts.from_row(row, received=got is not None, tags=tags)
 
 
 # -- planning ----------------------------------------------------------------
 
-def desired(db, cfg, rel_paths=None):
+def desired(db, cfg, rel_paths=None, tags=None):
     """! @brief -> {(rel_path, peer_id): (sig, sha, albums, reasons)} - the complete
-    current answer for either the whole library or a few paths."""
-    rules = load_rules(db)
+    current answer for either the whole library or a few paths.
+    @param tags  the tagging service, or None (tag rules match nothing)."""
+    rules = load_rules(db, tags=tags)
     peers = {p["id"] for p in load_peers(db)}
     reshare = bool(cfg.get("reshare_received"))
     unconf = bool(cfg.get("match_unconfirmed_tags"))
     share_all = bool(cfg.get("share_all_albums"))
     out = {}
     if rel_paths is None:
-        it = iter_candidates(db, rules)
+        it = iter_candidates(db, rules, tags)
     else:
-        it = (f for f in (facts_for(db, rp) for rp in rel_paths) if f is not None)
+        it = (f for f in (facts_for(db, rp, tags) for rp in rel_paths) if f is not None)
     for facts in it:
         for pid, why in peers_for_file(facts, rules, reshare_received=reshare,
                                        match_unconfirmed=unconf).items():
@@ -364,14 +398,14 @@ def desired(db, cfg, rel_paths=None):
     return out
 
 
-def plan(db, cfg, rel_paths=None):
+def plan(db, cfg, rel_paths=None, tags=None):
     """! @brief Reconcile fs_outbox with desired(). Returns counts.
 
     rel_paths=None does the whole library; a list limits the pass to those
     files (what upload/index events do). A pair that stops being desired
     becomes 'revoke' when revoke_on_unshare is on, else it is just forgotten.
     """
-    want = desired(db, cfg, rel_paths)
+    want = desired(db, cfg, rel_paths, tags)
     now = time.time()
     revoke = bool(cfg.get("revoke_on_unshare", True))
     if rel_paths is None:
@@ -416,11 +450,12 @@ def plan(db, cfg, rel_paths=None):
             "desired": len(want)}
 
 
-def preview(db, cfg, peer_id, limit=500):
+def preview(db, cfg, peer_id, limit=500, tags=None):
     """! @brief What a peer would see right now, with the rule that lets each file
-    through - the check the user runs before trusting a rule set."""
+    through - the check the user runs before trusting a rule set.
+    @param tags  the tagging service, or None."""
     out = []
-    for (rp, pid), (_sig, _sha, albums, why) in sorted(desired(db, cfg).items()):
+    for (rp, pid), (_sig, _sha, albums, why) in sorted(desired(db, cfg, tags=tags).items()):
         if pid != peer_id:
             continue
         out.append({"rel_path": rp, "albums": albums, "reasons": why})

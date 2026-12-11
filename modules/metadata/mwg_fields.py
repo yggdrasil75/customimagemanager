@@ -39,8 +39,8 @@ MWG_COLL_DESCRIPTION = (
 MWG_KW_DESCRIPTION = (
     "Metadata Working Group hierarchical-keywords metadata (Xmp.mwg-kw.*). A "
     "keyword tree (Applied flag + Children), which ExifTool unrolls to depth 6. "
-    "Leaf keywords fold into our booru tags on ingest; the hierarchy itself is "
-    "surfaced read-only."
+    "Read and written as a whole by the keyword contract (keywords.py); the "
+    "unrolled fields are surfaced read-only."
 )
 
 # MWG Composite tags: when reading, the first present source in this order
@@ -188,13 +188,13 @@ _MWG_COLL_FIELDS = [
      "CollectionInfo.CollectionURI."),
 ]
 
-# keywords, unrolled to depth 6 as ExifTool does; leaves feed tags
+# keywords, unrolled to depth 6 as ExifTool does; the tree is read / written by keywords.py
 _MWG_KW_FIELDS = [
     ("KeywordInfo", "string", False, None, None,
      "Struct root (KeywordInfo; tag ID 'Keywords'). The keyword tree."),
     ("Keywords", "string", False, None, None,
-     "The struct root as exiv2 names it (Xmp.mwg-kw.Keywords). A tag-tree rename "
-     "touching it moves its paths into lr:hierarchicalSubject and removes it."),
+     "The struct root as exiv2 names it (Xmp.mwg-kw.Keywords). Written as a whole "
+     "by the keyword contract (keywords.py)."),
     ("HierarchicalKeywords", "string", True, None, None,
      "Top-level KeywordStruct list (KeywordsHierarchy)."),
 ]
@@ -207,11 +207,11 @@ for _d in range(1, 7):
         _MWG_KW_FIELDS.append(
             (f"HierarchicalKeywords{_d}Children", "string", True, None, None,
              f"Children of the depth-{_d} keyword (KeywordStruct+)."))
-# leaf keywords, depth 6..1, fold into tags
+# keyword texts, depth 6..1: part of the keyword tree (keywords.py)
 for _d in range(6, 0, -1):
     _MWG_KW_FIELDS.append(
-        (f"HierarchicalKeywords{_d}", "string", True, "tags", None,
-         f"Depth-{_d} keyword text. Leaf keywords fold into our booru tags."))
+        (f"HierarchicalKeywords{_d}", "string", True, "keywords", None,
+         f"Depth-{_d} keyword text, a node of the keyword tree."))
 del _d
 
 def _build(fields, XMPField, type_map, force_writable=None):
@@ -231,7 +231,7 @@ def build_mwg_coll_fields(XMPField, type_map):
     return _build(_MWG_COLL_FIELDS, XMPField, type_map, force_writable=False)
 
 def build_mwg_kw_fields(XMPField, type_map):
-    """! @brief mwg-kw fields (read; leaves fold into tags)."""
+    """! @brief mwg-kw fields (read here; the tree is read / written by keywords.py)."""
     return _build(_MWG_KW_FIELDS, XMPField, type_map, force_writable=False)
 
 # -- region extension values: geometry, confidence, skeleton --
@@ -495,18 +495,6 @@ def parse_collections(xmp):
         if not k.startswith("Xmp.mwg-coll.Collections"):
             continue
         if k.endswith("mwg-coll:CollectionName") or "CollectionName" in k:
-            s = str(v).strip()
-            if s and s not in seen:
-                seen.add(s); out.append(s)
-    return out
-
-def parse_keyword_leaves(xmp):
-    """! @brief Leaf keywords of the mwg-kw tree at any depth, de-duplicated (fold into tags)."""
-    out, seen = [], set()
-    for k, v in xmp.items():
-        if not k.startswith("Xmp.mwg-kw."):
-            continue
-        if k.endswith("mwg-kw:Keyword"):
             s = str(v).strip()
             if s and s not in seen:
                 seen.add(s); out.append(s)

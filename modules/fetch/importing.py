@@ -8,8 +8,9 @@ share on top:
     Apple split an export over many zips and put a photo in one archive and
     its sidecar in another; paths inside the zips line up, so they merge);
   * is_media / is_video - what the upload pipeline accepts as photo/video;
-  * packet() - the upload-metadata dict for one photo: tags (incl.
-    favourite / archived / hidden flags and people's names), description,
+  * packet() - the upload-metadata dict for one photo: tags for the tagging
+    module (incl. favourite / archived / hidden flags and people's names in the
+    `people` namespace), description,
     named face regions, albums, and capture date + GPS as XMP, the last two
     only where the file carries none of its own (a camera's EXIF wins);
   * layout_meta() - the {year}/{month}/{folder} keys the folder template uses.
@@ -27,6 +28,9 @@ import time as _time
 from flask import jsonify, request
 
 from modules import ui_kit as _ui
+
+## @brief The tagging namespace people's names are imported into.
+PEOPLE_NS = "people"
 
 ## @brief The app's media-type registry (host.media), bound by the first importer's register.
 _MT = None
@@ -72,8 +76,11 @@ def packet(path, *, taken=None, gps=None, description="", tags=(), albums=(), fa
            archived=False, hidden=False, faces=(), people=(), opts=None, xmp_svc=None):
     """! @brief Upload metadata for one imported file. `opts` carries the user's
     choices: favorite_tag / archived_tag / hidden_tag ('' = don't tag),
-    people_prefix, source_tag, overwrite_dates. `xmp_svc` is the metadata
-    module's "xmp" service, which formats the date / GPS (None: neither is set)."""
+    source_tag, overwrite_dates. `xmp_svc` is the metadata module's "xmp" service,
+    which formats the date / GPS (None: neither is set).
+    The packet's `tags` are tag texts the upload hands to the tagging module (dropped
+    while it is off): people's names go to the `people` namespace, the rest as the
+    source wrote them (default namespace general)."""
     o = opts or {}
     out_tags = [t for t in tags if t]
     for flag, key, default in ((favorite, "favorite_tag", "favorite"), (archived, "archived_tag", "archived"),
@@ -81,8 +88,7 @@ def packet(path, *, taken=None, gps=None, description="", tags=(), albums=(), fa
         t = o.get(key, default)
         if flag and t:
             out_tags.append(t)
-    prefix = o.get("people_prefix", "people:")
-    out_tags += [f"{prefix}{p}" for p in people if p]
+    out_tags += [f"{PEOPLE_NS}:{p}" for p in people if p]
     if o.get("source_tag"):
         out_tags.append(o["source_tag"])
     regions = [{"class_name": "face", "region_name": f["name"], "cx": f["cx"], "cy": f["cy"], "w": f["w"],

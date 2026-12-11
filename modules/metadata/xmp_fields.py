@@ -34,7 +34,7 @@ class XMPField:
     is_list: bool = False  # bag / seq
     values: Optional[dict] = None  # enum {raw: label}
     note: str = ""  # hint shown in the editor
-    # app field this folds into at ingest (description, tags, rating, ...), or None
+    # app field this folds into at ingest (description, keywords, rating, ...), or None
     feeds: Optional[str] = None
 
     def label_for(self, raw):
@@ -72,7 +72,7 @@ def _try_int(v):
     except (TypeError, ValueError):
         return v
 
-# -- acdsee: read only. Caption -> description, Keywords -> tags, Rating -> rating;
+# -- acdsee: read only. Caption -> description, Keywords -> keywords, Rating -> rating;
 # DPP / RPP hold ACDSee's raw settings as XML --
 ACDSEE_FIELDS = [
     XMPField("Author",              TYPE_STRING),
@@ -86,8 +86,8 @@ ACDSEE_FIELDS = [
              note="Newer ACDSee raw-processing settings, XML in a lang-alt block."),
     XMPField("EditStatus",          TYPE_STRING),
     XMPField("FixtureIdentifier",   TYPE_STRING),
-    XMPField("Keywords",            TYPE_BAG, is_list=True, feeds="tags",
-             note="Appended to our tags on ingest. bag of strings (string/+)."),
+    XMPField("Keywords",            TYPE_BAG, is_list=True, feeds="keywords",
+             note="A copy of the flat keyword list (read with it, kept in step). bag of strings (string/+)."),
     XMPField("Notes",               TYPE_STRING),
     XMPField("ObjectCycle",         TYPE_STRING, values={
         "a": "Morning",
@@ -538,7 +538,7 @@ CRD_FIELDS = [
     XMPField("Whites2012",    TYPE_INTEGER),
 ]
 
-# -- dc: description -> description; subject is read directly as tags; creator,
+# -- dc: description -> description; subject is the flat keyword list; creator,
 # date and language are extracted by dc_extras() --
 DC_FIELDS = [
     XMPField("contributor", TYPE_STRING, is_list=True),
@@ -557,8 +557,8 @@ DC_FIELDS = [
     XMPField("relation",    TYPE_STRING, is_list=True),
     XMPField("rights",      TYPE_LANGALT),
     XMPField("source",      TYPE_STRING),
-    XMPField("subject",     TYPE_BAG, is_list=True,
-             note="Read directly as Xmp.dc.subject -> tags in read_metadata."),
+    XMPField("subject",     TYPE_BAG, is_list=True, feeds="keywords",
+             note="The flat keyword list (MWG Keywords), read / written by the keyword contract."),
     XMPField("title",       TYPE_LANGALT),
     XMPField("type",        TYPE_STRING, is_list=True),
 ]
@@ -599,7 +599,7 @@ DICOM_FIELDS = [
     XMPField("StudyPhysician",   TYPE_STRING),
 ]
 
-# -- digiKam: TagsList paths feed tags (leaf of A/B/C); the rest read only --
+# -- digiKam: TagsList holds keyword paths (A/B/C); the rest read only --
 DIGIKAM_FIELDS = [
     XMPField("CaptionsAuthorNames",    TYPE_LANGALT),
     XMPField("CaptionsDateTimeStamps", TYPE_LANGALT),
@@ -610,8 +610,8 @@ DIGIKAM_FIELDS = [
     XMPField("LensCorrectionSettings", TYPE_STRING),
     XMPField("PicasawebGPhotoId",      TYPE_STRING),
     XMPField("PickLabel",              TYPE_STRING),
-    XMPField("TagsList",               TYPE_BAG, is_list=True, feeds="tags",
-             note="Hierarchical A/B/C paths; leaf folded into our booru tags."),
+    XMPField("TagsList",               TYPE_BAG, is_list=True, feeds="keywords",
+             note="Hierarchical A/B/C keyword paths, read / written with the keywords."),
 ]
 
 # -- exif (EXIF in XMP): read only, mostly duplicates the binary EXIF. Measurement
@@ -791,15 +791,15 @@ EXIFEX_FIELDS = [
     XMPField("WaterDepth",         TYPE_REAL, note="rational"),
 ]
 
-# -- expressionmedia: Event -> event, CatalogSets -> catalog_sets, People -> tags;
+# -- expressionmedia: Event -> event, CatalogSets -> catalog_sets; People is a name list;
 # kept as editable copies, never written back --
 EXPRESSIONMEDIA_FIELDS = [
     XMPField("CatalogSets", TYPE_STRING, is_list=True, feeds="catalog_sets",
              note="Groups photo shoots. Read into our catalog_sets column."),
     XMPField("Event",       TYPE_STRING, feeds="event",
              note="Read into our editable event column."),
-    XMPField("People",      TYPE_STRING, is_list=True, feeds="tags",
-             note="Flat person names -> tags (no face boxes here)."),
+    XMPField("People",      TYPE_STRING, is_list=True,
+             note="Flat person names (no face boxes here)."),
     XMPField("Status",      TYPE_STRING,
              note="Contents unknown; surfaced read-only."),
 ]
@@ -856,7 +856,7 @@ HDRGAINMAP_FIELDS = [
 ]
 
 # -- prism (PRISM 3.0): mostly publishing fields, read only. Genre -> genre,
-# Keyword -> tags, HasAlternative / IsAlternativeOf -> alt_of, PageCount ->
+# Keyword -> keywords, HasAlternative / IsAlternativeOf -> alt_of, PageCount ->
 # page_count (written for comics). --
 PRISM_FIELDS = [
     XMPField("AcademicField",        TYPE_STRING, is_list=True),
@@ -915,8 +915,8 @@ PRISM_FIELDS = [
     XMPField("IssueTeaser",          TYPE_STRING),
     XMPField("IssueType",            TYPE_STRING),
     XMPField("IsTranslationOf",      TYPE_STRING),
-    XMPField("Keyword",              TYPE_STRING, is_list=True, feeds="tags",
-             note="Rolled into our booru tags on ingest."),
+    XMPField("Keyword",              TYPE_STRING, is_list=True, feeds="keywords",
+             note="A copy of the flat keyword list (read with it, kept in step)."),
     XMPField("KillDate",             TYPE_STRING, note="Struct root (prismKillDate)."),
     XMPField("KillDateA-platform",   TYPE_STRING),
     XMPField("KillDateDate",         TYPE_DATE),
@@ -1032,11 +1032,11 @@ PHOTOSHOP_FIELDS = [
              note="When the photo was taken (ISO 8601, with offset); written by the date editor."),
 ]
 
-## @brief Lightroom: hierarchicalSubject holds keyword paths "A|B|C". The app keeps
-# the leaf in dc:subject (flat tags, search) and the full path here (tag tree).
+## @brief Lightroom: hierarchicalSubject holds keyword paths "A|B|C", read and written
+# with the keywords (keywords.py hierarchies).
 LR_FIELDS = [
-    XMPField("hierarchicalSubject", TYPE_BAG, writable=True, is_list=True, feeds="tags",
-             note="Keyword paths A|B|C; the leaf folds into tags, the path feeds the tag tree."),
+    XMPField("hierarchicalSubject", TYPE_BAG, writable=True, is_list=True, feeds="keywords",
+             note="Keyword paths A|B|C, read / written with the keywords."),
     XMPField("weightedFlatSubject", TYPE_BAG, is_list=True),
     XMPField("privateRTKInfo",      TYPE_STRING),
 ]
@@ -1072,7 +1072,7 @@ XMP_NAMESPACES = [
     XMPNamespace(
         "acdsee", "ACDSee",
         "ACD Systems catalog metadata. Retrieval-only in this project; "
-        "Caption feeds description, Keywords feed tags, Rating feeds rating.",
+        "Caption feeds description, Keywords copy the keywords, Rating feeds rating.",
         uri="http://ns.acdsee.com/iptc/1.0/",
         fields=ACDSEE_FIELDS, mapped=True,
     ),
@@ -1120,7 +1120,7 @@ XMP_NAMESPACES = [
     XMPNamespace(
         "dc", "Dublin Core",
         "Standard descriptive metadata. description feeds our description; "
-        "subject is read directly into tags; creator/date/language are surfaced "
+        "subject is the flat keyword list; creator/date/language are surfaced "
         "(no columns yet to fold them into).",
         uri="http://purl.org/dc/elements/1.1/",
         fields=DC_FIELDS, mapped=True,
@@ -1141,8 +1141,8 @@ XMP_NAMESPACES = [
     ),
     XMPNamespace(
         "digiKam", "digiKam",
-        "digiKam photo-manager metadata. TagsList (hierarchical keyword tree) "
-        "feeds our booru tags (leaf of each path); everything else read-only.",
+        "digiKam photo-manager metadata. TagsList (hierarchical keyword paths) "
+        "is read / written with the keywords; everything else read-only.",
         uri="http://www.digikam.org/ns/1.0/",
         fields=DIGIKAM_FIELDS, mapped=True,
     ),
@@ -1165,7 +1165,7 @@ XMP_NAMESPACES = [
     XMPNamespace(
         "expressionmedia", "Expression Media",
         "Microsoft Expression Media catalog metadata. A read source for our "
-        "editable event and catalog_sets columns; People feeds tags; Status is "
+        "editable event and catalog_sets columns; People and Status are "
         "read-only.",
         uri="http://ns.microsoft.com/expressionmedia/1.0/",
         fields=EXPRESSIONMEDIA_FIELDS, mapped=True,
@@ -1213,8 +1213,7 @@ XMP_NAMESPACES = [
     XMPNamespace(
         "lr", "Lightroom",
         "Adobe Lightroom keywords. hierarchicalSubject holds keyword paths "
-        "(A|B|C): the leaf folds into our tags and the path feeds the tag tree; "
-        "a tag typed as a path (a/b/c) is written here.",
+        "(A|B|C), read and written with the keywords.",
         uri="http://ns.adobe.com/lightroom/1.0/",
         fields=LR_FIELDS, mapped=True,
     ),
@@ -1228,7 +1227,7 @@ XMP_NAMESPACES = [
         "prism", "PRISM (publishing)",
         "Publishing Requirements for Industry Standard Metadata 3.0. Mostly "
         "journal/magazine publishing fields, surfaced read-only. Genre feeds our "
-        "genre column, Keyword rolls into tags, HasAlternative/IsAlternativeOf "
+        "genre column, Keyword copies the keywords, HasAlternative/IsAlternativeOf "
         "feed the alt_of variant links, and PageCount is bidirectional (written "
         "into a comic's cover page, read back for the page count).",
         uri="http://prismstandard.org/namespaces/basic/3.0/",

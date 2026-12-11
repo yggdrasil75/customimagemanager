@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -270,7 +271,7 @@ def test_foreign_tool_calls_go_back_to_the_ui(client, kobold):
 
 def test_edits_wait_for_approval(app, client, kobold, accounts, upload):
     alice, bob = accounts["kc_alice"], accounts["kc_bob"]
-    perms = {"data.upload": "write", "annot.tags": "write", "chat.edit": "write"}
+    perms = {"data.upload": "write", "tagging": "write", "chat.edit": "write"}
     with as_(app, alice, **perms):
         rel = upload("kcedit.png", seed=33)
         kobold.replies = [{"tool_calls": [tool_call("propose_tags", {"paths": [rel], "add": ["kcsunset"]})]},
@@ -289,8 +290,8 @@ def test_edits_wait_for_approval(app, client, kobold, accounts, upload):
     with as_(app, alice, **perms):
         j = client.post(f"/api/kobold_chat/actions/{aid}/approve").get_json()
         assert j["success"] and j["action"]["status"] == "done", j
-        row = app.module_host.db().execute("SELECT tags FROM files WHERE rel_path=?", (rel,)).fetchone()
-        assert "kcsunset" in (row["tags"] or "")
+        tg = app.module_host.get_service("tagging")
+        assert {"tag": "general:kcsunset", "confirmed": True} in tg.get(rel), "approved tags are confirmed"
         # approving twice does nothing more
         assert client.post(f"/api/kobold_chat/actions/{aid}/approve").get_json()["action"]["status"] == "done"
 
@@ -428,3 +429,65 @@ def test_down_page_when_stopped(client, kobold, host):
     host.get_service("kobold")["running"] = lambda: False
     r = client.get("/chat/")
     assert r.status_code == 503 and b"not running" in r.get_data()
+
+@pytest.fixture
+def kc_jpeg(app, host):
+    """! @brief An indexed JPEG in a public folder (no upload, so no cjxl needed)."""
+    folder = "kc_tags_test"
+    os.makedirs(os.path.join(app.MEDIA_DIR, folder), exist_ok=True)
+    rel = f"{folder}/kctagged.jpg"
+    Image.new("RGB", (16, 12), (40, 90, 10)).save(os.path.join(app.MEDIA_DIR, rel), "JPEG")
+    host.core.index_file(rel, force=True)
+    yield rel
+    app._purge_file_everywhere(rel)
+    shutil.rmtree(os.path.join(app.MEDIA_DIR, folder), ignore_errors=True)
+
+
+def test_tag_tools_go_through_tagging(app, client, accounts, kc_jpeg, monkeypatch):
+    tg = app.module_host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    rel = kc_jpeg
+    tg.set(rel, ["kcbeach", {"tag": "character:kcana", "confirmed": False}])
+    tools = app.module_host.get_service("kobold_chat")["tools"]
+
+    def run(*calls, **perms):
+        with as_(app, accounts["kc_alice"], **perms):
+            with app.app.test_request_context("/"):
+                app.app.preprocess_request()
+                out = [json.loads(tools.call(name, args)["text"]) for name, args in calls]
+                return out, {d["function"]["name"] for d in tools.definitions()}
+
+    (info, hit, word), names = run(("file_info", {"path": rel}), ("search_library", {"tag": "kcbeach"}),
+                                   ("search_library", {"text": "kcana"}), tagging="read")
+    assert info["tags"] == ["kcbeach", "character:kcana (suggested)"]
+    assert [e["path"] for e in hit["results"]] == [rel]
+    assert rel in [e["path"] for e in word["results"]], "free text matches tag names"
+    assert "propose_tags" not in names
+    # without the tagging feature: no tags shown
+    (info,), _names = run(("file_info", {"path": rel}), tagging="block")
+    assert info["tags"] == []
+    # tagging off: no tag proposals offered at all
+    monkeypatch.setattr(app.module_host, "feature_api", lambda key: None)
+    _out, names = run(tagging="write", **{"chat.edit": "write"})
+    assert "propose_tags" not in names
+
+
+def test_tag_proposal_is_applied_through_tagging(app, client, kobold, accounts, kc_jpeg):
+    tg = app.module_host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    rel = kc_jpeg
+    perms = {"tagging": "write", "chat.edit": "write"}
+    with as_(app, accounts["kc_alice"], **perms):
+        kobold.replies = [{"tool_calls": [tool_call("propose_tags", {"paths": [rel],
+                                                                     "add": ["kcdusk", "location:pt| porto"]})]},
+                          {"content": "proposed"}]
+        client.post("/chat/v1/chat/completions", json={"messages": [{"role": "user", "content": "tag"}]})
+        out = json.loads([m for m in kobold.requests[1]["messages"] if m["role"] == "tool"][0]["content"])
+        assert out["status"] == "pending", out
+        assert tg.get(rel) == []
+        j = client.post(f"/api/kobold_chat/actions/{out['action_id']}/approve").get_json()
+        assert j["success"] and j["action"]["status"] == "done", j
+    assert tg.get(rel) == [{"tag": "general:kcdusk", "confirmed": True},
+                           {"tag": "location:pt|porto", "confirmed": True}]

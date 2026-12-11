@@ -82,13 +82,11 @@ from html.parser import HTMLParser
 
 
 import numpy as np
-import base64 as _b64
 import shutil as _sh
 import tempfile
 from urllib.parse import quote as _quote, unquote as _unquote
 
 from optional_deps import optional_import
-from .book_meta_write import EMBEDDED_FMTS, opf_name, read_pdf_xmp
 # Format backends are optional; each extractor checks its flag and reports
 # 'needs_backend' rather than failing the module.
 fitz, _HAVE_FITZ = optional_import("pymupdf", quiet=True)   # PyMuPDF (new name)
@@ -146,24 +144,6 @@ UPLOADABLE_BOOK_EXTS = UNAMBIGUOUS_BOOK_EXTS | KIND_AMBIGUOUS_BOOK_EXTS
 # sidecar, never a book) and "is this a page image", so stored formats chosen
 # in Settings -> Media are recognised here without a second extension list.
 _media = None
-
-_comicinfo = None    # fn() -> the comics module's "comicinfo" service or None
-
-
-def bind_comicinfo(getter):
-    """! @brief How to reach the comics module's ComicInfo reader (a getter,
-    because comics may register after books, or be off)."""
-    global _comicinfo
-    _comicinfo = getter
-
-
-def comicinfo_service():
-    """! @brief The "comicinfo" service, or None when comics is off."""
-    try:
-        return _comicinfo() if _comicinfo else None
-    except Exception:
-        return None
-
 
 _encoding = None     # fn() -> the core "encoding" service (reads .7z on any py7zr)
 
@@ -645,7 +625,7 @@ def ensure_tables(db):
             identifiers  TEXT DEFAULT '{}',   -- JSON dict (asin, ao3, goodreads...)
             description  TEXT DEFAULT '',
             subjects     TEXT DEFAULT '[]',   -- JSON list (publisher's own)
-            tags         TEXT DEFAULT '[]',   -- JSON list (user's)
+            tags         TEXT DEFAULT '[]',   -- unused: tags are the tagging module's (old DBs keep it)
             rating       INTEGER DEFAULT 0,
             -- derived --
             page_count   INTEGER,
@@ -811,6 +791,28 @@ def walk_candidates(media_dir: str):
 # 6. METADATA EXTRACTION
 # ==============================================================================
 
+# A book file's own metadata (OPF, PDF Info + XMP, FB2, DOCX, HTML, ComicInfo, the
+# XMP sidecar) is read and written by the book_metadata module; this section adds
+# what the library itself works out (page counts and covers of comic archives, a
+# title / author from the file name, where the book came from).
+
+_book_metadata = None    # fn() -> the book_metadata service (bound in register())
+
+
+def bind_book_metadata(getter):
+    """! @brief How to reach the book_metadata service (a getter, bound in register())."""
+    global _book_metadata
+    _book_metadata = getter
+
+
+def book_metadata():
+    """! @brief The book_metadata service, or None."""
+    try:
+        return _book_metadata() if _book_metadata else None
+    except Exception:
+        return None
+
+
 _EMPTY_META = {
     'title': '', 'authors': [], 'series': '', 'series_index': None,
     'publisher': '', 'published': '', 'language': '', 'isbn': '',
@@ -818,35 +820,28 @@ _EMPTY_META = {
     'page_count': None, 'cover_bytes': None, 'source': '', 'rating': None,
 }
 
+
 def read_metadata(abs_path: str, fmt: str) -> dict:
-    """! @brief Normalise metadata from any format into one flat dict. Never raises."""
-    meta = dict(_EMPTY_META)
-    meta['identifiers'] = {}
-    meta['authors'] = []
-    meta['subjects'] = []
-    try:
-        if fmt == 'epub':
-            _meta_epub(abs_path, meta)
-        elif fmt == 'opf-folder':
-            _meta_opf_folder(abs_path, meta)
-        elif fmt == 'pdf':
-            _meta_pdf(abs_path, meta)
-        elif fmt in ('cbz', 'cbr', 'cb7', 'cbt', 'cba'):
-            _meta_comic(abs_path, fmt, meta)
-        elif fmt == 'fb2':
-            _meta_fb2(abs_path, meta)
-        elif fmt in ('mobi', 'azw3', 'palmdoc'):
-            _meta_mobi(abs_path, meta)
-        elif fmt == 'docx':
-            _meta_docx(abs_path, meta)
-        elif fmt == 'html':
-            _meta_html(abs_path, meta)
-        elif fmt == 'text':
-            _meta_text(abs_path, meta)
-    except Exception:
-        pass
-    _fill_from_calibre_opf(abs_path, fmt, meta)
-    _overlay_sidecar(abs_path, fmt, meta)
+    """! @brief The book's metadata as the shelf indexes it: what the file says (the
+    book_metadata service), the pages and cover of a comic archive, and a title /
+    author / source guessed from the path where the file says nothing. Never raises."""
+    svc = book_metadata()
+    meta = None
+    if svc is not None:
+        try:
+            meta = svc.read(abs_path, fmt=fmt)
+        except Exception:
+            meta = None
+    if meta is None:
+        meta = dict(_EMPTY_META, identifiers={}, authors=[], subjects=[])
+    if fmt in COMIC_FORMATS:
+        try:
+            pages = comic_page_names(abs_path, fmt)
+            meta['page_count'] = len(pages)
+            if pages and not meta.get('cover_bytes'):
+                meta['cover_bytes'] = comic_page_bytes(abs_path, fmt, pages[0])
+        except Exception:
+            pass
 
     if not meta['title']:
         meta['title'] = _title_from_filename(abs_path)
@@ -858,226 +853,16 @@ def read_metadata(abs_path: str, fmt: str) -> dict:
         meta['source'] = _guess_source(abs_path, meta)
     return meta
 
-def calibre_opf(abs_path: str) -> str | None:
-    """! @brief The metadata.opf a calibre library keeps beside a book: the one .opf in the
-    book's folder, when that folder isn't an unpacked book (no chapters beside it)."""
-    d = os.path.dirname(abs_path)
-    try:
-        files = os.listdir(d)
-    except OSError:
-        return None
-    opfs = [f for f in files if f.lower().endswith('.opf')]
-    if len(opfs) != 1 or any(_ext(f) in ('.htm', '.html', '.xhtml') for f in files) \
-            or {f.lower() for f in files} & {'mimetype', 'container.xml', 'toc.ncx'}:
-        return None
-    return os.path.join(d, opfs[0])
-
-def _fill_from_calibre_opf(abs_path: str, fmt: str, meta: dict):
-    """! @brief Fill what the file itself doesn't say (title, authors, series, cover...)
-    from a calibre metadata.opf beside it. Only gaps: the file's own metadata, and the
-    edits this app writes into it, win."""
-    if fmt == 'opf-folder':
-        return
-    opf = calibre_opf(abs_path)
-    if not opf:
-        return
-    got = dict(_EMPTY_META, identifiers={}, authors=[], subjects=[])
-    _meta_opf_folder(opf, got)
-    for k, v in got.items():
-        if k == 'identifiers':
-            for ik, iv in v.items():
-                meta['identifiers'].setdefault(ik, iv)
-        elif v not in (None, '', [], {}) and meta.get(k) in (None, '', [], {}):
-            meta[k] = v
-
-def _overlay_sidecar(abs_path: str, fmt: str, meta: dict):
-    """! @brief Formats with no embedded metadata home (MOBI, plain text, ...)
-    keep edited fields in the app's XMP sidecar; read them back over what the
-    file itself says. Formats that embed their metadata ignore the sidecar."""
-    if fmt in EMBEDDED_FMTS:
-        return
-    side = os.path.splitext(abs_path)[0] + '.xmp'
-    if not os.path.exists(side):
-        return
-    try:
-        with open(side, encoding='utf-8', errors='replace') as f:
-            x = f.read()
-    except Exception:
-        return
-    def items(tag):
-        m = re.search(rf'<{tag}>(.*?)</{tag}>', x, re.S)
-        if m:
-            lis = re.findall(r'<rdf:li[^>]*>(.*?)</rdf:li>', m.group(1), re.S)
-            return [_html.unescape(v).strip() for v in lis] or [_html.unescape(m.group(1)).strip()]
-        m = re.search(rf'\s{tag}="([^"]*)"', x)
-        return [_html.unescape(m.group(1)).strip()] if m else []
-    v = items('dc:title')
-    if v and v[0]:
-        meta['title'] = v[0]
-    v = items('dc:creator')
-    if v:
-        meta['authors'] = [a for a in v if a]
-    for tag, key in (('dc:publisher', 'publisher'), ('dc:date', 'published'),
-                     ('dc:language', 'language'), ('dc:source', 'source'),
-                     ('prism:SeriesTitle', 'series')):
-        v = items(tag)
-        if v and v[0]:
-            meta[key] = v[0][:10] if key == 'published' else v[0]
-    v = items('prism:ISBN')
-    if v and v[0]:
-        meta['isbn'] = re.sub(r'[^0-9Xx]', '', v[0])
-    v = items('prism:SeriesNumber')
-    if v and v[0]:
-        try:
-            meta['series_index'] = float(v[0])
-        except ValueError:
-            pass
-    v = items('prism:Genre')
-    if v:
-        meta['subjects'] = [s for s in v if s]
-    # the user's tags (MWG Keywords) and the description
-    side_kw = _sidecar_kw(abs_path)
-    if side_kw["keywords"] is not None:
-        meta['tags'] = side_kw["keywords"]
-    if side_kw["description"]:
-        meta['description'] = side_kw["description"]
-
-
-def _sidecar_kw(abs_path: str) -> dict:
-    """! @brief {"keywords", "description"} from the sidecar (None = not there)."""
-    try:
-        from modules.metadata import mwg_sync
-        return mwg_sync.sidecar_values(abs_path)
-    except Exception:
-        return {"keywords": None, "description": None}
 
 def embedded_metadata(abs_path: str, fmt: str) -> list[dict]:
-    """! @brief The metadata the FILE carries, listed raw: [{group, key, value}].
-    This is what the format tab shows (EPUB / MOBI / PDF / FB2 / DOCX /
-    ComicInfo); the Book tab holds the normalised, editable DB copy. Plain
-    text and HTML carry nothing, so they return [] and get no tab. Never
-    raises."""
-    out = []
-    add = lambda g, k, v: out.append({"group": g, "key": k, "value": str(v).strip()}) \
-        if v not in (None, "", [], {}) else None
+    """! @brief The metadata the FILE carries, listed raw ([{group, key, value}]), from
+    the book_metadata service; [] without it."""
+    svc = book_metadata()
     try:
-        if fmt in ('epub', 'opf-folder'):
-            if fmt == 'epub':
-                with zipfile.ZipFile(abs_path) as z:
-                    name = _epub_opf_name(z)
-                    root = ET.fromstring(z.read(name)) if name else None
-                    add("Package", "files", len(z.namelist()))
-            else:
-                root = ET.parse(abs_path).getroot()
-            if root is not None:
-                add("Package", "version", root.get("version"))
-                add("Package", "unique-identifier", root.get("unique-identifier"))
-                for el in root.iter():
-                    if el.tag.startswith(_DC):
-                        key = el.tag[len(_DC):]
-                        qual = el.get(_OPF + 'role') or el.get('role') or \
-                            el.get(_OPF + 'scheme') or el.get('scheme') or el.get(_OPF + 'event')
-                        add("Dublin Core", f"{key} ({qual})" if qual else key, el.text)
-                    elif el.tag == _OPF + 'meta':
-                        add("OPF meta", el.get('name') or el.get('property') or 'meta',
-                            el.get('content') or el.text)
-                add("Package", "manifest items", sum(1 for e in root.iter(_OPF + 'item')))
-                add("Package", "spine items", sum(1 for e in root.iter(_OPF + 'itemref')))
-        elif fmt == 'pdf':
-            doc = _open_pdf(abs_path)
-            if doc is not None:
-                try:
-                    for k, v in (doc.metadata or {}).items():
-                        add("Info", k, v)
-                    add("Document", "pages", doc.page_count)
-                    add("Document", "encrypted", "yes" if getattr(doc, "is_encrypted", False) else "")
-                finally:
-                    doc.close()
-        elif fmt in ('mobi', 'azw3', 'palmdoc'):
-            _raw_mobi(abs_path, add)
-        elif fmt == 'fb2':
-            root = ET.parse(abs_path).getroot()
-            for block in root.iter():
-                if not block.tag.endswith('}description'):
-                    continue
-                for section in block:                       # title-info, document-info, publish-info...
-                    g = section.tag.split('}')[-1]
-                    for el in section:
-                        k = el.tag.split('}')[-1]
-                        if k == 'author' or k == 'translator':
-                            add(g, k, ' '.join((c.text or '').strip() for c in el if c.text))
-                        elif k == 'sequence':
-                            add(g, k, ' '.join(f"{a}={v}" for a, v in el.attrib.items()))
-                        elif k == 'annotation':
-                            add(g, k, _strip_tags(ET.tostring(el, encoding='unicode')))
-                        else:
-                            add(g, k, el.text)
-        elif fmt == 'docx':
-            with zipfile.ZipFile(abs_path) as z:
-                for part, g in (('docProps/core.xml', 'Core'), ('docProps/app.xml', 'App')):
-                    try:
-                        root = ET.fromstring(z.read(part))
-                    except Exception:
-                        continue
-                    for el in root:
-                        add(g, el.tag.split('}')[-1], el.text)
-        elif fmt == 'cbz':
-            with zipfile.ZipFile(abs_path) as z:
-                for n in z.namelist():
-                    if os.path.basename(n).lower() == 'comicinfo.xml':
-                        for el in ET.fromstring(z.read(n)):
-                            add("ComicInfo", el.tag.split('}')[-1], el.text)
-                        break
+        return svc.embedded(abs_path, fmt=fmt) if svc is not None else []
     except Exception:
-        pass
-    return out
+        return []
 
-# EXTH record names (MobileRead wiki); unknown ids are shown by number.
-_EXTH = {100: 'author', 101: 'publisher', 102: 'imprint', 103: 'description', 104: 'isbn',
-         105: 'subject', 106: 'published', 107: 'review', 108: 'contributor', 109: 'rights',
-         110: 'subject code', 111: 'type', 112: 'source', 113: 'asin', 114: 'version',
-         117: 'adult', 118: 'retail price', 119: 'retail price currency', 125: 'resource count',
-         129: 'KF8 cover URI', 200: 'dictionary short name', 204: 'creator software',
-         205: 'creator major', 206: 'creator minor', 207: 'creator build', 208: 'watermark',
-         501: 'cde type', 502: 'last update', 503: 'updated title', 504: 'asin',
-         524: 'language', 525: 'writing mode', 527: 'page progression', 535: 'creator build number'}
-_EXTH_INT = {114, 125, 204, 205, 206, 207, 535}
-
-def _raw_mobi(path, add):
-    with open(path, 'rb') as f:
-        data = f.read(4096)
-        rec0_off = struct.unpack('>I', data[78:82])[0]
-        f.seek(rec0_off)
-        rec0 = f.read(16384)
-    add("PDB", "name", data[:32].split(b'\0')[0].decode('latin-1', 'replace'))
-    add("PDB", "type/creator", data[60:68].decode('latin-1', 'replace'))
-    if rec0[16:20] != b'MOBI':
-        return
-    header_len = struct.unpack('>I', rec0[20:24])[0]
-    add("MOBI", "type", struct.unpack('>I', rec0[24:28])[0])
-    add("MOBI", "encoding", {1252: 'cp1252', 65001: 'utf-8'}.get(struct.unpack('>I', rec0[28:32])[0], ''))
-    add("MOBI", "version", struct.unpack('>I', rec0[36:40])[0])
-    name_off, name_len = struct.unpack('>II', rec0[0x54:0x5C])
-    if name_len and name_off + name_len <= len(rec0):
-        add("MOBI", "full name", rec0[name_off:name_off + name_len].decode('utf-8', 'replace'))
-    if not (struct.unpack('>I', rec0[0x80:0x84])[0] & 0x40):
-        return
-    exth = 16 + header_len
-    if rec0[exth:exth + 4] != b'EXTH':
-        return
-    count = struct.unpack('>I', rec0[exth + 8:exth + 12])[0]
-    pos = exth + 12
-    for _ in range(count):
-        rec_type, rec_len = struct.unpack('>II', rec0[pos:pos + 8])
-        payload = rec0[pos + 8:pos + rec_len]
-        if rec_type in _EXTH_INT and len(payload) == 4:
-            val = struct.unpack('>I', payload)[0]
-        elif rec_type in (201, 202, 203, 121, 131, 300):     # offsets / binary
-            val = ''
-        else:
-            val = payload.decode('utf-8', 'replace')
-        add("EXTH", _EXTH.get(rec_type, f"#{rec_type}"), val)
-        pos += rec_len
 
 def _title_from_filename(path: str) -> str:
     stem = os.path.splitext(os.path.basename(path))[0]
@@ -1114,107 +899,27 @@ def _guess_source(path: str, meta: dict) -> str:
         return 'ffn'
     return ''
 
-# -- epub ----------------------------------------------------------------------
-_DC = '{http://purl.org/dc/elements/1.1/}'
+
+## @brief Format ids of comic archives (their pages are read here).
+COMIC_FORMATS = ('cbz', 'cbr', 'cb7', 'cbt', 'cba')
+
 _OPF = '{http://www.idpf.org/2007/opf}'
 
-def _meta_epub(path: str, meta: dict):
-    with zipfile.ZipFile(path) as z:
-        opf_name = _epub_opf_name(z)
-        if not opf_name:
-            return
-        root = ET.fromstring(z.read(opf_name))
-        _parse_opf(root, meta)
-        cover = _epub_cover_name(z, root, opf_name)
-        if cover:
-            try:
-                meta['cover_bytes'] = z.read(cover)
-            except Exception:
-                pass
 
 def _epub_opf_name(z: zipfile.ZipFile) -> str | None:
-    return opf_name(z)
+    """! @brief The OPF package document's path inside an EPUB zip."""
+    try:
+        container = ET.fromstring(z.read("META-INF/container.xml"))
+        for rf in container.iter():
+            if rf.tag.endswith("rootfile") and rf.get("full-path"):
+                return rf.get("full-path")
+    except Exception:
+        pass
+    return next((n for n in z.namelist() if n.lower().endswith(".opf")), None)
 
-def _parse_opf(root: ET.Element, meta: dict):
-    for el in root.iter():
-        tag = el.tag
-        txt = (el.text or '').strip()
-        if tag == _DC + 'title' and txt and not meta['title']:
-            meta['title'] = txt
-        elif tag == _DC + 'creator' and txt:
-            role = el.get(_OPF + 'role') or el.get('role') or ''
-            if role in ('', 'aut'):
-                meta['authors'].append(txt)
-        elif tag == _DC + 'publisher' and txt:
-            meta['publisher'] = txt
-        elif tag == _DC + 'date' and txt and not meta['published']:
-            meta['published'] = txt[:10]
-        elif tag == _DC + 'language' and txt:
-            meta['language'] = txt
-        elif tag == _DC + 'description' and txt:
-            meta['description'] = _strip_tags(txt)
-        elif tag == _DC + 'subject' and txt:
-            meta['subjects'].append(txt)
-        elif tag == _DC + 'source' and txt and not meta['source']:
-            meta['source'] = txt
-        elif tag == _DC + 'identifier' and txt:
-            scheme = (el.get(_OPF + 'scheme') or el.get('scheme') or '').lower()
-            if scheme == 'isbn' or txt.lower().startswith('urn:isbn'):
-                meta['isbn'] = re.sub(r'[^0-9Xx]', '', txt)[-13:]
-            elif scheme:
-                meta['identifiers'][scheme] = txt
-            else:
-                meta['identifiers'].setdefault('uid', txt)
-        elif tag == _OPF + 'meta':
-            name = (el.get('name') or el.get('property') or '').lower()
-            content = el.get('content') or txt
-            if not content:
-                continue
-            if name in ('calibre:series', 'belongs-to-collection'):
-                meta['series'] = content
-            elif name in ('calibre:series_index', 'group-position'):
-                try:
-                    meta['series_index'] = float(content)
-                except ValueError:
-                    pass
-            elif name == 'calibre:rating':
-                try:
-                    meta['rating'] = int(round(float(content) / 2))
-                except ValueError:
-                    pass
-    # de-dupe authors, preserve order
-    seen, out = set(), []
-    for a in meta['authors']:
-        if a not in seen:
-            seen.add(a)
-            out.append(a)
-    meta['authors'] = out
-
-def _epub_cover_name(z, opf_root, opf_name) -> str | None:
-    base = os.path.dirname(opf_name)
-    cover_id = None
-    for el in opf_root.iter():
-        if el.tag == _OPF + 'meta' and (el.get('name') or '').lower() == 'cover':
-            cover_id = el.get('content')
-    manifest = {}
-    for el in opf_root.iter():
-        if el.tag == _OPF + 'item':
-            manifest[el.get('id')] = (el.get('href'), el.get('media-type') or '')
-    if cover_id and cover_id in manifest:
-        href = manifest[cover_id][0]
-        if href:
-            return _zip_join(base, href, z)
-    # properties="cover-image" (epub3)
-    for el in opf_root.iter():
-        if el.tag == _OPF + 'item' and 'cover-image' in (el.get('properties') or ''):
-            return _zip_join(base, el.get('href'), z)
-    # last resort: a manifest image whose name says cover
-    for _id, (href, mt) in manifest.items():
-        if href and mt.startswith('image/') and 'cover' in href.lower():
-            return _zip_join(base, href, z)
-    return None
 
 def _zip_join(base, href, z) -> str | None:
+    """! @brief A manifest href resolved against the OPF's folder, as a zip member name."""
     if not href:
         return None
     cand = os.path.normpath(os.path.join(base, href)).replace('\\', '/')
@@ -1225,64 +930,16 @@ def _zip_join(base, href, z) -> str | None:
         return href
     return None
 
-def _meta_opf_folder(opf_path: str, meta: dict):
-    try:
-        root = ET.parse(opf_path).getroot()
-    except Exception:
-        return
-    _parse_opf(root, meta)
-    d = os.path.dirname(opf_path)
-    for cand in ('cover.jpg', 'cover.jpeg', 'cover.png'):
-        p = os.path.join(d, cand)
-        if os.path.exists(p):
-            try:
-                with open(p, 'rb') as f:
-                    meta['cover_bytes'] = f.read()
-            except Exception:
-                pass
-            break
-
-# -- pdf -----------------------------------------------------------------------
-def _meta_pdf(path: str, meta: dict):
-    doc = _open_pdf(path)
-    if doc is None:
-        return
-    try:
-        info = doc.metadata or {}
-        meta['title'] = (info.get('title') or '').strip()
-        author = (info.get('author') or '').strip()
-        if author:
-            meta['authors'] = [a.strip() for a in re.split(r'[;&]| and ', author) if a.strip()]
-        # Info has no publisher slot ("producer" is the software that made the
-        # PDF); publisher, date, language, series and ISBN come from the XMP.
-        meta['description'] = (info.get('subject') or '').strip()
-        kw = (info.get('keywords') or '').strip()
-        if kw:
-            meta['subjects'] = [k.strip() for k in re.split(r'[,;]', kw) if k.strip()]
-        meta['page_count'] = doc.page_count
-        try:
-            read_pdf_xmp(doc.get_xml_metadata() or '', meta)
-        except Exception:
-            pass
-        try:
-            pix = doc.load_page(0).get_pixmap(dpi=96)
-            meta['cover_bytes'] = pix.tobytes('jpeg') if hasattr(pix, 'tobytes') \
-                else pix.getImageData('jpeg')
-        except Exception:
-            pass
-    finally:
-        try:
-            doc.close()
-        except Exception:
-            pass
 
 def _open_pdf(path):
+    """! @brief The PDF opened with PyMuPDF, or None."""
     if not _HAVE_FITZ:
         return None
     try:
         return fitz.open(path)
     except Exception:
         return None
+
 
 # -- comic archives ------------------------------------------------------------
 def comic_page_names(abs_path: str, fmt: str) -> list[str]:
@@ -1333,277 +990,6 @@ def comic_page_bytes(abs_path: str, fmt: str, name: str) -> bytes | None:
     except Exception:
         return None
     return None
-
-def _meta_comic(path: str, fmt: str, meta: dict):
-    pages = comic_page_names(path, fmt)
-    meta['page_count'] = len(pages)
-    if pages:
-        meta['cover_bytes'] = comic_page_bytes(path, fmt, pages[0])
-    # ComicInfo.xml is the de-facto standard metadata file inside cb* archives.
-    data = None
-    svc = comicinfo_service()
-    try:
-        if svc:
-            data = svc["read_bytes"](path, fmt)
-    except Exception:
-        data = None
-    if data is None:
-        if fmt == 'cbz':
-            try:
-                with zipfile.ZipFile(path) as z:
-                    for n in z.namelist():
-                        if os.path.basename(n).lower() == 'comicinfo.xml':
-                            data = z.read(n)
-                            break
-            except Exception:
-                pass
-    if data:
-        _parse_comicinfo(data, meta)
-
-def _parse_comicinfo(data: bytes, meta: dict):
-    try:
-        root = ET.fromstring(data)
-    except Exception:
-        return
-    def t(tag):
-        el = root.find(tag)
-        return (el.text or '').strip() if el is not None and el.text else ''
-    if t('Title'):
-        meta['title'] = t('Title')
-    if t('Series'):
-        meta['series'] = t('Series')
-        if not meta['title']:
-            meta['title'] = t('Series')
-    if t('Number'):
-        try:
-            meta['series_index'] = float(t('Number'))
-        except ValueError:
-            pass
-    # Authors are the Writer field (what the app writes); the art credits only
-    # stand in when a file names no writer.
-    for tag in ('Writer',) if t('Writer') else ('Penciller', 'Inker', 'Colorist'):
-        v = t(tag)
-        if v:
-            meta['authors'].extend(a.strip() for a in v.split(',') if a.strip())
-    if t('Publisher'):
-        meta['publisher'] = t('Publisher')
-    if t('Summary'):
-        meta['description'] = t('Summary')
-    if t('Year'):
-        meta['published'] = '-'.join([t('Year')] + [x.zfill(2) for x in (t('Month'), t('Day')) if x])
-    if t('Genre'):
-        meta['subjects'] = [g.strip() for g in t('Genre').split(',') if g.strip()]
-    if root.find('Tags') is not None:   # ComicInfo's own tags field (Genre is separate)
-        meta['tags'] = [g.strip() for g in t('Tags').split(',') if g.strip()]
-    if t('LanguageISO'):
-        meta['language'] = t('LanguageISO')
-    if t('Web'):
-        meta['source'] = t('Web')
-    if t('GTIN'):
-        meta['isbn'] = re.sub(r'[^0-9Xx]', '', t('GTIN'))
-    if t('CommunityRating'):
-        try:
-            meta['rating'] = int(round(float(t('CommunityRating'))))
-        except ValueError:
-            pass
-
-# -- fb2 -----------------------------------------------------------------------
-def _meta_fb2(path: str, meta: dict):
-    try:
-        root = ET.parse(path).getroot()
-    except Exception:
-        return
-    ns = {'fb': 'http://www.gribuser.ru/xml/fictionbook/2.0'}
-    def find(p):
-        el = root.find(p, ns)
-        return (el.text or '').strip() if el is not None and el.text else ''
-    meta['title'] = find('.//fb:title-info/fb:book-title')
-    for a in root.findall('.//fb:title-info/fb:author', ns):
-        parts = [(a.find(f'fb:{k}', ns).text or '').strip()
-                 for k in ('first-name', 'middle-name', 'last-name')
-                 if a.find(f'fb:{k}', ns) is not None]
-        name = ' '.join(p for p in parts if p)
-        if name:
-            meta['authors'].append(name)
-    meta['language'] = find('.//fb:title-info/fb:lang')
-    ann = root.find('.//fb:title-info/fb:annotation', ns)
-    if ann is not None:
-        meta['description'] = _strip_tags(ET.tostring(ann, encoding='unicode'))
-    for g in root.findall('.//fb:title-info/fb:genre', ns):
-        if g.text:
-            meta['subjects'].append(g.text.strip())
-    # <keywords> is FB2's free tag list (<genre> is a fixed vocabulary)
-    if root.find('.//fb:title-info/fb:keywords', ns) is not None:
-        kw = find('.//fb:title-info/fb:keywords')
-        meta['tags'] = [k.strip() for k in re.split(r'[,;]', kw) if k.strip()]
-    meta['publisher'] = find('.//fb:publish-info/fb:publisher')
-    meta['published'] = find('.//fb:publish-info/fb:year')
-    isbn = find('.//fb:publish-info/fb:isbn')
-    if isbn:
-        meta['isbn'] = re.sub(r'[^0-9Xx]', '', isbn)
-    seq = root.find('.//fb:title-info/fb:sequence', ns)
-    if seq is not None:
-        meta['series'] = seq.get('name') or ''
-        try:
-            meta['series_index'] = float(seq.get('number') or 0) or None
-        except ValueError:
-            pass
-    for b in root.findall('.//fb:binary', ns):
-        if (b.get('content-type') or '').startswith('image/') and b.text:
-            try:
-                meta['cover_bytes'] = _b64.b64decode(b.text)
-            except Exception:
-                pass
-            break
-
-# -- mobi / azw ----------------------------------------------------------------
-def _meta_mobi(path: str, meta: dict):
-    """! @brief Parse the MOBI EXTH header directly - no dependency needed for the
-    handful of fields that matter, and `mobi`/calibre are only needed for the
-    TEXT."""
-    try:
-        with open(path, 'rb') as f:
-            data = f.read(4096)
-            # PDB: record0 offset lives at 78
-            n_records = struct.unpack('>H', data[76:78])[0]
-            rec0_off = struct.unpack('>I', data[78:82])[0]
-            f.seek(rec0_off)
-            rec0 = f.read(16384)
-    except Exception:
-        return
-    if rec0[16:20] != b'MOBI':
-        return
-    try:
-        header_len = struct.unpack('>I', rec0[20:24])[0]
-        exth_flag = struct.unpack('>I', rec0[0x80:0x84])[0]
-        # full name
-        name_off = struct.unpack('>I', rec0[0x54:0x58])[0]
-        name_len = struct.unpack('>I', rec0[0x58:0x5C])[0]
-        if name_len and name_off + name_len <= len(rec0):
-            meta['title'] = rec0[name_off:name_off + name_len].decode('utf-8', 'replace')
-    except Exception:
-        return
-    if not (exth_flag & 0x40):
-        return
-    exth_start = 16 + header_len
-    if rec0[exth_start:exth_start + 4] != b'EXTH':
-        return
-    try:
-        count = struct.unpack('>I', rec0[exth_start + 8:exth_start + 12])[0]
-        pos = exth_start + 12
-        EXTH = {100: 'author', 101: 'publisher', 103: 'description',
-                104: 'isbn', 105: 'subject', 106: 'published',
-                108: 'contributor', 113: 'asin', 503: 'title'}
-        for _ in range(count):
-            rec_type, rec_len = struct.unpack('>II', rec0[pos:pos + 8])
-            payload = rec0[pos + 8:pos + rec_len]
-            key = EXTH.get(rec_type)
-            if key:
-                val = payload.decode('utf-8', 'replace').strip()
-                if key == 'author' and val:
-                    meta['authors'].append(val)
-                elif key == 'subject' and val:
-                    meta['subjects'].append(val)
-                elif key == 'isbn':
-                    meta['isbn'] = re.sub(r'[^0-9Xx]', '', val)
-                elif key == 'asin':
-                    meta['identifiers']['asin'] = val
-                elif key == 'description':
-                    meta['description'] = _strip_tags(val)
-                elif key == 'published':
-                    meta['published'] = val[:10]
-                elif key == 'title' and val:
-                    meta['title'] = val
-                elif key == 'publisher':
-                    meta['publisher'] = val
-            pos += rec_len
-    except Exception:
-        pass
-
-# -- docx / html / text --------------------------------------------------------
-def _meta_docx(path: str, meta: dict):
-    try:
-        with zipfile.ZipFile(path) as z:
-            # the package thumbnail (Office / Windows show it) is the document's cover
-            thumb = next((n for n in z.namelist() if n.lower().startswith('docprops/thumbnail.')
-                          and n.lower().rsplit('.', 1)[-1] in ('jpeg', 'jpg', 'png')), None)
-            if thumb:
-                meta['cover_bytes'] = z.read(thumb)
-            core = z.read('docProps/core.xml')
-    except Exception:
-        return
-    try:
-        root = ET.fromstring(core)
-    except Exception:
-        return
-    CP = '{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}'
-    for el in root.iter():
-        txt = (el.text or '').strip()
-        if not txt:
-            continue
-        if el.tag == _DC + 'title':
-            meta['title'] = txt
-        elif el.tag == _DC + 'creator':
-            meta['authors'].extend(a.strip() for a in txt.split(';') if a.strip())
-        elif el.tag == _DC + 'description':
-            meta['description'] = txt
-        elif el.tag == _DC + 'language':
-            meta['language'] = txt
-        elif el.tag == CP + 'category':
-            meta['series'] = txt
-        elif el.tag == _DC + 'subject':
-            meta['subjects'] = [k.strip() for k in re.split(r'[,;]', txt) if k.strip()]
-    # cp:keywords is the document's tags (Word / Explorer "Tags"); dc:subject its subject
-    kw = root.find(CP + 'keywords')
-    if kw is not None:
-        meta['tags'] = [k.strip() for k in re.split(r'[,;]', kw.text or '') if k.strip()]
-
-def _meta_html(path: str, meta: dict):
-    head = _read_head(path, 65536).decode('utf-8', 'replace')
-    m = re.search(r'<title[^>]*>(.*?)</title>', head, re.I | re.S)
-    if m:
-        meta['title'] = _html.unescape(_strip_tags(m.group(1))).strip()
-    for name, key in (('author', 'author'), ('description', 'description'),
-                      ('keywords', 'subjects'), ('dc.publisher', 'publisher'),
-                      ('dc.date', 'published'), ('dc.language', 'language'),
-                      ('dc.source', 'source'), ('calibre:series', 'series'),
-                      ('dc.identifier', 'isbn')):
-        m = re.search(rf'<meta[^>]+name=["\']{re.escape(name)}["\'][^>]+content=["\'](.*?)["\']',
-                      head, re.I | re.S)
-        if m:
-            v = _html.unescape(m.group(1)).strip()
-            if key == 'author':
-                meta['authors'].extend(a.strip() for a in v.split(',') if a.strip())
-            elif key == 'subjects':
-                meta['subjects'] = [k.strip() for k in re.split(r'[,;]', v) if k.strip()]
-            elif key == 'isbn':
-                if v.lower().startswith('urn:isbn'):
-                    meta['isbn'] = re.sub(r'[^0-9Xx]', '', v)
-            else:
-                meta[key] = v
-    if 'archiveofourown.org' in head:
-        m = re.search(r'archiveofourown\.org/works/(\d+)', head)
-        if m:
-            meta['identifiers']['ao3'] = m.group(1)
-
-def _meta_text(path: str, meta: dict):
-    head = _read_head(path, 8192).decode('utf-8', 'replace')
-    lines = [l.strip() for l in head.splitlines() if l.strip()][:12]
-    # Project Gutenberg headers are extremely regular and extremely common.
-    for l in lines:
-        m = re.match(r'^(?:Title|TITLE):\s*(.+)$', l)
-        if m:
-            meta['title'] = m.group(1).strip()
-        m = re.match(r'^(?:Author|AUTHOR):\s*(.+)$', l)
-        if m:
-            meta['authors'].append(m.group(1).strip())
-        m = re.match(r'^Language:\s*(.+)$', l)
-        if m:
-            meta['language'] = m.group(1).strip()[:16]
-    if not meta['title'] and lines:
-        first = lines[0]
-        if len(first) < 120:
-            meta['title'] = first
 
 # ==============================================================================
 # 7. TEXT EXTRACTION -> SECTIONS

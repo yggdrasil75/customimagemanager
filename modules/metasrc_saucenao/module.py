@@ -9,6 +9,15 @@ MANIFEST = {
 }
 
 
+def _tags(d):
+    """! @brief A match's series ("material") and characters as namespaced tag texts
+    (copyright / character), both comma-separated lists on SauceNAO."""
+    out = []
+    for key, ns in (("material", "copyright"), ("characters", "character")):
+        out += [f"{ns}:{v.strip()}" for v in str(d.get(key) or "").split(",") if v.strip()]
+    return out
+
+
 def register(host):
     reg = host.get_service("metasrc")
     host.add_config_key("metasrc_saucenao_key", default="")
@@ -36,7 +45,7 @@ def register(host):
                         "thumb": h.get("thumbnail"),
                         "fields": {"artist": artist, "source_url": urls[0] if urls else "",
                                    "description": f"{title} - {urls[0]}" if urls else "",
-                                   "tags": [str(d["material"])] if d.get("material") else []}})
+                                   "tags": _tags(d)}})
         return out
 
     reg.register({"id": "saucenao", "label": "SauceNAO", "kind": "photo",

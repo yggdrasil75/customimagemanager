@@ -59,10 +59,10 @@ def test_write_read_metadata_roundtrip(app):
     try:
         regions = [_box(), _box(class_name="face", cx=.3, cy=.3, w=.1, h=.1,
                                 region_name="jill", region_tags=["smile"])]
-        assert app.write_metadata(p, ["cat", "?dog"], "a desc", regions)
+        assert app.write_metadata(p, "a desc", regions)
         assert os.path.exists(os.path.splitext(p)[0] + ".xmp")
         m = app.read_metadata(p)
-        assert m["tags"] == ["cat", "?dog"] and m["description"] == "a desc"
+        assert "tags" not in m and m["description"] == "a desc"
         assert len(m["regions"]) == 2
         person, face = sorted(m["regions"], key=lambda r: r["class_name"], reverse=True)
         assert person["region_type"] == "person" and person["region_name"] == ""
@@ -71,7 +71,7 @@ def test_write_read_metadata_roundtrip(app):
         assert face["region_tags"] and all(isinstance(r["uuid"], str) for r in m["regions"])
         # uuids survive a rewrite
         ids = {r["uuid"] for r in m["regions"]}
-        app.write_metadata(p, m["tags"], m["description"], m["regions"])
+        app.write_metadata(p, m["description"], m["regions"])
         assert {r["uuid"] for r in app.read_metadata(p)["regions"]} == ids
     finally:
         app._purge_file_everywhere("core_rt.jxl")
@@ -84,17 +84,17 @@ def test_write_flag_pose_albums_persist(app):
     p = _make_jxl(app, "core_flag.jxl", seed=1)
     try:
         pose = {"people": [{"keypoints": [{"x": .5, "y": .5, "v": .9}] * 3}]}
-        app.write_metadata(p, [], "", [], flag={"delete": True, "reason": "blurry"},
+        app.write_metadata(p, "", [], flag={"delete": True, "reason": "blurry"},
                            pose=pose, albums=["Trip"])
         m = app.read_metadata(p)
         assert m["flag"] and m["flag"].get("delete") is True
         assert m["pose"] and len(m["pose"]["people"]) == 1
         assert m["albums"] == ["Trip"]
-        # None keeps the existing flag/pose/albums; only tags change
-        app.write_metadata(p, ["x"], "", [])
+        # None keeps the existing flag/pose/albums; only the description changes
+        app.write_metadata(p, "x", [])
         m = app.read_metadata(p)
-        assert m["tags"] == ["x"] and m["flag"]["delete"] is True and m["albums"] == ["Trip"]
-        app.write_metadata(p, [], "", [], pose={"clear": True}, flag={"delete": False, "reason": ""})
+        assert m["description"] == "x" and m["flag"]["delete"] is True and m["albums"] == ["Trip"]
+        app.write_metadata(p, "", [], pose={"clear": True}, flag={"delete": False, "reason": ""})
         m = app.read_metadata(p)
         assert not m["pose"] and not (m["flag"] or {}).get("delete")
     finally:
@@ -113,11 +113,10 @@ def test_index_file_and_query(app):
         row = app._get_file_row(rel)
         assert row and row["width"] == 32 and row["height"] == 24
         assert app._index_file(rel) is False
-        app.write_metadata(p, ["zebra"], "striped", [_box()])
+        app.write_metadata(p, "striped zebra", [_box()])
         entries, total = app._query_files("zebra", 0, 50)
         assert total == 1 and entries[0]["filename"] == rel
         assert app._query_files("is:unconfirmed", 0, 50)[1] == 1
-        assert app._query_files("is:tagged", 0, 50, folder="idx")[1] == 1
         assert app._query_files("nothinghere", 0, 50)[1] == 0
         assert app._query_files("", 0, 50, folder="nope")[1] == 0
         app._purge_file_everywhere(rel)
@@ -126,6 +125,58 @@ def test_index_file_and_query(app):
         for e in (".jxl", ".xmp"):
             try: os.remove(os.path.splitext(p)[0] + e)
             except OSError: pass
+
+
+_KEYWORD_SIDECAR = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:mwg-kw="http://www.metadataworkinggroup.com/schemas/keywords/">
+<dc:subject><rdf:Bag><rdf:li>cat</rdf:li><rdf:li>dog</rdf:li></rdf:Bag></dc:subject>
+<mwg-kw:Keywords rdf:parseType="Resource"><mwg-kw:Hierarchy><rdf:Bag>
+<rdf:li rdf:parseType="Resource"><mwg-kw:Keyword>general</mwg-kw:Keyword>
+<mwg-kw:Applied>False</mwg-kw:Applied><mwg-kw:Children><rdf:Bag>
+<rdf:li rdf:parseType="Resource"><mwg-kw:Keyword>cat</mwg-kw:Keyword>
+<mwg-kw:Applied>True</mwg-kw:Applied></rdf:li>
+</rdf:Bag></mwg-kw:Children></rdf:li></rdf:Bag></mwg-kw:Hierarchy></mwg-kw:Keywords>
+</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"""
+
+
+def test_write_metadata_carries_keywords(app):
+    """! @brief The core owns no keywords: a sidecar rewrite (description, regions) keeps
+    dc:subject and the mwg-kw tree as they were, and the core read has no tags."""
+    p = _make_jxl(app, "core_kw.jxl", seed=3)
+    side = os.path.splitext(p)[0] + ".xmp"
+    try:
+        with open(side, "w", encoding="utf-8") as f:
+            f.write(_KEYWORD_SIDECAR)
+        assert app.write_metadata(p, "new desc", [_box()])
+        m = app.read_metadata(p)
+        assert "tags" not in m and m["description"] == "new desc" and len(m["regions"]) == 1
+        xmp = app.xmp_import.resolve_xmp(p)[0]
+        assert xmp.get("Xmp.dc.subject") == ["cat", "dog"]
+        kw = app.module_host.get_service("metadata").keywords.read("core_kw.jxl")
+        assert kw["has_tree"] and kw["tree"] == [{"path": ["general", "cat"], "applied": True}]
+        assert kw["keywords"][:2] == ["cat", "dog"]
+        # an update_file description edit is the same rewrite
+        assert app.update_file(p, set={"description": "again"})["success"]
+        assert app.xmp_import.resolve_xmp(p)[0].get("Xmp.dc.subject") == ["cat", "dog"]
+    finally:
+        app._purge_file_everywhere("core_kw.jxl")
+        for e in (".jxl", ".xmp"):
+            try: os.remove(os.path.splitext(p)[0] + e)
+            except OSError: pass
+
+
+def test_tags_is_not_a_file_field(app):
+    """! @brief Tags are the tagging module's: update_file refuses the old field, and the
+    core search leaves tag tokens to the module (no files.tags clause)."""
+    with pytest.raises(ValueError):
+        app.update_file("x.jxl", set={"tags": ["a"]}, dont_write=True)
+    assert "tags" not in app.FILE_FIELDS
+    text, where, params, _s = app._parse_search("hello is:unconfirmed")
+    assert text == "hello" and not any("tags" in w for w in where)
+    sql, p, _t, _st = app._files_where("hello")
+    assert "tags LIKE" not in sql
 
 
 def test_region_desc_json_roundtrip(app):

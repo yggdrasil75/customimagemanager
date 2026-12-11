@@ -12,7 +12,7 @@ import zipfile
 
 from werkzeug.serving import make_server
 
-from cimtest import png_bytes, read_meta
+from cimtest import png_bytes, read_meta, read_tags
 from modules.google_photos_import.tests.test_google_photos_import import G, LONG, _side, write_takeout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -146,12 +146,14 @@ def test_takeout_against_live_server(app, client, tmp_path):
         beach = row("beach.png")
         assert beach and beach["rel_path"] == "google-photos/2019/beach.png" and beach["d_original"] == "2019-07-20"
         m = read_meta(client, beach["rel_path"])
-        assert "favorite" in m["tags"] and "people:Mom" in m["tags"] and m["description"] == "first day"
+        tags = [t["tag"] for t in read_tags(client, beach["rel_path"])]
+        # the upload's tags went to the tagging module: a person's name in its namespace
+        assert "general:favorite" in tags and "people:Mom" in tags and m["description"] == "first day"
         assert "Beach trip" in app._file_albums(beach["rel_path"])
         xmp = open(os.path.join(app.MEDIA_DIR, "google-photos/2019/beach.xmp")).read()
         assert "37,46.272" in xmp and "122,27.402" in xmp
         fam = row("family.png")
-        assert "archived" in read_meta(client, fam["rel_path"])["tags"]
+        assert "general:archived" in [t["tag"] for t in read_tags(client, fam["rel_path"])]
         assert "Beach trip" in app._file_albums(fam["rel_path"])
         assert app._db().execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE 'google-photos/%family%'"
                                  ).fetchone()[0] == 1

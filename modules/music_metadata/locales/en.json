@@ -1,0 +1,6 @@
+{
+  "module": {
+    "name": "Music metadata",
+    "description": "Audio-format metadata: ID3, Vorbis, MP4 and ASF tags, cover art and keywords of audio files."
+  }
+}

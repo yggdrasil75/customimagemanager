@@ -4,6 +4,13 @@ metadata (comic.json is the portable source of truth; the `comics` table
 and files.comic_folder are caches rebuilt from it on index). Moved out of
 manager.py; core names are bound in register() (see _bind).
 
+A comic's tags are the tagging module's: those of the archive file, or of a folder
+comic's cover page (the comic editor's "Tags" field reads and writes them through the
+`tagging` feature; the page pipeline adds its merged tags as suggestions through the
+service). Without tagging the field is left out and no tags are written. comic.json
+and the comics table no longer hold tags: an old comic.json "tags" key is read by the
+comic_metadata module's keyword home (the cover page) until tagging first writes it.
+
 Also owns the archive side (cbz/cbr/cb7 read through the books module's
 format hook, see comic_pages.py) and the comic reader modal + JS.
 """
@@ -13,7 +20,6 @@ import time
 
 from flask import request, jsonify
 
-from . import comicinfo
 
 COMIC_SCHEMA = "mm.comic/1"
 HOST = None
@@ -50,43 +56,79 @@ def _bind(host):
 # in <folder>/comic.json (the portable source of truth); the `comics` table and
 # the files.comic_folder column are caches rebuilt from it on index.
 
+def _tag_rel(target: str, data: dict | None = None) -> str:
+    """! @brief The file carrying a comic's tags: the archive itself, or a folder comic's
+    cover page ("" when the folder has no pages)."""
+    if data is None:
+        return target
+    return _cm().comic_json.cover(target, data)
+
+
+def _tag_display(tg, text: str) -> str:
+    """! @brief A tag as the editor shows it: a general tag without "general:" (unless the
+    rest would read as another namespace)."""
+    p = tg.parse(text)
+    if not p or p["ns"] != "general":
+        return text
+    body = "|".join(p["path"])
+    inner = tg.parse(body)
+    return body if inner and inner["ns"] == "general" else text
+
+
+def _tag_list(rel: str):
+    """! @brief A comic's confirmed tags as the editor shows them, or None when tagging is
+    off, the requester may not read tags, or there is no file."""
+    api, tg = HOST.feature_api("tagging"), HOST.get_service("tagging")
+    if api is None or tg is None or not rel:
+        return None
+    try:
+        tags = api.get(rel)
+    except PermissionError:
+        return None
+    return [_tag_display(tg, t["tag"]) for t in tags if t["confirmed"]]
+
+
+def _write_tags(rel: str, value) -> bool:
+    """! @brief The editor's "Tags" text as the file's confirmed tags (its suggestions not
+    named in it are kept). @return True when written; False when tagging is off, the
+    requester may not write tags, or the write failed."""
+    api, tg = HOST.feature_api("tagging"), HOST.get_service("tagging")
+    if api is None or tg is None or not rel:
+        return False
+    new = [t.strip() for t in str(value or "").split(",") if t.strip()]
+    keys = set()
+    for t in new:
+        p = tg.parse(t)
+        if p:
+            keys.add(p["text"].casefold())
+    try:
+        keep = [{"tag": c["tag"], "confirmed": False} for c in api.get(rel)
+                if not c["confirmed"] and c["tag"].casefold() not in keys]
+        res = api.set(rel, [{"tag": t, "confirmed": True} for t in new] + keep)
+    except PermissionError:
+        return False
+    return bool(res.get("success"))
+
+
+def _cm():
+    """! @brief The comic_metadata service (comic.json and ComicInfo.xml formats)."""
+    return HOST.get_service("comic_metadata")
+
 def _comic_json_path(folder: str) -> str:
     """! @brief Resolve a folder's comic.json path (safe-joined under MEDIA_DIR)."""
-    rel = (folder + "/comic.json") if folder else "comic.json"
-    return get_safe_path(MEDIA_DIR, rel)
+    return _cm().comic_json.path(folder)
 
 def _auto_pages(folder: str) -> list:
-    """!
-    @brief List library asset filenames directly inside a folder, sorted.
-    @return Relative filenames (images/video); [] if the folder is missing.
-    """
-    base = get_safe_path(MEDIA_DIR, folder) if folder else os.path.abspath(MEDIA_DIR)
-    if not base or not os.path.isdir(base):
-        return []
-    return sorted(f for f in os.listdir(base)
-                  if mt.is_library_file(f) and os.path.isfile(os.path.join(base, f)))
+    """! @brief Library asset filenames directly inside a folder, sorted ([] if missing)."""
+    return _cm().comic_json.auto_pages(folder)
 
 def _load_comic_json(folder: str) -> dict | None:
     """! @brief Load a folder's comic.json, or None if absent/unreadable."""
-    p = _comic_json_path(folder)
-    if not p or not os.path.exists(p):
-        return None
-    try:
-        with open(p, encoding='utf-8') as f:
-            return json.load(f)
-    except Exception as e:
-        access_logger.warning(f"_load_comic_json {folder}: {e}")
-        return None
+    return _cm().comic_json.load(folder)
 
 def _write_comic_json(folder: str, data: dict) -> bool:
     """! @brief Write a folder's comic.json. @return True on success."""
-    p = _comic_json_path(folder)
-    if not p:
-        return False
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    return True
+    return _cm().comic_json.write(folder, data)
 
 def _set_comic_membership(folder: str) -> None:
     """! @brief Flag a folder's page files as comic members so they leave the flat gallery."""
@@ -116,25 +158,21 @@ def _write_comic_page_count(folder: str, data: dict) -> None:
 def _upsert_comic_row(folder, data):
     pages = data.get("pages") or _auto_pages(folder)
     _db().execute("""
-        INSERT INTO comics(folder,title,author,description,tags,characters,cover,page_order,created,mtime)
-        VALUES(?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO comics(folder,title,author,description,characters,cover,page_order,created,mtime)
+        VALUES(?,?,?,?,?,?,?,?,?)
         ON CONFLICT(folder) DO UPDATE SET
             title=excluded.title, author=excluded.author, description=excluded.description,
-            tags=excluded.tags, characters=excluded.characters, cover=excluded.cover,
+            characters=excluded.characters, cover=excluded.cover,
             page_order=excluded.page_order, mtime=excluded.mtime
     """, (folder, data.get("title", ""), data.get("author", ""), data.get("description", ""),
-          json.dumps(data.get("tags", [])), json.dumps(data.get("characters", [])),
+          json.dumps(data.get("characters", [])),
           data.get("cover", pages[0] if pages else ""), json.dumps(pages),
           data.get("created", time.time()), time.time()))
     _db().commit()
 
 def _comic_ordered_pages(folder, data=None):
     """! @brief Declared order, dropping missing files and appending any new ones."""
-    data = data or _load_comic_json(folder) or {}
-    declared = data.get("pages") or []
-    auto = _auto_pages(folder)
-    ordered = [p for p in declared if p in auto] + [p for p in auto if p not in declared]
-    return ordered
+    return _cm().comic_json.ordered_pages(folder, data)
 
 def _scan_comics() -> None:
     """! @brief Walk MEDIA_DIR for comic.json files and rebuild the comics cache."""
@@ -167,7 +205,9 @@ def _comic_folder_set() -> set:
 def _merge_comic_analyses(folder, page_analyses, summarize=True):
     """! @brief Aggregate per-page pipeline analyses into comic-level metadata.
 
-    - tags: union across all pages (order-preserving, deduped)
+    - tags: union across all pages (order-preserving, deduped), added to the
+      comic's cover page as suggestions through the tagging service (skipped while
+      tagging is off); returned in the dict, not kept in comic.json
     - characters: distinct subject labels across pages, each with the longest
       per-page description seen for that label (a reasonable 'best' blurb)
     - description: per-page scene summaries joined into a synopsis; if
@@ -205,7 +245,6 @@ def _merge_comic_analyses(folder, page_analyses, summarize=True):
             access_logger.warning(f"comic synopsis {folder}: {e}")
 
     data = _load_comic_json(folder) or {}
-    data["tags"] = all_tags
     data["characters"] = sorted(characters.keys())
     data["character_notes"] = characters          # label -> blurb
     data["description"] = synopsis
@@ -214,7 +253,13 @@ def _merge_comic_analyses(folder, page_analyses, summarize=True):
     data.setdefault("schema", COMIC_SCHEMA)
     _write_comic_json(folder, data)
     _upsert_comic_row(folder, data)
-    return data
+    tg = HOST.get_service("tagging")
+    rel = _tag_rel(folder, data)
+    if tg is not None and all_tags and rel:
+        res = tg.add(rel, all_tags, confirmed=False)
+        if not res.get("success"):
+            access_logger.warning(f"comic tags {folder}: {res.get('error')}")
+    return dict(data, tags=all_tags)
 
 
 def api_comic_get():
@@ -228,7 +273,7 @@ def api_comic_get():
                               "title": data.get("title", ""),
                               "author": data.get("author", ""),
                               "description": data.get("description", ""),
-                              "tags": data.get("tags", []),
+                              "tags": _tag_list(_tag_rel(folder, data)) or [],
                               "characters": data.get("characters", []),
                               "cover": data.get("cover", pages[0] if pages else "")},
                     "pages": [folder + "/" + p for p in pages]})
@@ -246,13 +291,15 @@ def api_comic_create():
     data = {"schema": COMIC_SCHEMA,
             "title": d.get("title") or folder.split('/')[-1],
             "author": d.get("author", ""), "description": d.get("description", ""),
-            "tags": d.get("tags", []), "characters": d.get("characters", []),
+            "characters": d.get("characters", []),
             "cover": pages[0], "pages": pages, "created": time.time()}
     if not _write_comic_json(folder, data):
         return jsonify({"success": False, "error": tr("msg.write_failed")})
     _upsert_comic_row(folder, data)
     _set_comic_membership(folder)
     _write_comic_page_count(folder, data)
+    if d.get("tags"):
+        _write_tags(_tag_rel(folder, data), _list_text(d["tags"]))
     return jsonify({"success": True, "folder": folder})
 
 def api_comic_update():
@@ -261,13 +308,15 @@ def api_comic_update():
     data = _load_comic_json(folder)
     if data is None:
         return jsonify({"success": False, "error": tr("msg.not_a_comic")})
-    for k in ("title", "author", "description", "tags", "characters", "cover", "pages"):
+    for k in ("title", "author", "description", "characters", "cover", "pages"):
         if k in d:
             data[k] = d[k]
     data["schema"] = COMIC_SCHEMA
     _write_comic_json(folder, data)
     _upsert_comic_row(folder, data)
     _write_comic_page_count(folder, data)
+    if "tags" in d:
+        _write_tags(_tag_rel(folder, data), _list_text(d["tags"]))
     return jsonify({"success": True})
 
 def api_comic_delete():
@@ -324,10 +373,39 @@ def comic_pipeline_route():
 
 
 # -- unified viewer/editor API: folder comics and archive comics look the same --
-# ComicInfo field <-> comic.json key, so one editor serves both kinds.
+# ComicInfo field <-> comic.json key, so one editor serves both kinds. "Tags" is
+# neither: it is the tagging module's (see _tag_list / _write_tags).
 _FOLDER_MAP = {"Title": "title", "Writer": "author", "Summary": "description",
-               "Tags": "tags", "Characters": "characters"}
-_LIST_KEYS = {"tags", "characters"}
+               "Characters": "characters"}
+_LIST_KEYS = {"characters"}
+## @property TAGS_FIELD
+# The editor field that shows / edits the comic's tags through the tagging module.
+TAGS_FIELD = "Tags"
+
+
+def _list_text(v):
+    """! @brief A list (or comma text) as comma-separated text."""
+    return ", ".join(str(x) for x in v) if isinstance(v, (list, tuple)) else str(v or "")
+
+
+def _tags_into(vals, rel):
+    """! @brief The editor's "Tags" value from the tagging module; the field is left out
+    when tagging is off or not allowed (an archive's raw ComicInfo Tags is not shown:
+    it is the flat copy the tagging module keeps in step)."""
+    tags = _tag_list(rel)
+    if tags is None:
+        vals.pop(TAGS_FIELD, None)
+    else:
+        vals[TAGS_FIELD] = ", ".join(tags)
+
+
+def _tags_result(res, rel, value):
+    """! @brief Write the editor's "Tags" through the tagging module and report it in a
+    write reply's written / skipped lists."""
+    if _write_tags(rel, value):
+        res.setdefault("written", []).append({"tag": TAGS_FIELD, "value": value})
+    else:
+        res.setdefault("skipped", []).append({"tag": TAGS_FIELD, "reason": tr("msg.tags_not_written")})
 
 
 def _folder_values(data):
@@ -344,7 +422,7 @@ def _archive_row(rel):
 
 
 def api_comics_schema():
-    return jsonify({"success": True, "schema": comicinfo.schema_dict()})
+    return jsonify({"success": True, "schema": _cm().comicinfo.schema()})
 
 
 def api_comics_open():
@@ -356,8 +434,9 @@ def api_comics_open():
         fmt = row["fmt"]
         ap = get_safe_path(MEDIA_DIR, target)
         n = int(row["page_count"] or 0)
-        info = comicinfo.read(ap, fmt) if ap and os.path.exists(ap) else {"values": {}, "writable": False}
+        info = _cm().comicinfo.read(ap, fmt) if ap and os.path.exists(ap) else {"values": {}, "writable": False}
         vals = dict(info["values"]); vals.setdefault("PageCount", str(n))
+        _tags_into(vals, target)
         return jsonify({"success": True, "kind": "archive", "target": target, "fmt": fmt,
                         "pipeline": HOST.has_service("pipeline"),
                         "title": vals.get("Title") or row["title"] or os.path.basename(target),
@@ -371,6 +450,7 @@ def api_comics_open():
     pages = _comic_ordered_pages(target, data)
     full = [target + "/" + p for p in pages]
     vals = _folder_values(data); vals["PageCount"] = str(len(pages))
+    _tags_into(vals, _tag_rel(target, data))
     return jsonify({"success": True, "kind": "folder", "target": target, "fmt": "folder",
                     "pipeline": HOST.has_service("pipeline"),
                     "title": data.get("title") or target.split("/")[-1],
@@ -382,20 +462,30 @@ def api_comics_open():
 def api_comics_write():
     d = request.json or {}
     target = (d.get("target") or "").strip()
-    patch = d.get("patch") or {}
+    patch = dict(d.get("patch") or {})
+    tags = patch.pop(TAGS_FIELD) if TAGS_FIELD in patch else None   # the tagging module's
     row = _archive_row(target)
     if row is not None:
         ap = get_safe_path(MEDIA_DIR, target)
         if not ap or not os.path.exists(ap):
             return jsonify({"success": False, "error": tr("msg.file_missing")}), 404
-        try:
-            res = comicinfo.write(ap, row["fmt"], patch)
-        except Exception as e:
-            return jsonify({"success": False, "error": str(e)}), 500
+        # the tags first: their write goes through the book writer, which rewrites the
+        # archive's ComicInfo from the shelf row; the editor's own fields go on top
+        done = {}
+        if tags is not None:
+            _tags_result(done, target, tags)
+        res = {"written": [], "skipped": []}
+        if patch:
+            try:
+                res = _cm().comicinfo.write(ap, row["fmt"], patch)
+            except Exception as e:
+                return jsonify({"success": False, "error": str(e)}), 500
         if "Title" in patch and patch["Title"]:
             # ComicInfo is in the archive now; mirror the title into the book row
             # (DB only - the file was just written by comicinfo).
             update_file(target, set={"title": patch["Title"]}, dont_write=True)
+        for k in ("written", "skipped"):
+            res[k] = list(res.get(k) or []) + done.get(k, [])
         return jsonify({"success": True, **res})
     data = _load_comic_json(target)
     if data is None:
@@ -409,6 +499,9 @@ def api_comics_write():
     if not _write_comic_json(target, data):
         return jsonify({"success": False, "error": tr("msg.write_failed_lc")}), 500
     _upsert_comic_row(target, data)
-    return jsonify({"success": True, "written": written,
-                    "skipped": [{"tag": k, "reason": "folder comics keep Title/Writer/Summary/Tags/Characters"}
-                                for k in patch if k not in _FOLDER_MAP]})
+    res = {"written": written,
+           "skipped": [{"tag": k, "reason": "folder comics keep Title/Writer/Summary/Tags/Characters"}
+                       for k in patch if k not in _FOLDER_MAP]}
+    if tags is not None:
+        _tags_result(res, _tag_rel(target, data), tags)
+    return jsonify({"success": True, **res})

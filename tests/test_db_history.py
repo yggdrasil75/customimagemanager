@@ -34,8 +34,8 @@ def test_manager_history(app):
 
 def test_manager_upsert_file_conflict_updates(app):
     rel = "hist/up.jxl"
-    app._upsert_file(rel, 1.0, 10, 20, "sha", b"", b"", ["a"], "d1")
-    app._upsert_file(rel, 2.0, 30, 40, "sha", b"", b"", ["b"], "d2")
+    app._upsert_file(rel, 1.0, 10, 20, "sha", b"", b"", "d1")
+    app._upsert_file(rel, 2.0, 30, 40, "sha", b"", b"", "d2")
     row = app._get_file_row(rel)
     assert row["width"] == 30 and row["description"] == "d2"
     app._purge_file_everywhere(rel)

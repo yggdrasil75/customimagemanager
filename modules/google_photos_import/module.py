@@ -53,7 +53,6 @@ def register(host):
              "help": "keys: {year} {month} {folder} (the Takeout folder, e.g. an album)"},
             {"key": "edited", "label": "Edited copies (-edited)", "kind": "select", "default": "both", "options": [
                 ["both", "import both, tag the copy 'edited'"], ["original", "originals only"], ["edited", "edited copies only"]]},
-            {"key": "people_prefix", "label": "Tag people's names as", "kind": "text", "default": "people:"},
         ])
 
     def _validate(cfg, secrets, sid):

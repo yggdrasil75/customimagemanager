@@ -1321,9 +1321,9 @@ def register(host):
         return SimpleNamespace(repair_sidecar=svc["repair_sidecar"]) if svc and "repair_sidecar" in svc else None
 
     def _db_fields(rel):
-        """! @brief The DB-held tags / description / albums of a file (what a rebuilt
-        sidecar carries), or None when it has no row."""
-        r = host.db().execute("SELECT tags, description, albums FROM files WHERE rel_path=?",
+        """! @brief The DB-held description / albums of a file (what a rebuilt sidecar
+        carries), or None when it has no row. Tags are the tagging module's: _held_tags."""
+        r = host.db().execute("SELECT description, albums FROM files WHERE rel_path=?",
                               (rel,)).fetchone()
         if r is None:
             return None
@@ -1334,7 +1334,33 @@ def register(host):
             except ValueError:
                 return []
             return out if isinstance(out, list) else []
-        return {"tags": lst(r["tags"]), "description": r["description"] or "", "albums": lst(r["albums"])}
+        return {"description": r["description"] or "", "albums": lst(r["albums"])}
+
+    def _held_tags(rel):
+        """! @brief The tags the library last read from a file ([{tag, confirmed}]), for a
+        rebuilt sidecar; [] while the tagging module is off.
+        @note get_many answers from the tagging index, not the file (here the broken
+        sidecar), so it is the last good copy."""
+        tg = host.get_service("tagging")
+        if tg is None:
+            return []
+        try:
+            return tg.get_many([rel]).get(rel) or []
+        except Exception as e:
+            log.warning(f"integrity: tags of {rel}: {e}")
+            return []
+
+    def _restore_tags(rel, tags):
+        """! @brief Write a rebuilt sidecar's tags back as the requester (tagging feature);
+        skipped while the module is off. @return an error text, "" when fine."""
+        api = host.feature_api("tagging")
+        if not tags or api is None:
+            return ""
+        try:
+            res = api.set(rel, tags)
+        except PermissionError as e:
+            return str(e)
+        return "" if res.get("success") else (res.get("error") or "?")
 
     def fix_sidecar(rel):
         """! @brief Make a file's broken .xmp sidecar parse again: cleaned in place when the
@@ -1359,6 +1385,7 @@ def register(host):
             fields = _db_fields(rel)
             if fields is None:
                 return None, tr("msg.nothing_to_rebuild")
+            tags = _held_tags(rel)
             try:
                 os.remove(side)
             except OSError as e:
@@ -1367,6 +1394,9 @@ def register(host):
             if not res.get("success"):
                 return None, tr("msg.rebuild_failed", error=res.get("error") or "?")
             how = tr("msg.rebuilt")
+            terr = _restore_tags(rel, tags)
+            if terr:
+                how = tr("msg.rebuilt_no_tags", error=terr)
         err = checks.sidecar_error(side)
         if err:
             return None, tr("msg.still_broken", error=err)
@@ -1545,8 +1575,9 @@ def register(host):
 
     def find_owner(rel):
         """! @brief Library files an orphan sidecar may belong to, best first: a file its
-        XMP names, the same name in another folder, a similar name nearby; tags the
-        sidecar shares with a candidate raise it.
+        XMP names, the same name in another folder, a similar name nearby; keywords the
+        sidecar shares with a candidate's tags raise it (tagging service, when on and
+        the requester may read tags).
         @return [{rel_path, reason, score, has_sidecar}]."""
         fp = host.safe_path(host.media_dir, rel)
         if not fp:
@@ -1595,19 +1626,19 @@ def register(host):
                     add(r, round(0.8 * ratio, 3), "similar name (%d%%)" % round(100 * ratio)
                         + ("" if d == folder else ", parent folder" if d == parent and "/" not in rest
                            else ", folder beside it"))
-        if tags and found:
+        tg = host.get_service("tagging") if host.can("tagging") else None
+        if tags and found and tg is not None:
             marks = ",".join("?" * len(found))
-            for row in db.execute(f"SELECT rel_path, tags FROM files WHERE rel_path IN ({marks})",
-                                  list(found)).fetchall():
-                try:
-                    have = {str(t).lower() for t in json.loads(row["tags"] or "[]")}
-                except ValueError:
-                    continue
-                share = len(tags & have) / float(len(tags | have) or 1)
-                if share:
-                    it = found[row["rel_path"]]
-                    it["score"] = round(min(1.0, it["score"] + 0.2 * share), 3)
-                    it["reason"] += "; %d of %d tags shared" % (len(tags & have), len(tags))
+            hits = {}
+            for t in tags:
+                sub, params = tg.files_with(t)
+                for (r,) in db.execute(f"SELECT rel_path FROM ({sub}) WHERE rel_path IN ({marks})",
+                                       [*params, *found]).fetchall():
+                    hits[r] = hits.get(r, 0) + 1
+            for r, n in hits.items():
+                it = found[r]
+                it["score"] = round(min(1.0, it["score"] + 0.2 * n / float(len(tags))), 3)
+                it["reason"] += "; %d of %d tags shared" % (n, len(tags))
         out = sorted(found.values(), key=lambda x: (-x["score"], x["rel_path"]))[:MATCH_MAX]
         for it in out:
             ofp = host.safe_path(host.media_dir, it["rel_path"])

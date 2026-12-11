@@ -446,9 +446,14 @@ def register(host):
                 return paths, True
             return None, False
 
+    def _tags():
+        """! @brief The tagging service (rules and packets read tags through it; a sharing
+        verdict must not depend on who asks), or None while the module is off."""
+        return host.get_service("tagging")
+
     def run_plan(paths=None):
         db = host.db()
-        res = _write(lambda: sc.plan(db, _cfg(), None if paths is None else sorted(paths)))
+        res = _write(lambda: sc.plan(db, _cfg(), None if paths is None else sorted(paths), _tags()))
         _last_plan["t"] = time.time(); _last_plan["result"] = res
         if res.get("new") or res.get("changed") or res.get("revoke"):
             log.info(f"family_share plan: {res}")
@@ -497,6 +502,7 @@ def register(host):
         mark_dirty([new_rel])
     host.on("upload.stored", _on_stored)
     host.on("file.indexed", _on_indexed)
+    host.on("file.metadata_changed", _on_indexed)        # a tag / caption edit: re-plan the file
     host.on("file.deleted", _on_deleted)
     host.on("file.renamed", _on_renamed)
     host.on("library.reconcile", lambda **_: mark_dirty(full=True))
@@ -649,10 +655,11 @@ def register(host):
         if not peer or not peer.get("enabled"):
             return
         fp = host.safe_path(host.media_dir, rel)
-        facts = sc.facts_for(db, rel)
+        tags = _tags()
+        facts = sc.facts_for(db, rel, tags)
         if not fp or not os.path.exists(fp) or facts is None:
             _del_row(rel, pid); return
-        want = sc.desired(db, _cfg(), [rel]).get((rel, pid))
+        want = sc.desired(db, _cfg(), [rel], tags).get((rel, pid))
         if want is None:                  # the answer changed since it was queued
             if job.get("sha") and _cfg().get("revoke_on_unshare", True):
                 _set_row(rel, pid, status="revoke", attempts=0, error="")
@@ -931,6 +938,18 @@ def register(host):
         return jsonify(body)
     host.add_route(INBOUND_PREFIX + "ping", inbound_ping, methods=["GET"])
 
+    def _packet_tags(raw):
+        """! @brief A push packet's tags as [{"tag", "confirmed"}]: senders send those dicts;
+        a plain string (an older sender) is a confirmed tag, or with the legacy "?" a
+        suggestion, which the tagging module reads so."""
+        out = []
+        for t in raw if isinstance(raw, list) else []:
+            if isinstance(t, dict) and str(t.get("tag") or "").strip():
+                out.append({"tag": str(t["tag"]), "confirmed": t.get("confirmed") is not False})
+            elif isinstance(t, str) and t.strip():
+                out.append(t)
+        return out
+
     def _received_tag(peer):
         pat = _cfg().get("family_share_tag_received") or ""
         return pat.replace("{peer}", peer["name"]).strip() if pat else ""
@@ -979,16 +998,19 @@ def register(host):
         if not ofp or not nfp or not os.path.exists(ofp) or not os.path.exists(nfp):
             return
         old = core.read_metadata(ofp); new = core.read_metadata(nfp)
-        tags = list(new.get("tags") or [])
-        tags += [t for t in (old.get("tags") or []) if t not in tags]
         desc = new.get("description") or old.get("description") or ""
         albums = core.file_albums(new_rel)
         albums += [a for a in core.file_albums(old_rel) if a not in albums]
-        merged = {"tags": tags, "description": desc, "albums": albums,
+        merged = {"description": desc, "albums": albums,
                   "regions": new.get("regions") or old.get("regions") or []}
         if new.get("flag") or old.get("flag"):
             merged["flag"] = new.get("flag") or old.get("flag")
         core.update_file(nfp, set=merged, meta=new)
+        tg = _tags()
+        if tg is not None:                    # the old copy's tags join the new one's
+            res = tg.add(new_rel, tg.get(old_rel))
+            if not res.get("success"):
+                log.warning(f"family_share: tags of {old_rel!r} -> {new_rel!r}: {res.get('error')}")
         core.index_file(new_rel, force=True)
 
     def _retire_copy(pid, old_sha, new_rel):
@@ -1043,11 +1065,11 @@ def register(host):
         if origin_id and origin_id == _my_id():
             return {"ok": True, "skipped": "own"}, 200
         albums = [str(a) for a in (meta.get("albums") or []) if str(a).strip()]
-        tags = [str(t) for t in (meta.get("tags") or [])]
+        tags = _packet_tags(meta.get("tags"))
         is_device = (peer.get("kind") or "peer") == "device"
         rtag = "" if is_device else _received_tag(peer)
-        if rtag and rtag not in tags:
-            tags.append(rtag)
+        if rtag:
+            tags.append({"tag": rtag, "confirmed": True})
         ingest_meta = {"tags": tags, "description": str(meta.get("description") or ""),
                        "regions": meta.get("regions") or []}
 
@@ -1063,9 +1085,14 @@ def register(host):
             if fp and os.path.exists(fp):
                 # Metadata update in place: never touch albums we didn't get.
                 try:
-                    core.update_file(fp, set={"tags": tags, "description": ingest_meta["description"],
+                    core.update_file(fp, set={"description": ingest_meta["description"],
                                               "regions": ingest_meta["regions"]},
                                      add={"albums": list(albums)} if albums else None)
+                    tg = _tags()
+                    if tg is not None:
+                        res = tg.set(row["rel_path"], tags)
+                        if not res.get("success"):
+                            raise RuntimeError(res.get("error") or "tags not written")
                     core.index_file(row["rel_path"], force=True)
                 except Exception as e:
                     log.error(f"family_share: metadata update on {row['rel_path']}: {e}")
@@ -1573,13 +1600,12 @@ def register(host):
         if since:
             where += " AND mtime>?"; params.append(since)
         total = db.execute(f"SELECT COUNT(*) c FROM files {where}", params).fetchone()["c"]
-        rows = db.execute(f"SELECT rel_path, width, height, mtime, tags FROM files {where} "
+        rows = db.execute(f"SELECT rel_path, width, height, mtime FROM files {where} "
                           f"ORDER BY mtime DESC, rel_path LIMIT ? OFFSET ?", params + [limit, offset]).fetchall()
         out = []
         for r in rows:
             out.append({"p": r["rel_path"], "w": r["width"] or 0, "h": r["height"] or 0,
-                        "t": r["mtime"] or 0, "v": bool(host.media.is_video(r["rel_path"])),
-                        "n": len(sc._loads(r["tags"], []))})
+                        "t": r["mtime"] or 0, "v": bool(host.media.is_video(r["rel_path"]))})
         body = json.dumps({"ok": True, "total": total, "offset": offset, "files": out,
                            "server_time": time.time()}).encode()
         return _sealed_response(peer, body, "application/json")
@@ -2506,7 +2532,7 @@ def register(host):
     def api_rule_save():
         d = request.get_json(silent=True) or {}
         try:
-            r = sc.norm_rule(d)
+            r = sc.norm_rule(d, _tags())
         except (ValueError, TypeError) as e:
             return jsonify({"ok": False, "error": str(e)}), 400
         known = {p["id"] for p in sc.load_peers(host.db(), enabled_only=False)}
@@ -2547,19 +2573,21 @@ def register(host):
     def api_preview():
         pid = int(request.args.get("peer_id") or 0)
         limit = max(1, min(5000, int(request.args.get("limit") or 500)))
-        rows = sc.preview(host.db(), _cfg(), pid, limit)
-        total = sum(1 for k in sc.desired(host.db(), _cfg()) if k[1] == pid) if len(rows) >= limit else len(rows)
+        rows = sc.preview(host.db(), _cfg(), pid, limit, tags=_tags())
+        total = sum(1 for k in sc.desired(host.db(), _cfg(), tags=_tags()) if k[1] == pid) \
+            if len(rows) >= limit else len(rows)
         return jsonify({"ok": True, "peer_id": pid, "files": rows, "total": total})
     host.add_route("/api/family_share/preview", api_preview, feature=FEATURE)
 
     def api_file():
         rel = request.args.get("rel_path") or ""
         db = host.db()
-        facts = sc.facts_for(db, rel)
+        tags = _tags()
+        facts = sc.facts_for(db, rel, tags)
         if facts is None:
             return jsonify({"ok": True, "peers": [], "received_from": None})
         peers = sc.load_peers(db, enabled_only=False)
-        verdict = sc.explain(facts, sc.load_rules(db), peers,
+        verdict = sc.explain(facts, sc.load_rules(db, tags=tags), peers,
                              reshare_received=bool(_cfg().get("reshare_received")),
                              match_unconfirmed=bool(_cfg().get("match_unconfirmed_tags")))
         status = {r["peer_id"]: r["status"] for r in db.execute(
@@ -2629,7 +2657,8 @@ def register(host):
 
     host.provide_service("family_share", {"mark_dirty": mark_dirty, "plan": run_plan,
                                           "claim": _claim, "handle": _handle,
-                                          "desired": lambda paths=None: sc.desired(host.db(), _cfg(), paths),
+                                          "desired": lambda paths=None: sc.desired(host.db(), _cfg(), paths,
+                                                                                   _tags()),
                                           "private_key": _my_priv, "devices": _paired_devices,
                                           "peers": _paired_peers})
     log.info("family_share registered")

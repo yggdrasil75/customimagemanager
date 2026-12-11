@@ -22,7 +22,7 @@ import os
 import shutil
 
 import pytest
-from cimtest import read_meta, write_meta, box
+from cimtest import read_meta, read_tags, write_meta, box
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +121,9 @@ def test_wipe_db_reindex_restores_every_field(client, upload, app):
     fn = upload(seed=901)
     _populate(client, fn)
     before = _packet(client, fn)
-    assert before["tags"] and before["description"] and before["regions"], before
+    assert before["description"] and before["regions"], before
+    tags = read_tags(client, fn)
+    assert tags, "the tagging module wrote no tags"
 
     _wipe_file_rows(app, fn)
     _reindex(app, fn)
@@ -129,6 +131,7 @@ def test_wipe_db_reindex_restores_every_field(client, upload, app):
     after = _packet(client, fn)
     missing = {k: (before[k], after.get(k)) for k in before if before[k] != after.get(k)}
     assert not missing, f"fields that only lived in the DB: {missing}"
+    assert read_tags(client, fn) == tags
 
 
 # -- 2. the file wins, even over a non-empty DB value -------------------------
@@ -168,7 +171,7 @@ def test_cleared_field_in_file_clears_the_db(client, upload, app):
     db = app._db()
     old = db.execute("SELECT * FROM files WHERE rel_path=?", (fn,)).fetchone()
     assert old is not None
-    assert app.write_metadata(_abs(app, fn), ["keep-me"], "", [])
+    assert app.write_metadata(_abs(app, fn), "", [])
     cols = old.keys()
     db.execute(f"INSERT OR REPLACE INTO files({','.join(cols)}) VALUES({','.join('?'*len(cols))})",
                tuple(old))
@@ -178,7 +181,8 @@ def test_cleared_field_in_file_clears_the_db(client, upload, app):
 
     got = _packet(client, fn)
     assert got["description"] == "", f"DB kept a description the file no longer has: {got['description']!r}"
-    assert got["tags"] == ["keep-me"]
+    # the core rewrite carries the keywords it does not own: the tag is still there
+    assert read_tags(client, fn) == [{"tag": "general:keep-me", "confirmed": True}]
 
 
 # -- 3. "write once, read never": a cache row exists but lacks what the file says --

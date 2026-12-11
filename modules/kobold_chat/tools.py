@@ -8,8 +8,9 @@ is not found, a folder the user cannot write is refused. A tool never widens
 what the account may do.
 
 Read tools need `chat.use` (read). Edit tools need `chat.edit` (write) plus the
-feature the matching gallery control needs (annot.tags, annot.description,
-data.move, tab.albums) at write, and write access to every path involved. They
+feature the matching gallery control needs (tagging, annot.description,
+data.move, tab.albums) at write, and write access to every path involved. Tags are
+read and written only through the tagging module's feature (none while it is off). They
 never change anything themselves: they queue a proposal in `chat_actions`, and
 the change is applied only when the same user approves it in the chat page's
 approval panel (approve() below), where every check runs again.
@@ -29,8 +30,6 @@ from flask import g, has_request_context
 from PIL import Image
 from werkzeug.datastructures import FileStorage
 
-from common import tag_name
-
 USE_FEATURE = "chat.use"
 EDIT_FEATURE = "chat.edit"
 ## @brief Longest text a tool hands back to the model (characters).
@@ -46,6 +45,8 @@ _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _PERSONAL_ROOT = "users"
 ## @brief The ownership module's per-user "Uploads default to" setting.
 UPLOAD_PREF = "upload_default"
+## @brief The tagging module's feature: reading tags needs read, proposing tag edits write.
+TAG_FEATURE = "tagging"
 
 ACTIONS_DDL = """
 CREATE TABLE IF NOT EXISTS chat_actions (
@@ -147,19 +148,22 @@ class ChatTools:
         return bool(self.user()) and self.host.can(feature, level)
 
     def allowed(self, spec):
-        """! @brief The requester may call this tool."""
+        """! @brief The requester may call this tool (and the module it needs is on)."""
         if self.blocked():
+            return False
+        if spec.get("available") and not spec["available"]():
             return False
         return all(self.has(f, lv) for f, lv in spec["needs"])
 
     # -- the tool list -------------------------------------------------------
-    def _tool(self, name, description, params, fn, needs=(), edit=False):
-        """! @brief Declare one tool: every tool needs chat.use read, edit tools also chat.edit write."""
+    def _tool(self, name, description, params, fn, needs=(), edit=False, available=None):
+        """! @brief Declare one tool: every tool needs chat.use read, edit tools also chat.edit write.
+        @param available  fn() -> bool: the tool is offered only while it says yes (a module is on)."""
         needs = [(USE_FEATURE, "read")] + list(needs)
         if edit:
             needs.append((EDIT_FEATURE, "write"))
         self.specs[name] = {"name": name, "description": description, "params": params,
-                            "fn": fn, "needs": needs, "edit": edit}
+                            "fn": fn, "needs": needs, "edit": edit, "available": available}
 
     def names(self):
         """! @brief Every declared tool name."""
@@ -222,23 +226,33 @@ class ChatTools:
             raise ToolError(f"no such file: {rel}")
         return p
 
-    @staticmethod
-    def _tags(raw):
-        """! @brief A files.tags JSON value as plain tag names."""
+    def _tagging(self):
+        """! @brief The tagging feature API, or None while the module is off."""
+        return self.host.feature_api(TAG_FEATURE)
+
+    def _file_tags(self, rel):
+        """! @brief A file's tags as the model sees them (general tags by name, the rest as
+        "ns:path", a suggestion marked "(suggested)"); [] while tagging is off or the
+        requester may not read tags."""
+        api = self._tagging()
+        if api is None or not self.has(TAG_FEATURE, "read"):
+            return []
         try:
-            tags = json.loads(raw or "[]")
-        except Exception:
+            tags = api.get(rel) or []
+        except Exception:          # FeatureDenied, an unreadable file
             return []
         out = []
-        for t in tags if isinstance(tags, list) else []:
-            name = t.get("name") if isinstance(t, dict) else t
-            if name:
-                out.append(tag_name(str(name)))
+        for t in tags:
+            text = str(t.get("tag") or "")
+            if text.casefold().startswith("general:"):
+                text = text[len("general:"):]
+            if text:
+                out.append(text if t.get("confirmed", True) else text + " (suggested)")
         return out
 
     def _entry(self, row, score=None):
         """! @brief A files row as a search result."""
-        tags = self._tags(row["tags"])
+        tags = self._file_tags(row["rel_path"])
         e = {"path": row["rel_path"], "kind": self.host.media.kind(row["rel_path"]),
              "tags": tags[:20], "description": (row["description"] or "")[:240]}
         if row["width"]:
@@ -268,21 +282,24 @@ class ChatTools:
             params += fp
         for word in str(text or "").split()[:8]:
             like = f"%{word}%"
-            clauses.append("(rel_path LIKE ? OR tags LIKE ? OR description LIKE ?)")
-            params += [like, like, like]
-        want_tag = str(tag or "").strip().lower()
-        if want_tag:
-            clauses.append("tags LIKE ?")
-            params.append(f"%{want_tag}%")
+            # modules match the word in fields of their own (tag names: the tagging module)
+            msql, mp = self.host.text_match_clauses(word)
+            clauses.append("(" + " OR ".join(["rel_path LIKE ?", "description LIKE ?"] + msql) + ")")
+            params += [like, like] + mp
+        if str(tag or "").strip():
+            tg = self.host.get_service("tagging")
+            if tg is None or not self.has(TAG_FEATURE, "read"):
+                raise ToolError("tags are not available (the tagging module is off or not permitted)")
+            sub, sp = tg.files_with(str(tag).strip())
+            clauses.append(f"rel_path IN ({sub})")
+            params += sp
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         cur = self.host.db().execute(
-            f"SELECT rel_path, tags, description, width, height FROM files{where} ORDER BY rel_path",
+            f"SELECT rel_path, description, width, height FROM files{where} ORDER BY rel_path",
             params)
         out, skipped, more = [], 0, False
         for row in cur:
             if kind and self.host.media.kind(row["rel_path"]) != kind:
-                continue
-            if want_tag and want_tag not in (t.lower() for t in self._tags(row["tags"])):
                 continue
             if skipped < offset:
                 skipped += 1
@@ -300,7 +317,7 @@ class ChatTools:
         folder = clean_rel(folder, allow_empty=True)
         where, params, _text, _structured = self.core.files_where(str(query or ""), folder, "", True)
         rows = self.host.db().execute(
-            f"SELECT rel_path, tags, description, width, height FROM files{where} "
+            f"SELECT rel_path, description, width, height FROM files{where} "
             "ORDER BY rel_path LIMIT ? OFFSET ?", [*params, limit + 1, offset]).fetchall()
         return {"results": [self._entry(r) for r in rows[:limit]], "offset": offset,
                 "more": len(rows) > limit}
@@ -314,8 +331,7 @@ class ChatTools:
         if err and not entries:
             raise ToolError(err)
         return {"total": total, "results": [
-            {"path": e["filename"], "score": e.get("score"), "tags": [tag_name(str(t)) for t in
-                                                                     (e.get("tags") or [])][:20],
+            {"path": e["filename"], "score": e.get("score"), "tags": self._file_tags(e["filename"])[:20],
              "description": (e.get("description") or "")[:240]} for e in entries]}
 
     def file_info(self, path):
@@ -325,7 +341,7 @@ class ChatTools:
         rel = row["rel_path"]
         info = self._entry(row)
         info["description"] = row["description"] or ""
-        info["tags"] = self._tags(row["tags"])
+        info["tags"] = self._file_tags(rel)
         for k in ("artist", "event", "language"):
             if k in keys and row[k]:
                 info[k] = row[k]
@@ -390,7 +406,7 @@ class ChatTools:
         where = " AND ".join(["m.album=?"] + clauses)
         limit = max(1, min(int(limit or 50), 200))
         rows = self.host.db().execute(
-            "SELECT f.rel_path, f.tags, f.description, f.width, f.height FROM album_members m "
+            "SELECT f.rel_path, f.description, f.width, f.height FROM album_members m "
             f"JOIN files f ON f.rel_path=m.rel_path WHERE {where} ORDER BY f.rel_path LIMIT ? OFFSET ?",
             [album, *params, limit + 1, max(0, int(offset or 0))]).fetchall()
         return {"album": album, "results": [self._entry(r) for r in rows[:limit]],
@@ -615,10 +631,13 @@ class ChatTools:
         if not self.has(EDIT_FEATURE, "write"):
             raise ToolError("edits from the chat are not permitted for this account")
         if tool == "propose_tags":
-            if not self.has("annot.tags", "write"):
+            tg = self.host.get_service("tagging")
+            if tg is None or self._tagging() is None:
+                raise ToolError("tags are not available (the tagging module is off)")
+            if not self.has(TAG_FEATURE, "write"):
                 raise ToolError("this account may not edit tags")
-            add = [clean_name(t, "") for t in (args.get("add") or []) if str(t).strip()]
-            remove = [clean_name(t, "") for t in (args.get("remove") or []) if str(t).strip()]
+            add = self._tag_texts(tg, args.get("add"))
+            remove = self._tag_texts(tg, args.get("remove"))
             if not add and not remove:
                 raise ToolError("nothing to add or remove")
             paths = self._paths(args.get("paths"))
@@ -663,6 +682,18 @@ class ChatTools:
             return ({"album": album, "paths": paths},
                     f"Add {len(paths)} file(s) to {'album' if exists else 'new album'} {album}")
         raise ToolError(f"unknown proposal {tool}")
+
+    @staticmethod
+    def _tag_texts(tg, tags):
+        """! @brief A proposal's tags in the tagging module's canonical text ("ns:a|b"), de-duplicated."""
+        if isinstance(tags, str):
+            tags = tags.split(",")
+        out = []
+        for t in tags or []:
+            p = tg.parse(str(t)) if str(t).strip() else None
+            if p and p["text"] not in out:
+                out.append(p["text"])
+        return out
 
     def _propose(self, tool, **args):
         """! @brief Validate a proposal and queue it for approval."""
@@ -709,11 +740,15 @@ class ChatTools:
         """! @brief Make the change of an approved, re-validated proposal."""
         g.cim_write = True  # a mutating request, as the access policies expect
         if tool == "propose_tags":
+            api = self._tagging()
+            if api is None:
+                raise ToolError("tags are not available (the tagging module is off)")
             for rel in a["paths"]:
-                if a["add"]:
-                    self.host.update_file(rel, add={"tags": a["add"]})
-                if a["remove"]:
-                    self.host.update_file(rel, remove={"tags": a["remove"]})
+                # the user approved them: confirmed tags
+                for res in ([api.add(rel, a["add"])] if a["add"] else []) + \
+                           ([api.remove(rel, a["remove"])] if a["remove"] else []):
+                    if not res.get("success"):
+                        raise ToolError(f"{rel}: {res.get('error') or 'tag write failed'}")
             return f"tags updated on {len(a['paths'])} file(s)"
         if tool == "propose_description":
             self.host.update_file(a["path"], set={"description": a["description"]})
@@ -736,7 +771,8 @@ class ChatTools:
         t("search_library", "Find files in the library the user can see: every word of `text` must appear "
           "in the path, tags or description. Filter by folder, kind (image, video, audio, book) or exact tag.",
           _schema({"text": _s("words to look for"), "folder": _s("limit to this folder (with subfolders)"),
-                   "kind": _s("image | video | audio | book"), "tag": _s("an exact tag"),
+                   "kind": _s("image | video | audio | book"),
+                   "tag": _s("an exact tag (cat, character:ana, location:usa|ohio)"),
                    "limit": _i("results per page (max 100)", 20), "offset": _i("skip this many", 0)}),
           self.search_library)
         t("gallery_search", "Search with the gallery's search syntax, e.g. 'tag:cat date:2023 width>1000'.",
@@ -785,10 +821,12 @@ class ChatTools:
           self.save_attachment, needs=[("data.upload", "write")])
         t("action_status", "The state of edit proposals (pending, done, denied, failed).",
           _schema({"action_id": _i("one proposal, or 0 for the latest")}), self.action_status)
-        t("propose_tags", "Propose adding / removing tags on files. Applied only after the user approves.",
+        t("propose_tags", "Propose adding / removing tags on files. Applied only after the user approves. "
+          "A tag may carry a namespace and levels: cat, character:ana, location:usa|ohio.",
           _schema({"paths": _arr("library paths"), "add": _arr("tags to add"), "remove": _arr("tags to remove")},
                   ["paths"]), lambda **a: self._propose("propose_tags", **a),
-          needs=[("annot.tags", "write")], edit=True)
+          needs=[(TAG_FEATURE, "write")], edit=True,
+          available=lambda: self._tagging() is not None)
         t("propose_description", "Propose a new description for a file. Applied only after the user approves.",
           _schema({"path": _s("library path"), "description": _s("the new description")},
                   ["path", "description"]), lambda **a: self._propose("propose_description", **a),

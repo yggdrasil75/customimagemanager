@@ -7,15 +7,23 @@ MANIFEST = {
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
 }
 _API = "https://danbooru.donmai.us"
+## @brief Danbooru's tag categories (post field) and the tagging namespace each goes to.
+_CATEGORIES = (("tag_string_artist", "artist"), ("tag_string_character", "character"),
+               ("tag_string_copyright", "copyright"), ("tag_string_general", "general"),
+               ("tag_string_meta", "meta"))
+
+
+def _tags(p):
+    """! @brief A post's tags as namespaced tag texts ("character:hakurei reimu"), so the
+    tagging module files each under its booru category."""
+    return [f"{ns}:{t.replace('_', ' ')}" for k, ns in _CATEGORIES for t in (p.get(k) or "").split()]
 
 
 def _cand(p):
-    tags = [t for k in ("tag_string_character", "tag_string_copyright", "tag_string_general")
-            for t in (p.get(k) or "").split()]
     return {"id": p.get("id"), "title": f"post #{p.get('id')}",
             "subtitle": " | ".join(x for x in (p.get("tag_string_artist"), p.get("tag_string_copyright", "")[:60]) if x),
             "thumb": p.get("preview_file_url"),
-            "fields": {"tags": [t.replace("_", " ") for t in tags],
+            "fields": {"tags": _tags(p),
                        "artist": (p.get("tag_string_artist") or "").replace("_", " "),
                        "source_url": p.get("source") or f"{_API}/posts/{p.get('id')}"}}
 

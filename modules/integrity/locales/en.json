@@ -181,6 +181,7 @@
     "replace_failed": "could not replace the sidecar: {error}",
     "rebuild_failed": "rebuild failed: {error}",
     "rebuilt": "rebuilt from the library",
+    "rebuilt_no_tags": "rebuilt from the library, without its tags ({error})",
     "still_broken": "still broken: {error}",
     "kept_backup": "{how}; original kept in .cim/xmp-backup",
     "no_open_issue": "no open issue for this file",

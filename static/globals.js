@@ -11,7 +11,6 @@ let selectedRegionIdx=-1;
 let highlightRegionBox=null;
 let highlightRegionFile=null;
 let currentPage=0, totalFiles=0, currentSearch='', currentFolder='', allFolders=[];
-let currentTags=[];
 let PAGE=200;
 let _brandClearLogo = false;
 
@@ -106,7 +105,7 @@ function _extKey(html){
 const _CIM_AREA_SIZE = {ai_tools: 'block', gallery_bulk: 'sm', gallery_tools: 'sm', search_tools: 'xs', comic_tools: 'sm',
                         viewer_toggles: 'sm', editor_actions: 'xs', popout_tools: 'sm', review_actions: 'xs', description_tools: 'xs',
                         book_tools: 'xs', music_tools: 'xs', ai_tooling_links: 'sm', album_tools: 'xs',
-                        header_tools: 'sm'};
+                        header_tools: 'sm', editor_fields: 'xs', bulk_primary: 'sm', bulk_more_top: 'sm'};
 function cimButton(o){
   o = o || {};
   const a = [`type="button"`, `class="cim-btn cim-btn-${o.variant || 'primary'} cim-btn-${o.size || 'sm'}${o.cls ? ' ' + o.cls : ''}"`];
@@ -130,13 +129,8 @@ function refreshControlButtons(){
   document.querySelectorAll('[data-ext-area]').forEach(_applyExtButtonsTo);
 }
 
-// -- Tags list box ------------------------------------------------------------
-function syncTagMirror(){
-  const m=document.getElementById('meta_tags');
-  if(m) m.value=currentTags.join(', ');
-}
-/** @brief A tag prefixed with '?' is an unconfirmed (AI/auto) suggestion.
- *  HTML-escape for innerHTML templates. Core-owned: gallery.js/globals.js use it,
+// -- HTML helpers ---------------------------------------------------------------
+/** @brief HTML-escape for innerHTML templates. Core-owned: gallery.js/globals.js use it,
  *  so it must not depend on a module script (books/fetch/pipeline redefine it
  *  identically for their own files).
  */
@@ -146,136 +140,6 @@ function _esc(s){ return String(s ?? '').replace(/[&<>"']/g, c =>
  *  onclick="openBook(${_jsArg(path)})". JSON-quoted, then HTML-escaped, so a quote
  *  or apostrophe in the value can't end the string or the attribute. */
 function _jsArg(s){ return _esc(JSON.stringify(String(s ?? ''))); }
-function tagIsConfirmed(t){ return !String(t).startsWith('?'); }
-function tagName(t){ t=String(t); return t.startsWith('?')?t.slice(1):t; }
-function renderTags(){
-  const box=document.getElementById('tag_list'); if(!box) return;
-  if(!currentTags.length){
-    box.innerHTML=`<div class="text-[11px] text-gray-600 italic px-1 py-0.5">${_t('tags.none')}</div>`;
-  }else{
-    box.innerHTML=currentTags.map((t,i)=>{
-      const name=tagName(t);
-      const conf=tagIsConfirmed(t);
-      // Inline-editable input (mirrors the box list) so a typo is a one-click fix
-      // instead of delete-and-re-add. Confirmed dot is blue, suggestions amber.
-      return `<div class="rrow tag-row ${conf?'':'tag-unconfirmed'} flex items-center gap-1"
-          title="${conf?'':_t('tags.unconfirmed_title')}">
-        <span class="inline-block w-2 h-2 rounded-full flex-shrink-0" style="background:${conf?'#3B82F6':'#F59E0B'}"></span>
-        <input class="tag-edit flex-1 min-w-0 bg-transparent border-b border-transparent focus:border-gray-500 focus:outline-none"
-          value="${_esc(name)}" onchange="renameTag(${i}, this.value)">
-        ${conf?'':`<span class="tag-ok flex-shrink-0" onclick="acceptTag(${i})" title="${_t('tags.confirm')}">✓</span>`}
-        <span class="tag-x flex-shrink-0" onclick="removeTag(${i})" title="${_t('common.remove')}">✕</span>
-      </div>`;
-    }).join('');
-  }
-  // Append a read-only rollup of every region's tags so the whole-image Tags
-  // box is the combined view (image tags + region tags). Region tags are edited
-  // in the per-region editor; here they're shown with their region name and are
-  // click-to-jump into that region's editor.
-  const regionRows=[];
-  (currentRegions||[]).forEach((b,ri)=>{
-    (b.region_tags||[]).forEach(t=>{
-      const name=rtagName(t), conf=rtagIsConfirmed(t), pending=rtagIsPending(t);
-      const dot=conf?'#3B82F6':(pending?'#F59E0B':'#6B7280');
-      regionRows.push(`<div class="rrow tag-row flex items-center gap-1 opacity-90 cursor-pointer"
-          title="${_esc(_t('tags.region_tag_title',{region:b.class_name||_t('tags.region')}))}"
-          onclick="selectRegion(${ri})">
-        <span class="inline-block w-2 h-2 rounded-full flex-shrink-0" style="background:${dot}"></span>
-        <span class="flex-1 min-w-0 truncate">${_esc(name)}</span>
-        <span class="text-[9px] text-indigo-400 flex-shrink-0">${_esc(b.class_name||_t('tags.region'))}</span>
-      </div>`);
-    });
-  });
-  if(regionRows.length){
-    const box2=document.getElementById('tag_list');
-    if(box2 && !currentTags.length) box2.innerHTML='';
-    if(box2) box2.innerHTML += '<div class="text-[9px] text-gray-600 uppercase tracking-wider px-1 pt-1 border-t border-gray-800 mt-1">'+_t('tags.region_tags')+'</div>'
-                              + regionRows.join('');
-  }
-  const rtCount=regionRows.length;
-  const total=currentTags.length;
-  const unconf=currentTags.filter(t=>!tagIsConfirmed(t)).length;
-  const c=document.getElementById('tag_count');
-  if(c){
-    const parts=[];
-    if(total) parts.push(_t('tags.count_image',{n:total}));
-    if(rtCount) parts.push(_t('tags.count_region',{n:rtCount}));
-    let txt=parts.join(' + ');
-    if(unconf) txt+=' | '+_t('tags.count_unconfirmed',{n:unconf});
-    c.textContent=txt;
-  }
-  const btn=document.getElementById('btn_confirm_all_tags');
-  if(btn) btn.style.display=unconf?'inline-block':'none';
-  syncTagMirror();
-  if(window.CIMFeatures) window.CIMFeatures.apply(box);
-}
-/** @brief Edit a tag's text in place, preserving its confirmed/unconfirmed state. */
-function renameTag(i,name){
-  if(i<0||i>=currentTags.length) return;
-  const nm=tagName((name||'').trim());
-  if(!nm){ removeTag(i); return; }                 // cleared -> delete
-  const conf=tagIsConfirmed(currentTags[i]);
-  // If the new name collides with another existing tag, merge (drop this one,
-  // keeping the more-confirmed of the two).
-  const other=currentTags.findIndex((t,j)=>j!==i && tagName(t).toLowerCase()===nm.toLowerCase());
-  if(other>=0){
-    if(conf && !tagIsConfirmed(currentTags[other])) currentTags[other]=nm;
-    currentTags.splice(i,1);
-  }else{
-    currentTags[i]=conf?nm:('?'+nm);
-  }
-  renderTags(); triggerAutosave();
-}
-/** @brief Confirm one suggested tag (strip the '?' sentinel) and persist. */
-function acceptTag(i){
-  if(i<0||i>=currentTags.length) return;
-  currentTags[i]=tagName(currentTags[i]);
-  renderTags(); triggerAutosave();
-}
-/** @brief Reject one suggested tag: remove it and persist. */
-function rejectTag(i){
-  currentTags.splice(i,1); renderTags(); triggerAutosave();
-}
-/** @brief Confirm every suggested tag on the current file at once. */
-function confirmAllTags(){
-  currentTags=currentTags.map(tagName);
-  renderTags(); triggerAutosave();
-}
-function setTags(arr){
-  // Dedupe by bare name. If both a confirmed and unconfirmed version of the same
-  // name arrive, keep the confirmed one.
-  const idx=new Map(); currentTags=[];
-  (arr||[]).forEach(t=>{
-    t=(t||'').trim(); if(!t) return;
-    const key=tagName(t).toLowerCase();
-    if(!idx.has(key)){ idx.set(key,currentTags.length); currentTags.push(t); }
-    else if(tagIsConfirmed(t)){ currentTags[idx.get(key)]=t; }   // upgrade to confirmed
-  });
-  renderTags();
-}
-function removeTag(i){
-  currentTags.splice(i,1); renderTags(); triggerAutosave();
-}
-function addTagsFromInput(){
-  const inp=document.getElementById('tag_add_input'); if(!inp) return;
-  const parts=inp.value.split(',').map(s=>tagName(s.trim())).filter(Boolean);
-  let changed=false;
-  parts.forEach(name=>{
-    const i=currentTags.findIndex(t=>tagName(t).toLowerCase()===name.toLowerCase());
-    if(i<0){ currentTags.push(name); changed=true; }               // new confirmed tag
-    else if(!tagIsConfirmed(currentTags[i])){ currentTags[i]=name; changed=true; } // confirm suggestion
-  });
-  inp.value='';
-  if(changed){ renderTags(); triggerAutosave(); }
-}
-/** @brief Adopt whatever legacy code wrote into the hidden mirror (#meta_tags) back into
- *  the list box. Call after AI/auto-tag flows that set meta_tags.value directly.
- */
-function adoptMirrorTags(){
-  const m=document.getElementById('meta_tags');
-  if(!m) return;
-  setTags(m.value.split(',').map(s=>s.trim()).filter(Boolean));
-}
 
 // window.* (not `let`) so module scripts can read it as window.selectedFiles
 // as well as bare selectedFiles. Never reassigned - mutate in place.
@@ -542,19 +406,6 @@ async function awaitBulk(d, onProgress){
 document.addEventListener('keydown', async e=>{
   const tag=document.activeElement.tagName;
   const inInput = tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT';
-
-  // Ctrl+V on gallery (no input focused) -> paste clipboard as bulk tag
-  if((e.ctrlKey||e.metaKey) && e.key==='v' && !inInput && selectedFiles.size>0){
-    e.preventDefault();
-    try{
-      const text=(await navigator.clipboard.readText()).trim();
-      if(text){
-        document.getElementById('bulk_tag_input').value=text;
-        applyBulkTag();
-      }
-    }catch(_){ showToast(_t('tags.clipboard_denied')); }
-    return;
-  }
 
   const mode = (typeof mediaMode==='undefined') ? 'image' : mediaMode;
 

@@ -60,20 +60,7 @@ def test_show_and_season_sidecars():
     ep = movie_import.episode_sidecars(["Show - s01e01 - Pilot.mkv", "Show - s01e01 - Pilot.nfo",
                                 "Show - s01e01 - Pilot.en.srt", "Show - s01e01 - Pilot-thumb.jpg",
                                 "Show - s01e02 - Two.en.srt"], "Show - s01e01 - Pilot")
-    assert ep["thumb"] == "Show - s01e01 - Pilot-thumb.jpg" and ep["nfo"] == "Show - s01e01 - Pilot.nfo"
-    assert [s["file"] for s in ep["subtitles"]] == ["Show - s01e01 - Pilot.en.srt"]
-
-
-def test_parse_nfo_show_and_episode():
-    show = movie_import.parse_nfo("<tvshow><title>The Show</title><year>2001</year><plot>About.</plot>"
-                          "<genre>Drama</genre><genre>Comedy</genre></tvshow>", roots=("tvshow",))
-    assert (show["title"], show["year"], show["plot"], show["genres"]) == ("The Show", 2001, "About.", ["Drama", "Comedy"])
-    ep = movie_import.parse_nfo('<?xml version="1.0"?><episodedetails><title>Pilot</title><season>1</season>'
-                        '<episode>1</episode><plot>It starts.</plot><aired>2001-05-01</aired></episodedetails>',
-                        roots=("episodedetails",))
-    assert (ep["title"], ep["season"], ep["episode"], ep["plot"], ep["aired"]) == ("Pilot", 1, 1, "It starts.", "2001-05-01")
-    assert movie_import.parse_nfo("<movie><title>x</title></movie>", roots=("tvshow",)) == {}
-    assert movie_import.srt_to_vtt("1\n00:00:01,000 --> 00:00:02,000\nHi\n").startswith("WEBVTT\n\n00:00:01.000")
+    assert ep == {"thumb": "Show - s01e01 - Pilot-thumb.jpg", "nfo": "Show - s01e01 - Pilot.nfo"}
 
 
 # -- the module -------------------------------------------------------------

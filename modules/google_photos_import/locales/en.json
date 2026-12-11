@@ -34,9 +34,6 @@
             "original": "originals only",
             "edited": "edited copies only"
           }
-        },
-        "people_prefix": {
-          "label": "Tag people's names as"
         }
       }
     }

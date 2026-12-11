@@ -110,12 +110,17 @@
                                                    body: JSON.stringify(body) }).then(r => r.json());
     if (!d.success) { showToast(d.error || T('apply_failed')); return; }
     const keys = Object.keys(d.written || {});
-    showToast(keys.length ? T('applied', { fields: keys.join(', '), source: c.source_label }) : (d.note || T('nothing')));
+    showToast(d.tags_error ? d.tags_error
+      : keys.length ? T('applied', { fields: keys.join(', '), source: c.source_label }) : (d.note || T('nothing')));
     metasrcClose();
     if (state.kind === 'photo' && window.currentFile === state.rel) selectFile(state.rel);
     else if (state.kind === 'book' && window.booksShowFor) booksShowFor(state.rel);
     else if (state.kind === 'music') {
       for (const [k, v] of Object.entries(d.written || {})) {
+        if (k === 'tags') {             // the tagging module's: the editor reloads them
+          if (typeof _loadMusicTags === 'function') _loadMusicTags(state.rel);
+          continue;
+        }
         const inp = document.querySelector(`#music_detail [data-mk="${k}"]`);
         if (inp) inp.value = Array.isArray(v) ? v.join(', ') : (v ?? '');
       }

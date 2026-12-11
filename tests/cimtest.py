@@ -674,17 +674,32 @@ def box(**kw):
 
 
 def read_meta(client, fn):
+    """! @brief A file's metadata as the core reads it (no tags: see read_tags)."""
     r = client.post("/api/metadata", json={"filename": fn, "action": "read"})
     j = r.get_json()
     assert r.status_code == 200 and j and j.get("success"), r.get_data(as_text=True)[:300]
     return j["metadata"]
 
 
+def read_tags(client, fn):
+    """! @brief A file's tags through the tagging module's route: [{"tag", "confirmed"}]
+    with canonical texts ("general:cat")."""
+    r = client.get("/api/tagging/file", query_string={"filename": fn})
+    j = r.get_json()
+    assert r.status_code == 200 and j and j.get("success"), r.get_data(as_text=True)[:300]
+    return j["tags"]
+
+
 def write_meta(client, fn, tags=None, desc="", regions=None):
-    j = client.post("/api/metadata", json={"filename": fn, "action": "write",
-                                           "tags": tags or [], "description": desc,
+    """! @brief Write a file's description and regions (core), then, when `tags` is given,
+    replace its tags through the tagging module's route (str / [str] / [{"tag",
+    "confirmed"}], as POST /api/tagging/set takes them)."""
+    j = client.post("/api/metadata", json={"filename": fn, "action": "write", "description": desc,
                                            "regions": regions or []}).get_json()
     assert j and j.get("success"), j
+    if tags is not None:
+        t = client.post("/api/tagging/set", json={"filename": fn, "tags": tags}).get_json()
+        assert t and t.get("success"), t
     return j
 
 

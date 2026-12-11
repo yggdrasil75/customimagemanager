@@ -25,9 +25,9 @@ def test_object_store_restore(app, client, upload, tmp_path):
         doc_id = app._document_id(xmp)
         assert doc_id and os.path.basename(obj) == doc_id + ".jxl"
         assert tiering.is_object_path("cim-objects/ab/abcd.jxl") and not tiering.is_object_path(fn)
-        # a sidecar rewrite (tag edit) keeps the id
-        client.post("/api/metadata", json={"filename": fn, "action": "write", "tags": ["kept"],
-                                            "description": "", "regions": []})
+        # a sidecar rewrite (description edit) keeps the id
+        client.post("/api/metadata", json={"filename": fn, "action": "write",
+                                            "description": "kept", "regions": []})
         assert app._document_id(xmp) == doc_id
 
         # lose the symlink (a rebuilt media dir): the object is an orphan ...

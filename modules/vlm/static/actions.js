@@ -42,7 +42,8 @@
         } else if (d.target === 'regions') {
           currentRegions = currentRegions.concat(d.regions || []); drawCanvas(); renderRegionsList(); triggerAutosave();
         } else if (d.target === 'tags') {
-          setTags((currentTags || []).concat(d.tags || [])); triggerAutosave();
+          // the tagging module adds them to the open file as suggestions
+          window.dispatchEvent(new CustomEvent('cim:ai-result', { detail: { result: { tags: d.tags || [] }, applied: false } }));
         } else {
           const ta = document.getElementById('meta_desc');
           ta.value = (ta.value ? ta.value.trim() + '\n\n' : '') + (d.description || ''); triggerAutosave();

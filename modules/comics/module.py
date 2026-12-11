@@ -13,7 +13,6 @@ Two shapes of the same thing:
 from . import comic_id
 from . import comics_core as cc
 from . import comic_pages as cp
-from . import comicinfo as ci
 
 MANIFEST = {
     "id":          "comics",
@@ -22,7 +21,7 @@ MANIFEST = {
     "description": "Folder comics (comic.json, reader modal, page pipeline) and comic "
                    "archive (cbz/cbr/cb7) page rendering for the books shelf.",
     "core":        False,
-    "requires":    ["books"],
+    "requires":    ["books", "comic_metadata"],
     "pip":         [],
     "assets":      ["comic.js"],
 }
@@ -35,7 +34,7 @@ CREATE TABLE IF NOT EXISTS comics (
     title       TEXT,
     author      TEXT,
     description TEXT,
-    tags        TEXT,
+    tags        TEXT,       -- unused: a comic's tags are the tagging module's
     characters  TEXT,
     cover       TEXT,
     page_order  TEXT,
@@ -59,7 +58,6 @@ def _migrate(db):
 
 def register(host):
     cc._bind(host)
-    ci.bind_encoding(lambda: host.get_service("encoding"))
     cp.BOOKS = host.get_service("book_archive")
     host.add_table(_DDL, kind="mirrored", check=_migrate)  # source of truth: <folder>/comic.json
     def _tier_hint(rels):
@@ -133,7 +131,4 @@ def register(host):
         "build_text": cp.build_text})
     host.provide_service("comics", {"folders": cc._comic_folder_set,
                                     "load": cc._load_comic_json, "pages": cc._comic_ordered_pages})
-    # ComicInfo.xml for other modules (books writes a comic's metadata here).
-    host.provide_service("comicinfo", {"can_write": ci.can_write, "write": ci.write,
-                                       "read_bytes": ci._read_xml_bytes, "read": ci.read})
     host.logger.info("comics module: registered folder comics + archive page rendering")

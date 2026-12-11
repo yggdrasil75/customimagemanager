@@ -8,6 +8,15 @@ MANIFEST = {
     "default_enabled": False,
 }
 _API = "https://e621.net"
+## @brief e621's tag categories and the tagging namespace each goes to (lore / invalid skipped).
+_CATEGORIES = (("artist", "artist"), ("character", "character"), ("copyright", "copyright"),
+               ("species", "species"), ("general", "general"), ("meta", "meta"))
+
+
+def _tags(t):
+    """! @brief A post's tag groups as namespaced tag texts ("species:red fox"), so the
+    tagging module files each under its e621 category."""
+    return [f"{ns}:{str(x).replace('_', ' ')}" for k, ns in _CATEGORIES for x in (t.get(k) or []) if x]
 
 
 def register(host):
@@ -24,11 +33,10 @@ def register(host):
         out = []
         for p in posts:
             t = p.get("tags") or {}
-            tags = [x for k in ("character", "copyright", "species", "general") for x in t.get(k, [])]
             out.append({"id": p.get("id"), "title": f"post #{p.get('id')}",
                         "subtitle": ", ".join(t.get("artist", [])[:3]),
                         "thumb": (p.get("preview") or {}).get("url"),
-                        "fields": {"tags": [x.replace("_", " ") for x in tags],
+                        "fields": {"tags": _tags(t),
                                    "artist": ", ".join(t.get("artist", [])).replace("_", " "),
                                    "source_url": (p.get("sources") or [f"{_API}/posts/{p.get('id')}"])[0]}})
         return out

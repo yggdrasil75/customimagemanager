@@ -86,7 +86,7 @@ function _renderPersonEditor(cid, d) {
   _personLists[cid] = {};
   (d.list_fields || []).forEach(k => { _personLists[cid][k] = (p.lists[k] || []).slice(); });
 
-  // List fields (aliases, tags) as chip editors that match the gallery Tags box:
+  // List fields (aliases, tags) as chip editors (the person's own list, not file tags):
   // one chip per entry with an inline-editable name and an x to remove, plus an
   // adder that splits on comma/Enter. tags additionally gets a suggestions panel.
   const listRows = (d.list_fields || []).map(k => {
@@ -207,7 +207,8 @@ let _personLists = {};
 // memory for the session. {mode:'count'|'frac', value:number}.
 let _tagSuggestState = {};
 
-/** @brief Render one list field as gallery-style tag chips (blue dot, inline-edit, x). */
+/** @brief Render one list field as chips (blue dot, inline-edit, x), styled here so the
+ *  person card does not depend on any tag box styling. */
 function _renderPersonList(cid, key) {
   const box = document.getElementById('person_list_' + cid + '_' + key);
   if (!box) return;
@@ -218,11 +219,11 @@ function _renderPersonList(cid, key) {
     return;
   }
   box.innerHTML = items.map((t, i) =>
-    `<div class="rrow tag-row flex items-center gap-1">
-       <span class="inline-block w-2 h-2 rounded-full flex-shrink-0" style="background:#3B82F6"></span>
-       <input class="tag-edit flex-1 min-w-0 bg-transparent border-b border-transparent focus:border-gray-500 focus:outline-none"
+    `<div class="flex items-center gap-1.5 px-1.5 py-0.5 mb-0.5 bg-gray-800 border border-gray-700 hover:border-gray-600 rounded text-xs text-gray-200">
+       <span class="inline-block w-2 h-2 rounded-full flex-shrink-0 bg-blue-500"></span>
+       <input class="flex-1 min-w-0 p-0 text-xs text-gray-200 bg-transparent border-b border-transparent focus:border-gray-500 focus:outline-none"
               value="${esc(t)}" onchange="renamePersonListItem(${cid},'${key}',${i},this.value)">
-       <span class="tag-x flex-shrink-0" onclick="removePersonListItem(${cid},'${key}',${i})" title="${_personH(_t('common.remove'))}">✕</span>
+       <span class="flex-shrink-0 px-0.5 cursor-pointer font-bold leading-none text-gray-400 hover:text-red-400" onclick="removePersonListItem(${cid},'${key}',${i})" title="${_personH(_t('common.remove'))}">✕</span>
      </div>`).join('');
 }
 

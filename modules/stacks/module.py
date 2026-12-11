@@ -856,17 +856,21 @@ def register(host):
         return payload.get("filename"), None
 
     def _carry_meta(rels):
-        """! @brief Confirmed tags and albums shared by a merge / split's sources."""
+        """! @brief The confirmed tags (read through the tagging feature as the requester;
+        none while it is off or they may not read tags) and albums of a merge / split's
+        sources, for the new files' upload packet."""
         tags, albums = [], []
+        api = host.feature_api("tagging")
         for rel in rels:
-            row = core.get_file_row(rel)
-            if row is not None:
+            if api is not None:
                 try:
-                    for t in json.loads(row["tags"] or "[]"):
-                        if not str(t).startswith("?") and t not in tags:
-                            tags.append(t)
-                except Exception:
-                    pass
+                    for t in api.get(rel):
+                        if t.get("confirmed") and t.get("tag") not in tags:
+                            tags.append(t["tag"])
+                except PermissionError:
+                    api = None
+                except Exception as e:
+                    host.logger.warning(f"stacks: tags of {rel}: {e}")
             for a in core.file_albums(rel):
                 if a not in albums:
                     albums.append(a)

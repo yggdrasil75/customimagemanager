@@ -55,9 +55,10 @@
     // with these classes are made read-only instead (handled below).
     // Class-based EDIT gates: these controls modify data, so they require
     // WRITE on the mapped key (read = can see, write = can change).
+    // (tag-x / tag-ok / tag-edit: the region editor's per-box tags, part of the regions)
     const HIDE_GATES = {
-      'tag-x': 'annot.tags',
-      'tag-ok': 'annot.tags',
+      'tag-x': 'annot.boxes',
+      'tag-ok': 'annot.boxes',
       'region-del': 'annot.boxes',
       'region-confirm': 'annot.boxes',
     };
@@ -66,10 +67,8 @@
       scope.querySelectorAll('.' + cls).forEach(el =>
         el.classList.toggle(HIDDEN_CLASS, denied));
     });
-    const tagsDenied = !canWrite(feats, 'annot.tags');
-    scope.querySelectorAll('.tag-edit').forEach(el => { el.readOnly = tagsDenied; });
     const boxesDenied = !canWrite(feats, 'annot.boxes');
-    scope.querySelectorAll('.region-edit').forEach(el => { el.readOnly = boxesDenied; });
+    scope.querySelectorAll('.region-edit, .tag-edit').forEach(el => { el.readOnly = boxesDenied; });
     // Write gates: a container marked data-write-gate="<key>" (or the older
     // data-annot-edit="<key>") becomes read-only when the user lacks WRITE on
     // that key: text inputs / textareas go readOnly (the value stays visible),

@@ -289,12 +289,16 @@ def test_merge_stack_into_animation(client, host, upload):
     folder = FOLDER + "_merge"
     fns = [upload(name=f"fr_{i}.png", seed=4700 + i, folder=folder) for i in range(3)]
     sid = _post(client, "/api/stacks/create", {"filenames": fns})["stack"]["id"]
+    tg = host.get_service("tagging")
+    tg.set(fns[0], ["cat", "people:ann"])
+    tg.add(fns[1], ["dog"], confirmed=False)              # a suggestion is not carried
     made = []
     try:
         for fmt in ("jxl", "gif"):
             j = _post(client, f"/api/stacks/{sid}/merge", {"format": fmt, "delay_ms": 120})
             assert j["success"], j
             made.append(j["filename"])
+            assert [t["tag"] for t in tg.get(j["filename"])] == ["general:cat", "people:ann"]
             assert j["frames"] == 3 and j["delays_ms"] == [120, 120, 120]
             fp = host.safe_path(host.media_dir, j["filename"])
             info = host.media.jxl_anim_info(fp)

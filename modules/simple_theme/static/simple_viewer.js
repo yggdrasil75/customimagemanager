@@ -13,8 +13,11 @@
  *     sit above it (opts.albumsStrip);
  *   - left-pane tabs outside opts.panes bounce back to the gallery.
  *
+ * Tags come from the tagging module (its /api/tagging/file route, kept current by
+ * its cim:tags-changed event); with tagging off the tags panel is hidden.
+ *
  * Permissions: every panel carries the data-feature key of what it shows
- * (annot.boxes, annot.description, annot.tags, tab.albums) and CIMFeatures is
+ * (annot.boxes, annot.description, tagging, tab.albums) and CIMFeatures is
  * re-applied after each render, so a user who may not see tags doesn't see
  * them here either. Box drawing is disabled in "simple" meta mode whatever the
  * user may do elsewhere - it is a viewer, not an editor.
@@ -27,7 +30,7 @@
   "use strict";
 
   const S = { owner: null, metaMode: "simple", albumsStrip: false, panes: ["gallery"], peopleCount: 0,
-              metaOpen: false, albums: [], albumsGen: 0, built: false };
+              metaOpen: false, albums: [], albumsGen: 0, built: false, tagFile: null, tagList: [], tagGen: 0 };
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const $ = id => document.getElementById(id);
@@ -76,7 +79,7 @@
           <div class="text-xs uppercase tracking-wider font-bold text-gray-400 mb-1">${H("description")}</div>
           <div id="sv_desc" class="whitespace-pre-wrap text-gray-100 mb-3"></div>
         </div>
-        <div data-feature="annot.tags">
+        <div id="sv_tags_section" data-feature="tagging">
           <div class="text-xs uppercase tracking-wider font-bold text-gray-400 mb-1">${H("tags")}</div>
           <div id="sv_tags" class="flex flex-wrap gap-1.5"></div>
         </div>
@@ -300,6 +303,32 @@
     });
     return out;
   }
+  /** @brief The open file's tags ([{tag, confirmed}]) from the tagging module, null while
+   *  it is off. Fetched once per file (the panel is refilled when they arrive); the
+   *  module's cim:tags-changed event keeps them current.
+   *  @param file  the open file. */
+  function tagsOf(file) {
+    if (!window.CIMTagging || !file) return null;
+    if (S.tagFile === file) return S.tagList;
+    S.tagFile = file; S.tagList = [];
+    const gen = ++S.tagGen;
+    fetch("/api/tagging/file?filename=" + encodeURIComponent(file)).then(r => r.json()).then(d => {
+      if (gen !== S.tagGen || !d || !d.success) return;
+      S.tagList = d.tags || [];
+      if (active() && S.metaMode === "simple") fillPanels();
+    }).catch(() => {});
+    return S.tagList;
+  }
+  /** @brief The tagging module saved a change: take the file's new tags. */
+  function onTagsChanged(e) {
+    const d = e.detail || {};
+    if (!d.filename || d.filename !== S.tagFile) return;
+    S.tagGen++;
+    S.tagList = d.tags || [];
+    if (active() && S.metaMode === "simple") fillPanels();
+  }
+  window.addEventListener("cim:tags-changed", onTagsChanged);
+
   function fillPanels() {
     if (!active()) return;
     const regions = (typeof currentRegions !== "undefined" && typeof currentRegionsFile !== "undefined"
@@ -327,9 +356,12 @@
     if (S.metaMode === "simple") {
       const md = $("meta_desc");
       const desc = $("sv_desc"); if (desc) desc.textContent = (md && md.value) || "-";
-      const tl = (typeof currentTags !== "undefined" && Array.isArray(currentTags)) ? currentTags : [];
+      const tl = tagsOf(window.currentFile);
+      const sec = $("sv_tags_section");
+      if (sec) sec.classList.toggle("hidden", tl === null);
       const tags = $("sv_tags");
-      if (tags) tags.innerHTML = tl.length ? tl.map(t => `<span class="sv-tag">${esc(String(t).replace(/^\?/, ""))}</span>`).join("") : `<span class="text-gray-500 text-xs">${H("no_tags")}</span>`;
+      const shown = (tl || []).filter(t => t.confirmed).map(t => window.CIMTagging.display(t.tag));
+      if (tags) tags.innerHTML = shown.length ? shown.map(t => `<span class="sv-tag">${esc(t)}</span>`).join("") : `<span class="text-gray-500 text-xs">${H("no_tags")}</span>`;
       const names = (typeof currentFileAlbums !== "undefined" && Array.isArray(currentFileAlbums)) ? currentFileAlbums : [];
       const al = $("sv_albums");
       if (al) al.innerHTML = names.length ? names.map(n => `<span class="sv-tag">${esc(n)}</span>`).join("") : `<span class="text-gray-500 text-xs">${H("no_albums")}</span>`;

@@ -50,7 +50,8 @@ MANIFEST = {
 
 _DEFAULT_HOSTS = "youtube.com, youtu.be, music.youtube.com"
 _OLD_DEFAULT_FORMAT = "bv*[height<=1080]+ba/b[height<=1080]/b"
-_META_LISTS = ("tags", "categories")
+## @brief The list fields of a yt-dlp info dict kept as tags, and the tagging namespace of each.
+_META_LISTS = {"tags": "general", "categories": "genre"}
 _SUB_EXTS = ("srt", "vtt", "ass", "ssa", "lrc")
 # options of ours a raw command line must not move (the job's scratch folder,
 # our own hooks and logging)
@@ -539,13 +540,16 @@ def register(host):
         return None
 
     def _map_meta(meta):
+        """! @brief The upload packet of a download: its description, and tags the upload
+        hands to the tagging module (the artist / uploader in the artist namespace, the
+        video's categories as genres, its own tags as general ones)."""
         m = meta or {}
         tags = []
         up = m.get("artist") or m.get("uploader") or m.get("channel")
         if up:
-            tags.append(f"uploader:{up}")
-        for k in _META_LISTS:
-            tags += [str(t) for t in (m.get(k) or []) if t]
+            tags.append(f"artist:{up}")
+        for k, ns in _META_LISTS.items():
+            tags += [f"{ns}:{t}" for t in (str(t).strip() for t in (m.get(k) or [])) if t]
         seen, out_tags = set(), []
         for t in tags:
             if t not in seen:

@@ -19,7 +19,8 @@ This module owns:
   - a `show` / `season` / `episode` / `episode_title` enricher on file rows;
   - the TV left tab (tv_pane.html + tv.js): shows > seasons > episodes, and
     playing an episode in the core's own video viewer (selectFile).
-The pure Plex helpers live in movie_import.py.
+The pure Plex layout helpers live in movie_import.py; .nfo reading, subtitle names
+and SRT to VTT come from the video_metadata service.
 """
 import os
 import threading
@@ -35,7 +36,7 @@ MANIFEST = {
     "version":     "1.0.0",
     "description": "TV library with posters, fanart, .nfo metadata and subtitles; TV tab.",
     "core":        False,
-    "requires":    [],
+    "requires":    ["video_metadata"],
     "pip":         [],
     "assets":      ["tv.js"],
     "default_enabled": False,
@@ -96,6 +97,7 @@ def register(host):
         return host.core.t("tv." + key, None, **params)
 
     log = host.logger
+    vm = host.get_service("video_metadata")     # required: loaded before this module
     host.register_library_section(SECTION, label="TV", kinds={"video", "image", "book"},
                                   sidecars={".nfo", ".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx", ".sup"})
     host.add_table(DDL, kind="mirrored")       # file names, .nfo and sidecars are the source
@@ -167,7 +169,7 @@ def register(host):
             return names
         title, year, plot, genres, sortt = info["show"], info["show_year"], "", [], ""
         if nfo_abs:
-            nfo = movie_import.parse_nfo(_read_text(nfo_abs), roots=("tvshow",))
+            nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("tvshow",))
             title = nfo.get("title") or title
             year = nfo.get("year") or year
             plot = nfo.get("plot") or ""
@@ -209,7 +211,7 @@ def register(host):
         season, episode, end, title, plot, aired = (info["season"], info["episode"], info["episode_end"],
                                                     info["title"], "", "")
         if nfo_abs:
-            nfo = movie_import.parse_nfo(_read_text(nfo_abs), roots=("episodedetails",))
+            nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("episodedetails",))
             title = nfo.get("title") or title
             plot = nfo.get("plot") or ""
             aired = nfo.get("aired") or ""
@@ -228,7 +230,7 @@ def register(host):
                               "nfo_rel": f"{own_rel}/{sc['nfo']}" if nfo_abs else None,
                               "subtitles": movie_import.dumps([{"rel": f"{own_rel}/{s['file']}", "lang": s["lang"],
                                                         "forced": s["forced"], "sdh": s["sdh"]}
-                                                       for s in sc["subtitles"]])})
+                                                       for s in vm.find_subtitles(own_names, info["stem"])])})
         db().commit()
         return True
 
@@ -493,9 +495,9 @@ def register(host):
         fp = host.safe_path(host.media_dir, filename)
         if (not fp or not os.path.exists(fp) or not host.check_path(filename)
                 or host.core.library_section(filename)[0] != SECTION
-                or os.path.splitext(filename)[1].lower() not in movie_import.SUBTITLE_EXTS):
+                or os.path.splitext(filename)[1].lower() not in vm.SUBTITLE_EXTS):
             return jsonify({"success": False, "error": host.core.t("errors.not_found", None)}), 404
-        return Response(movie_import.srt_to_vtt(_read_text(fp)), mimetype="text/vtt")
+        return Response(vm.srt_to_vtt(_read_text(fp)), mimetype="text/vtt")
 
     R, W = "read", "write"
     for rule, fn, methods, level in (

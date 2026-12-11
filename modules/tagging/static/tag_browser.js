@@ -1,9 +1,10 @@
 /** @file tag_browser.js
  *  @brief "Tags" gallery view: the tag tree of the gallery's current search / folder /
- *  album (GET /api/tags/tree) as a collapsible tree with a file count per node.
- *  Clicking a node searches `tagpath:<node>` in the grid; tags without a hierarchy
- *  sit in an "Untagged hierarchy" group. With write on annot.tags a node can be
- *  renamed or moved (POST /api/tags/rename), which rewrites every file under it.
+ *  album (GET /api/tags/tree) as a collapsible tree with a file count per node. The
+ *  roots are the namespaces ("character:"), below them each level of the tags
+ *  ("location:usa|nc" is nc under usa under location:). Clicking a node searches
+ *  `tagpath:<node>` in the grid. With write on "tagging" a node can be renamed or moved
+ *  (POST /api/tags/rename), which rewrites every file at or below it.
  */
 (function () {
   "use strict";
@@ -13,28 +14,17 @@
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const toast = m => (typeof showToast === "function") ? showToast(m) : console.log(m);
-  const T = (k, p) => _t("metadata.ui.tags." + k, p);
+  const T = (k, p) => _t("tagging.ui.tree." + k, p);
 
-  /** @brief A node path (the server's form: "/" between levels, "\/" a slash inside a
-   *  name) as a search value: a name holding "/" goes in Lightroom's form, "a|AC/DC". */
-  function tokenPath(path) {
-    if (!path.includes("\\")) return path;
-    const segs = []; let cur = "";
-    for (let i = 0; i < path.length; i++) {
-      const c = path[i];
-      if (c === "\\" && i + 1 < path.length) { cur += path[++i]; continue; }
-      if (c === "/") { segs.push(cur); cur = ""; } else cur += c;
-    }
-    segs.push(cur);
-    return segs.length > 1 ? segs.join("|") : path;     // one level: "AC\/DC" as it is
+  /** @brief A node path as a search token: tagpath:<path>, quoted when it holds a space. */
+  function token(path) {
+    return /[\s"]/.test(path) ? `tagpath:"${path.replace(/"/g, "")}"` : `tagpath:${path}`;
   }
 
   /** @brief The search with every tagpath: token replaced by one for `path`. */
   function searchFor(path) {
-    const v = tokenPath(path);
-    const tok = /[\s"|]/.test(v) ? `tagpath:"${v.replace(/"/g, "")}"` : `tagpath:${v}`;
     const prev = (S.ctx.q || "").match(/(?:[^\s"]+|"[^"]*"?)+/g) || [];
-    return prev.filter(t => !/^-?tagpath:/i.test(t)).concat(tok).join(" ");
+    return prev.filter(t => !/^-?tagpath:/i.test(t)).concat(token(path)).join(" ");
   }
 
   /** @brief Run a tagpath: search for a node in the grid. */
@@ -60,12 +50,13 @@
     const caret = n.children.length
       ? `<button type="button" class="tb-caret" data-tb-toggle="${esc(n.path)}" title="${esc(open ? T("collapse") : T("expand"))}">${open ? "&#9662;" : "&#9656;"}</button>`
       : '<span class="tb-caret"></span>';
-    return `<li class="tb-node">
+    const name = depth === 0 ? n.name + ":" : n.name;
+    return `<li class="tb-node${depth === 0 ? " tb-ns" : ""}">
       <div class="tb-row" style="padding-left:${depth * 14}px">
         ${caret}
-        <button type="button" class="tb-name" data-tb-open="${esc(n.path)}" title="${esc(T("show_files", { path: n.path }))}">${esc(n.name)}</button>
+        <button type="button" class="tb-name" data-tb-open="${esc(n.path)}" title="${esc(T("show_files", { path: n.path }))}">${esc(name)}</button>
         <span class="tb-count">${Number(n.count).toLocaleString()}</span>
-        <span class="tb-actions" data-write-gate="annot.tags">
+        <span class="tb-actions" data-write-gate="tagging">
           <button type="button" class="tb-rename" data-tb-rename="${esc(n.path)}" title="${esc(T("rename_title"))}">&#9998;</button>
         </span>
       </div>
@@ -77,21 +68,7 @@
   function render() {
     if (!S.body) return;
     const f = (S.filter && S.filter.value || "").trim().toLowerCase();
-    const roots = S.tree.filter(n => n.children.length);
-    const flat = S.tree.filter(n => !n.children.length);
-    let html = roots.map(n => nodeHtml(n, f, 0)).join("");
-    const flatHtml = flat.map(n => nodeHtml(n, f, 1)).join("");
-    if (flatHtml) {
-      const open = f || S.open.has("");
-      html += `<li class="tb-node tb-flat">
-        <div class="tb-row">
-          <button type="button" class="tb-caret" data-tb-toggle="">${open ? "&#9662;" : "&#9656;"}</button>
-          <span class="tb-group" title="${esc(T("flat_title"))}">${esc(T("flat"))}</span>
-          <span class="tb-count">${esc(_tn("metadata.ui.tags.n_tags", flat.length, { n: flat.length.toLocaleString() }))}</span>
-        </div>
-        ${open ? `<ul class="tb-list">${flatHtml}</ul>` : ""}
-      </li>`;
-    }
+    const html = S.tree.map(n => nodeHtml(n, f, 0)).join("");
     S.body.innerHTML = html ? `<ul class="tb-list tb-root">${html}</ul>`
       : `<div class="tb-empty">${esc(S.tree.length ? T("no_match") : T("none"))}</div>`;
     if (window.CIMFeatures) window.CIMFeatures.apply(S.body);
@@ -110,7 +87,7 @@
       if (gen !== S.gen) return;
       if (!d.success) throw new Error(d.error || _t("errors.request_failed"));
       S.tree = d.tree || [];
-      if (S.count) S.count.textContent = _tn("metadata.ui.tags.tagged_files", d.files, { n: Number(d.files || 0).toLocaleString() });
+      if (S.count) S.count.textContent = _tn("tagging.ui.tree.tagged_files", d.files, { n: Number(d.files || 0).toLocaleString() });
       render();
     } catch (e) {
       if (gen === S.gen && S.body) S.body.innerHTML = `<div class="tb-empty">${esc(e.message)}</div>`;
@@ -142,12 +119,13 @@
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ from: path, to: to.trim() }) });
     const d = await r.json().catch(() => ({ success: false, error: "HTTP " + r.status }));
-    if (!d.success && !d.job) { toast(T("rename_failed", { error: d.error || T("error") })); return; }
+    if (!d.success && !d.job) { toast(T("rename_failed", { error: d.error || _t("errors.unknown") })); return; }
     if (d.job) { toast(T("renaming_bg", { n: d.total })); pollRename(); return; }
     toast(T("renamed", { n: d.changed }));
     load();
   }
 
+  /** @brief Toggle, open or rename a node. */
   function onClick(e) {
     const t = e.target.closest("[data-tb-toggle],[data-tb-open],[data-tb-rename]");
     if (!t) return;
@@ -163,7 +141,7 @@
     id: "tags",
     label: T("label"),
     title: T("view_title"),
-    feature: "annot.tags",
+    feature: "tagging",
     mount(host, ctx) {
       S.host = host;
       S.ctx = ctx || S.ctx;
@@ -191,6 +169,7 @@
     },
   };
 
+  /** @brief Add the view to the gallery's switcher. */
   function register() {
     if (window.registerGalleryView) registerGalleryView(view);
   }

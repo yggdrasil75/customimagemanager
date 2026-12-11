@@ -356,11 +356,19 @@ class Runner:
         return {"ok": True, "album": target, "created": bool(created), "added": added}
 
     def apply_tag(self, e):
+        """! @brief Add the group's tag to its files as a suggestion (confirmed=False)
+        through the tagging service; nothing while the tagging module is off."""
+        tg = self.host.get_service("tagging")
+        if tg is None:
+            return {"ok": True, "tagged": 0}
         n = 0
         for rel in e["files"]:
             try:
-                self.host.update_file(rel, add={"tags": ["?" + e["tag"]]})
-                n += 1
+                res = tg.add(rel, [e["tag"]], confirmed=False)
+                if res.get("success"):
+                    n += 1
+                else:
+                    self.host.logger.warning("library pipeline tag %s: %s" % (rel, res.get("error")))
             except Exception as ex:
                 self.host.logger.warning("library pipeline tag %s: %s" % (rel, ex))
         return {"ok": True, "tagged": n}

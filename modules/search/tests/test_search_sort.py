@@ -1,24 +1,23 @@
 """! @file
 @brief search_sort: filter tokens and sort: keys against synthetic files rows."""
-import json
 import pytest
 from common import table_exists
 
 ROOT = "zz_search_sort_test"
-ROWS = [  # name, w, h, tags
-    ("a.png", 1920, 1080, ["female", "outdoor"]),
-    ("b.jpg", 1080, 1920, ["male", "outdoor"]),
-    ("c.png", 1000, 1000, ["female", "male"]),
-    ("d.png", 3000, 1000, ["?female", "hair_long"]),
+ROWS = [  # name, w, h
+    ("a.png", 1920, 1080),
+    ("b.jpg", 1080, 1920),
+    ("c.png", 1000, 1000),
+    ("d.png", 3000, 1000),
 ]
 
 
 @pytest.fixture
 def rows(app):
     db = app._db()
-    for n, w, h, t in ROWS:
-        db.execute("INSERT OR REPLACE INTO files(rel_path,width,height,tags) VALUES(?,?,?,?)",
-                   (f"{ROOT}/{n}", w, h, json.dumps(t)))
+    for n, w, h in ROWS:
+        db.execute("INSERT OR REPLACE INTO files(rel_path,width,height) VALUES(?,?,?)",
+                   (f"{ROOT}/{n}", w, h))
     db.commit()
     yield
     db.execute("DELETE FROM files WHERE rel_path LIKE ?", (ROOT + "/%",))
@@ -31,13 +30,6 @@ def q(app, search):
 
 
 @pytest.mark.parametrize("search,want", [
-    ("tags:+female,-male", ["a.png", "d.png"]),
-    ("tags:female tags:-male", ["a.png", "d.png"]),
-    ("-tags:male", ["a.png", "d.png"]),
-    ("tags:hair*", ["d.png"]),
-    ("tags:hair_*", ["d.png"]),
-    ("tags:male|hair_long", ["b.jpg", "c.png", "d.png"]),
-    ("tagcount:>2", []),
     ("ratio:16:9", ["a.png"]),
     ("ratio:1.6", []),
     ("ratio:1.6~0.15", ["a.png"]),
@@ -65,7 +57,7 @@ def test_filters(app, rows, search, want):
     ("sort:ratio", ["b.jpg", "c.png", "a.png", "d.png"]),
     ("sort:-pixels", ["d.png", "a.png", "b.jpg", "c.png"]),
     ("sort:bogus", ["a.png", "b.jpg", "c.png", "d.png"]),
-    ("tags:female sort:-width", ["d.png", "a.png", "c.png"]),
+    ("ext:png sort:-width", ["d.png", "a.png", "c.png"]),
 ])
 def test_sort(app, rows, search, want):
     assert q(app, search) == want
@@ -95,6 +87,14 @@ def test_name_and_people(app, rows):
     finally:
         db.execute("DELETE FROM face_regions WHERE rel_path LIKE ?", (ROOT + "/%",))
         db.commit()
+
+
+def test_no_tag_tokens(app):
+    """! @brief Tags are the tagging module's: this module registers no tags: / tagcount:
+    filter and no sort:tags key."""
+    host = app.module_host
+    assert "tags:" not in host.search_types and "tagcount:" not in host.search_types
+    assert "tags" not in host.sort_keys
 
 
 def test_sort_doesnt_hide_providers(app):

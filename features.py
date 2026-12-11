@@ -48,7 +48,6 @@ FEATURE_SECTIONS = {
         "label": "Image annotations",
         "features": [
             ("annot.description", "Description (write=edit)", "write"),
-            ("annot.tags",        "Tags (write=edit)", "write"),
             ("annot.boxes",       "Boxes / regions (write=edit)", "write"),
             ("data.delete",       "Delete files (single + bulk)", "write"),
             ("data.move",         "Move / relocate files", "write"),
@@ -62,7 +61,8 @@ FEATURE_SECTIONS = {
 # Legacy ".edit" keys folded into the WRITE level of their base feature.
 COLLAPSED = {"tab.albums.edit": "tab.albums"}
 RENAMED = {"ai.tiers": "settings.storage", "settings.tiers": "settings.storage",
-           "ai.reconcile": "library.reconcile"}
+           "ai.reconcile": "library.reconcile",
+           "annot.tags": "tagging"}
 
 
 def _rebuild():
@@ -223,7 +223,7 @@ ROLE_LEVELS = {
     "uploader": {"data.upload": WRITE, "ai.autotag": WRITE, "ai.segment": WRITE,
                  "ai_tooling": WRITE},
     "viewer":   {"tab.review": BLOCK,
-                 "annot.description": READ, "annot.tags": READ, "annot.boxes": READ,
+                 "annot.description": READ, "annot.boxes": READ,
                  "data.delete": BLOCK, "data.move": BLOCK, "data.upload": BLOCK,
                  },
     "user":     {},

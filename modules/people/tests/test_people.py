@@ -135,11 +135,12 @@ def _fake_face_rows(db, rel, cluster_id, n, drawn, seed):
     return base
 
 
-def test_skip_tags_and_ai_generated_skip_the_scan(client, upload, app):
+def test_skip_tags_and_ai_generated_skip_the_scan(client, upload, app, host):
     fn = upload(seed=107)
-    write_meta(client, fn, tags=["anime"])
+    assert host.get_service("tagging").set(fn, ["anime"])["success"]
     app.state["face_skip_tags"] = "anime, illustration"
     try:
+        assert pc._skip_scan_reason(fn) == "tag:anime"
         _detect(fn)
     finally:
         app.state["face_skip_tags"] = ""
@@ -273,7 +274,7 @@ def test_a_hand_drawn_named_face_joins_the_people_list(client, upload, app, unga
     fn = upload("hand_face.png", seed=151)
     db = app._db()
     try:
-        write_meta(client, fn, tags=[], regions=[box(class_name="face", region_name="Hand Drawn Harriet",
+        write_meta(client, fn, regions=[box(class_name="face", region_name="Hand Drawn Harriet",
                                                      cx=.4, cy=.4, w=.2, h=.3)])
         row = db.execute("SELECT id, cluster_id, name, confirmed FROM face_regions WHERE rel_path=?", (fn,)).fetchone()
         assert row and row["cluster_id"] >= 0 and row["name"] == "Hand Drawn Harriet" and row["confirmed"] == 1
@@ -288,14 +289,14 @@ def test_a_hand_drawn_named_face_joins_the_people_list(client, upload, app, unga
                 time.sleep(0.1)
             assert db.execute("SELECT embedding FROM face_regions WHERE id=?", (row["id"],)).fetchone()[0] is not None
         # saving again doesn't add it twice
-        write_meta(client, fn, tags=[], regions=[box(class_name="face", region_name="Hand Drawn Harriet",
+        write_meta(client, fn, regions=[box(class_name="face", region_name="Hand Drawn Harriet",
                                                      cx=.4, cy=.4, w=.2, h=.3)])
         assert db.execute("SELECT COUNT(*) FROM face_regions WHERE rel_path=?", (fn,)).fetchone()[0] == 1
         # a box drawn over a face the scan already found names that face, no second row
         db.execute("INSERT INTO face_regions(rel_path,cx,cy,w,h,cluster_id) VALUES (?,?,?,?,?,-1)",
                    (fn, .8, .8, .1, .1))
         db.commit()
-        write_meta(client, fn, tags=[], regions=[
+        write_meta(client, fn, regions=[
             box(class_name="face", region_name="Hand Drawn Harriet", cx=.4, cy=.4, w=.2, h=.3),
             box(class_name="face", region_name="Hand Drawn Harriet", cx=.805, cy=.8, w=.1, h=.1)])
         rows = db.execute("SELECT cx, name FROM face_regions WHERE rel_path=? ORDER BY cx", (fn,)).fetchall()

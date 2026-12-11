@@ -300,7 +300,7 @@ _XMP = ('<?xml version="1.0"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
 def test_orphan_sidecar_found_and_attached(host, client, stray_dir):
     # the picture was moved into a subfolder without its sidecar
     pic = _put(stray_dir + "/moved", "IMG_0042.jpg", _jpeg(7))
-    _put(stray_dir, "IMG_0041.jpg", _jpeg(8))          # a neighbour with a similar name
+    near = _put(stray_dir, "IMG_0041.jpg", _jpeg(8))   # a neighbour with a similar name
     side = _put(stray_dir, "IMG_0042.xmp", _XMP.encode())
     _svc(host)["scan"](stray_dir)
     assert _row(host, pic) is not None
@@ -308,7 +308,10 @@ def test_orphan_sidecar_found_and_attached(host, client, stray_dir):
     got = client.get("/api/integrity/match?rel_path=" + side).get_json()
     assert got["success"] and got["candidates"][0]["rel_path"] == pic
     assert "same name" in got["candidates"][0]["reason"]
-    assert any(c["rel_path"].endswith("IMG_0041.jpg") for c in got["candidates"])
+    assert any(c["rel_path"] == near for c in got["candidates"])
+    host.get_service("tagging").set(near, ["beach"])   # shares the sidecar's keyword: raised
+    got = client.get("/api/integrity/match?rel_path=" + side).get_json()
+    assert "1 of 1 tags shared" in next(c for c in got["candidates"] if c["rel_path"] == near)["reason"]
     r = client.post("/api/integrity/attach", json={"rel_path": side, "target": pic}).get_json()
     assert r["success"] and r["sidecar"] == stray_dir + "/moved/IMG_0042.xmp"
     assert not os.path.exists(media_path(side)) and os.path.exists(media_path(r["sidecar"]))
@@ -348,7 +351,7 @@ def test_dismissed_issue_stays_dismissed_and_any_row_can_be_deleted(host, client
 def test_broken_sidecar_fixed(host, client, stray_dir):
     pic = _put(stray_dir, "tagged.jpg", _jpeg(10))
     _svc(host)["scan"](stray_dir)
-    host.update_file(pic, db={"tags": '["kept"]'}, dont_write=True)
+    assert host.get_service("tagging").set(pic, ["kept", "people:ann"])["success"]
     side = media_path(os.path.splitext(pic)[0] + ".xmp")
     with open(side, "w") as f:
         f.write("")                                     # "no element found: line 1, column 0"
@@ -358,7 +361,9 @@ def test_broken_sidecar_fixed(host, client, stray_dir):
     r = client.post("/api/integrity/fix", json={"rel_path": pic}).get_json()
     assert r["success"], r
     assert checks.sidecar_error(side) == "" and _issue(host, pic)["resolved"]
-    assert "kept" in open(side).read()                  # rebuilt from the library's tags
+    assert "kept" in open(side).read()                  # rebuilt with the library's tags
+    assert host.get_service("tagging").get(pic) == [{"tag": "general:kept", "confirmed": True},
+                                                   {"tag": "people:ann", "confirmed": True}]
 
 def test_categories_separate_empty_from_damaged_and_unreadable():
     c = checks.category

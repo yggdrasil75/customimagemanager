@@ -44,13 +44,16 @@ def test_stream(client, mp3):
     assert client.get("/api/music/stream/nope.mp3").status_code == 404
 
 
-def test_edit_tags_writes_file_and_index(client, mp3):
+def test_edit_tags_writes_file_and_index(client, host, mp3):
     assert _song(client, mp3)
     j = client.post("/api/music/meta", json={"rel_path": mp3, "title": "Renamed Tone",
                                               "tags": ["test"]}).get_json()
     assert j["success"] and j["file_written"]
     s = _song(client, mp3)
-    assert s["title"] == "Renamed Tone" and s["tags"] == ["test"]
+    assert s["title"] == "Renamed Tone" and "tags" not in s, "tags are the tagging module's"
+    tg = host.get_service("tagging")
+    if tg is not None:
+        assert [t["tag"] for t in tg.get(mp3)] == ["general:test"]
     assert client.post("/api/music/meta", json={"rel_path": "nope.mp3"}).status_code == 404
 
 

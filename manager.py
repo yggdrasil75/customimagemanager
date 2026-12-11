@@ -682,7 +682,6 @@ def _init_db():
             sha256      TEXT,
             phash8      BLOB,
             phash32     BLOB,
-            tags        TEXT,
             description TEXT DEFAULT '',
             artist      TEXT DEFAULT '',
             language    TEXT DEFAULT '',
@@ -690,7 +689,6 @@ def _init_db():
             catalog_sets TEXT DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_sha256 ON files(sha256);
-        CREATE INDEX IF NOT EXISTS idx_tags   ON files(tags);
 
         -- Durable ingest queue. The upload request only spools the raw bytes
         -- here and returns; a worker pool drains it and runs the heavy
@@ -825,7 +823,7 @@ def _init_db():
         "ALTER TABLE files ADD COLUMN ai_generated INTEGER DEFAULT 0",
         # IPTC Extension ModelAge (lowest when several); NULL = unknown
         "ALTER TABLE files ADD COLUMN model_age INTEGER DEFAULT NULL",
-        # IPTC Extension PersonInImage names, comma-joined (also added to tags)
+        # IPTC Extension PersonInImage names, comma-joined
         "ALTER TABLE files ADD COLUMN persons TEXT DEFAULT ''",
         # PRISM genre, comma-joined
         "ALTER TABLE files ADD COLUMN genre TEXT DEFAULT ''",
@@ -970,40 +968,29 @@ except Exception as _e:
     access_logger.error(f"restore: {_e}")
 _init_db()
 
-def _upsert_file(rel_path, mtime, width, height, sha256, phash8, phash32, tags, description):
+def _upsert_file(rel_path, mtime, width, height, sha256, phash8, phash32, description):
+    """! @brief Insert or update a file's core row (tags live in the tagging module's table)."""
     _db().execute("""
-        INSERT INTO files(rel_path,mtime,width,height,sha256,phash8,phash32,tags,description)
-        VALUES(?,?,?,?,?,?,?,?,?)
+        INSERT INTO files(rel_path,mtime,width,height,sha256,phash8,phash32,description)
+        VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(rel_path) DO UPDATE SET
             mtime=excluded.mtime, width=excluded.width, height=excluded.height,
             sha256=excluded.sha256, phash8=excluded.phash8, phash32=excluded.phash32,
-            tags=excluded.tags, description=excluded.description
-    """, (rel_path, mtime, width, height, sha256, phash8, phash32,
-          json.dumps(tags), description))
+            description=excluded.description
+    """, (rel_path, mtime, width, height, sha256, phash8, phash32, description))
     _db().commit()
 
-# -- tags: an unconfirmed tag is stored with a '?' prefix --
-_TAG_UNCONF = common.TAG_UNCONF
-tag_is_confirmed, tag_name, make_tag = common.tag_is_confirmed, common.tag_name, common.make_tag
-count_unconfirmed_tags = common.count_unconfirmed_tags
 _norm_date_literal, _clamp_box, _iou_center = common.norm_date_literal, common.clamp_box, common.iou_center
 _coerce_bgr3, _table_exists, _getmtime_loose = common.coerce_bgr, common.table_exists, common.getmtime_loose
 
 def _merge_meta(cur, inc):
     """! @brief Fold an incoming metadata packet into a file's current metadata
-    (the same image fetched from several sites). No I/O.
-    @param cur  current metadata (tags / description / regions).
+    (the same image fetched from several sites). No I/O. Tags are not merged here:
+    the caller hands the packet's tags to the tagging service.
+    @param cur  current metadata (description / regions).
     @param inc  incoming packet.
-    @return (tags, description, regions, changed).
+    @return (description, regions, changed).
     """
-    tags = list(cur.get("tags") or [])
-    have = {tag_name(t).lower() for t in tags}
-    for t in (inc.get("tags") or []):
-        nm = tag_name(t)
-        if nm and nm.lower() not in have:
-            have.add(nm.lower())
-            tags.append(make_tag(nm, confirmed=tag_is_confirmed(t)))
-
     desc = (cur.get("description") or "").strip()
     add  = (inc.get("description") or "").strip()
     # A blurb already contained is not added again; a longer one is appended.
@@ -1013,10 +1000,9 @@ def _merge_meta(cur, inc):
     # Regions only fill an empty slot: same bytes, same geometry.
     regions = cur.get("regions") or list(inc.get("regions") or [])
 
-    changed = (tags != (cur.get("tags") or [])
-               or desc != (cur.get("description") or "").strip()
+    changed = (desc != (cur.get("description") or "").strip()
                or regions != (cur.get("regions") or []))
-    return tags, desc, regions, changed
+    return desc, regions, changed
 
 def _free_store_path(store_path: str) -> str:
     """! @brief The first free '<base>_<n><ext>' beside an occupied path (sidecars count)."""
@@ -1039,7 +1025,8 @@ def _merge_albums(rel_path, albums):
     return _set_file_albums(rel_path, new)
 
 def _merge_into_existing(rel_path, meta):
-    """! @brief Apply an upload's metadata to the file that already holds the same bytes.
+    """! @brief Apply an upload's metadata to the file that already holds the same bytes;
+    its tags go to the tagging service (skipped while tagging is off).
     @return True when the file's metadata changed.
     """
     fp = get_safe_path(MEDIA_DIR, rel_path)
@@ -1053,11 +1040,19 @@ def _merge_into_existing(rel_path, meta):
 
     changed = False
     try:
-        tags, desc, regions, changed = _merge_meta(cur, meta)
+        desc, regions, changed = _merge_meta(cur, meta)
         if changed:
-            update_file(fp, set={"tags": tags, "description": desc, "regions": regions}, meta=cur)
+            update_file(fp, set={"description": desc, "regions": regions}, meta=cur)
     except Exception as e:
         access_logger.error(f"dup merge: write failed for {rel_path}: {e}")
+    tg = module_host.get_service("tagging") if meta.get("tags") else None
+    if tg is not None:
+        try:
+            # a legacy "?x" in the packet is a suggestion (the tagging service reads it so)
+            if tg.add(rel_path, meta["tags"]).get("changed"):
+                changed = True
+        except Exception as e:
+            access_logger.error(f"dup merge: tags failed for {rel_path}: {e}")
 
     # After the sidecar rewrite; unknown tokens are skipped by the writers.
     # Scalar properties are last-write-wins across sources.
@@ -1089,10 +1084,6 @@ def _form_metadata(rel_path=""):
             f"upload: bad metadata for {rel_path}: {e}; ingesting file "
             f"without sidecar metadata")
         return {}
-
-def _update_meta(rel_path, tags, description):
-    update_file(rel_path, set={"tags": tags, "description": description},
-                dont_write=True, meta={"tags": None, "description": None})
 
 # -- per-file changelog (undo / redo, EXIF ImageHistory) --
 def _history_record(rel_path, field, old_value, new_value, commit=True):
@@ -1421,10 +1412,6 @@ def _date_clause(cols: tuple, op: str | None, literal: str) -> tuple[str, list]:
 # may hold spaces (location:"north carolina").
 _SEARCH_TOKEN_RE = re.compile(r'(?:[^\s"]+|"[^"]*"?)+')
 
-def _like_escape(s: str) -> str:
-    """! @brief `s` as a literal inside a LIKE pattern using ESCAPE '\\'."""
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
 def _parse_search(search: str) -> tuple[str, list, list, list]:
     """! @brief Split structured tokens (width:, is:, date:, sort:, module tokens, ...)
     from free text. A token may quote a value with spaces: key:"a b".
@@ -1462,27 +1449,6 @@ def _parse_search(search: str) -> tuple[str, list, list, list]:
                 structured.append(("date", token, dm.group(2), dm.group(3)))
             continue
         low = tok.lower()
-        if low.startswith('tag:') or low.startswith('-tag:'):
-            neg = low.startswith('-')
-            name = tok.split(':', 1)[1].strip()
-            if name:
-                # tags is a JSON list; unconfirmed tags start with '?'. The LIKE
-                # is a cheap prefilter (a substring test per row instead of a
-                # json_each table per row): a row whose text lacks the name can't
-                # match, so json_each only runs on candidates. Only for names the
-                # stored JSON holds verbatim (json.dumps escapes non-ASCII, '"'
-                # and '\'); a negation needs no prefilter.
-                exists = ("EXISTS (SELECT 1 FROM json_each(files.tags) "
-                          "WHERE lower(ltrim(json_each.value,'?'))=?)")
-                plain = name.isascii() and name.isprintable() and not any(c in name for c in '"\\')
-                if neg or not plain:
-                    where.append(("NOT " if neg else "") + exists)
-                    params.append(name.lower())
-                else:
-                    where.append("(files.tags LIKE ? ESCAPE '\\' AND " + exists + ")")
-                    params += ["%" + _like_escape(name) + '"%', name.lower()]
-                structured.append(("tag", name, neg))
-            continue
         if low.startswith('sort:'):
             # sort: orders rather than filters; unknown keys are dropped
             key, desc = low[5:], False
@@ -1498,20 +1464,11 @@ def _parse_search(search: str) -> tuple[str, list, list, list]:
             if expr:
                 structured.append(("sort", expr, desc, key))
             continue
-        if low == 'is:untagged':
-            where.append("(tags IS NULL OR tags='' OR tags='[]')")
-            structured.append(("is", "untagged"))
-        elif low == 'is:tagged':
-            where.append("(tags IS NOT NULL AND tags!='' AND tags!='[]')")
-            structured.append(("is", "tagged"))
-        elif low == 'is:unconfirmed':
+        if low == 'is:unconfirmed':
             where.append("COALESCE(unconfirmed_count,0) > 0")
             structured.append(("is", "unconfirmed"))
-        elif low == 'is:tagunconfirmed':
-            where.append("tags LIKE '%\"?%'")
-            structured.append(("is", "tagunconfirmed"))
         else:
-            # module-registered tokens (exif:, iptc:, xmp:, ...)
+            # module-registered tokens (exif:, iptc:, xmp:, tag:, is:tagged, ...)
             if ':' in tok and 'module_host' in globals():
                 prefix = tok.split(':', 1)[0] + ':'
                 handler = getattr(module_host, "search_types", {}).get(prefix)
@@ -1554,8 +1511,10 @@ def _files_where(search: str, folder: str = '', album: str = '', recursive: bool
     p += fp
     if text:
         like = f"%{text}%"
-        clauses.append("(rel_path LIKE ? OR tags LIKE ? OR description LIKE ?)")
-        p += [like, like, like]
+        # modules match the free text in fields of their own (register_text_match)
+        msql, mp = module_host.text_match_clauses(text)
+        clauses.append("(" + " OR ".join(["rel_path LIKE ?", "description LIKE ?"] + msql) + ")")
+        p += [like, like] + mp
     where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where_sql, p, text, structured
 
@@ -1836,16 +1795,15 @@ def _query_files(search: str, offset: int, limit: int,
 
     vcols = "".join(f", {v} AS _sk{i}" for i, (_k, v, *_r) in enumerate(spec))
     rows = _db().execute(
-        f"SELECT rel_path, tags, description, width, height{vcols} "
+        f"SELECT rel_path, description, width, height{vcols} "
         f"FROM files{where_sql} "
         f"ORDER BY {order_sql} LIMIT ? OFFSET ?", (*p, *order_p, limit, file_offset)).fetchall()
     batch = []
     for r in rows:
         batch.append({"kind": "image", "filename": r["rel_path"],
-                      "tags": json.loads(r["tags"] or "[]"),
                       "description": r["description"] or "",
                       "width": r["width"] or 0, "height": r["height"] or 0})
-    # module fields (rating, ...) from the registered enrichers
+    # module fields (rating, tags, ...) from the registered enrichers
     module_host.enrich_file_rows(_db(), batch)
 
     entries, i, j, rest = [], 0, 0, keyed[before:]
@@ -2245,7 +2203,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
         img = read_jxl(abs_path)
 
         if img is None:
-            # Undecodable: a stub row; its sidecar (tags, albums) still counts.
+            # Undecodable: a stub row; its sidecar (description, albums) still counts.
             try:
                 _smeta = read_metadata(abs_path) or {}
             except Exception:
@@ -2254,7 +2212,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
 
             def apply_stub():
                 _upsert_file(rel_path, mtime, 0, 0, sha, None, None,
-                             _smeta.get('tags') or [], _smeta.get('description') or '')
+                             _smeta.get('description') or '')
                 try:
                     _sync_album_cache(rel_path, _smeta.get('albums') or [])
                     _db().commit()
@@ -2313,8 +2271,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
             row["page_count"] = int(meta['page_count'])
 
         def apply():
-            _upsert_file(rel_path, mtime, w, h, sha, ph8, ph32,
-                         meta['tags'], meta['description'])
+            _upsert_file(rel_path, mtime, w, h, sha, ph8, ph32, meta['description'])
             if dates is not None:
                 try:
                     _store_dates(rel_path, dates)
@@ -2496,21 +2453,10 @@ def _read_mm_tag(xmp_path, tag):
         access_logger.warning(f"_read_mm_tag({tag}) {xmp_path}: {e}")
         return None
 
-def _union_tags(tags, more):
-    """! @brief `tags` with each of `more` appended unless its name is already there."""
-    out = list(tags or [])
-    seen = {tag_name(t).lower() for t in out}
-    for t in more or []:
-        nm = tag_name(t).strip()
-        if nm and nm.lower() not in seen:
-            seen.add(nm.lower())
-            out.append(t)
-    return out
-
 ## @brief xmp:MetadataDate - XMP Basic's "when this resource's metadata last changed".
 # write_metadata stamps it; a sidecar carrying it was written by a metadata-aware
 # program (this app, Lightroom, Bridge...) that already folded the file's EXIF / IPTC /
-# XP copies into dc:description / dc:subject, so those copies are not read over it.
+# XP copies into dc:description, so those copies are not read over it.
 # A bare sidecar (exiv2 seeding one for an EXIF edit of a JXL) has none.
 _METADATA_DATE = "Xmp.xmp.MetadataDate"
 _XMP_BASIC_NS = "http://ns.adobe.com/xap/1.0/"
@@ -3056,21 +3002,14 @@ def _read_xp_fields(filepath: str) -> dict:
         access_logger.warning(f"XP fields read {filepath}: {e}")
     return out
 
-def _ingest_xp(filepath: str, tags: list, desc: str) -> tuple[list, str, dict | None]:
-    """! @brief Fold the Windows XP EXIF tags into tags and description.
-    @return (tags, description, provenance or None).
+def _ingest_xp(filepath: str, desc: str) -> tuple[str, dict | None]:
+    """! @brief Fold the Windows XP EXIF comment into the description (XPKeywords are
+    keywords: the metadata module's keyword contract reads them).
+    @return (description, provenance or None).
     """
     xp = _read_xp_fields(filepath)
     if not xp:
-        return tags, desc, None
-
-    if xp.get("keywords"):
-        existing = {tag_name(t).lower() for t in (tags or [])}
-        for kw in re.split(r"[;,]", xp["keywords"]):
-            kw = kw.strip()
-            if kw and kw.lower() not in existing:
-                tags = (tags or []) + [make_tag(kw, confirmed=True)]
-                existing.add(kw.lower())
+        return desc, None
 
     if not desc and xp.get("comment"):
         desc = xp["comment"]
@@ -3082,7 +3021,7 @@ def _ingest_xp(filepath: str, tags: list, desc: str) -> tuple[list, str, dict | 
         prov["XPSubject"] = xp["subject"]
     xp_prov = {"xp": prov} if prov else None
 
-    return tags, desc, xp_prov
+    return desc, xp_prov
 
 def _regions_overlap(a: dict, b: dict, iou_thresh: float = 0.5,
                      center_thresh: float = 0.04) -> bool:
@@ -3205,23 +3144,23 @@ def set_file_data(rel_path: str, key: str, value) -> dict:
             obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)})
 
 def read_metadata(filepath: str) -> dict:
-    """! @brief Everything known about a file: tags, description, rating, regions and
+    """! @brief Everything known about a file: description, rating, regions and
     folded XMP / EXIF fields (EXIF only when there is no XMP); `file_data` is the
-    decoded Xmp.cim.Data object (per-file module data).
+    decoded Xmp.cim.Data object (per-file module data). Keywords (and so tags) are not
+    read here: the metadata modules' keyword contract and the tagging module own them.
     """
     try:
-        tags, desc, regions = [], "", []
+        desc, regions = "", []
         xmp_path = os.path.splitext(filepath)[0] + '.xmp'
         xmp, xmp_source, xmp_xml = xmp_import.resolve_xmp(filepath)
 
         if not xmp:
             xdesc = _exif_description(filepath)
             emb = mwg_sync.embedded_values(filepath)
-            xtags = _union_tags([], mwg_sync._as_list(emb["sources"].get(mwg_sync.IPTC_KEYWORDS)))
             if not xdesc:
                 xdesc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
-            xtags, xdesc, xprov = _ingest_xp(filepath, xtags, xdesc)
-            return {"tags": xtags, "description": xdesc,
+            xdesc, xprov = _ingest_xp(filepath, xdesc)
+            return {"description": xdesc,
                     "rating": _exif_rating(filepath),
                     "artist": "", "language": "",
                     "event": "", "catalog_sets": "",
@@ -3230,8 +3169,6 @@ def read_metadata(filepath: str) -> dict:
                     "albums": [], "file_data": {},
                     "regions": [], "analysis": xprov, "flag": None, "pose": None}
 
-        val  = xmp.get('Xmp.dc.subject', [])
-        tags = val if isinstance(val, list) else ([val] if val else [])
         # A reconciled sidecar (xmp:MetadataDate) already holds what the file's own
         # EXIF / IPTC / XP copies said; they are only read for files without one.
         reconciled = bool(xmp_source and _METADATA_DATE in xmp
@@ -3273,10 +3210,9 @@ def read_metadata(filepath: str) -> dict:
             if not desc:
                 desc = _exif_description(filepath)
             emb = mwg_sync.embedded_values(filepath)
-            tags = _union_tags(tags, mwg_sync._as_list(emb["sources"].get(mwg_sync.IPTC_KEYWORDS)))
             if not desc:
                 desc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
-            tags, desc, xprov = _ingest_xp(filepath, tags, desc)
+            desc, xprov = _ingest_xp(filepath, desc)
         analysis = _read_analysis_from_xmp(xmp_path)
         if xprov:
             analysis = {**(analysis or {}), **xprov}
@@ -3285,9 +3221,6 @@ def read_metadata(filepath: str) -> dict:
         acd_event, acd_catsets = "", ""
         try:
             acd = xmp_import.folded_values(filepath)
-            for kw in acd.get("tags", []):
-                if kw not in tags:
-                    tags.append(kw)
             if acd.get("description"):
                 fold_desc = acd["description"]
                 if not desc:
@@ -3310,9 +3243,6 @@ def read_metadata(filepath: str) -> dict:
                         if s not in existing:
                             existing.append(s)
                     acd_catsets = ", ".join(existing)
-                for kw in mwg_fields.parse_keyword_leaves(_raw_xmp):
-                    if kw not in tags:
-                        tags.append(kw)
         except Exception as e:
             access_logger.warning(f"mwg fold {filepath}: {e}")
 
@@ -3351,9 +3281,6 @@ def read_metadata(filepath: str) -> dict:
         try:
             plist = xmp_import.iptcext_persons(filepath)
             persons = ", ".join(plist)
-            for p in plist:
-                if p not in tags:
-                    tags.append(p)
         except Exception as e:
             access_logger.warning(f"persons {filepath}: {e}")
 
@@ -3373,7 +3300,7 @@ def read_metadata(filepath: str) -> dict:
             access_logger.warning(f"album fold {filepath}: {e}")
             albums = []
 
-        return {"tags": tags, "description": desc, "regions": regions,
+        return {"description": desc, "regions": regions,
                 "rating": rating,
                 "artist": artist, "language": language,
                 "event": acd_event, "catalog_sets": acd_catsets,
@@ -3387,7 +3314,7 @@ def read_metadata(filepath: str) -> dict:
                 "pose": _read_pose_from_xmp(xmp_path)}
     except Exception as e:
         access_logger.error(f"read_metadata {filepath}: {e}")
-        return {"tags": [], "description": "", "regions": [], "rating": None,
+        return {"description": "", "regions": [], "rating": None,
                 "artist": "", "language": "",
                 "event": "", "catalog_sets": "",
                 "ai_generated": False, "model_age": None, "persons": "",
@@ -3665,12 +3592,13 @@ def _album_list() -> list:
     return out
 
 # Properties write_metadata rebuilds on each write; everything else in a
-# sidecar is carried over verbatim.
+# sidecar (dc:subject and mwg-kw keywords included) is carried over verbatim.
 _XMP_DC_NS = "http://purl.org/dc/elements/1.1/"
 _XMP_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 def _xmp_owned(ns: str, local: str) -> bool:
+    """! @brief True for a sidecar property write_metadata rebuilds (not carried over)."""
     return (ns in (_MWG_RS_NS, _MWG_COLL_NS) or ns == _MM_NS
-            or (ns == _XMP_DC_NS and local in ("subject", "description"))
+            or (ns == _XMP_DC_NS and local == "description")
             or (ns == _XMP_BASIC_NS and local == "MetadataDate")
             or (ns == _PRISM_NS and local == "PageCount"))
 
@@ -3696,7 +3624,12 @@ def _foreign_xmp_xml(xmp_path: str) -> str:
         return tag[1:].split("}", 1) if tag.startswith("{") else ("", tag)
     by_uri = {u: p for p, u in prefixes.items()}
     out = []
-    for desc in root.iter(f"{{{_XMP_RDF_NS}}}Description"):
+    # top-level descriptions only: a struct inside an array item (exiv2 writes mwg-kw
+    # nodes as <rdf:li><rdf:Description ...>) is part of its property, carried whole with it
+    rdf_el = next(root.iter(f"{{{_XMP_RDF_NS}}}RDF"), None)
+    tops = [d for d in (rdf_el if rdf_el is not None else [])
+            if d.tag == f"{{{_XMP_RDF_NS}}}Description"]
+    for desc in tops:
         for k, v in desc.attrib.items():
             ns, local = split(k)
             if ns in ("", _XMP_RDF_NS) or _xmp_owned(ns, local):
@@ -3743,12 +3676,14 @@ def _settle_obb(filepath, regions):
         b.pop("angle", None)
     return regions
 
-def write_metadata(filepath: str, tags: list, description: str, regions: list,
+def write_metadata(filepath: str, description: str, regions: list,
                    analysis: dict | None = None, flag: dict | None = None,
                    pose: dict | None = None, page_count: int | None = None,
                    albums: list | None = None, anim_delays: dict | None = None) -> bool:
     """! @brief Write a file's whole metadata packet to its sidecar and DB row.
-    Low-level: everything else goes through update_file().
+    Low-level: everything else goes through update_file(). Keywords (dc:subject, mwg-kw)
+    are not written here: the sidecar rewrite carries them (the keyword contract of the
+    metadata modules writes them).
     @param pose    {"clear": True} deletes the skeleton; None keeps it.
     @param albums  None keeps membership; a list (even []) replaces it.
     @return True on success; failures are recorded for the UI.
@@ -3777,11 +3712,6 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
         if anim_delays is None:
             anim_delays = _read_anim_delays_from_xmp(xmp_path)
         esc = saxutils.escape
-        # dc:subject (MWG Keywords) holds every tag; a suggestion keeps its TAG_UNCONF
-        # prefix ("?dog"), so other programs still see it and this one sorts it out
-        subj = ("<dc:subject><rdf:Bag>" +
-                "".join(f"<rdf:li>{esc(t)}</rdf:li>" for t in tags) +
-                "</rdf:Bag></dc:subject>") if tags else ""
         desc_x = (f'<dc:description><rdf:Alt>'
                   f'<rdf:li xml:lang="x-default">{esc(description)}</rdf:li>'
                   f'</rdf:Alt></dc:description>') if description else ""
@@ -3814,7 +3744,7 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
                f'<rdf:Description rdf:about="" '
                f'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="{_XMP_BASIC_NS}"'
                f'{reg_ns}{mm_ns}{prism_ns}{coll_ns}>'
-               f'{subj}{desc_x}{meta_date}{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
+               f'{desc_x}{meta_date}{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
                f'</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
         _xmp_dir = os.path.dirname(xmp_path) or "."
         _fd, _tmp_xmp = tempfile.mkstemp(suffix=".xmp.tmp", dir=_xmp_dir)
@@ -3831,16 +3761,16 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
                     os.remove(_tmp_xmp)
                 except OSError:
                     pass
-        # Every other copy of the two fields is kept in step, so none brings back a
+        # Every other copy of the description is kept in step, so none brings back a
         # value cleared here: the sidecar's own (ACDSee, Camera Raw, ...) always, the
         # ones inside the media file (EXIF / IPTC / XP / embedded XMP) per setting.
-        names = [str(t) for t in tags or [] if str(t)]
-        res = mwg_sync.sync_sidecar_copies(filepath, names, description)
+        # Keyword copies are left alone (None): the keyword contract syncs them.
+        res = mwg_sync.sync_sidecar_copies(filepath, None, description)
         if res["written"] or res["deleted"]:
             access_logger.info(f"sidecar copies {filepath}: wrote {res['written']} "
                                f"deleted {res['deleted']}")
         if _mwg_sync_on():
-            res = mwg_sync.sync_embedded(filepath, names, description)
+            res = mwg_sync.sync_embedded(filepath, None, description)
             if res["written"] or res["deleted"]:
                 access_logger.info(f"MWG sync {filepath}: wrote {res['written']} "
                                    f"deleted {res['deleted']}")
@@ -3852,9 +3782,9 @@ def write_metadata(filepath: str, tags: list, description: str, regions: list,
         def _write_row():
             db = _db()
             db.execute(
-                "UPDATE files SET tags=?, description=?, unconfirmed_count=?, "
+                "UPDATE files SET description=?, unconfirmed_count=?, "
                 "autotag_done=1, analysis=?, flagged_delete=?, flag_reason=? WHERE rel_path=?",
-                (json.dumps(tags), description, unconf, analysis_txt, fd, fr, rel))
+                (description, unconf, analysis_txt, fd, fr, rel))
             if page_count is not None:
                 try:
                     db.execute("UPDATE files SET page_count=? WHERE rel_path=?",
@@ -3931,9 +3861,9 @@ def metadata_failures() -> list:
 # It knows how a change reaches the file (sidecar, EXIF, XMP, a kind's own
 # writer), mirrors it into the DB, logs it, and fires the caches / events.
 # dont_write=True keeps data in the DB only (embeddings, caches, flags). --
-FILE_FIELDS = ("tags", "description", "regions", "analysis", "flag", "pose",
+FILE_FIELDS = ("description", "regions", "analysis", "flag", "pose",
                "page_count", "albums", "anim_delays")
-_FILE_LIST_FIELDS = ("tags", "regions", "albums")
+_FILE_LIST_FIELDS = ("regions", "albums")
 _metadata_writers = {}  # media kind -> (writer, owned field names, claims)
 _container_writers = {}  # container name -> fn(abs_path, {key: value | None}) -> result
 _files_columns_cache = set()
@@ -4006,22 +3936,7 @@ def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
     """! @brief One field's value after set, then add, then remove."""
     val = set_ if has_set else cur
     if add is not None:
-        if name == "tags":
-            out = list(val or [])
-            idx = {tag_name(t).lower(): i for i, t in enumerate(out)}
-            for t in add:
-                nm = tag_name(t)
-                if not nm:
-                    continue
-                k = nm.lower()
-                if k in idx:
-                    if tag_is_confirmed(t) and not tag_is_confirmed(out[idx[k]]):
-                        out[idx[k]] = make_tag(nm, confirmed=True)
-                else:
-                    idx[k] = len(out)
-                    out.append(make_tag(nm, confirmed=tag_is_confirmed(t)))
-            val = out
-        elif name == "regions":
+        if name == "regions":
             val = list(val or []) + list(add)
         elif name == "albums":
             val = list(val or []) + [a for a in add if a not in (val or [])]
@@ -4032,10 +3947,7 @@ def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
         else:
             raise ValueError(f"update_file: cannot add to {name}")
     if remove is not None and remove is not False:
-        if name == "tags":
-            drop = {tag_name(t).lower() for t in remove}
-            val = [t for t in (val or []) if tag_name(t).lower() not in drop]
-        elif name == "regions":
+        if name == "regions":
             if callable(remove):
                 val = [r for r in (val or []) if not remove(r)]
             else:
@@ -4145,9 +4057,9 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
     @param target      rel or abs path, or a list of them.
     @param set         {field: value} replacing file fields; the columns to upsert
                        for a module table.
-    @param add         tags (union; a confirmed tag confirms a suggestion), regions
-                       (appended), albums (union), description (new paragraph).
-    @param remove      tags / albums (names), regions (indices or fn(region) -> True),
+    @param add         regions (appended), albums (union), description (new paragraph).
+                       Tags are not a file field: the tagging service / feature writes them.
+    @param remove      albums (names), regions (indices or fn(region) -> True),
                        description / pose / flag / analysis / page_count /
                        anim_delays (True clears); True deletes a module-table row.
     @param exif        {Tag: value}; None deletes the tag.
@@ -4283,11 +4195,10 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
             if force and not dont_write and "sidecar" not in changed:
                 changed.append("sidecar")
             if any(f in changed for f in fields) or (force and not dont_write):
-                tags = new.get("tags", cur.get("tags") or [])
                 desc = new.get("description", cur.get("description") or "")
                 regions = new.get("regions", cur.get("regions") or [])
                 if dont_write:
-                    sets = {"tags": json.dumps(tags), "description": desc,
+                    sets = {"description": desc,
                             "unconfirmed_count": sum(1 for r in regions if not r.get("confirmed", True))}
                     if "analysis" in new:
                         sets["analysis"] = json.dumps(new["analysis"]) if new["analysis"] else ""
@@ -4303,7 +4214,7 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
                         _sync_album_cache(rel, new["albums"])
                 else:
                     ok = write_metadata(
-                        fp, tags, desc, regions,
+                        fp, desc, regions,
                         analysis=new.get("analysis"), flag=new.get("flag"),
                         pose=new.get("pose"), page_count=new.get("page_count"),
                         albums=new.get("albums"), anim_delays=new.get("anim_delays"))
@@ -5262,10 +5173,8 @@ def _models_payload():
 
 # -- Settings > Info: what this install can do --
 _CORE_SEARCH_HELP = [
-    ("free text", "words match description, tags and file names; quote for phrases"),
-    ("tag:<name> / -tag:<name>", "images carrying / not carrying that exact tag"),
-    ("is:untagged / is:tagged", "no tags at all / at least one tag"),
-    ("is:unconfirmed / is:tagunconfirmed", "has unconfirmed boxes / unconfirmed tags"),
+    ("free text", "words match description and file names (and what modules add); quote for phrases"),
+    ("is:unconfirmed", "has unconfirmed boxes"),
     ("width<N height>=N min<N max>N", "pixel size filters, any of < <= > >= =; min/max = shorter/longer side"),
     ("date:<YYYY[-MM[-DD]]>", "any date bucket; datetime:, dateoriginal:, datedigitized:, capture_date:, modified: pick one; ranges a..b and < <= > >= = work"),
     ("sem:<text>", "semantic search by image embedding (embedding module)"),
@@ -6601,6 +6510,17 @@ def _run_upload():
 
             # books: index this one file now, not a whole-tree walk per upload
             module_host.emit("upload.stored", rel_path=rel_path, filename=fname)
+            module_kind = (mt.is_uploadable_book(fname) or in_ext in mt.media_group('book', 'sidecar')
+                           or mt.is_audio(fname))
+            tagging = module_host.get_service("tagging") if module_kind else None
+            if tagging is not None and req_meta.get("tags"):
+                # a book's / song's upload tags: their keyword home is the kind's own module
+                try:
+                    tres = tagging.add(rel_path, req_meta["tags"])
+                    if not tres.get("success"):
+                        access_logger.warning(f"upload: tags for {rel_path}: {tres.get('error')}")
+                except Exception as e:
+                    access_logger.error(f"upload: tags for {rel_path}: {e}")
             # every book format an uploader may send (a PDF too), not only the
             # unambiguous ones: anything else here would be indexed as an image
             if mt.is_uploadable_book(fname) or in_ext in mt.media_group('book', 'sidecar'):
@@ -6621,8 +6541,7 @@ def _run_upload():
 
             meta = _form_metadata(rel_path)
             try:
-                up = {"tags": meta.get("tags", []), "description": meta.get("description", ""),
-                      "regions": meta.get("regions", [])}
+                up = {"description": meta.get("description", ""), "regions": meta.get("regions", [])}
                 if anim_delays:
                     up["anim_delays"] = anim_delays
                 albums = [str(a) for a in (meta.get("albums") or []) if str(a).strip()]
@@ -6635,7 +6554,7 @@ def _run_upload():
                     f"upload: metadata write failed for {rel_path}: {e}; "
                     f"ingesting file without sidecar metadata")
                 try:
-                    update_file(store_path, set={"tags": [], "description": "", "regions": [],
+                    update_file(store_path, set={"description": "", "regions": [],
                                                  **({"anim_delays": anim_delays} if anim_delays else {})},
                                 force=True)
                 except Exception as e2:
@@ -6688,6 +6607,17 @@ def _run_upload():
                 except Exception as e:
                     access_logger.error(
                         f"upload: xmp fallback failed for {rel_path}: {e}")
+
+            # the upload's tags (an archive's: every file in it) go to the tagging module,
+            # after the sidecar writes above; skipped while it is off
+            tagging = module_host.get_service("tagging")
+            if tagging is not None and meta.get("tags"):
+                try:
+                    tres = tagging.add(rel_path, meta["tags"])
+                    if not tres.get("success"):
+                        access_logger.warning(f"upload: tags for {rel_path}: {tres.get('error')}")
+                except Exception as e:
+                    access_logger.error(f"upload: tags for {rel_path}: {e}")
 
             st = os.stat(store_path)
             unchanged = (st.st_size, st.st_mtime_ns) == (stored_stat.st_size, stored_stat.st_mtime_ns)
@@ -8188,11 +8118,13 @@ def api_video_tracks_set(filename):
     except Exception as e:
         access_logger.warning(f"api_video_tracks_set {filename}: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
-    # track labels become tags, so videos are searchable by subject
+    # track labels become tags (tagging module; skipped while it is off or the user may
+    # not edit tags), so videos are searchable by subject
     lbls = vt.labels(saved)
-    if lbls:
+    tagging = module_host.feature_api("tagging")
+    if lbls and tagging is not None and module_host.can("tagging", "write"):
         try:
-            update_file(fp, add={"tags": list(lbls)})
+            tagging.add(_rel(fp), list(lbls))
         except Exception as e:
             access_logger.warning(f"api_video_tracks_set tag-sync {filename}: {e}")
     return jsonify({"success": True, "tracks": saved["tracks"], "labels": lbls})
@@ -8279,27 +8211,15 @@ def _fast_metadata(fn, fp):
     """
     db = _db()
     row = db.execute(
-        "SELECT tags, description, artist, language, event, catalog_sets, "
+        "SELECT description, artist, language, event, catalog_sets, "
         "flagged_delete, flag_reason "
         "FROM files WHERE rel_path=?", (fn,)).fetchone()
     if row is None:
         # not indexed: read the XMP
         if os.path.exists(fp):
             return read_metadata(fp)
-        return {"tags": [], "description": "", "regions": []}
+        return {"description": "", "regions": []}
 
-    def _loads(v, default):
-        if not v:
-            return default
-        try:
-            j = json.loads(v)
-            return j if isinstance(j, type(default)) else default
-        except Exception:
-            # older rows store tags as a comma string
-            return [t.strip() for t in v.split(",") if t.strip()] \
-                   if isinstance(default, list) else default
-
-    tags = _loads(row["tags"], [])
     # the deletion flag is cached on the row; module fields come from enrichers
     flag = ({"delete": True, "reason": row["flag_reason"] or ""}
             if row["flagged_delete"] else None)
@@ -8331,8 +8251,8 @@ def _fast_metadata(fn, fp):
     except Exception:
         pass
 
+    # tags come from the tagging module's file enricher
     return {
-        "tags": tags,
         "description": row["description"] or "",
         "artist": row["artist"] or "",
         "language": row["language"] or "",
@@ -8380,20 +8300,18 @@ def api_metadata():
         def _denied(key):
             return not u.get("is_admin") and not features.has_level(
                 u.get("features") or {}, key, "write")
-        if all(_denied(k) for k in ("annot.description", "annot.tags", "annot.boxes")):
+        if all(_denied(k) for k in ("annot.description", "annot.boxes")):
             return jsonify({"error": _tr("errors.feature_not_permitted")}), 403
-        tags = d.get("tags", [])
+        # tags are not written here: the tagging module's tag box saves its own
         desc = d.get("description", "")
         regions = d.get("regions", [])
-        if _denied("annot.description") or _denied("annot.tags") or _denied("annot.boxes"):
+        if _denied("annot.description") or _denied("annot.boxes"):
             cur = _fast_metadata(fn, fp) or {}
             if _denied("annot.description"):
                 desc = cur.get("description", "")
-            if _denied("annot.tags"):
-                tags = cur.get("tags", [])
             if _denied("annot.boxes"):
                 regions = cur.get("regions", [])
-        ok = update_file(fp, set={"tags": tags, "description": desc, "regions": regions})
+        ok = update_file(fp, set={"description": desc, "regions": regions})
         return jsonify({"success": ok.get("success", False)})
 
 def _recover_lost_tier_objects(apply=False):
@@ -8735,24 +8653,21 @@ def _sync_progress(phase=None, done=None, total=None):
     module_host.set_status(f"Sync ({st['mode']}): {label}...{count}")
 
 def _sync_push() -> dict:
-    """! @brief Rewrite the DB-held fields (tags, description, albums) of every file whose
-    last metadata write failed. @return {"pushed", "failed"}.
+    """! @brief Rewrite the DB-held fields (description, albums) of every file whose
+    last metadata write failed (tags live only in the files: the tagging module mirrors
+    them). @return {"pushed", "failed"}.
     """
     rows = _db().execute(
-        "SELECT rel_path, tags, description, albums FROM files "
+        "SELECT rel_path, description, albums FROM files "
         "WHERE metadata_error IS NOT NULL AND metadata_error != ''").fetchall()
     _sync_progress("push", 0, len(rows))
     pushed = failed = 0
     for i, r in enumerate(rows, 1):
         try:
-            tags = json.loads(r["tags"] or "[]")
-        except ValueError:
-            tags = []
-        try:
             albums = json.loads(r["albums"] or "[]")
         except ValueError:
             albums = []
-        res = update_file(r["rel_path"], set={"tags": tags, "description": r["description"] or "",
+        res = update_file(r["rel_path"], set={"description": r["description"] or "",
                                               "albums": albums}, force=True)
         if res.get("success"):
             pushed += 1
@@ -8920,50 +8835,6 @@ def api_reconcile():
     removed = _reconcile_deleted()
     return jsonify({"success": True, "purged": removed, "started": start_sync("quick")})
 
-@app.route("/api/tag_review", methods=["POST"])
-@_auth.require_feature("tab.review", level="write")
-def api_tag_review():
-    """! @brief Review one tag of a file: {filename, tag, action}; action "accept",
-    "reject" or "unconfirm". Matched by name.
-    """
-    d = request.json or {}
-    fn = d.get("filename", "")
-    tag = tag_name(d.get("tag", ""))
-    action = d.get("action", "accept")
-    fp = get_safe_path(MEDIA_DIR, fn)
-    if not fp or not os.path.exists(fp):
-        return jsonify({"success": False, "error": _tr("errors.file_not_found")})
-    if not tag:
-        return jsonify({"success": False, "error": _tr("errors.no_tag_given")})
-    meta = read_metadata(fp)
-    out, found = [], False
-    for t in meta["tags"]:
-        if tag_name(t).lower() == tag.lower():
-            found = True
-            if action == "reject":
-                continue
-            out.append(make_tag(tag, confirmed=(action != "unconfirm")))
-        else:
-            out.append(t)
-    if not found and action != "reject":
-        out.append(make_tag(tag, confirmed=(action != "unconfirm")))
-    update_file(fp, set={"tags": out}, meta=meta)
-    return jsonify({"success": True, "tags": out,
-                    "remaining_unconfirmed_tags": count_unconfirmed_tags(out)})
-
-@app.route("/api/confirm_all_tags", methods=["POST"])
-@_auth.require_feature("annot.tags", level="write", action="confirm_all_tags", fields=("filename",))
-def api_confirm_all_tags():
-    """! @brief Confirm every tag of a file."""
-    fn = (request.json or {}).get("filename", "")
-    fp = get_safe_path(MEDIA_DIR, fn)
-    if not fp or not os.path.exists(fp):
-        return jsonify({"success": False, "error": _tr("errors.file_not_found")})
-    meta = read_metadata(fp)
-    out = [make_tag(t, confirmed=True) for t in meta["tags"]]
-    update_file(fp, set={"tags": out}, meta=meta)
-    return jsonify({"success": True, "tags": out, "confirmed": len(out)})
-
 def _resolve_bulk(filenames) -> tuple[list, list]:
     """! @brief Resolve a bulk request's filenames inside the request (access policies
     need it). @return ([(fn, abs_path)], [missing fn])."""
@@ -8982,42 +8853,6 @@ def _bulk_reply(res: dict) -> dict:
     if not res.get("background"):
         res["updated"] = res["done"]
     return res
-
-@app.route("/api/bulk_tag", methods=["POST"])
-@_auth.require_feature("annot.tags", level="write")
-def bulk_tag():
-    """! @brief Add tags to many files."""
-    filenames = request.json.get("filenames", [])
-    new_tags  = [t.strip() for t in request.json.get("tags", []) if t.strip()]
-    if not filenames or not new_tags:
-        return jsonify({"success": False, "error": _tr("errors.need_filenames_and_tags")})
-    items, errors = _resolve_bulk(filenames)
-    tags = [make_tag(tag_name(t), confirmed=True) for t in new_tags]
-
-    def work(item, job):
-        fn, fp = item
-        # add= confirms an existing suggestion
-        if not update_file(fp, add={"tags": list(tags)}).get("success"):
-            raise RuntimeError("write failed")
-        return True
-
-    return jsonify(_bulk_reply(run_bulk("Tagging", items, work, audit_action="bulk_tag", errors=errors)))
-
-@app.route("/api/bulk_untag", methods=["POST"])
-@_auth.require_feature("annot.tags", level="write")
-def bulk_untag():
-    """! @brief Remove tags (by name, confirmed or not) from many files."""
-    filenames = request.json.get("filenames", [])
-    drop = {tag_name(t).lower() for t in request.json.get("tags", []) if t.strip()}
-    if not filenames or not drop:
-        return jsonify({"success": False, "error": _tr("errors.need_filenames_and_tags")})
-    items, errors = _resolve_bulk(filenames)
-
-    def work(item, job):
-        fn, fp = item
-        return "tags" in update_file(fp, remove={"tags": list(drop)}).get("changed", [])
-
-    return jsonify(_bulk_reply(run_bulk("Untagging", items, work, audit_action="bulk_untag", errors=errors)))
 
 @app.route("/api/bulk_delete", methods=["POST"])
 @_auth.require_feature("data.delete", level="write")
@@ -9060,27 +8895,26 @@ def api_audit_log():
 @_auth.require_feature("tab.review")
 def review_list():
     """! @brief Files with pending review work, paged.
-    Query: offset, limit (default 500), queue = delete | box | tag.
+    Query: offset, limit (default 500), queue = delete | box | a module's queue key
+    (tagging's "tag").
     @return {items, total, counts} (counts overlap: a file can be in several queues).
     """
     db = _db()
-    # Queues: delete (flagged_delete), box (unconfirmed_count > 0), tag (a '?' tag,
-    # as the is:tagunconfirmed filter).
-    tag_pred = "tags LIKE '%\"?%'"
+    # Queues: delete (flagged_delete), box (unconfirmed_count > 0), plus the modules'
+    # (register_review_queue; a module's queue replaces a core one of the same key).
+    queues = {"delete": ("flagged_delete=1", []),
+              "box": ("COALESCE(unconfirmed_count,0)>0", [])}
+    mod_queues = {k: (q["where"], list(q["params"])) for k, q in module_host.review_queues.items()}
+    queues.update(mod_queues)
     vclauses, vp = module_host.files_clause("rel_path")
     vis = (" AND " + " AND ".join(vclauses)) if vclauses else ""
-    where = (f"WHERE (flagged_delete=1 OR COALESCE(unconfirmed_count,0)>0 OR {tag_pred}){vis}")
-    total = db.execute(f"SELECT COUNT(*) FROM files {where}", vp).fetchone()[0]
+    any_sql = " OR ".join(f"({w})" for w, _p in queues.values())
+    any_params = [x for _w, qp in queues.values() for x in qp]
+    where, wp = f"WHERE ({any_sql}){vis}", any_params + list(vp)
+    total = db.execute(f"SELECT COUNT(*) FROM files {where}", wp).fetchone()[0]
 
-    counts = {
-        "delete": db.execute(
-            f"SELECT COUNT(*) FROM files WHERE flagged_delete=1{vis}", vp).fetchone()[0],
-        "box": db.execute(
-            f"SELECT COUNT(*) FROM files WHERE COALESCE(unconfirmed_count,0)>0{vis}", vp
-        ).fetchone()[0],
-        "tag": db.execute(
-            f"SELECT COUNT(*) FROM files WHERE {tag_pred}{vis}", vp).fetchone()[0],
-    }
+    counts = {k: db.execute(f"SELECT COUNT(*) FROM files WHERE ({w}){vis}", list(qp) + list(vp)).fetchone()[0]
+              for k, (w, qp) in queues.items()}
 
     try:
         offset = max(0, int(request.args.get("offset", 0)))
@@ -9092,31 +8926,24 @@ def review_list():
         limit = 500
 
     queue = (request.args.get("queue", "") or "").lower()
-    q_where = {
-        "delete": f"WHERE flagged_delete=1{vis}",
-        "box": f"WHERE COALESCE(unconfirmed_count,0)>0{vis}",
-        "tag": f"WHERE {tag_pred}{vis}",
-    }.get(queue)
-    if q_where:
-        where = q_where
-        total = db.execute(f"SELECT COUNT(*) FROM files {where}", vp).fetchone()[0]
+    if queue in queues:
+        w, qp = queues[queue]
+        where, wp = f"WHERE ({w}){vis}", list(qp) + list(vp)
+        total = db.execute(f"SELECT COUNT(*) FROM files {where}", wp).fetchone()[0]
 
     rows = db.execute(
-        "SELECT rel_path, width, height, flagged_delete, flag_reason, tags, "
+        "SELECT rel_path, width, height, flagged_delete, flag_reason, "
         "COALESCE(unconfirmed_count,0) AS uc FROM files "
         f"{where} ORDER BY flagged_delete DESC, rel_path LIMIT ? OFFSET ?",
-        (*vp, limit, offset)).fetchall()
-
-    def _tag_uc(raw):
-        try:
-            return count_unconfirmed_tags(json.loads(raw) if raw else [])
-        except Exception:
-            return 0
+        (*wp, limit, offset)).fetchall()
 
     items = [{"filename": r["rel_path"], "width": r["width"] or 0, "height": r["height"] or 0,
               "flagged": bool(r["flagged_delete"]), "reason": r["flag_reason"] or "",
-              "unconfirmed": r["uc"], "unconfirmed_tags": _tag_uc(r["tags"])}
+              "unconfirmed": r["uc"]}
              for r in rows]
+    if queue in mod_queues:
+        # a module's queue: its file enrichers give the fields its group's badge reads
+        module_host.enrich_file_rows(db, items)
     return jsonify({"success": True, "items": items, "total": total,
                     "counts": counts, "queue": queue or "all",
                     "offset": offset, "limit": limit, "returned": len(items)})
@@ -9278,7 +9105,7 @@ def _embedding_iter():
 # -- AI actions: target -> action -> run (the editor's AI picker) --
 # Contributors tag actions with what they produce; the core adds
 # "Detect objects" (the Models-tab detector -> boxes).
-AI_TARGET_LABELS = [("description", "📝 Description"), ("tags", "🏷 Tags"), ("regions", "📦 Boxes"),
+AI_TARGET_LABELS = [("description", "📝 Description"), ("regions", "📦 Boxes"),
                     ("segment", "Segment"), ("flag", "🚩 Flag"), ("body", "Body"),
                     ("ocr", "OCR"), ("pose", "Pose")]
 
@@ -9365,7 +9192,11 @@ def api_ai_run():
         meta = read_metadata(fp)
         return meta, (g["run"](action_id, fp, _to_bgr(img), meta) or {})
 
-    if not bulk:  # the editor applies single runs itself
+    # an action's tags go to the tagging module as suggestions (skipped while it is off
+    # or the requester may not edit tags); checked here: the job may run without the request
+    tagging = module_host.feature_api("tagging") if module_host.can("tagging", "write") else None
+
+    if not bulk:  # the editor applies single runs itself (regions, description, flag)
         if not items:
             return jsonify({"success": False, "error": errors[0] if errors else _tr("errors.failed")})
         fn, fp = items[0]
@@ -9373,16 +9204,27 @@ def api_ai_run():
             _meta, out = _run_one(fp)
         except Exception as e:
             return jsonify({"success": False, "error": f"{fn}: {e}"})
+        if out.get("tags") and tagging is not None:
+            # stored here as suggestions, so every front end shows them (the page's tag box
+            # adding the same suggestions again changes nothing)
+            tres = tagging.add(_rel(fp), out["tags"], confirmed=False)
+            if not tres.get("success"):
+                return jsonify({"success": False,
+                                "error": f"{fn}: {tres.get('error') or 'tag write failed'}"})
         return jsonify({"success": True, **out})
 
     def work(item, job):
         fn, fp = item
         meta, res = _run_one(fp)
-        add = {k: res[k] for k in ("tags", "regions", "description") if res.get(k)}
+        add = {k: res[k] for k in ("regions", "description") if res.get(k)}
         upd = update_file(fp, add=add, set={"flag": res["flag"]} if res.get("flag") else None,
                           meta=meta)
         if not upd.get("success"):
             raise RuntimeError(upd.get("error") or "write failed")
+        if res.get("tags") and tagging is not None:
+            tres = tagging.add(_rel(fp), res["tags"], confirmed=False)
+            if not tres.get("success"):
+                raise RuntimeError(tres.get("error") or "tag write failed")
         return True
 
     return jsonify(_bulk_reply(run_bulk(f"AI: {a.get('label') or action_id}", items, work,

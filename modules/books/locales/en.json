@@ -139,8 +139,6 @@
       "isbn": "ISBN",
       "rating": "Rating",
       "clear": "Clear",
-      "tags": "Tags",
-      "tag_ph": "Add tag(s), comma-separated, then Enter",
       "description": "Description",
       "bookmarks": "Bookmarks",
       "comic_tools": "Comic tools",

@@ -198,7 +198,7 @@ def test_custom_xmp_survives_a_core_sidecar_rewrite(app, svc, media):
     svc.declare_xmp_namespace("cimtestns", "https://example.invalid/ns/cimtest/1.0/", open=True)
     rel, _p = media("cf_keep.jpg", kind="jpeg")
     assert svc.write(rel, {"xmp:cimtestns:Score": "9"})["success"]
-    assert app.update_file(rel, add={"tags": ["kept"]})["success"]  # rebuilds the sidecar
+    assert app.update_file(rel, set={"description": "kept"})["success"]  # rebuilds the sidecar
     assert svc.read(rel, ["xmp:cimtestns:Score"])["xmp:cimtestns:Score"] == "9"
 
 

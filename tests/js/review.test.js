@@ -18,7 +18,7 @@ test("rvDecide / rvAll / rvName build the decisions rvSave posts", async () => {
 });
 
 test("refreshReviewCount reflects the server total", async () => {
-  b.api.on("/api/review_list", { success: true, total: 7, items: [], counts: { delete: 2, boxes: 5, tags: 0 } });
+  b.api.on("/api/review_list", { success: true, total: 7, items: [], counts: { delete: 2, box: 5 } });
   b.run(`refreshReviewCount()`);
   await b.tick(20);
   const badge = b.document.getElementById("review_tab_badge");
@@ -36,4 +36,30 @@ test("module review counters join the Review badge", async () => {
   const badge = b.document.getElementById("review_tab_badge");
   assert.match(badge.innerText || badge.textContent, /7/);
   b.run(`window._reviewCounters.length = 0;`);
+});
+test("registerReviewGroup draws a module's queue with its own badge", async () => {
+  b.api.on("/api/review_list", call => call.query.queue === "hookq"
+    ? { success: true, total: 1, items: [{ filename: "q/one.jpg", hook_n: 3 }], counts: { hookq: 1 } }
+    : { success: true, total: 1, items: [], counts: { delete: 0, box: 0, hookq: 1 } });
+  b.run(`registerReviewGroup({key: "hookq", title: "Hook queue", hint: "a module queue", open: "Open it",
+                              badge: it => it.hook_n})`);
+  b.run(`loadReviewPane()`);
+  await b.tick(30);
+  const list = b.document.getElementById("review_pane_list");
+  assert.match(list.textContent, /Hook queue/);
+  assert.ok(b.api.find("/api/review_list").some(c => c.query.queue === "hookq"));
+  const thumb = list.querySelector('[data-thumb="/api/thumb/q/one.jpg"]');
+  assert.ok(thumb, "the queue's file is drawn");
+  assert.equal(thumb.parentElement.querySelector("span").textContent, "3");
+  // the core has no tag group of its own (the tagging module registers it); a key
+  // registered again is replaced, not doubled
+  b.run(`registerReviewGroup({key: "tag", title: "Module tags", badge: () => ""})`);
+  b.run(`registerReviewGroup({key: "tag", title: "Module tags 2", badge: () => ""})`);
+  assert.equal(b.val(`REVIEW_GROUPS.filter(g => g.key === "tag").length`), 1);
+  assert.equal(b.val(`REVIEW_GROUPS.find(g => g.key === "tag").title`), "Module tags 2");
+});
+
+test("the core's own review groups are delete and box only", () => {
+  const fresh = page();
+  assert.deepEqual(fresh.val(`REVIEW_GROUPS.map(g => g.key)`), ["delete", "box"]);
 });

@@ -38,16 +38,29 @@ async function refreshReviewCount(){
 
 // -- Grouped review PANE (Review tab) -----------------------------------------
 // A cleaner home for the review queue than a single flat modal: the queue is
-// split into the three kinds of pending work - delete / box / tag - each shown
-// as its own thumbnail group (mirroring the Faces tab layout). Clicking a
+// split into the kinds of pending work - delete / box, plus the queues modules
+// add with registerReviewGroup (tagging's tag) - each shown as its own thumbnail
+// group (mirroring the Faces tab layout). Clicking a
 // thumbnail opens the existing full review modal positioned on that item.
 const REVIEW_GROUPS=[
   {key:'delete', accent:'text-red-300', border:'border-red-800'},
   {key:'box',    accent:'text-amber-300', border:'border-amber-800'},
-  {key:'tag',    accent:'text-green-300', border:'border-green-800'},
 ].map(g=>({...g, title:_t(`review.queue.${g.key}.title`), hint:_t(`review.queue.${g.key}.hint`),
           open:_t(`review.queue.${g.key}.open`)}));
 const REVIEW_PANE_PER_GROUP=120;   // thumbnails shown before the "+N more" tile
+
+/** @brief Draw a module's review queue (host.register_review_queue) as a group of the
+ *  Review pane: {key, title, hint, open, accent, border, badge(item)}. `badge` returns
+ *  what the item's corner badge shows ('' or 0: none). A group with a core key replaces
+ *  the core's group.
+ */
+function registerReviewGroup(g){
+  if(!g || !g.key) return;
+  const grp={accent:'text-gray-300', border:'border-gray-700', title:g.key, hint:'', open:'', ...g};
+  const i=REVIEW_GROUPS.findIndex(x=>x.key===grp.key);
+  if(i>=0) REVIEW_GROUPS[i]=grp; else REVIEW_GROUPS.push(grp);
+}
+window.registerReviewGroup = registerReviewGroup;
 
 /** @brief Module sections at the top of the Review pane (pending work that isn't a file
  *  queue - the library pipeline's plan). fn(container) renders into the element it is
@@ -86,7 +99,7 @@ async function loadReviewPane(){
   if(!list) return;
   list.innerHTML=`<div class="text-xs text-gray-500 p-2">${_t('common.loading')}</div>`;
   _reviewStatus('');
-  let counts={delete:0,box:0,tag:0}, total=0;
+  let counts={delete:0,box:0}, total=0;
   try{
     const head=await fetch('/api/review_list?offset=0&limit=1').then(r=>r.json());
     counts=head.counts||counts; total=head.total||0;
@@ -115,14 +128,17 @@ async function loadReviewPane(){
     _renderReviewGroup(g, pages[i].items||[], counts[g.key]||0)).join('') || ''));
 }
 
-function _reviewThumb(it, queue){
+function _reviewThumb(it, queue, group){
   const rel=(it.filename||'');
   const relAttr=rel.replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   const url='/api/thumb/'+encodeURI(rel);
   // A small corner badge shows how much is pending on THIS item for the group.
   let badge='';
-  if(queue==='box' && it.unconfirmed>0) badge=it.unconfirmed;
-  else if(queue==='tag' && it.unconfirmed_tags>0) badge=it.unconfirmed_tags;
+  if(group && typeof group.badge==='function'){
+    try{ badge=group.badge(it)||''; }catch(e){ badge=''; }
+    if(badge!=='') badge=_esc(badge);
+  }
+  else if(queue==='box' && it.unconfirmed>0) badge=it.unconfirmed;
   const badgeHtml = badge!=='' ?
     `<span class="absolute -top-1 -right-1 min-w-4 h-4 px-1 leading-4 text-center
        rounded-full bg-gray-900/90 border border-gray-600 text-[10px] text-gray-200">${badge}</span>` : '';
@@ -139,7 +155,7 @@ function _reviewThumb(it, queue){
 function _renderReviewGroup(g, items, total){
   const shown=items.length;
   const more=total-shown;
-  const chips=items.map(it=>_reviewThumb(it,g.key)).join('');
+  const chips=items.map(it=>_reviewThumb(it,g.key,g)).join('');
   const moreTile = more>0 ?
     `<div class="w-[72px] h-[72px] flex items-center justify-center text-[11px]
        text-gray-500 bg-gray-900 rounded cursor-pointer hover:text-gray-300"
@@ -158,7 +174,7 @@ function _renderReviewGroup(g, items, total){
     </div>`;
 }
 
-/** @brief Open the modal scoped to one queue (delete/box/tag). Reuses the modal's
+/** @brief Open the modal scoped to one queue (delete, box or a module's queue). Reuses the modal's
  *  paging machinery but seeds it from the queue-filtered endpoint so the user
  *  only steps through that bucket.
  */
@@ -175,7 +191,7 @@ async function openReviewQueue(queue){
 }
 
 let reviewItems=[], reviewIdx=0, reviewTotal=0, reviewOffset=0;
-// When the modal was opened from a single queue group (delete/box/tag) this
+// When the modal was opened from a single queue group (delete, box or a module's queue) this
 // holds that queue key so paging stays within the same bucket; '' = all.
 let reviewQueueFilter='';
 const REVIEW_PAGE=500;

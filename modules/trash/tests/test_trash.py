@@ -32,9 +32,20 @@ def _sidecar(fn):
     return os.path.splitext(media_path(fn))[0] + ".xmp"
 
 
+def _tag(host, fn, tag):
+    """! @brief Give a file a tag through the tagging service (a description while
+    tagging is off): either way the file gets its XMP sidecar."""
+    tg = host.get_service("tagging")
+    if tg is not None:
+        assert tg.add(fn, [tag])["success"]
+    else:
+        assert host.update_file(fn, set={"description": tag})["success"]
+    return tg
+
+
 def test_delete_goes_to_bin_and_restores(client, host, upload):
     fn = upload(name="bin_a.png", seed=701, folder=FOLDER)
-    host.update_file(fn, add={"tags": ["bintag"]})          # creates the sidecar
+    tg = _tag(host, fn, "bintag")                           # creates the sidecar
     abs_fp = media_path(fn)
     assert os.path.exists(abs_fp) and os.path.exists(_sidecar(fn))
     assert _listed(client, fn)
@@ -46,7 +57,8 @@ def test_delete_goes_to_bin_and_restores(client, host, upload):
     it = _item(client, fn)
     assert it and it["restorable"] and it["size"] > 0
     assert os.path.basename(fn) in it["members"] and len(it["members"]) >= 2
-    assert "bintag" in (it["tags"] or "")
+    if tg is not None:
+        assert "general:bintag" in (it["tags"] or "")
     r = client.get(f"/api/trash/thumb/{it['id']}")
     assert r.status_code == 200 and r.mimetype == "image/jpeg" and len(r.data) > 0
     svc = host.get_service("trash")
@@ -57,14 +69,14 @@ def test_delete_goes_to_bin_and_restores(client, host, upload):
     assert os.path.exists(abs_fp) and os.path.exists(_sidecar(fn))
     assert _listed(client, fn)
     assert _item(client, fn) is None
-    row = host.db().execute("SELECT tags FROM files WHERE rel_path=?", (fn,)).fetchone()
-    assert row and "bintag" in (row["tags"] or "")
+    if tg is not None:                                      # the tags came back with the sidecar
+        assert [t["tag"] for t in tg.get(fn)] == ["general:bintag"]
     assert not os.path.isdir(os.path.join(svc["trash_dir"], it["id"]))
 
 
 def test_restore_with_occupied_path_gets_suffix(client, host, upload):
     fn = upload(name="bin_b.png", seed=702, folder=FOLDER)
-    host.update_file(fn, add={"tags": ["x"]})
+    _tag(host, fn, "x")
     assert post_json(client, "/api/delete", {"filename": fn})["success"]
     it = _item(client, fn)
     # the same name is uploaded again while the first is in the bin

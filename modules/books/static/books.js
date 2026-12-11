@@ -463,7 +463,8 @@ function fillBookControls(b) {
   }
 
   renderBookStars(b.rating || 0);
-  renderBookTags(b.tags || []);
+  // the book's tags: the tagging module's box (absent while tagging is off)
+  if (window.CIMTagging) window.CIMTagging.load(b.rel_path);
   renderSubjects(b.subjects || []);
   updateProgressUI(b.progress?.percent || 0);
   loadSeriesOptions();
@@ -493,58 +494,26 @@ function renderBookStars(rating) {
 
 function booksClearRating() { renderBookStars(0); booksAutosave(); }
 
-function renderBookTags(tags) {
-  const el = _bq('book_tag_list');
-  if (!el) return;
-  el.dataset.tags = JSON.stringify(tags);
-  el.innerHTML = tags.map((t, i) => `
-    <div class="flex items-center justify-between px-1.5 py-0.5 rounded hover:bg-gray-800 text-xs">
-      <span>${_esc(t)}</span>
-      <button onclick="booksRemoveTag(${i})" class="text-gray-500 hover:text-red-400 px-1">✕</button>
-    </div>`).join('');
-  const c = _bq('book_tag_count');
-  if (c) c.textContent = tags.length ? `${tags.length}` : '';
-}
-
-function booksCurrentTags() {
-  try { return JSON.parse(_bq('book_tag_list').dataset.tags || '[]'); }
-  catch (e) { return []; }
-}
-
-function booksAddTags() {
-  const inp = _bq('book_tag_input');
-  const add = (inp.value || '').split(',').map(s => s.trim()).filter(Boolean);
-  if (!add.length) return;
-  const tags = booksCurrentTags();
-  add.forEach(t => { if (!tags.includes(t)) tags.push(t); });
-  renderBookTags(tags);
-  inp.value = '';
-  booksAutosave();
-}
-
-function booksRemoveTag(i) {
-  const tags = booksCurrentTags();
-  tags.splice(i, 1);
-  renderBookTags(tags);
-  booksAutosave();
-}
-
 /** @brief Publisher-supplied subjects are shown separately and read-only - they're
  * useful signal but they aren't the user's taxonomy, and merging the two makes
- * both useless. Clicking one promotes it into your own tags. */
+ * both useless. With the tagging module on, clicking one adds it as a tag of the
+ * book (genre namespace); without it they are plain labels. */
 function renderSubjects(subjects) {
   const el = _bq('book_subjects');
   if (!el) return;
-  el.innerHTML = subjects.map(s => `
-    <button onclick="booksPromoteSubject(${_jsArg(s)})"
-      title="${_esc(_bkT("add_to_tags"))}"
-      class="text-[9px] bg-gray-800 hover:bg-gray-700 border border-gray-700 px-1.5 py-0.5
-             rounded text-gray-400">${_esc(s)}</button>`).join('');
+  const cls = 'text-[9px] bg-gray-800 border border-gray-700 px-1.5 py-0.5 rounded text-gray-400';
+  el.innerHTML = window.CIMTagging
+    ? subjects.map(s => `
+      <button onclick="booksPromoteSubject(${_jsArg(s)})" data-feature="tagging" data-write-gate="tagging"
+        title="${_esc(_bkT("add_to_tags"))}" class="${cls} hover:bg-gray-700">${_esc(s)}</button>`).join('')
+    : subjects.map(s => `<span class="${cls}">${_esc(s)}</span>`).join('');
 }
 
+/** @brief Add a publisher subject to the open book's tags (the tagging module saves it). */
 function booksPromoteSubject(s) {
-  const tags = booksCurrentTags();
-  if (!tags.includes(s)) { tags.push(s); renderBookTags(tags); booksAutosave(); }
+  if (!currentBook || !window.CIMTagging) return;
+  if (window.CIMTagging.state.filename !== currentBook.rel_path) window.CIMTagging.load(currentBook.rel_path);
+  window.CIMTagging.add([s], { ns: 'genre' });
 }
 
 async function loadSeriesOptions() {
@@ -577,7 +546,6 @@ async function booksSave() {
     isbn: _bq('book_isbn').value,
     description: _bq('book_description').value,
     rating: parseInt(_bq('book_stars').dataset.rating || '0', 10),
-    tags: booksCurrentTags(),
   };
   const st = _bq('book_status_text');
   if (st) st.textContent = _t("common.saving");
@@ -638,9 +606,10 @@ async function booksFindSimilar() {
  *   registerBookTool('tags', {id, label, url, title, variant, feature, busy})
  *   slots: 'tags' (beside Tags), 'description' (beside Description)
  *
- * The button POSTs {rel_path} of the open book to `url`. The reply's `tags` are
- * merged into the book's tags, its `description` added to the book's, and the
- * usual autosave writes them; `message` is shown, `error` reported. A module
+ * The button POSTs {rel_path} of the open book to `url`. The reply's `tags` go to
+ * the tagging module as suggestions (a reply with `applied: true` wrote them itself:
+ * the tag box is reloaded), its `description` is added to the book's and the usual
+ * autosave writes it; `message` is shown, `error` reported. A module
  * whose script runs before this one listens for `cim:book-tools` on window.
  * ========================================================================== */
 
@@ -684,18 +653,18 @@ async function booksRunTool(id, el) {
   }
 }
 
-/** @brief A tool's reply into the editor: tags merged (case-insensitively), a
- * description added below the one there; autosave writes both. */
+/** @brief A tool's reply into the editor: tags to the tagging module (reloaded when the
+ * tool saved them, else handed over as an AI result: suggestions), a description added
+ * below the one there (autosave writes it). */
 function booksApplyResult(d) {
   let changed = false;
-  if (d.tags && d.tags.length) {
-    const tags = booksCurrentTags();
-    const low = new Set(tags.map(t => String(t).toLowerCase()));
-    d.tags.forEach(t => {
-      t = String(t).trim();
-      if (t && !low.has(t.toLowerCase())) { tags.push(t); low.add(t.toLowerCase()); changed = true; }
-    });
-    renderBookTags(tags);
+  if (d.tags && d.tags.length && window.CIMTagging) {
+    if (window.CIMTagging.state.filename !== currentBook.rel_path || d.applied) {
+      window.CIMTagging.load(currentBook.rel_path);
+    }
+    if (!d.applied) {
+      window.dispatchEvent(new CustomEvent('cim:ai-result', { detail: { result: { tags: d.tags } } }));
+    }
   }
   if (d.description) {
     const ta = _bq('book_description');

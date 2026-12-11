@@ -3,11 +3,12 @@
 
 An Immich-style archive. An archived file stays where it is on disk but drops
 out of the flat gallery, the folder counts and the timeline; it is listed by
-the Archive gallery view instead and can be unarchived at any time. The state
-is an `archived` tag written into the file's own metadata (the same tag the
-Immich / Google importers write), so it survives a DB rebuild; the `archived`
-table is the cache that makes hiding a cheap sub-select. A policy (age, user
-rating, tags) can archive files on its own on a timer, and an optional cold
+the Archive gallery view instead and can be unarchived at any time. While the
+tagging module is on, the state is also an `archived` tag in the file's own
+metadata (the same tag the Immich / Google importers write), so it survives a DB
+rebuild; the `archived` table is the state and the cache that makes hiding a cheap
+sub-select. A policy (age, user rating, tags while tagging is on) can archive files
+on its own on a timer, and an optional cold
 store packs files that have been archived for a while into heavily compressed
 tar archives under a dot folder, dropping them from the live library while a
 thumbnail snapshot keeps them browsable; a restore unpacks a file back to its
@@ -44,6 +45,7 @@ MANIFEST = {
                    "age / rating / tags, and an optional compressed cold store.",
     "core":        False,
     "requires":    [],
+    "after":       ["tagging"],     # the archived tag, the tag policy and the seed from tags
     "pip":         [],
     "assets":      [],
 }
@@ -91,7 +93,6 @@ CREATE TABLE IF NOT EXISTS archive_members (
     width       INTEGER,
     height      INTEGER,
     media_kind  TEXT,
-    tags        TEXT,
     description TEXT,
     taken       TEXT,
     thumb       BLOB,
@@ -105,11 +106,17 @@ def _tag_list(text):
     return [t.strip() for t in str(text or "").split(",") if t.strip()]
 
 
-def _tags_like(tags, column="tags"):
-    """! @brief (clause, params) matching rows whose JSON tag list holds any of `tags`."""
-    if not tags:
+def _tagged_any(tg, tags, column="files.rel_path"):
+    """! @brief (clause, params) matching rows whose file carries any of `tags`, through the
+    tagging service's file_tags subqueries; ("", []) with no tags or tagging off (None)."""
+    if tg is None or not tags:
         return "", []
-    return "(" + " OR ".join(f"{column} LIKE ?" for _ in tags) + ")", [f'%"{t}"%' for t in tags]
+    parts, params = [], []
+    for t in tags:
+        sql, p = tg.files_with(t)
+        parts.append(f"{column} IN ({sql})")
+        params += p
+    return "(" + " OR ".join(parts) + ")", params
 
 
 def _nonneg_int(default):
@@ -216,9 +223,9 @@ def register(host):
         ("archive_policy_max_rating", -1, _rating_valid, "User rating at most", "number", None,
          "Archive files whose user star rating is this or lower; -1 = off (needs the rating module)."),
         ("archive_policy_tags", "", lambda v: ", ".join(_tag_list(v)), "Archive tags", "text", None,
-         "Comma list; a file with any of these tags is archived."),
+         "Comma list; a file with any of these tags is archived (needs the Tags module)."),
         ("archive_policy_exclude_tags", "", lambda v: ", ".join(_tag_list(v)), "Never archive tags", "text", None,
-         "Comma list; a file with any of these tags is never auto-archived."),
+         "Comma list; a file with any of these tags is never auto-archived (needs the Tags module)."),
         ("archive_policy_in_albums", False, None, "Archive files in albums", "toggle", None,
          "Off: a file that is in an album is never auto-archived."),
         ("archive_policy_interval_hours", 24, _nonneg_int(24), "Interval (hours)", "number", None,
@@ -252,17 +259,25 @@ def register(host):
         return d
 
     # -- tables ----------------------------------------------------------------
-    def _check(d):
-        """! @brief Startup repair: seed rows from the tag, prune rows of files that are
-        gone (and not packed)."""
+    def _seed(d):
+        """! @brief Archived rows for files that carry the archived tag (a rebuilt DB, an
+        import) but have none. @return the rel_paths seeded (none while tagging is off)."""
+        c, p = _tagged_any(host.get_service("tagging"), [TAG], "rel_path")
+        if not c:
+            return []
+        rows = d.execute(f"SELECT rel_path FROM files WHERE {c} "
+                         "AND rel_path NOT IN (SELECT rel_path FROM archived)", p).fetchall()
         now = time.time()
-        rows = d.execute(
-            "SELECT rel_path FROM files WHERE tags LIKE ? "
-            "AND rel_path NOT IN (SELECT rel_path FROM archived)", (f'%"{TAG}"%',)).fetchall()
         for r in rows:
             host.update_file(r["rel_path"], table="archived",
                              set={"archived_at": now, "reason": "tag", "by_user": ""},
                              dont_write=True, commit=False)
+        return rows
+
+    def _check(d):
+        """! @brief Startup repair: seed rows from the tag, prune rows of files that are
+        gone (and not packed)."""
+        rows = _seed(d)
         gone = host.update_file(table="archived", where=(
             "rel_path NOT IN (SELECT rel_path FROM files) "
             "AND rel_path NOT IN (SELECT rel_path FROM archive_members)", ()),
@@ -271,6 +286,16 @@ def register(host):
         if rows or gone:
             host.logger.info(f"archive: seeded {len(rows)} rows from tags, pruned {gone}")
     host.add_table(_DDL, kind="state", check=_check)
+
+    def _reconcile():
+        """! @brief After a scan / sync: seed rows from the tag again (the tagging module's
+        file_tags mirror may have been filled after the startup check)."""
+        d = db()
+        rows = _seed(d)
+        d.commit()
+        if rows:
+            host.logger.info(f"archive: seeded {len(rows)} rows from tags")
+    host.on("library.reconcile", _reconcile)
 
     def _is_packed(rel):
         """! @brief Is the file in a pack (no live copy in the library)?"""
@@ -303,8 +328,24 @@ def register(host):
     host.register_file_enricher(_enricher)
 
     # -- archive / unarchive ---------------------------------------------------
+    def _tag(tg, rel, on):
+        """! @brief Add (on) or remove the archived tag of a live file; nothing while the
+        tagging module is off (tg None). A failure is logged: the archived row decides."""
+        if tg is None:
+            return
+        try:
+            res = tg.add(rel, [TAG]) if on else tg.remove(rel, [TAG])
+            if not res.get("success"):
+                host.logger.warning(f"archive: archived tag on {rel}: {res.get('error')}")
+        except Exception as e:
+            host.logger.error(f"archive: archived tag on {rel}: {e}")
+
     def _archive(rels, reason="", user=""):
-        """! @brief Archive live files: a row plus the tag in the file. @return how many."""
+        """! @brief Archive live files: a row plus (tagging on) the tag in the file.
+        @return how many."""
+        # the archived tag is this module's own marker (the archive feature gates the
+        # action), so it goes through the service, not the requester's tagging feature
+        tg = host.get_service("tagging")
         now = time.time()
         n = 0
         for rel in rels:
@@ -316,12 +357,13 @@ def register(host):
             host.update_file(rel, table="archived",
                              set={"archived_at": now, "reason": reason or "manual", "by_user": user or ""},
                              dont_write=True)
-            host.update_file(rel, add={"tags": [TAG]})
+            _tag(tg, rel, True)
             n += 1
         return n
 
     def _unarchive(rels):
         """! @brief Unarchive live (unpacked) files: drop the row and the tag. @return how many."""
+        tg = host.get_service("tagging")
         n = 0
         for rel in rels:
             if _is_packed(rel):
@@ -331,7 +373,7 @@ def register(host):
             host.update_file(rel, table="archived", remove=True, dont_write=True)
             fp = host.safe_path(host.media_dir, rel)
             if fp and os.path.exists(fp):
-                host.update_file(rel, remove={"tags": [TAG]})
+                _tag(tg, rel, False)
             n += 1
         return n
 
@@ -353,7 +395,8 @@ def register(host):
             picks.append("files.rel_path IN (SELECT rel_path FROM ratings "
                          "WHERE user_stars IS NOT NULL AND user_stars <= ?)")
             params.append(max_rating)
-        c, p = _tags_like(_tag_list(_cfg("archive_policy_tags")), "files.tags")
+        tg = host.get_service("tagging")
+        c, p = _tagged_any(tg, _tag_list(_cfg("archive_policy_tags")))
         if c:
             picks.append(c)
             params += p
@@ -362,7 +405,7 @@ def register(host):
         clauses = ["files.rel_path NOT IN (SELECT rel_path FROM archived)",
                    "(files.comic_folder IS NULL OR files.comic_folder='')",
                    "(" + " OR ".join(picks) + ")"]
-        c, p = _tags_like(_tag_list(_cfg("archive_policy_exclude_tags")), "files.tags")
+        c, p = _tagged_any(tg, _tag_list(_cfg("archive_policy_exclude_tags")))
         if c:
             clauses.append("NOT " + c)
             params += p
@@ -410,7 +453,7 @@ def register(host):
             host.logger.error(f"archive: thumb snapshot {rel}: {e}")
         return {"width": row["width"] if row else None, "height": row["height"] if row else None,
                 "media_kind": (row["media_kind"] if row else None) or host.media.kind(fp),
-                "tags": row["tags"] if row else None, "description": row["description"] if row else None,
+                "description": row["description"] if row else None,
                 "taken": taken["t"] if taken else None, "thumb": thumb, "thumb_mime": mime}
 
     def _write_pack(path, compression, items):
@@ -594,7 +637,7 @@ def register(host):
                     d.execute("UPDATE archive_packs SET live=MAX(0, live-1) WHERE id=?", (pack_id,))
                     host.update_file(rel, table="archived", remove=True, dont_write=True, commit=False)
                     d.commit()
-                    host.update_file(new_rel, remove={"tags": [TAG]})
+                    _tag(host.get_service("tagging"), new_rel, False)
                     done.append((rel, new_rel))
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -696,8 +739,8 @@ def register(host):
             pparams.append(album)
         if text:
             like = f"%{text}%"
-            pclauses.append("(m.rel_path LIKE ? OR m.tags LIKE ? OR m.description LIKE ?)")
-            pparams += [like, like, like]
+            pclauses.append("(m.rel_path LIKE ? OR m.description LIKE ?)")
+            pparams += [like, like]
         packed_sql = ("SELECT a.rel_path, a.archived_at, a.reason, m.width, m.height, "
                       "COALESCE(m.media_kind,'image') AS kind, 1 AS packed, m.pack_id "
                       "FROM archived a JOIN archive_members m ON m.rel_path=a.rel_path"
@@ -861,7 +904,7 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
             if f["packed"]:
                 f = dict(f, kind="archived", archive_packed=True,
                          thumb_url="/api/archive/thumb/" + f["filename"])
-            files.append(dict(f, tags=f.get("tags") or []))
+            files.append(f)
         return {"files": files, "total": d.get("total", len(files))}
 
     host.add_gallery_view("archive", T("archive"), listing, feature=FEATURE, title=T("view_title"))

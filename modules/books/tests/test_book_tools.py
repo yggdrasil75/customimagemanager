@@ -44,13 +44,27 @@ def test_content_service_text_book(client, upload, prefs, app):
     prefs(target=".epub", mode="none")
     rel = _up(upload, _epub([f'<html><body><h1>One</h1>{_PARA}</body></html>']), "readme_book.epub")
     assert _book(client, rel)
-    client.post("/api/books/meta", json={"rel_path": rel, "tags": ["Space Opera"]})
     svc = app.module_host.get_service("books")
     c = svc["content"](rel)
     assert c["reader"] == "flow" and c["image"] is None
-    assert "Words of a real chapter" in c["text"] and c["tags"] == ["Space Opera"]
-    assert "space opera" in svc["tag_vocabulary"]()
+    assert "Words of a real chapter" in c["text"] and "tags" not in c   # tags are the tagging module's
     assert svc["content"]("no/such.epub") is None
+
+
+def test_tag_vocabulary_is_the_shelf_tags_of_the_tagging_module(client, upload, prefs, app):
+    prefs(target=".epub", mode="none")
+    rel = _up(upload, _epub([f'<html><body><h1>One</h1>{_PARA}</body></html>']), "vocab_book.epub")
+    assert _book(client, rel)
+    tg = app.module_host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    assert tg.set(rel, ["Space Opera", "genre:sf"])["success"]
+    tg.add(rel, ["maybe"], confirmed=False)
+    vocab = app.module_host.get_service("books")["tag_vocabulary"]()
+    assert "general:Space Opera" in vocab and "genre:sf" in vocab
+    assert "general:maybe" not in vocab                    # suggestions are not offered
+    # the shelf search finds the book by a tag, through the tagging module
+    assert rel in [b["rel_path"] for b in br.query_books("genre:sf", "")]
 
 
 def test_content_service_comic_gives_first_page(client, upload, prefs, app):
@@ -169,18 +183,21 @@ def test_books_sort_in_among_the_photos(client, upload, prefs, app, monkeypatch)
 
 
 def test_books_without_a_sort_value_sort_like_files_without_one(client, upload, prefs, app, monkeypatch):
-    """sort:-tags puts tagged files first; an untagged book sorts with the untagged
-    files (by path among them)."""
+    """sort:-tagcount (the tagging module's key) puts tagged files first; a book entry has
+    no value for it and sorts with the untagged files (by path among them)."""
+    tg = app.module_host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
     monkeypatch.setitem(app.state, "page_size", 3)
     prefs(target=".epub", mode="none")
     _keep_uploads()
     tagged = upload("z_tagged.png", seed=201, folder="mix2")
-    assert client.post("/api/bulk_tag", json={"filenames": [tagged], "tags": ["x", "y"]}).get_json()["success"]
+    assert tg.add(tagged, ["x", "y"])["success"]
     plain = upload("a_plain.png", seed=202, folder="mix2")
     j = upload._post({"file": (io.BytesIO(_epub([f'<html><body>{_PARA}</body></html>'])), "m_book.epub"),
                       "mode": "sync", "folder": "mix2"}, "m_book.epub")
     assert _book(client, j["filename"])
-    got = _gallery(client, "sort:-tags", folder="mix2")
+    got = _gallery(client, "sort:-tagcount", folder="mix2")
     assert got[0] == tagged and got[1:] == [plain, j["filename"]], got
 
 
@@ -219,25 +236,11 @@ def _epub_with(names: dict, cover=None):
     return b.getvalue()
 
 
-def test_old_generated_covers_are_redrawn_and_real_ones_left_alone(tmp_path):
-    from modules.books import book_meta_write as bmw
-    ours = tmp_path / "ours.epub"
-    ours.write_bytes(_epub_with({bmw.COVER_NAME: b"old drawing"}))
-    real = tmp_path / "real.epub"
-    real.write_bytes(_epub_with({"cover.jpg": b"the publisher's cover"}))
-    assert bmw.replace_generated_cover(str(ours), "epub", b"new drawing")
-    assert not bmw.replace_generated_cover(str(real), "epub", b"new drawing")
-    with zipfile.ZipFile(ours) as z:
-        assert z.read("OEBPS/" + bmw.COVER_NAME) == b"new drawing"
-    with zipfile.ZipFile(real) as z:
-        assert z.read("OEBPS/cover.jpg") == b"the publisher's cover"
-        assert "OEBPS/" + bmw.COVER_NAME not in z.namelist()
-
-
 def test_redraw_pass_records_whose_cover_it_is(client, upload, prefs, app):
-    from modules.books import book_cover as bc, book_meta_write as bmw
+    from modules.books import book_cover as bc
+    cover_name = app.module_host.get_service("book_metadata").cover_name
     prefs(target=".epub", mode="none")
-    rel_ours = _up(upload, _epub_with({bmw.COVER_NAME: _png(5)}), "redraw_ours.epub")
+    rel_ours = _up(upload, _epub_with({cover_name: _png(5)}), "redraw_ours.epub")
     rel_real = _up(upload, _epub_with({"cover.png": _png(6)}, cover="cover.png"), "redraw_real.epub")
     assert _book(client, rel_ours) and _book(client, rel_real)
     db = app.module_host.db()
@@ -252,7 +255,7 @@ def test_redraw_pass_records_whose_cover_it_is(client, upload, prefs, app):
     assert rows[rel_ours] == (bc.STYLE, 1)
     assert rows[rel_real] == (bc.STYLE, 0)
     with zipfile.ZipFile(br._abs(rel_ours)) as z:
-        drawn = z.read(next(n for n in z.namelist() if n.endswith(bmw.COVER_NAME)))
+        drawn = z.read(next(n for n in z.namelist() if n.endswith(cover_name)))
     assert drawn[:3] == b"\xff\xd8\xff"       # the new JPEG drawing replaced the old one
     assert br.redraw_generated_covers(50) == 0
 

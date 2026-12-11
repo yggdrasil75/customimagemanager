@@ -8,7 +8,12 @@
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const KEYS = ["", "path", "filename", "date", "mtime", "width", "height", "pixels", "ratio",
-    "minside", "maxside", "tags", "name", "people", "rating"].map(k => [k, T("sort_key." + (k || "default"))]);
+    "minside", "maxside", "tagcount", "name", "people", "rating"].map(k => [k, T("sort_key." + (k || "default"))]);
+  // keys another module registers (tagcount: the tagging module): a row shows only
+  // while /api/info's sort: help lists the key
+  const OPTIONAL = new Set(["tagcount"]);
+  let known = null;             // Set of registered sort keys, once /api/info answered
+  let infoPromise = null;
   const SORT_RE = /(^|\s)sort:\S*/gi;
 
   /** @brief The sort the search box currently carries: {key, desc}. */
@@ -46,17 +51,48 @@
     if (dir) dir.textContent = c.desc ? T("descending") : T("ascending");
   }
 
+  /** @brief The registered sort keys from /api/info's "sort:" row (loaded once). */
+  function loadKeys() {
+    if (!infoPromise) {
+      infoPromise = fetch("/api/info").then(r => r.json()).then(d => {
+        const set = new Set();
+        for (const sec of (d && d.sections) || []) {
+          if (sec.id !== "search") continue;
+          for (const row of sec.rows || []) {
+            if (!String(row.token || "").startsWith("sort:")) continue;
+            const m = String(row.help || "").match(/keys:\s*([a-z0-9_,\s]+)/i);
+            if (m) m[1].split(",").map(k => k.trim().toLowerCase()).filter(Boolean).forEach(k => set.add(k));
+          }
+        }
+        known = set;
+      }).catch(() => { known = new Set(); });
+    }
+    return infoPromise;
+  }
+
+  /** @brief Hide the rows of optional keys nobody registered. */
+  function applyKeys() {
+    const pop = document.getElementById("ss_sort_pop");
+    if (!pop) return;
+    pop.querySelectorAll("[data-ss-key]").forEach(r => {
+      if (OPTIONAL.has(r.dataset.ssKey)) r.classList.toggle("hidden", !(known && known.has(r.dataset.ssKey)));
+    });
+  }
+
   /** @brief Show or hide the popover. */
   function toggle(force) {
     const pop = document.getElementById("ss_sort_pop");
     if (!pop) return;
     const open = force !== undefined ? !!force : pop.classList.contains("hidden");
     pop.classList.toggle("hidden", !open);
-    if (open) { sync(); if (typeof hideQuickFilters === "function") hideQuickFilters(); }
+    if (open) {
+      sync(); applyKeys(); loadKeys().then(applyKeys);
+      if (typeof hideQuickFilters === "function") hideQuickFilters();
+    }
   }
 
   const rows = KEYS.map(([v, l]) =>
-    `<button type="button" data-ss-key="${v}" class="ss-sort-row">${esc(l)}</button>`).join("");
+    `<button type="button" data-ss-key="${v}" class="ss-sort-row${OPTIONAL.has(v) ? " hidden" : ""}">${esc(l)}</button>`).join("");
   registerControlButton("search_tools",
     `<span class="relative flex items-center" id="ss_sort_wrap">
        <button type="button" id="ss_sort_btn" title="${esc(T("sort"))}"

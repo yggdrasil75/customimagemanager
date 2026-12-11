@@ -1,0 +1,41 @@
+/* Tag box, bulk tag controls (tagging.js). Theme variables only. */
+.tg-box { display: flex; flex-direction: column; gap: 4px; margin: 4px 0; font-size: 12px; }
+.tg-box.tg-empty-box { display: none; }
+.tg-head { display: flex; align-items: center; gap: 6px; }
+.tg-title { font-weight: 600; color: var(--cim-gray-200, #e5e7eb); }
+.tg-count { font-size: 11px; color: var(--cim-gray-400, #9ca3af); }
+.tg-bulkacts { margin-left: auto; display: flex; gap: 6px; }
+.tg-chips { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.tg-label { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--cim-gray-500, #6b7280); }
+.tg-none { font-style: italic; color: var(--cim-gray-500, #6b7280); }
+.tg-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 4px 1px 6px; border-radius: 9999px;
+  background: var(--cim-gray-800, #1f2937); color: var(--cim-gray-100, #f3f4f6);
+  border: 1px solid var(--cim-accent-700, #1d4ed8); max-width: 100%;
+}
+.tg-chip.tg-sug { border-style: dashed; border-color: var(--cim-warn-500, #f59e0b); color: var(--cim-gray-300, #d1d5db); }
+.tg-ns {
+  font-size: 10px; padding: 0 4px; border-radius: 9999px;
+  background: var(--cim-accent2-800, #3730a3); color: var(--cim-accent2-100, #e0e7ff);
+}
+.tg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-acts { display: inline-flex; gap: 1px; }
+.tg-act {
+  background: none; border: 0; padding: 0 2px; cursor: pointer; font-size: 11px; line-height: 1;
+  color: var(--cim-gray-400, #9ca3af);
+}
+.tg-act.tg-ok:hover { color: var(--cim-ok-400, #4ade80); }
+.tg-act.tg-x:hover { color: var(--cim-danger-400, #f87171); }
+.tg-add { display: flex; gap: 4px; align-items: center; }
+.tg-input, .tg-bulk-input {
+  flex: 1; min-width: 0; padding: 2px 6px; font-size: 12px; border-radius: 4px;
+  background: var(--cim-gray-900, #111827); color: var(--cim-gray-100, #f3f4f6);
+  border: 1px solid var(--cim-gray-700, #374151);
+}
+.tg-link {
+  background: none; border: 0; padding: 0; cursor: pointer; font-size: 11px;
+  color: var(--cim-accent-400, #60a5fa);
+}
+.tg-link:hover { text-decoration: underline; }
+.tg-bulk { display: inline-flex; gap: 4px; align-items: center; }
+.tg-bulk-input { width: 10rem; flex: none; }

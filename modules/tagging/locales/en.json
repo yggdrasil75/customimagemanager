@@ -1,0 +1,142 @@
+{
+  "module": {
+    "name": "Tags",
+    "description": "Tags with namespaces and hierarchies, kept in each file's mwg-kw keyword tree: the tag box, bulk tagging, suggestions, tag search, the tag browser and Settings -> Tags."
+  },
+  "tabs": {
+    "tagging": "Tags"
+  },
+  "fields": {
+    "tagging_namespaces": {
+      "label": "Namespaces",
+      "help": "The words a tag may start with (\"character:reimu\"). general always exists.",
+      "columns": {
+        "name": "Namespace"
+      }
+    },
+    "tagging_flat_keywords": {
+      "label": "Also write tags as flat keywords",
+      "help": "Copies each confirmed tag's last level into dc:subject (and the copies MWG keeps in step), for programs that do not read mwg-kw."
+    }
+  },
+  "tile_badges": {
+    "tag_suggestions": {
+      "text": "{value}?",
+      "title": "Tag suggestions to review"
+    }
+  },
+  "panels": {
+    "tagging_tags": {
+      "title": "Tags in the library",
+      "blocks": {
+        "intro": { "text": "Every tag of the library, with the number of files that carry it." },
+        "define": { "title": "Tag definition" }
+      },
+      "fields": {
+        "q": { "label": "Filter", "placeholder": "location:" },
+        "tag": { "label": "Tag", "placeholder": "character:hakurei reimu" },
+        "description": { "label": "Description" }
+      },
+      "actions": {
+        "save": { "label": "Save definition" }
+      }
+    },
+    "tagging_rewrite": {
+      "title": "Rewrite all files as mwg-kw",
+      "blocks": {
+        "intro": { "text": "Reads every file's tags and writes them back as an mwg-kw keyword tree (plus the flat keywords while that setting is on)." }
+      },
+      "actions": {
+        "rewrite": { "label": "Rewrite all files", "confirm": "Rewrite the tags of every file in the library?" }
+      }
+    },
+    "tagging_editor": {
+      "title": "Tags",
+      "fields": {
+        "tags": { "label": "Add tags", "placeholder": "cat, character:reimu, location:usa|nc" }
+      },
+      "actions": {
+        "add": { "label": "Add" }
+      }
+    }
+  },
+  "msg": {
+    "from_to_required": "from and to are required",
+    "from_to_same": "from and to are the same",
+    "rename_running": "a tag rename is already running",
+    "no_files_carry": "no files carry {tag}",
+    "no_tag_write": "You may not change tags.",
+    "tag_required": "Give a tag.",
+    "rewrite_running": "The rewrite is already running.",
+    "need_files_and_tags": "Give files and tags."
+  },
+  "settings": {
+    "rename_to": "New name (ns:a|b)",
+    "delete_confirm": "Remove {tag} from {n} file(s)?",
+    "n_suggested": "({n} suggested)",
+    "more": "Showing {shown} of {total} tags: filter to find the others.",
+    "col_tag": "Tag",
+    "col_files": "Files",
+    "col_description": "Description",
+    "none": "No tags yet.",
+    "defined": "Saved the definition of {tag}.",
+    "renaming_bg": "Renaming in {n} files in the background...",
+    "renamed": "Renamed in {n} file(s).",
+    "deleted": "Removed from {n} file(s).",
+    "rewrite_state": "{done} of {total} files read, {changed} rewritten, {errors} failed.",
+    "last_error": "Last error: {error}",
+    "rewrite_started": "Rewriting every file's tags in the background."
+  },
+  "panel": {
+    "no_file": "Open a file to see its tags.",
+    "confirm": "Confirm",
+    "suggested": "suggested",
+    "none": "No tags.",
+    "confirm_all": "Confirm all suggestions",
+    "reject_all": "Reject all suggestions"
+  },
+  "ui": {
+    "title": "Tags",
+    "add": "Add tags",
+    "add_placeholder": "Add tags: cat, character:reimu",
+    "none": "No tags",
+    "suggestions": "Suggestions",
+    "suggestion": "suggestion",
+    "confirm": "Confirm this suggestion",
+    "reject": "Reject this suggestion",
+    "confirm_all": "Confirm all",
+    "reject_all": "Reject all",
+    "n_tags": { "one": "{n} tag", "other": "{n} tags" },
+    "n_suggestions": { "one": "{n} suggestion", "other": "{n} suggestions" },
+    "save_failed": "Saving the tags failed: {error}",
+    "bulk_progress": "Tagging {done}/{total}...",
+    "bulk_add": "Tag",
+    "bulk_remove": "Untag",
+    "bulk_add_placeholder": "Tags to add",
+    "bulk_remove_placeholder": "Tags to remove",
+    "bulk_tagged": { "one": "Tagged {n} file: {tags}", "other": "Tagged {n} files: {tags}" },
+    "bulk_untagged": { "one": "Untagged {n} file: {tags}", "other": "Untagged {n} files: {tags}" },
+    "review_title": "Tag suggestions",
+    "review_hint": "files with suggested tags to confirm or reject",
+    "review_open": "Review every file with tag suggestions",
+    "tree": {
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "show_files": "Show files tagged {path} or below",
+      "rename_title": "Rename or move this tag (rewrites every file under it)",
+      "no_match": "No tag matches the filter.",
+      "none": "No tags in this scope.",
+      "loading": "Loading tags...",
+      "tagged_files": { "one": "{n} tagged file", "other": "{n} tagged files" },
+      "renaming": "Renaming {done}/{total}...",
+      "renamed": "Renamed in {n} file(s)",
+      "last_error": " (last error: {error})",
+      "rename_prompt": "Rename or move \"{path}\" to (namespace:a|b, \"|\" between levels):",
+      "rename_failed": "Rename failed: {error}",
+      "renaming_bg": "Renaming in {n} files in the background...",
+      "label": "Tags",
+      "view_title": "Tag tree (namespaces and hierarchical tags with counts)",
+      "filter": "Filter tags"
+    }
+  }
+}

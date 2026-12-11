@@ -2,12 +2,16 @@
 @brief Comics module: cbz archives on the books shelf (paged reader) and folder comics."""
 import copy
 import io
+import os
 import tarfile
 import time
 import zipfile
 
 import pytest
-from cimtest import png_bytes
+from cimtest import media_path, png_bytes
+from modules.book_metadata import book_meta_read as bmr
+from modules.books import book_routes as br
+from modules.comics import comics_core as cc
 from modules.encoding import convert
 
 
@@ -136,3 +140,86 @@ def test_comics_are_never_sent_to_calibre(client, upload, book_mode, mode, targe
         assert b and b["kind"] == "comic" and b["page_count"] == 3, (name, b)
         r = client.get(f"/api/books/page/{fn}", query_string={"n": 0})
         assert r.status_code == 200 and r.content_type.startswith("image/")
+
+# -- tags: the tagging module's, never comic.json's or the editor's own -------------------
+def _tagging(app):
+    tg = app.module_host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    return tg
+
+
+@pytest.fixture
+def png_kept():
+    """Images stored as uploaded (this box may have no cjxl)."""
+    saved = copy.deepcopy(convert.media_prefs())
+    p = copy.deepcopy(saved)
+    p["image"] = {"mode": "none", "target": ".png"}
+    convert.set_media_prefs(p)
+    yield
+    convert.set_media_prefs(saved)
+
+
+def test_folder_comic_tags_are_the_cover_pages_tags(client, upload, app, png_kept):
+    tg = _tagging(app)
+    folder = "cim_test_comic_tags"
+    for i in range(2):
+        upload(f"p{i}.png", seed=940 + i, folder=folder)
+    assert client.post("/api/comic_create", json={"folder": folder, "title": "T"}).get_json()["success"]
+    try:
+        o = client.get("/api/comics/open", query_string={"target": folder}).get_json()
+        cover = o["page_files"][0]
+        assert o["values"]["Tags"] == ""
+        w = client.post("/api/comics/write", json={"target": folder, "patch": {
+            "Title": "T2", "Tags": "cozy, character:reimu"}}).get_json()
+        assert w["success"] and {"tag": "Tags", "value": "cozy, character:reimu"} in w["written"], w
+        assert sorted(t["tag"] for t in tg.get(cover)) == ["character:reimu", "general:cozy"]
+        o = client.get("/api/comics/open", query_string={"target": folder}).get_json()
+        assert sorted(o["values"]["Tags"].split(", ")) == ["character:reimu", "cozy"]
+        data = client.get("/api/comic", query_string={"folder": folder}).get_json()["comic"]
+        assert sorted(data["tags"]) == ["character:reimu", "cozy"]
+        assert "tags" not in (cc._load_comic_json(folder) or {})     # not kept in comic.json
+
+        # a suggestion survives an edit of the confirmed tags
+        tg.add(cover, ["maybe"], confirmed=False)
+        client.post("/api/comics/write", json={"target": folder, "patch": {"Tags": "cozy"}})
+        got = {t["tag"]: t["confirmed"] for t in tg.get(cover)}
+        assert got == {"general:cozy": True, "general:maybe": False}, got
+
+        # the page pipeline's merged tags land on the cover as suggestions
+        merged = cc._merge_comic_analyses(folder, [("p0.png", {"tags": ["sky", "cozy"]})], summarize=False)
+        assert merged["tags"] == ["sky", "cozy"]
+        got = {t["tag"]: t["confirmed"] for t in tg.get(cover)}
+        assert got["general:sky"] is False and got["general:cozy"] is True
+    finally:
+        client.post("/api/comic_delete", json={"folder": folder})
+
+
+def test_archive_comic_tags_go_through_the_tagging_module(client, app):
+    tg = _tagging(app)
+    rel = "tags_comic.cbz"
+    p = media_path(rel)
+    with zipfile.ZipFile(p, "w") as z:
+        for n in range(2):
+            z.writestr("%03d.png" % n, png_bytes(seed=950 + n))
+    try:
+        br.index_one(rel)
+        w = client.post("/api/comics/write", json={"target": rel, "patch": {
+            "Series": "Run", "Tags": "cozy, genre:space"}}).get_json()
+        assert w["success"], w
+        assert sorted(t["tag"] for t in tg.get(rel)) == ["general:cozy", "genre:space"]
+        m = bmr.read_metadata(p, "cbz")
+        assert m["series"] == "Run"
+        # ComicInfo Tags is the flat copy (confirmed leaves) the keyword contract keeps
+        assert m.get("keywords") == ["cozy", "space"], m.get("keywords")
+        o = client.get("/api/comics/open", query_string={"target": rel}).get_json()
+        assert sorted(o["values"]["Tags"].split(", ")) == ["cozy", "genre:space"]
+    finally:
+        db = app.module_host.db()
+        db.execute("DELETE FROM books WHERE rel_path=?", (rel,))
+        db.commit()
+        for ext in (".cbz", ".xmp"):
+            try:
+                os.remove(p[:-4] + ext)
+            except OSError:
+                pass

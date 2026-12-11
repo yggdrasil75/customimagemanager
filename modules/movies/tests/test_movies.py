@@ -52,10 +52,7 @@ def test_sidecars_in_a_movie_folder():
     names = ["Heat (1995).mkv", "poster.jpg", "fanart.jxl", "Heat (1995).nfo", "Heat (1995).en.srt",
              "Heat (1995).en.forced.srt", "Heat (1995).srt", "Heat (1995)-trailer.en.srt", "notes.txt"]
     sc = movie_import.sidecars(names, "Heat (1995)")
-    assert sc["poster"] == "poster.jpg" and sc["fanart"] == "fanart.jxl" and sc["nfo"] == "Heat (1995).nfo"
-    assert [s["file"] for s in sc["subtitles"]] == ["Heat (1995).en.forced.srt", "Heat (1995).en.srt", "Heat (1995).srt"]
-    assert sc["subtitles"][0] == {"file": "Heat (1995).en.forced.srt", "lang": "en", "forced": True, "sdh": False}
-    assert sc["subtitles"][2]["lang"] == ""
+    assert sc == {"poster": "poster.jpg", "fanart": "fanart.jxl", "nfo": "Heat (1995).nfo"}
     # the stem-prefixed names win over the generic ones; movie.nfo / any .nfo are fallbacks
     sc = movie_import.sidecars(["poster.jpg", "Heat (1995)-poster.png", "movie.nfo"], "Heat (1995)")
     assert sc["poster"] == "Heat (1995)-poster.png" and sc["nfo"] == "movie.nfo"
@@ -66,29 +63,6 @@ def test_sidecars_of_a_loose_movie_ignore_the_folder_level_names():
     sc = movie_import.sidecars(["Heat (1995).mkv", "poster.jpg", "Heat (1995)-poster.jpg", "movie.nfo", "Alien (1979).nfo"],
                        "Heat (1995)", in_folder=False)
     assert sc["poster"] == "Heat (1995)-poster.jpg" and sc["nfo"] is None and sc["fanart"] is None
-
-
-def test_parse_nfo():
-    nfo = movie_import.parse_nfo('<?xml version="1.0" encoding="UTF-8"?>\n<movie><title>Heat</title><year>1995</year>'
-                         '<plot>Cops and robbers.</plot><genre>Crime</genre><genre>Drama</genre>'
-                         '<sorttitle>heat</sorttitle></movie>\nhttps://www.imdb.com/title/tt0113277/')
-    assert nfo["root"] == "movie" and nfo["title"] == "Heat" and nfo["year"] == 1995
-    assert nfo["plot"] == "Cops and robbers." and nfo["genres"] == ["Crime", "Drama"] and nfo["sorttitle"] == "heat"
-    # the year falls back to the premiere date; an episode nfo carries season / episode
-    ep = movie_import.parse_nfo("<episodedetails><title>Pilot</title><season>1</season><episode>1</episode>"
-                        "<aired>2001-05-01</aired></episodedetails><episodedetails><title>Two</title></episodedetails>")
-    assert (ep["root"], ep["title"], ep["season"], ep["episode"], ep["year"]) == ("episodedetails", "Pilot", 1, 1, 2001)
-    # malformed XML: the tag scan still reads the fields
-    bad = movie_import.parse_nfo("<movie><title>Bad & broken</title><year>2000</year><genre>Horror</genre></movie>")
-    assert bad["title"] == "Bad & broken" and bad["year"] == 2000 and bad["genres"] == ["Horror"]
-    assert movie_import.parse_nfo("") == {} and movie_import.parse_nfo("just text") == {}
-    assert movie_import.parse_nfo("<tvshow><title>X</title></tvshow>", roots=("movie",)) == {}
-
-
-def test_srt_to_vtt():
-    vtt = movie_import.srt_to_vtt("1\r\n00:00:01,000 --> 00:00:02,500\r\nHi\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nThere\r\n")
-    assert vtt.startswith("WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nHi\n\n00:00:03.000")
-    assert movie_import.srt_to_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nx").startswith("WEBVTT")
 
 
 # -- the module -------------------------------------------------------------

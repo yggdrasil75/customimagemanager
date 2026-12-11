@@ -1,18 +1,7 @@
 """! @file
-@brief common.py: pure helpers (tags, boxes, dates)."""
+@brief common.py: pure helpers (boxes, dates)."""
 import pytest
 import common
-
-
-def test_tag_sentinel_roundtrip():
-    assert common.make_tag("cat") == "cat"
-    assert common.make_tag("cat", confirmed=False) == "?cat"
-    assert common.make_tag("?cat", confirmed=False) == "?cat"      # never double prefix
-    assert common.make_tag("?cat", confirmed=True) == "cat"
-    assert common.tag_name("?cat") == "cat" and common.tag_name("cat") == "cat"
-    assert common.tag_is_confirmed("cat") and not common.tag_is_confirmed("?cat")
-    assert common.count_unconfirmed_tags(["a", "?b", "?c"]) == 2
-    assert common.count_unconfirmed_tags(None) == 0
 
 
 def test_clamp_box():

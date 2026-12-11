@@ -92,35 +92,6 @@
       "not_saved": "Date not saved: {error}",
       "error": "error",
       "set_to": "Date set to {when}"
-    },
-    "tags": {
-      "collapse": "Collapse",
-      "expand": "Expand",
-      "show_files": "Show files tagged {path} or below",
-      "rename_title": "Rename or move this tag (rewrites every file under it)",
-      "flat_title": "Tags that are not part of any path",
-      "flat": "Untagged hierarchy",
-      "n_tags": {
-        "one": "{n} tag",
-        "other": "{n} tags"
-      },
-      "no_match": "No tag matches the filter.",
-      "none": "No tags in this scope.",
-      "loading": "Loading tags...",
-      "tagged_files": {
-        "one": "{n} tagged file",
-        "other": "{n} tagged files"
-      },
-      "renaming": "Renaming {done}/{total}...",
-      "renamed": "Renamed in {n} file(s)",
-      "last_error": " (last error: {error})",
-      "rename_prompt": "Rename or move \"{path}\" to (use / between levels):",
-      "rename_failed": "Rename failed: {error}",
-      "error": "error",
-      "renaming_bg": "Renaming in {n} files in the background...",
-      "label": "Tags",
-      "view_title": "Tag tree (hierarchical tags with counts)",
-      "filter": "Filter tags"
     }
   },
   "fields": {
@@ -132,10 +103,6 @@
   "msg": {
     "patch_object": "patch must be an object",
     "write_unsupported": "{kind} write not supported",
-    "from_to_required": "from and to are required",
-    "from_to_same": "from and to are the same",
-    "rename_running": "a tag rename is already running",
-    "no_files_carry": "no files carry {tag}",
     "no_write_access": "no write access to this file",
     "fields_list": "fields must be a list of keys",
     "values_object": "values must be an object of key: value",

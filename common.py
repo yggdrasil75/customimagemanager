@@ -1,5 +1,5 @@
 """! @file
-@brief Pure helpers shared by the core and the modules (tags, boxes, dates,
+@brief Pure helpers shared by the core and the modules (boxes, dates,
 disk space, model downloads). Imports nothing from the app.
 """
 import logging
@@ -15,10 +15,6 @@ import numpy as np
 
 from optional_deps import optional_import
 cv2, _HAVE_CV2 = optional_import("cv2")
-
-# An unconfirmed tag is stored with this prefix.
-TAG_UNCONF = '?'
-
 
 def norm_date_literal(s: str, end: bool = False) -> str | None:
     """! @brief Normalise a date literal ("2021", "2021-05", "2021-05-04") to YYYY-MM-DD.
@@ -45,23 +41,6 @@ def norm_date_literal(s: str, end: bool = False) -> str | None:
     except Exception:
         return None
     return None
-
-def tag_is_confirmed(tag: str) -> bool:
-    """! @brief True unless the tag carries the unconfirmed prefix."""
-    return not str(tag).startswith(TAG_UNCONF)
-
-def tag_name(tag: str) -> str:
-    """! @brief The tag without its unconfirmed prefix."""
-    t = str(tag)
-    return t[len(TAG_UNCONF):] if t.startswith(TAG_UNCONF) else t
-
-def make_tag(name: str, confirmed: bool = True) -> str:
-    """! @brief The stored form of a tag name."""
-    n = tag_name(name)
-    return n if confirmed else (TAG_UNCONF + n)
-
-def count_unconfirmed_tags(tags) -> int:
-    return sum(1 for t in (tags or []) if not tag_is_confirmed(t))
 
 def clamp_box(b: dict) -> dict | None:
     """! @brief Clamp a normalised centre-form box to the image.

@@ -10,7 +10,7 @@ import pytest
 
 from cimtest import fixture as fixture_path
 from modules.music import music_import as mi
-from modules.music import music_lib as ml
+from modules.music_metadata import audio_tags as at
 
 
 def test_parse_lrc_synced_plain_offset_and_repeats():
@@ -25,6 +25,27 @@ def test_guess_from_name():
     assert mi.guess_from_name("Band - Song.flac") == {"artist": "Band", "title": "Song"}
 
 
+def test_lookup_genres_go_to_the_tagging_service(host, monkeypatch):
+    """A lookup's tags ({"genre": [...]}) are handed to the tagging service in their
+    namespace; nothing happens while tagging is off."""
+    reg = host.get_service("metasrc")
+    if reg is None or mi.CTX.get("host") is None:
+        pytest.skip("metasrc or music module off")
+    calls, real = [], host.get_service
+
+    class Fake:
+        def add(self, rel, tags, ns=None, confirmed=True):
+            calls.append((rel, list(tags), ns, confirmed))
+            return {"success": True}
+    fake = Fake()
+    monkeypatch.setattr(host, "get_service", lambda name, *a: fake if name == "tagging" else real(name, *a))
+    mi._hand_tags(reg, "music/a/b/x.mp3", {"genre": ["Rock", "Indie"]})
+    assert calls == [("music/a/b/x.mp3", ["Rock", "Indie"], "genre", True)]
+    monkeypatch.setattr(host, "get_service", lambda name, *a: None if name == "tagging" else real(name, *a))
+    mi._hand_tags(reg, "music/a/b/x.mp3", {"genre": ["Pop"]})
+    assert len(calls) == 1
+
+
 @pytest.fixture
 def song(tmp_path):
     """! @brief The fixture song with new tags (so its bytes are its own: no duplicate),
@@ -32,10 +53,10 @@ def song(tmp_path):
     src = fixture_path("song.mp3")
     p = tmp_path / "imported_song.mp3"
     shutil.copy(src, p)
-    tags = ml.read_audio_metadata(str(p))
+    tags = at.read_audio_metadata(str(p))
     if not (tags["title"] and tags["artist"]):
         pytest.skip("song.mp3 has no title / artist")
-    assert ml.write_audio_metadata(str(p), {"title": "Import Test Song", "artist": "Import Band",
+    assert at.write_audio_metadata(str(p), {"title": "Import Test Song", "artist": "Import Band",
                                             "album": "", "year": "", "albumartist": ""})
     return str(p)
 
@@ -52,7 +73,8 @@ def fake_sources(app, host, monkeypatch):
         asked.append(q)
         return [{"id": "x1", "title": "Wrong", "fields": {"title": "Another Song", "artist": "Import Band"}},
                 {"id": "x2", "title": "Right", "fields": {"title": "Import Test Song", "artist": "Import Band",
-                                                          "album": "The Album", "year": "2001", "track": 4}}]
+                                                          "album": "The Album", "year": "2001", "track": 4,
+                                                          "tags": {"genre": ["Trip Hop"]}}}]
     reg.register({"id": "zz_test_music", "label": "Test", "kind": "music", "priority": 999, "search": search})
     lyr = []
     monkeypatch.setattr(mi, "fetch_lyrics", lambda t, a, al="", d=0.0: lyr.append((t, a)) or
@@ -76,8 +98,12 @@ def test_import_fills_tags_finds_lyrics_and_organizes(client, upload, fake_sourc
     assert parts[0] == "music" and parts[-1] == os.path.basename(rel), item["log"]
     assert parts[1].replace("_", " ") == "Import Band" and parts[2].replace("_", " ") == "The Album"
     ap = os.path.join("media", moved)
-    tags = ml.read_audio_metadata(ap)
+    tags = at.read_audio_metadata(ap)
     assert tags["album"] == "The Album" and tags["year"].startswith("2001")
+    # the source's genres went to the tagging module (genre namespace), and moved along
+    tg = client.application.module_host.get_service("tagging")
+    if tg is not None:
+        assert {"tag": "genre:Trip Hop", "confirmed": True} in tg.get(moved)
     # lyrics beside it, moved along, read back for the player
     assert os.path.exists(os.path.splitext(ap)[0] + ".lrc")
     ly = client.get("/api/music/lyrics", query_string={"rel_path": moved}).get_json()
@@ -103,6 +129,6 @@ def test_upload_hint_queues_the_song(client, upload, monkeypatch, tmp_path, song
     assert got == [(rel, True)]
     p2 = tmp_path / "other.mp3"
     shutil.copy(song, p2)
-    ml.write_audio_metadata(str(p2), {"title": "Other Hint Song"})
+    at.write_audio_metadata(str(p2), {"title": "Other Hint Song"})
     upload.file(str(p2), folder="imp_hint")
     assert len(got) == 1                     # root audio, no hint, server says no

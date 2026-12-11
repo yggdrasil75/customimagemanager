@@ -22,18 +22,23 @@ function aiGroupChanged(){
   const btn=document.getElementById('btn_ai_run');
   if(btn) btn.innerText=acts.length===1?acts[0].label:_t('editor.run_on_this_image');
 }
-/** @brief Apply a run result to the open editor (saved by autosave, like any edit). */
+/** @brief Apply a run result to the open editor (saved by autosave, like any edit).
+ *  The core applies regions, description and flag; every other field (a module's
+ *  tags...) goes to listeners of the window event `cim:ai-result` {result, applied}:
+ *  a listener that applied something sets detail.applied = true so the editor autosaves.
+ *  @param d  the run's reply. */
 function applyAiResult(d){
   if(d.regions&&d.regions.length){ currentRegions=currentRegions.concat(d.regions); drawCanvas();
     if(typeof popoutOpen!=='undefined'&&popoutOpen&&typeof drawPopout==='function') drawPopout();
     renderRegionsList(); }
-  if(d.tags&&d.tags.length) setTags((currentTags||[]).concat(d.tags));
   if(d.description){ const ta=document.getElementById('meta_desc');
     ta.value=(ta.value?ta.value.trim()+'\n\n':'')+d.description; }
   if(d.flag){ currentFlag=d.flag.delete?{delete:true,reason:d.flag.reason}:null;
     if(typeof renderFlagBanner==='function') renderFlagBanner();
     if(typeof refreshReviewCount==='function') refreshReviewCount(); }
-  if(d.regions||d.tags||d.description||d.flag) triggerAutosave();
+  const detail={result:d, applied:false};
+  window.dispatchEvent(new CustomEvent('cim:ai-result',{detail}));
+  if(d.regions||d.description||d.flag||detail.applied) triggerAutosave();
   if(d.note) showToast(d.note);
 }
 async function runAiAction(){

@@ -42,8 +42,8 @@ The same three columns as the web page, resized by dragging the bars between the
   - Folder breadcrumb with the folder tree and "Include subfolders". A folder
     with no files of its own shows its subfolders' files.
   - Search, with the quick filters.
-  - The bulk bar for the selection (tag, untag, album, delete, the modules' bulk
-    buttons), upload, and select all.
+  - The bulk bar for the selection (album, delete, the modules' bulk buttons),
+    upload, and select all.
   - A masonry grid that keeps each picture's shape. It loads page after page as
     you scroll (no 200-per-page stop) and keeps only what is near the screen in
     memory. Click opens, Ctrl+click toggles, Shift+click extends.
@@ -54,8 +54,8 @@ The same three columns as the web page, resized by dragging the bars between the
   tab has, in the page's order:
   - the file's actions and its albums, and the flag banner;
   - regions (rename, confirm, delete, region tags and description);
-  - tags (confirm the suggested ones) and the description, saved a moment after
-    the last edit;
+  - the description, saved a moment after the last edit (tags are the tagging
+    module's: its declared Tags panel, with the suggested ones to confirm);
   - the AI picker, the modules' AI tools, and Reconcile.
 
 Keys, as on the page: Left / Right / Home / End move through the gallery (past

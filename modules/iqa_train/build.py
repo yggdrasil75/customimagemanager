@@ -28,10 +28,8 @@ import threading
 import time
 import zlib
 
-import json
 import numpy as np
 
-import common
 import model_registry
 from optional_deps import optional_import
 
@@ -176,20 +174,38 @@ def bench(svc, sizes, embed_dim=512, batch=64):
     return out
 
 
-def scored_from_tags(db):
+def score_candidates(host, db):
+    """! @brief Library files that may carry score_up tags and have no user rating: the
+    free-text match of "score_up" (the tagging module's tag-name match among them; a
+    superset, checked per file by scored_from_tags). [] while tagging is off."""
+    if host.get_service("tagging") is None:
+        return []
+    sqls, params = host.text_match_clauses("score_up")
+    if not sqls:
+        return []
+    return [r[0] for r in db.execute(
+        "SELECT rel_path FROM files WHERE (" + " OR ".join(sqls) + ") AND rel_path NOT IN "
+        "(SELECT rel_path FROM ratings WHERE user_stars IS NOT NULL)", params).fetchall()]
+
+
+def scored_from_tags(host, db):
     """! @brief Library files whose tags carry score_up / score_down / views (/ source)
     -> [(rel_path, rating)] via scores.estimate. Rated files are left to the
-    ratings table."""
+    ratings table. Tags come from the tagging service (none while it is off)."""
+    tg = host.get_service("tagging")
     ers = []
-    for r in db.execute("SELECT f.rel_path, f.tags FROM files f LEFT JOIN ratings r USING(rel_path) "
-                        "WHERE f.tags LIKE '%score_up%' AND r.user_stars IS NULL").fetchall():
+    for rel in score_candidates(host, db):
         try:
-            names = [common.tag_name(t) for t in json.loads(r["tags"] or "[]")]
+            names = []
+            for t in tg.get(rel):
+                p = tg.parse(t.get("tag") or "")
+                if p and p.get("path"):
+                    names.append(p["path"][-1])
         except Exception:
             continue
         e = sc.parse_tags(names)
         if sc.usable(e):
-            ers.append({"key": r["rel_path"], **e})
+            ers.append({"key": rel, **e})
     return list(sc.estimate(ers).items())
 
 
@@ -207,7 +223,7 @@ def collect(host, db, svc, datasets, use_ratings, max_images, summary, use_score
         for r in db.execute("SELECT rel_path, user_stars FROM ratings WHERE user_stars IS NOT NULL").fetchall():
             labelled.append((r["rel_path"], r["user_stars"] / 5.0))
     if use_scores:
-        scored = scored_from_tags(db)
+        scored = scored_from_tags(host, db)
         summary["datasets"]["library score_up/views tags"] = len(scored)
         labelled += scored
     if not labelled:

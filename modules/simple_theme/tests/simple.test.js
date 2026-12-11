@@ -2,7 +2,7 @@
 const { page, test, assert, skipUnless, hasModule } = require("cim");
 const skip = skipUnless("simple_theme");
 
-const META = { success: true, metadata: { tags: ["beach", "?sunset"], description: "Grandma at the beach",
+const META = { success: true, metadata: { description: "Grandma at the beach",
   regions: [
     { class_name: "Jill", region_name: "Jill", region_type: "face", cx: .5, cy: .5, w: .1, h: .1, confirmed: true },
     { class_name: "face", region_type: "face", cx: .2, cy: .2, w: .1, h: .1, confirmed: false },
@@ -15,7 +15,10 @@ function themes(layout) {
     themes: { layout: [{ id: "advanced", label: "A" }, { id: "simple", label: "S" }, { id: "intermediate", label: "I" }], palette: [] },
     selected: { layout, palette: "" } };
 }
-const MODS = ["theming", "timeline", "simple_theme", "intermediate_theme", "advanced_theme"].filter(hasModule);
+const MODS = ["theming", "timeline", "simple_theme", "intermediate_theme", "advanced_theme", "tagging"].filter(hasModule);
+// the tags panel asks the tagging module (a suggestion is not shown)
+const TAGS = { success: true, tags: [{ tag: "general:beach", confirmed: true }, { tag: "location:usa", confirmed: true },
+  { tag: "general:sunset", confirmed: false }], namespaces: ["general", "location"], can_write: true };
 
 async function boot(layout) {
   const b = page({ modules: MODS });
@@ -23,6 +26,7 @@ async function boot(layout) {
   b.api.on("/api/theme", () => themes(cur));
   b.api.on("POST /api/user/settings", c => { if (c.body.layout) cur = c.body.layout; return { success: true, fields: [] }; });
   b.api.on("POST /api/metadata", c => c.body.action === "read" ? META : { success: true });
+  b.api.on("/api/tagging/file", TAGS);
   b.api.on("POST /api/albums/of", { success: true, albums: ["Holiday"], all: ["Holiday"] });
   b.api.on("/api/albums", { success: true, albums: [{ name: "Holiday", count: 3, cover: "h.jxl" }, { name: "Pets", count: 0, cover: "" }] });
   await b.tick(40);
@@ -56,7 +60,10 @@ test("simple: selecting a file opens the viewer with people, position, meta and 
   b.run(`CIMSimpleViewer.toggleMeta()`);
   assert.ok(!b.document.getElementById("sv_meta_simple").classList.contains("hidden"));
   assert.equal(b.document.getElementById("sv_desc").textContent, "Grandma at the beach");
-  assert.deepEqual([...b.document.querySelectorAll("#sv_tags .sv-tag")].map(e => e.textContent), ["beach", "sunset"]);
+  await b.tick(10);
+  if (hasModule("tagging"))
+    assert.deepEqual([...b.document.querySelectorAll("#sv_tags .sv-tag")].map(e => e.textContent), ["beach", "location:usa"]);
+  else assert.ok(b.document.getElementById("sv_tags_section").classList.contains("hidden"));
   assert.deepEqual([...b.document.querySelectorAll("#sv_albums .sv-tag")].map(e => e.textContent), ["Holiday"]);
   b.document.dispatchEvent(new b.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   await b.tick(10);
@@ -68,12 +75,12 @@ test("simple: selecting a file opens the viewer with people, position, meta and 
 
 test("simple: panels respect feature gates (tags denied -> hidden)", { skip }, async () => {
   const b = await boot("simple");
-  b.run(`CIMAuth.user.features = Object.assign({}, CIMAuth.user.features, {"annot.tags": 0});`);
+  b.run(`CIMAuth.user.features = Object.assign({}, CIMAuth.user.features, {"tagging": 0});`);
   b.run(`galleryFiles=[{filename:"a.jxl"}]`);
   await b.run(`selectFile("a.jxl")`);
   await b.tick(10);
   b.run(`CIMSimpleViewer.toggleMeta()`);
-  assert.ok(b.document.querySelector('#sv_meta_simple [data-feature="annot.tags"]').classList.contains("cim-feature-hidden"));
+  assert.ok(b.document.querySelector('#sv_meta_simple [data-feature="tagging"]').classList.contains("cim-feature-hidden"));
   assert.ok(!b.document.querySelector('#sv_meta_simple [data-feature="annot.description"]').classList.contains("cim-feature-hidden"));
 });
 
@@ -124,7 +131,7 @@ test("side panel shows only with people or Meta open", { skip }, async () => {
   assert.ok(!b.document.getElementById("sv_people_section").classList.contains("hidden"));
   // no people: panel off until Meta is opened
   b.api.on("POST /api/metadata", c => c.body.action === "read"
-    ? { success: true, metadata: { tags: [], description: "", regions: [], albums: [] } } : { success: true });
+    ? { success: true, metadata: { description: "", regions: [], albums: [] } } : { success: true });
   await b.run(`selectFile("b.jxl")`);
   await b.tick(10);
   assert.ok(!side());

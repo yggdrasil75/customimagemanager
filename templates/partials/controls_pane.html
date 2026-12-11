@@ -78,7 +78,7 @@
             </div>
             <div id="region_tag_list"
               class="max-h-32 overflow-y-auto bg-gray-950 border border-gray-700 rounded p-1 flex flex-col gap-0.5"></div>
-            <div class="flex gap-1 mt-1" data-annot-edit="annot.tags">
+            <div class="flex gap-1 mt-1" data-annot-edit="annot.boxes">
               <input id="region_tag_add_input" type="text"
                 placeholder="{{ t('editor.add_region_tag_s_comma') }}"
                 class="flex-1 p-1.5 bg-gray-700 rounded border border-gray-600 text-xs text-white focus:border-blue-500"
@@ -124,28 +124,10 @@
           </div>
         </div>
 
-        <div>
-          <div class="flex justify-between items-center mb-1">
-            <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider"
-              title="{{ t('editor.tags_title') }}">{{ t('editor.tags') }} <span class="text-gray-600 normal-case">{{ t('editor.image_regions') }}</span></label>
-            <span id="tag_count" class="text-[10px] text-gray-500"></span>
-          </div>
-          <div id="tag_list"
-            class="max-h-40 overflow-y-auto bg-gray-900 border border-gray-600 rounded p-1 flex flex-col gap-0.5"></div>
-          <div class="flex gap-1 mt-1" data-annot-edit="annot.tags">
-            <input id="tag_add_input" type="text" placeholder="{{ t('editor.add_tag_s_comma_separated') }}"
-              class="flex-1 p-1.5 bg-gray-700 rounded border border-gray-600 text-xs text-white focus:border-blue-500"
-              onkeydown="if(event.key==='Enter'){event.preventDefault();addTagsFromInput();}">
-            <button onclick="addTagsFromInput()"
-              class="text-xs bg-blue-600 hover:bg-blue-500 px-3 rounded font-bold">{{ t('common.add') }}</button>
-            <button onclick="confirmAllTags()" id="btn_confirm_all_tags" style="display:none"
-              title="{{ t('editor.confirm_all_suggested_tags') }}"
-              class="text-xs bg-green-700 hover:bg-green-600 px-3 rounded font-bold">✓ {{ t('editor.all') }}</button>
-          </div>
-          <!-- hidden mirror: kept in sync with the tag list so legacy code paths
-             (AI tagging, autosave) can read/write a comma string unchanged. -->
-          <input id="meta_tags" type="hidden">
-        </div>
+        <!-- Extension region: the editor's field column above the description; modules
+             add fields here via registerControlButton('editor_fields', html) (the
+             tagging module's tag box). -->
+        <div data-ext-area="editor_fields" class="flex flex-col gap-2"></div>
 
         <div>
           <div class="flex justify-between items-center mb-1">

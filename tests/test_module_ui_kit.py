@@ -230,7 +230,7 @@ CUSTOM_UI_DEBT = {
     "reorganize": {"script"}, "revisions": {"script", "template", "controls pane"},
     "search": {"script"}, "shared_links": {"template"},
     "simple_theme": {"script"}, "slideshow": {"script"}, "slideshow_cast": {"script", "template"},
-    "stacks": {"script"}, "task_pipeline": {"script"}, "theming": {"script"},
+    "stacks": {"script"}, "tagging": {"script"}, "task_pipeline": {"script"}, "theming": {"script"},
     "timeline": {"script"}, "trainer": {"script", "template", "left pane", "controls pane"},
     "tv": {"script", "template", "left pane"},
     "vlm": {"script"},

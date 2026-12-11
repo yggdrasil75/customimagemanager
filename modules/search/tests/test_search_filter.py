@@ -12,8 +12,8 @@ ROWS = [("p.jxl", "image"), ("v.mp4", "video"), ("r.jxl", "image")]
 def rows(app):
     db = app._db()
     for n, k in ROWS:
-        db.execute("INSERT OR REPLACE INTO files(rel_path,width,height,tags,media_kind) VALUES(?,?,?,?,?)",
-                   (f"{ROOT}/{n}", 100, 100, "[]", k))
+        db.execute("INSERT OR REPLACE INTO files(rel_path,width,height,media_kind) VALUES(?,?,?,?)",
+                   (f"{ROOT}/{n}", 100, 100, k))
     db.execute("INSERT OR REPLACE INTO raws(uid,path,orig_name,derived_rel) VALUES(?,?,?,?)",
                ("zzsf", ".raws/zzsf.cr2", "r.cr2", f"{ROOT}/r.jxl"))
     have_meta = table_exists(db, "metadata_index")
@@ -65,4 +65,4 @@ def test_values_route_counts_models(client, rows):
 def test_builder_tokens_are_in_info(client):
     tokens = " ".join(r.get("token", "") for s in client.get("/api/info").get_json()["sections"]
                       if s["id"] == "search" for r in s["rows"])
-    assert "kind:" in tokens and "tags:" in tokens and "name:" in tokens
+    assert "kind:" in tokens and "name:" in tokens

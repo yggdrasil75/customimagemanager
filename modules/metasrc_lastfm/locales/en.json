@@ -1,7 +1,7 @@
 {
   "module": {
     "name": "Last.fm (music)",
-    "description": "Track metadata from last.fm: title, artist, album, top tags as genre. Needs a Last.fm API key."
+    "description": "Track metadata from last.fm: title, artist, album, top tags as genre (and as genre tags, with the tagging module). Needs a Last.fm API key."
   },
   "fields": {
     "metasrc_lastfm_key": {

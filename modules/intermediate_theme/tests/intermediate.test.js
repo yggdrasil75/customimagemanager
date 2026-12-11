@@ -3,7 +3,7 @@
 const { page, test, assert, skipUnless, hasModule } = require("cim");
 const skip = skipUnless("intermediate_theme") || skipUnless("simple_theme") || skipUnless("people");
 
-const META = { success: true, metadata: { tags: [], description: "", albums: [], regions: [
+const META = { success: true, metadata: { description: "", albums: [], regions: [
   { class_name: "face", region_name: "Jill", region_type: "face", cx: .5, cy: .5, w: .1, h: .1, confirmed: true },
   { class_name: "face", region_name: "", region_type: "face", cx: .2, cy: .2, w: .1, h: .1, confirmed: false },
 ] } };

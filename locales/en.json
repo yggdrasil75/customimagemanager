@@ -375,11 +375,6 @@
     "type": "Type",
     "type_2": "type...",
     "region_description": "Region Description",
-    "tags_title": "File and region tags",
-    "tags": "Tags",
-    "image_regions": "(file + regions)",
-    "add_tag_s_comma_separated": "Add tag(s), comma-separated, then Enter",
-    "confirm_all_suggested_tags": "Confirm all suggested tags",
     "description": "Description",
     "ai_tooling": "AI Tooling",
     "what_to_produce": "What to produce",
@@ -406,8 +401,6 @@
     "set_as_cover": "Set as cover",
     "all_folders": "All folders",
     "search_hint": "Search... e.g. is:untagged, sem:red car",
-    "add_tag_s_comma_separated": "Add tag(s), comma-separated, then Enter",
-    "tag": "Tag",
     "add_every_selected_image_to": "Add every selected file to an album",
     "add_to_album": "Add to album",
     "run_ai_box_detection_on": "Run AI box detection on every selected image",
@@ -445,8 +438,6 @@
     "set_cover": "Set cover",
     "back_to_folder_browsing": "Back to folder browsing",
     "more_actions_for_the_selection": "More actions for the selection",
-    "remove_tag_s_comma_separated": "Remove tag(s), comma-separated",
-    "untag": "Untag",
     "upload_folder_title": "Upload a folder with its subfolders",
     "select_all_title": "Select every match, on all pages",
     "select_all": "Select all",
@@ -486,18 +477,6 @@
       "one": "Moved 1 file to {folder}.",
       "other": "Moved {n} files to {folder}."
     },
-    "tagging": "Tagging {done}/{total}...",
-    "tagged": {
-      "one": "Tagged 1 file: {tags}",
-      "other": "Tagged {n} files: {tags}"
-    },
-    "tag_failed": "Tagging failed: {error}",
-    "untagging": "Untagging {done}/{total}...",
-    "untagged": {
-      "one": "Removed {tags} from 1 file.",
-      "other": "Removed {tags} from {n} files."
-    },
-    "untag_failed": "Untagging failed: {error}",
     "confirm_delete": "Delete {n} files? This can't be undone.",
     "deleted": {
       "one": "Deleted 1 file.",
@@ -541,11 +520,6 @@
         "title": "Box queue",
         "hint": "Unconfirmed detection boxes",
         "open": "Open the box queue"
-      },
-      "tag": {
-        "title": "Tag queue",
-        "hint": "Unconfirmed tags",
-        "open": "Open the tag queue"
       }
     },
     "load_failed": "Failed to load the review queue.",
@@ -677,16 +651,7 @@
     "done": "Done."
   },
   "tags": {
-    "none": "No tags",
-    "unconfirmed_title": "Unconfirmed suggestion",
-    "confirm": "Confirm tag",
-    "region_tag_title": "Region tag on '{region}' - click to edit",
-    "region": "region",
-    "region_tags": "Region tags",
-    "count_image": "{n} file",
     "count_region": "{n} region",
-    "count_unconfirmed": "{n} unconfirmed",
-    "clipboard_denied": "Clipboard access denied. Type the tags instead.",
     "no_region_tags": "No region tags",
     "generated_pending": "Generated suggestion - confirm or reject",
     "generated": "Generated",
@@ -747,7 +712,6 @@
     "none": "No AI actions",
     "targets": {
       "description": "📝 Description",
-      "tags": "🏷 Tags",
       "regions": "📦 Boxes",
       "segment": "Segment",
       "flag": "🚩 Flag",
@@ -768,8 +732,6 @@
     "the_app_s_own_folders_can": "the app's own folders can't be moved",
     "a_folder_can_t_move_into": "a folder can't move into itself",
     "a_file_has_that_name": "a file has that name",
-    "no_tag_given": "No tag given.",
-    "need_filenames_and_tags": "Need filenames and tags.",
     "invalid_yolo_model": "Invalid YOLO model.",
     "llm_not_configured": "LLM not configured.",
     "unknown_ai_action": "Unknown AI action.",
@@ -1021,7 +983,6 @@
     "tab_trainer": "Trainer tab",
     "tab_tv": "TV tab (read=watch, write=reindex)",
     "annot_description": "Description (write=edit)",
-    "annot_tags": "Tags (write=edit)",
     "annot_boxes": "Boxes / regions (write=edit)",
     "data_delete": "Delete files (single + bulk)",
     "data_move": "Move / relocate files",

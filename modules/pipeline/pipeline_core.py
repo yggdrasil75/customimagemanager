@@ -21,7 +21,7 @@ import common
 HOST = None
 _db = state = MEDIA_DIR = get_safe_path = read_jxl = _to_bgr = read_metadata = None
 update_file = access_logger = thread_manager = _llm_call = _detect_obb_or_box = None
-_run_person = _merge_regions = tag_name = make_tag = _coerce_bgr3 = None
+_run_person = _merge_regions = _coerce_bgr3 = None
 _rel = _clamp_box = save_classes = None
 
 
@@ -41,10 +41,66 @@ def _bind(host):
         "_llm_call": lambda *a, **k: (host.get_service("llm") or {"call": lambda *x, **y: None})["call"](*a, **k),
         "_detect_obb_or_box": c.detect_boxes,
         "_run_person": lambda bgr: (host.get_service("people") or {"run_person": lambda b: []})["run_person"](bgr),
-        "_merge_regions": c.merge_regions, "tag_name": common.tag_name, "make_tag": common.make_tag,
+        "_merge_regions": c.merge_regions,
         "_coerce_bgr3": common.coerce_bgr, "_rel": c.rel, "_clamp_box": common.clamp_box,
         "save_classes": c.save_classes,
     })
+
+
+def _name(t):
+    """! @brief One tag of a model's answer as clean text ('' for nothing)."""
+    return str(t or "").strip()
+
+
+def _tagging():
+    """! @brief The tagging service, or None while the module is off (tags are then skipped)."""
+    return HOST.get_service("tagging") if HOST is not None else None
+
+
+def _requester_tagger():
+    """! @brief The tagging feature API for a run the requester started, or None when the
+    tagging module is off or they may not edit tags (the run then writes no tags).
+    Resolved inside the request, so bulk runs on worker threads keep the requester's rights."""
+    api = HOST.feature_api("tagging") if HOST is not None else None
+    return api if api is not None and HOST.can("tagging", "write") else None
+
+
+def _tag_names(rel):
+    """! @brief A file's tags as bare names (each tag's last level), suggestions included,
+    for the model's context; [] while tagging is off."""
+    tg = _tagging()
+    if tg is None or not rel:
+        return []
+    out = []
+    try:
+        for t in tg.get(rel) or []:
+            p = tg.parse(t.get("tag"))
+            if p and p.get("path"):
+                out.append(p["path"][-1])
+    except Exception as e:
+        access_logger.warning(f"pipeline: tags of {rel}: {e}")
+        return []
+    return list(dict.fromkeys(out))
+
+
+def _add_suggestions(fp, names, tagger="service"):
+    """! @brief Add a run's tags to a file as suggestions (confirmed=False).
+    @param tagger  "service" (background runs: the tagging service), the tagging feature
+                   API of a user-triggered run, or None (no tags written).
+    @return the file's tags afterwards ([{tag, confirmed}]); [] when nothing was written."""
+    tg = _tagging() if tagger == "service" else tagger
+    if tg is None or not names:
+        return []
+    rel = _rel(fp)
+    try:
+        res = tg.add(rel, names, confirmed=False)
+    except PermissionError as e:          # FeatureDenied, or a file the requester may not write
+        access_logger.warning(f"pipeline: tags of {rel} not written: {e}")
+        return []
+    if not res.get("success"):
+        access_logger.error(f"pipeline: tags of {rel}: {res.get('error') or 'write failed'}")
+        return []
+    return res.get("tags") or []
 
 
 def _run_panels(img_bgr) -> list:
@@ -173,14 +229,16 @@ def _similar_fn(rel):
         hits = [(r, sc) for r, sc in (svc["search_by_image"](db, bgr, top_k=n * 4 + 1) or []) if r != rel]
         out = []
         for r, sc in hits:
-            row = db.execute("SELECT description, tags, albums FROM files WHERE rel_path=?", (r,)).fetchone()
-            if not row or not ((row["description"] or "").strip() or (row["tags"] or "[]") != "[]"):
+            row = db.execute("SELECT description, albums FROM files WHERE rel_path=?", (r,)).fetchone()
+            if not row:
+                continue
+            tags = _tag_names(r)
+            if not ((row["description"] or "").strip() or tags):
                 continue
             try:
-                tags = [tag_name(t) for t in json.loads(row["tags"] or "[]")]
                 albums = json.loads(row["albums"] or "[]")
             except ValueError:
-                tags, albums = [], []
+                albums = []
             out.append({"rel_path": r, "score": float(sc), "description": row["description"] or "",
                         "tags": tags, "albums": albums})
             if len(out) >= n:
@@ -259,11 +317,13 @@ def _adopt_learned(pid):
 
 
 def _metadata_context(fp):
-    """! @brief What the graph's Start.metadata port carries: the sidecar dict (tags,
-    description, regions, rating, analysis, ...) plus a flat `exif` map
-    {TagName: raw} from the metadata module, so meta_get can read
-    DateTimeOriginal / Artist / ... and the editor can list the names."""
+    """! @brief What the graph's Start.metadata port carries: the sidecar dict
+    (description, regions, rating, analysis, ...), `tags` (bare names, from the tagging
+    module; [] while it is off) plus a flat `exif` map {TagName: raw} from the metadata
+    module, so meta_get can read DateTimeOriginal / Artist / ... and the editor can list
+    the names."""
     meta = dict(read_metadata(fp) or {})
+    meta["tags"] = _tag_names(_rel(fp))
     exif = {}
     svc = HOST.get_service("exif") if HOST else None
     if svc:
@@ -381,14 +441,15 @@ def fan_out(fn, items, workers=None):
 
 def _known_context(fp, meta=None):
     """! @brief Assemble what the app already knows about a file so the pipeline can name
-    person boxes before describing them: existing tags (bare names), description,
-    filename stem, and folder path. Returns a dict consumed by run_pipeline."""
+    person boxes before describing them: existing tags (bare names, from the tagging
+    module), description, filename stem, and folder path. Returns a dict consumed by
+    run_pipeline."""
     if meta is None:
         meta = read_metadata(fp)
     rel = _rel(fp)
     folder = os.path.dirname(rel)
     stem = os.path.splitext(os.path.basename(rel))[0]
-    tag_names = [tag_name(t) for t in meta.get("tags", [])]
+    tag_names = _tag_names(rel)
     # Candidate names: existing tags + filename/folder word fragments. The model
     # decides which (if any) actually match each subject; we only supply hints.
     frags = re.split(r"[\\/_\-\.\s]+", (stem + " " + folder))
@@ -473,19 +534,18 @@ def _merge_region(regions, reg, taken):
     regions[best] = r
 
 
-def _apply_pipeline_result(fp, analysis):
-    """! @brief Merge a pipeline analysis into a file's metadata: union tags, add
-    detected subjects AND their sub-boxes (clothing/face parts) and any OCR text
-    boxes as clamped unconfirmed regions (a box that repeats an existing one of the
-    same kind is merged into it, not added again: _merge_region), compose
-    description (+ detected text), and persist analysis + pose into the sidecar."""
+def _apply_pipeline_result(fp, analysis, tagger="service"):
+    """! @brief Merge a pipeline analysis into a file's metadata: add detected subjects
+    AND their sub-boxes (clothing/face parts) and any OCR text boxes as clamped
+    unconfirmed regions (a box that repeats an existing one of the same kind is merged
+    into it, not added again: _merge_region), compose description (+ detected text),
+    and persist analysis + pose into the sidecar. The run's tags go to the tagging
+    module as suggestions (_add_suggestions; skipped while it is off).
+    @param tagger  "service" (background runs), the requester's tagging feature API
+                   (_requester_tagger) or None (no tags).
+    @return (the file's tags after the run as [{tag, confirmed}], description, regions)."""
     meta = read_metadata(fp)
-    tags = list(meta["tags"]); seen = {tag_name(t).lower() for t in tags}
-    for t in analysis.get("tags", []):
-        nm = tag_name(t)
-        if nm and nm.lower() not in seen:
-            tags.append(make_tag(nm, confirmed=False))   # AI suggestion -> unconfirmed
-            seen.add(nm.lower())
+    names = list(dict.fromkeys(n for n in (_name(t) for t in analysis.get("tags", [])) if n))
     regions = list(meta["regions"])
     taken = set()
     for s in analysis.get("subjects", []):
@@ -502,9 +562,9 @@ def _apply_pipeline_result(fp, analysis):
                    "region_name": s.get("name", ""),
                    "region_type": s.get("region_type", ""),
                    "region_description": rdesc,
-                   "region_tags": [{"tag": tag_name(t), "generated": True,
+                   "region_tags": [{"tag": _name(t), "generated": True,
                                     "confirmed": False}
-                                   for t in s.get("tags", []) if tag_name(t)],
+                                   for t in s.get("tags", []) if _name(t)],
                    "cx": cb["cx"], "cy": cb["cy"], "w": cb["w"], "h": cb["h"],
                    "confirmed": False}
             if s.get("needs_review"):
@@ -561,7 +621,7 @@ def _apply_pipeline_result(fp, analysis):
         people = [s["pose"] for s in analysis.get("subjects", []) if s.get("pose")]
         if people:
             pose = {"kind": "body", "people": people}
-    new = {"tags": tags, "description": desc, "regions": regions, "analysis": analysis}
+    new = {"description": desc, "regions": regions, "analysis": analysis}
     if pose and pose.get("people"):
         new["pose"] = pose
     res = update_file(fp, set=new)
@@ -569,6 +629,7 @@ def _apply_pipeline_result(fp, analysis):
         # used to fail silently: the run looked done but nothing reached the file
         raise RuntimeError("writing the result to the file failed: %s (see error.log)" % (res.get("error") or "unknown"))
     _apply_metadata_patch(fp, analysis.get("metadata"))
+    tags = _add_suggestions(fp, names, tagger)
     return tags, desc, regions
 
 def run_pipeline_route():
@@ -598,7 +659,7 @@ def run_pipeline_route():
         return jsonify({"success": False, "error": str(e)})
 
     try:
-        tags, desc, regions = _apply_pipeline_result(fp, analysis)
+        tags, desc, regions = _apply_pipeline_result(fp, analysis, _requester_tagger())
     except RuntimeError as e:
         HOST.set_status("Ready.")
         return jsonify({"success": False, "error": str(e)})
@@ -612,6 +673,7 @@ def bulk_pipeline():
     if not state.get("oai_endpoint") or not state.get("oai_model"):
         return jsonify({"success": False, "error": tr("msg.llm_not_configured")})
     pid = str(request.json.get("pipeline") or "") or None
+    tagger = _requester_tagger()          # resolved here: the workers run outside the request
     total = len(filenames)
     done, errors, by_pipeline = 0, [], {}
     lock = threading.Lock()
@@ -632,7 +694,7 @@ def bulk_pipeline():
                 return
             def _prog(msg, i=i): HOST.set_status(f"Smart Tag {i+1}/{total}: {msg}")
             analysis = _run_pipeline_on(_to_bgr(img), fp, None, _prog, pipeline_id=pid)
-            _apply_pipeline_result(fp, analysis)
+            _apply_pipeline_result(fp, analysis, tagger)
             name = (analysis.get("pipeline") or {}).get("name", "")
             with lock:
                 done += 1

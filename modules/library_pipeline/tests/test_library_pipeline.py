@@ -4,14 +4,19 @@ library and LLM, the rule compiler, and a real preview + apply that makes an
 album (and updates it on a re-run instead of duplicating it).
     ./run_tests.sh modules/library_pipeline
 """
+import os
+import shutil
 import time
 from datetime import datetime, timezone
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from modules.library_pipeline import clustering as cl
 from modules.library_pipeline import engine
+from modules.library_pipeline.library import Library, tag_display
+from modules.library_pipeline.module import Runner
 
 H = 3600.0
 LISBON, PORTO, HOME = (38.72, -9.14), (41.15, -8.61), (52.37, 4.90)
@@ -395,3 +400,37 @@ def test_run_limited_to_selection(lp, client, upload):
     run = _wait(client, r["run_id"])
     assert [sorted(e["files"]) for e in run["plan"]] == [sorted(rels[:4])]
     assert client.post("/api/library_pipeline/run", json={"files": "x"}).status_code == 400
+
+@pytest.fixture
+def jpegs(app, host):
+    """! @brief make(name) -> rel: a small indexed JPEG (no upload, so no cjxl needed)."""
+    made, folder = [], "lp_tags_test"
+    os.makedirs(os.path.join(app.MEDIA_DIR, folder), exist_ok=True)
+
+    def make(name):
+        rel = "%s/%s" % (folder, name)
+        Image.new("RGB", (16, 12), (len(name) * 9 % 255, 10, 10)).save(os.path.join(app.MEDIA_DIR, rel), "JPEG")
+        made.append(rel)
+        host.core.index_file(rel, force=True)
+        return rel
+    yield make
+    for rel in made:
+        app._purge_file_everywhere(rel)
+    shutil.rmtree(os.path.join(app.MEDIA_DIR, folder), ignore_errors=True)
+
+
+def test_tags_come_from_and_go_to_the_tagging_module(lp, jpegs, monkeypatch):
+    tg = lp.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    a, b = jpegs("a.jpg"), jpegs("b.jpg")
+    tg.set(a, ["beach", "character:Ana"])
+    assert Library(lp).item(a)["tags"] == ["beach", "character:Ana"]
+    assert tag_display("general:x|y") == "x|y"
+    res = Runner(lp).apply_tag({"tag": "trip/Lisbon 2024", "files": [a, b]})
+    assert res == {"ok": True, "tagged": 2}
+    assert {"tag": "general:trip/Lisbon 2024", "confirmed": False} in tg.get(b), "a planned tag is a suggestion"
+    # tagging off: the tag is skipped, nothing fails
+    monkeypatch.setattr(lp, "get_service", lambda name, default=None: None)
+    assert Runner(lp).apply_tag({"tag": "x", "files": [a]}) == {"ok": True, "tagged": 0}
+    assert Library(lp).item(a)["tags"] == []

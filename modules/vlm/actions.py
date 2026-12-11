@@ -2,10 +2,11 @@
 @brief AI actions - named prompts the user runs against an image (or many).
 ======================================================================
 Each action is {id, name, prompt, target}; the target decides how the
-model's answer lands in the file: description (append), tags (merge as
-unconfirmed), regions (boxes, unconfirmed), flag (review queue), body
-(person record fields via the people module), or any target another
-module registered with host.register_action_target (segmentation).
+model's answer lands in the file: description (append), regions (boxes,
+unconfirmed), flag (review queue), body (person record fields via the people
+module), or any target another module registered with
+host.register_action_target: "tags" is the tagging module's (added as
+suggestions; skipped while it is off), "segment" segmentation's.
 """
 import os
 import threading
@@ -14,7 +15,6 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import request, jsonify
 
 from . import client
-import common
 
 HOST = None
 
@@ -115,12 +115,8 @@ def apply(fp, action):
             c.save_classes()
             c.update_file(fp, add={"regions": new}, meta=meta)
         return new
-    if target == "tags":
-        tags = client.call(prompt, bgr, "tags") or []
-        # AI suggestions arrive unconfirmed; names already present are kept as they are.
-        c.update_file(fp, add={"tags": [common.make_tag(common.tag_name(t), confirmed=False)
-                                        for t in tags if common.tag_name(t)]}, meta=meta)
-        return tags
+    if target == "tags":             # the tagging module's target; it is off: no tags
+        return False
     text = (client.call(prompt, bgr, "text") or "").strip()     # description
     if text:
         c.update_file(fp, add={"description": text}, meta=meta)
@@ -142,6 +138,12 @@ def run_one(action, fp, bgr, meta=None):
         c.update_file(fp, set={"flag": {"delete": delete, "reason": reason}}, meta=meta)
         return {"flag": {"delete": delete, "reason": reason},
                 "note": ("🚩 Flagged for deletion: " + reason) if delete else "AI says keep."}
+    if t == "tags":
+        # handed to the editor (cim:ai-result), where the tagging module adds them as
+        # suggestions as the user; nothing to ask for while tagging is off
+        if HOST.get_service("tagging") is None:
+            return {"tags": []}
+        return {"tags": client.call(action["prompt"], bgr, "tags") or []}
     if t == "body" or t in HOST.action_targets:
         res = apply(fp, action)
         return {"regions": res if isinstance(res, list) else []}
@@ -154,8 +156,6 @@ def run_one(action, fp, bgr, meta=None):
                 classes.append(b["class_name"])
         c.save_classes()
         return {"regions": boxes}
-    if t == "tags":
-        return {"tags": client.call(action["prompt"], bgr, "tags") or []}
     return {"description": client.call(action["prompt"], bgr, "text") or ""}
 
 
@@ -201,6 +201,11 @@ def bulk_llm():
     action = _action(request.json.get("action_id", ""))
     if not action:
         return jsonify({"success": False, "error": tr("msg.unknown_action")})
+    # the "tags" target writes through the tagging service on the worker threads:
+    # check here, in the request, that the requester may edit tags
+    if action.get("target") == "tags" and HOST.feature_api("tagging") is not None \
+            and not HOST.can("tagging", "write"):
+        return jsonify({"success": False, "error": tr("msg.tags_not_permitted")}), 403
     done, applied, errors = 0, 0, []
     total = len(filenames)
     lock = threading.Lock()

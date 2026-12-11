@@ -4,10 +4,12 @@
 The books module only reads books: it offers tool slots in its editor (the
 front-end hook registerBookTool) and the `books` service's content(rel) /
 tag_vocabulary(). This file adds two routes, and static/book_tools.js registers
-a button for each in the book editor when it finds the hook. Each route answers
-with `tags` / `description`; the book editor merges them and its autosave
-writes them, like the image editor's AI buttons. Nothing here writes to a book,
-and with the books module off nothing registers and the routes say so.
+a button for each in the book editor when it finds the hook. The tags route adds
+the model's tags to the book as suggestions through the `tagging` feature (as the
+requester; it says so when tagging is off) and answers with them and
+`applied: true`, so the editor only reloads its tag box; the describe route
+answers with a `description` the book editor adds and autosaves. With the books
+module off nothing registers and the routes say so.
 
 A text book is sent as sampled TEXT (the opening and a spread of passages - a
 400k-word novel is not going in a context window). A paged book with no text (a
@@ -96,8 +98,8 @@ def register(host, configured):
         host.add_config_key(f"vlm_prompt_{key}", default=text,
                             validate=lambda v: str(v) if v is not None else "")
     host.add_settings_field(key="vlm_prompt_book_tag", label="Book tags prompt", kind="textarea",
-                            pane="module", help="The book's text (or first page) and its existing "
-                                                "shelf tags are added to it.")
+                            pane="module", help="The book's text (or first page) and the tags already "
+                                                "used on the shelf are added to it.")
     host.add_settings_field(key="vlm_prompt_book_describe", label="Book blurb prompt",
                             kind="textarea", pane="module")
 
@@ -121,18 +123,30 @@ def register(host, configured):
             raise RuntimeError(tr("msg.no_text"))
         return books, c
 
+    def _shown(tg, text):
+        """! @brief A tag text as the model sees it: a general tag without "general:"."""
+        p = tg.parse(text)
+        return "|".join(p["path"]) if p and p["ns"] == "general" else text
+
     def _tags(body):
+        """! @brief AI tags for a book, added to it as suggestions through the tagging feature."""
+        api, tg = host.feature_api("tagging"), host.get_service("tagging")
+        if api is None or tg is None:
+            raise RuntimeError(tr("msg.tagging_off"))
         books, c = _content(body)
-        vocab = (books.get("tag_vocabulary") or (lambda **k: []))(limit=80)
+        vocab = [_shown(tg, t) for t in (books.get("tag_vocabulary") or (lambda **k: []))(limit=80)]
         q = _prompt("book_tag")
         if vocab:
             q += " Reuse these existing tags where they fit: " + ", ".join(vocab) + "."
         tags = parse_tags(_ask(c, q))
         if not tags:
             return {"success": False, "error": tr("msg.no_tags")}
-        have = {str(t).lower() for t in c.get("tags") or []}
-        new = [t for t in tags if t not in have]
-        return {"tags": tags,
+        have = {t["tag"].casefold() for t in api.get(c["rel_path"])}
+        new = [t for t in tags if (tg.parse(t) or {}).get("text", t).casefold() not in have]
+        res = api.add(c["rel_path"], tags, confirmed=False)
+        if not res.get("success"):
+            return {"success": False, "error": res.get("error") or tr("msg.no_tags")}
+        return {"tags": tags, "applied": True,
                 "message": tr("msg.tags_added", n=len(new), tags=", ".join(new)) if new else tr("msg.no_new_tags")}
 
     def _describe(body):

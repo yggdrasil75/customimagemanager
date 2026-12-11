@@ -91,7 +91,7 @@ Symbols are documented doxygen-style so tools can work symbol by symbol:
 - No imports inside functions. No duplicate imports. No unused imports.
 - No `import manager`, `media_types`, `auth`, `features`, `faces`, ... from a plugin. Everything a module needs from the app is handed over on `host` (below). If something is missing there, add it to `_core_api` in `manager.py` - don't reach in.
 - Files inside your package import each other relatively (`from . import x`).
-- Shared library code the core exposes as plain libraries (`common` - pure string/box/date helpers such as `tag_name`, `clamp_box`, `norm_date_literal`;  `model_registry`, `optional_deps`, `object_grouping`) may be imported directly; none of them import the app.
+- Shared library code the core exposes as plain libraries (`common` - pure string/box/date helpers such as `clamp_box`, `norm_date_literal`;  `model_registry`, `optional_deps`, `object_grouping`) may be imported directly; none of them import the app.
 - Two modules that need the same helper each ship a copy and publish it with a `priority` (see services) so the newest copy wins - nothing shared lives in the core. The four SAM modules do this with `sam_common.py`.
 - Alternatively, a parent module can be used. Gallery-dl, yt-dlp, and webcomic require the fetch module.
 
@@ -200,9 +200,8 @@ touching `media_types.py`.
 | `host.on_startup(fn)` | run once after the server is up |
 | `host.update_file(target, set=, add=, remove=, exif=, xmp=, db=, table=, key=, where=, dont_write=)` | THE write path for file metadata and per-file DB rows (below) |
 | `host.register_metadata_writer(kind, fn)` | own how `update_file(set=...)` reaches files of a media kind you registered |
-| *(planned, not in host.py yet)* `host.register_file_field(name, read=, xml=, merge=, store=, after_write=, load=, owns=, empty=, feature=)` | own a per-file field end to end (the tagging module's `tags`): `update_file(set/add/remove={name: ...})`, `read_metadata()[name]`, the editor's write and a sync's push go through it. `read(abs, ctx)` -> value (`ctx["raw"]` is the raw XMP); `xml(abs, value, raw)` -> the XMP properties written with the sidecar, `owns` the `(namespace URI, property)` pairs those are, so the core stops carrying its old copy; `merge(cur, set, add, remove, has_set)`; `store(rel, value)` mirrors it into your table on a DB-only write, `after_write(rel, abs, value)` after a file write; `load(rel)` -> what your table holds; `feature` the permission an editor write needs. Without the module the name is not a file field: `update_file` raises `ValueError` on it, a read has no such key, and a write carries the file's copy across untouched |
-| *(planned)* `host.register_text_match(fn)` | match the gallery's free text in a field of your own: `fn(text)` -> `(sql over files, params)`, OR'ed with the file name and description |
-| *(planned)* `host.register_review_queue(key, where)` | a queue in the Review tab: the files matching `where` (SQL over `files`); its page comes from `/api/review_list?queue=<key>`, its group is drawn by `registerReviewGroup` in your JS |
+| `host.register_text_match(fn)` | match the gallery's free text in a field of your own (tagging: tag names): `fn(text)` -> `(sql over files, params)` or `("", [])`, OR'ed with the file name and description; a failing matcher is logged and skipped |
+| `host.register_review_queue(key, where)` | a queue in the Review tab (tagging: `tag`, files with suggestions): the files matching `where` (SQL over `files`, or `(sql, params)`); a core key (`delete`, `box`) is replaced; its page comes from `/api/review_list?queue=<key>`, whose items carry your file enrichers' fields; its group is drawn by `registerReviewGroup({key, title, hint, open, badge(item)})` in your JS |
 | `host.set_config(key, value, save=True)` | change a setting from code, through its validator / change hook |
 | `host.persist_model_selection(save=True)` | store the broker's picks after you called `broker.select` |
 | `host.set_status(text)` | the header status line for a long job |
@@ -358,17 +357,59 @@ offer both: a service for other modules' internals, a feature action for anythin
 user triggers.
 
 Current services include `comicinfo` (ComicInfo.xml read / write from the comics
-module, used by books for comic archives), `metadata` (custom fields, below, and the
-date helpers) and the format readers `exif`, `xmp`, `metadata_readers`, `exiv2`,
-`metadata_schema`; `metadata_write`, `exif.write`, `xmp.write`, `music.write_meta`,
-`books.update_meta` are thin wrappers over `update_file`.
+module, used by books for comic archives), `metadata` (custom fields, below, the
+date helpers and the keyword contract) and the format readers `exif`, `xmp`,
+`metadata_readers`, `exiv2`, `metadata_schema`; `metadata_write`, `exif.write`,
+`xmp.write`, `music.write_meta`, `books.update_meta` are thin wrappers over
+`update_file`. The media metadata modules publish the format layer of their kind:
+`music_metadata` (audio files: mutagen tag read / write, cover art, lyrics, the
+"audio" container and the audio writer), `video_metadata` (.nfo parsing, subtitle
+sidecars), `book_metadata` (EPUB / PDF / FB2 / DOCX / HTML / ComicInfo read and
+write, covers, the "book" writer) and `comic_metadata` (ComicInfo.xml inside comic
+archives, also published as the `comicinfo` service; a folder comic's comic.json: load
+/ write, page order, cover); `music`, `movies` / `tv`, `books` and `comics` require them.
+`tagging` (below) is the only module that knows what a tag is.
+
+### Keywords and tags
+
+Each metadata module (`music_metadata`, `video_metadata`, `comic_metadata` (a folder
+comic's cover page, reading an old comic.json's "tags" until the cover has a tree),
+`book_metadata`, and the core `metadata` as the fallback for everything else) has a `keywords` attribute on
+its service: `applies(rel)`, `read(rel)` -> `{tree, has_tree, keywords, hierarchies}`
+(the mwg-kw keyword tree with each node's Applied flag, the flat keyword list, the
+lr / digiKam paths) and `write(rel, tree=, keywords=, hierarchies=)` (None leaves a
+part alone). They are item-agnostic: no namespaces, suggestions or "tags". The core
+`metadata` one owns the only mwg-kw build / parse (`modules/metadata/keywords.py`) and
+adds `read_sidecar(rel)` / `write_sidecar(rel, ...)`, the same three parts in the XMP
+sidecar whatever the media kind; the media modules use it and add their format's
+native keyword slot.
+
+Tags (`<namespace>:<seg>[|<seg>...]`, a suggestion is an Applied=False node, never a
+"?" prefix) belong to the `tagging` module (`modules/tagging/README.md`), the only
+reader and writer of tags: the core has no `tags` file field, no tag search and no
+tag UI. Ask it, and handle None (tagging off: skip the tags, write nothing else in
+their place):
+
+```python
+api = host.feature_api("tagging")     # a user's request: runs as the requester
+tg = host.get_service("tagging")      # a worker / import / pipeline: trusted
+if tg is not None:
+    tg.add(rel, ["Ann", "Bob"], ns="artist")         # a source that knows the kind passes ns=
+    tg.add(rel, ai_tags, confirmed=False)            # suggestions
+    sql, params = tg.files_with("general:cat")       # for your own SQL
+```
+
+The tagging module serves the tag box, bulk tag / untag, `tag:` / `tagpath:` /
+`is:tagged` search, the Review queue `tag`, the `tags` field on listing rows (a file
+enricher), the AI action target `tags` and Settings -> Tags. A module that is useless
+without tags lists `tagging` in its manifest `after`.
 
 ### Custom metadata fields: the `metadata` service
 
 A module keeps its own data in any metadata container without a change to the core
 or the metadata module. The metadata module only makes sure a write cannot corrupt
 the file and that a read returns exactly what was asked for, as JSON; what the
-values mean (a tag hierarchy, a rating scale, a character card) is the declaring
+values mean (a rating scale, a character card) is the declaring
 module's business.
 
 ```python
@@ -391,7 +432,7 @@ meta.declare_field("character_card", ["png:chara", "xmp:chara:Card"], codec="bas
 meta.write(rel, {"character_card": card})       # a JXL gets the XMP home, a PNG both
 meta.read(rel, ["character_card"])               # -> {"character_card": {...}}
 
-# a container of your own (the music module registers "audio": ID3 / Vorbis / MP4 tags)
+# a container of your own (music_metadata registers "audio": ID3 / Vorbis / MP4 tags)
 meta.register_container("audio", read=fn(abs, keys|None), write=fn(abs, patch),
                         applies=fn(abs), feature="tab.music")
 ```
@@ -402,7 +443,7 @@ meta.register_container("audio", read=fn(abs, keys|None), write=fn(abs, patch),
 | `exif` | schema tag names (`Artist`), or exiv2 keys (`Exif.Image.0xc7a0`) to read any tag | writable schema and declared tags, validated |
 | `iptc` | dataset names (`Keywords` = `Iptc.Application2.Keywords`) | declared datasets only, into the media file |
 | `png` | text chunk keywords (`chara`, `parameters`, `workflow`) | any valid keyword; tEXt, iTXt when not Latin-1 |
-| `audio` (music module) | ID3 frame keys (`TIT2`, `TXXX:mood`), Vorbis names, MP4 atoms (`----:com.apple.iTunes:mood`) | text frames / comments / atoms |
+| `audio` (music_metadata) | ID3 frame keys (`TIT2`, `TXXX:mood`), Vorbis names, MP4 atoms (`----:com.apple.iTunes:mood`) | text frames / comments / atoms |
 
 Codecs for declared fields: `text`, `int`, `float`, `bool`, `json`, `base64json`
 (`meta.codecs`), or your own `decode=` / `encode=` (per home: `{"key": ..., "codec": ...}`).
@@ -427,8 +468,8 @@ follows it). Never call the format writers or `UPDATE files` yourself: a fix in
 the core then reaches your module without a change.
 
 ```python
-host.update_file(rel, add={"tags": ["cat"]})                    # union by name; a confirmed tag confirms a suggestion
-host.update_file(rel, remove={"tags": ["dog"]})
+host.update_file(rel, add={"albums": ["Trip"]})                  # union by name
+host.update_file(rel, remove={"albums": ["Old"]})
 host.update_file(rel, set={"regions": regions}, meta=meta)       # meta= : the packet you just read, skips a re-read
 host.update_file(rel, add={"regions": new, "description": "Detected text: ..."})
 host.update_file(rel, remove={"regions": lambda r: r.get("debug"), "pose": True})
@@ -439,10 +480,10 @@ host.update_file(rel, db={"face_done": 1}, dont_write=True)      # a files colum
 host.update_file(where=("comic_folder=?", (f,)), db={"comic_folder": ""}, dont_write=True)
 ```
 
-File fields: `tags`, `description`, `regions`, `analysis`, `flag`, `pose`,
+File fields: `description`, `regions`, `analysis`, `flag`, `pose`,
 `page_count`, `albums`, `anim_delays`. `set` replaces, `add` merges, `remove`
 drops (names, indices or a predicate; `True` clears a scalar). Anything else is
-a DB column (`db=`).
+a DB column (`db=`). Tags are not a file field: see "Keywords and tags".
 
 **`dont_write=True` is the "don't write to the file" flag**: the change stays in
 the DB. Use it for anything that must not live in the file: embeddings, caches,
@@ -458,21 +499,23 @@ host.update_file(rel, table="my_feature", remove=True, dont_write=True)         
 host.update_file(table="my_feature", where=("val < ?", (0.1,)), remove=True, dont_write=True)
 ```
 
-A module that owns a media kind (music, books) registers its writer once,
+A module that owns a media kind's metadata (`music_metadata` for "audio",
+`book_metadata` for "book") registers its writer once,
 `host.register_metadata_writer("audio", fn, fields=(...), claims=None)` with
 `fn(rel, abs_path, fields, dont_write)`. `fields` names the fields it owns
 (`set=` keys among them go to `fn`; everything else takes the core path) and
 `claims(rel) -> bool` picks up files the extension alone doesn't place (a
 `.txt` shelved as a book). Every other module edits those files with the same
 `update_file(rel, set={...})` call it uses for a photo, and the writer puts the
-fields into the file's own metadata home: audio tags; for books the EPUB OPF,
+fields into the file's own metadata home: the audio format's own tags (ID3 /
+Vorbis / MP4); for books the EPUB OPF,
 PDF Info + XMP, ComicInfo.xml, FB2 title-info, DOCX core properties or HTML
 `<head>`, and the XMP sidecar for formats with no slot of their own.
 
 ### Where data lives
 
 The library DB is meant to be disposable: anything single-valued per file
-(tags, dates, description, regions, ratings, albums, ...) lives in the file or
+(keywords and so tags, dates, description, regions, ratings, albums, ...) lives in the file or
 its XMP sidecar, and the DB indexes it. Every table says which of three kinds
 it is with `add_table(ddl, kind=...)`:
 
@@ -612,9 +655,9 @@ host.provide_model(
   "segment everything" in the background.
 - `request(cap, provider=id)` bypasses the selection when a consumer needs a
   specific kind (SAM 2 borrows a prompted detector for seed boxes).
-- A contract with `"needs": "<module>"` (`tag` needs `tagging`) makes every
-  provider of it unavailable, reason "needs the <module> module", while that
-  module is off; `broker.needs_of(cap)` reads it.
+- *(planned, not in the broker yet)* A contract with `"needs": "<module>"` (`tag`
+  would need `tagging`) would make every provider of it unavailable, reason
+  "needs the <module> module", while that module is off.
 - `host.broker.on_select(fn)` runs after any selection change.
 - **Weights** live under `models/<backend>/<chore>/` via
   `model_registry.model_dir(backend, cap)` / `list_weights(...)`; nothing
@@ -744,7 +787,8 @@ may only shrink), and for desktop code that names a non-core module.
 # A button in a control area, posting to one of the module's own routes: {"filename"}
 # (needs="file"), {"filenames"} ("selection"), {"album"} ("album") or {} (None), plus
 # "option" when options= is set. The reply's message / note is a toast, error a failure;
-# with on_done="apply" its regions / tags / description / flag go into the open editor,
+# with on_done="apply" its regions / description / flag go into the open editor (other
+# fields, e.g. tags, to the cim:ai-result listeners: the tagging module's),
 # a "job" (run_bulk) is followed, a send_file() reply is downloaded.
 host.add_button("ai_tools", "ocr", "OCR", url="/api/ocr", feature="ai.ocr", on_done="apply",
                 busy="Reading...", title="Read the text in this image")
@@ -871,13 +915,11 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
 - **Per-file state**: `registerFileMetaHook((meta, filename) => ...)` runs
   every time the viewer loads a file - keep your state in your own module
   (the pose overlay does this) rather than in core globals.
-- **A file field in the editor's save**: `registerMetaSaveField(name, () => value)`
-  adds `name` to the write packet `saveMetadata` POSTs (the tagging module's
-  `tags`; the server side is `host.register_file_field`). `notifyRegionTags()`
-  fires `cim:region-tags` after the region editor changes a region's tags, and
-  an AI / module result fires `cim:ai-result` on `window` with
-  `{result, applied}`: apply your fields from `result` and set
-  `e.detail.applied = true` so the editor autosaves.
+- **AI / module results**: the editor applies a result's regions, description and
+  flag itself; for every other field (tagging's `tags`) it fires `cim:ai-result`
+  on `window` with `{result, applied}`: apply your fields from `result` (saving
+  them yourself, as the tag box does) and set `e.detail.applied = true` when the
+  editor should autosave.
 - **Review groups**: `registerReviewGroup({key, title, hint, open, accent, border,
   badge(item)})` draws the queue you declared with `host.register_review_queue`.
 - **Settings tab**: fields render automatically; for custom UI listen for the
@@ -889,9 +931,9 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   `/api/update_settings`; a pane with no buffer of its own hands single values
   to `queueSetting(key, value)` and the core writes them on Save.
 - **Ext areas** for injected controls: `ai_tools`, `viewer_toggles`,
-  `editor_fields` (the editor's field column, above the description: the tag
-  box), `bulk_primary` (the bulk bar itself: bulk tag) and `bulk_more_top` (the
-  top of its "more" popup: bulk untag), `gallery_bulk`, `gallery_tools` (the gallery toolbar's "more" menu: every
+  `editor_fields` (the editor's field column, above the description: tagging's
+  tag box), `bulk_primary` (the bulk bar itself: tagging's bulk tag) and
+  `bulk_more_top` (the top of its "more" popup: tagging's bulk untag), `gallery_bulk`, `gallery_tools` (the gallery toolbar's "more" menu: every
   registration is a menu row, so the toolbar never grows), `search_tools`
   (small icon buttons inside the search box; the sort picker, the filter
   builder - which writes tokens into the box and parses them back - and

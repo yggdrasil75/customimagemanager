@@ -159,7 +159,7 @@ def test_client_round_trip(served, upload):
     listing = c.get("/api/list", folder="desk")
     assert name in [e.get("filename") for e in listing["files"]]
     meta = c.post("/api/metadata", {"action": "read", "filename": name})
-    assert meta["success"] and "tags" in meta["metadata"]
+    assert meta["success"] and "description" in meta["metadata"]
     status, data = c.get_bytes(path_url("/api/thumb/", name))
     assert status == 200 and imaging.decode(data) is not None
     reply, file = c.post_any("/api/metadata", {"action": "read", "filename": name})
@@ -299,7 +299,7 @@ def test_folders_without_files_show_their_subfolders():
     assert layout.crumbs("trips/2024") == [("All", ""), ("trips", "trips"), ("2024", "trips/2024")]
 
 
-def test_viewer_boxes_and_tags():
+def test_viewer_boxes_and_region_tags():
     assert layout.fit(200, 100, 400, 400) == (0, 100, 400, 200)
     x0, y0, x1, y1 = layout.region_rect({"cx": 0.5, "cy": 0.5, "w": 0.5, "h": 0.5}, 0, 100, 400, 200)
     assert (x0, y0, x1, y1) == (100, 150, 300, 250)
@@ -394,17 +394,26 @@ def test_window_browses_navigates_and_saves(window, upload):
     assert _until(d, lambda: sorted(d.gallery.keys()) == sorted(names) and not d.gallery.loading)
     keys = d.gallery.keys()
     d.on_key(dpg.mvKey_Right)
-    assert _until(d, lambda: d.current == keys[0] and "tags" in d.meta)
+    assert _until(d, lambda: d.current == keys[0] and d.meta_for == keys[0])
     d.on_key(dpg.mvKey_Right)
     assert _until(d, lambda: d.current == keys[1])
     d.on_key(dpg.mvKey_End)
     assert _until(d, lambda: d.current == keys[-1])
     d.on_key(dpg.mvKey_Home)
-    assert _until(d, lambda: d.current == keys[0] and "tags" in d.meta)
-    d.controls.add_tags("ui-test, second")
-    stored = lambda: d.client.post("/api/metadata", {"action": "read", "filename": keys[0]})["metadata"]["tags"]
+    assert _until(d, lambda: d.current == keys[0] and d.meta_for == keys[0])
+    dpg.set_value("meta_desc", "ui-test description")
+    d.controls.changed()
+    stored = lambda: d.client.post("/api/metadata", {"action": "read", "filename": keys[0]})["metadata"]
     assert _until(d, lambda: dpg.get_value("save_indicator") == "saved", 15)
-    assert {"ui-test", "second"} <= set(stored())
+    assert stored()["description"] == "ui-test description"
+    # tags are no core field: the desktop draws the tagging module's declared controls panel
+    assert not dpg.does_item_exist("tag_add_input") and not dpg.does_item_exist("bulk_tag_input")
+    view = d.controls.panel_views["ctab_tagging_editor"]
+    st, _g = view.forms["add"]
+    st.fill({"tags": "ui-test, second"}, force=True)
+    view.run_action("add", st.spec["actions"][0])
+    tagged = lambda: {t["tag"] for t in d.client.get("/api/tagging/file", filename=keys[0])["tags"]}
+    assert _until(d, lambda: {"general:ui-test", "general:second"} <= tagged(), 15)
     d.set_selection(set(keys[1:]))
     assert dpg.is_item_shown("bulk_bar") and dpg.get_value("bulk_count") == "2 selected"
     d.on_key(dpg.mvKey_Escape)

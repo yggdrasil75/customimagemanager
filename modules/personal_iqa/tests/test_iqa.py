@@ -12,7 +12,7 @@ def test_features_fit_grow(tmp_path, monkeypatch):
     d = str(tmp_path)
     import model_registry
     monkeypatch.setattr(model_registry, "model_dir", lambda *a: d + "/models")
-    import sqlite3, types, logging, os, json, numpy as np, cv2
+    import sqlite3, types, logging, os, numpy as np, cv2
     from modules.model_broker import NoProviderError
     from modules.personal_iqa import module as piqa, net
     import model_registry
@@ -34,13 +34,18 @@ def test_features_fit_grow(tmp_path, monkeypatch):
         if cap in caps: return caps[cap]
         raise NoProviderError(cap)
     db = sqlite3.connect(":memory:", check_same_thread=False); db.row_factory = sqlite3.Row
-    db.executescript("""CREATE TABLE files(rel_path TEXT PRIMARY KEY, mtime REAL, tags TEXT, face_done INT, autotag_done INT);
+    db.executescript("""CREATE TABLE files(rel_path TEXT PRIMARY KEY, mtime REAL, face_done INT, autotag_done INT);
     CREATE TABLE ratings(rel_path TEXT PRIMARY KEY, user_stars INT);
     CREATE TABLE face_regions(rel_path TEXT, shape BLOB, cx REAL, cy REAL, w REAL, h REAL, not_face INT);""")
     os.makedirs(f"{d}/media", exist_ok=True)
     img = np.random.randint(0, 255, (96, 128, 3), np.uint8)
     cv2.imwrite(f"{d}/media/a.jpg", img)
-    db.execute("INSERT INTO files VALUES('a.jpg', 1.0, ?, 1, 1)", (json.dumps(["cat", "sunset"]),))
+    db.execute("INSERT INTO files VALUES('a.jpg', 1.0, 1, 1)")
+    # the file's tags come from the tagging service (a suggestion counts too)
+    tagging = types.SimpleNamespace(
+        get=lambda rel: [{"tag": "general:cat", "confirmed": True}, {"tag": "location:usa|sunset", "confirmed": False}]
+        if rel == "a.jpg" else [],
+        parse=lambda t: {"ns": t.split(":", 1)[0], "path": t.split(":", 1)[1].split("|"), "text": t})
     core = types.SimpleNamespace(object_grouping=types.SimpleNamespace(downscale_to_cap=lambda x, **k: x),
                                  read_image=cv2.imread, to_bgr=lambda x: x, db_close=lambda: None,
                                  read_metadata=lambda fp: {"pose": {"people": []}, "description": "a boat at dusk",
@@ -80,7 +85,7 @@ def test_features_fit_grow(tmp_path, monkeypatch):
     host = types.SimpleNamespace(core=core, config={"personal_iqa_base": "brisque", "personal_iqa_encoder": ""},
         db=lambda: db, update_file=update_file, broker=Broker(), request_model=request_model, logger=logging.getLogger("t"),
         media_dir=f"{d}/media", safe_path=lambda d, r: os.path.join(d, r),
-        get_service=lambda n: None, provide_service=lambda n, s: svc.update(s), provide_model=lambda *a, **k: None,
+        get_service=lambda n: tagging if n == "tagging" else None, provide_service=lambda n, s: svc.update(s), provide_model=lambda *a, **k: None,
         add_asset=lambda *a: None, add_settings_tab=lambda *a, **k: None, add_table=lambda d, **kw: db.executescript(d),
         add_config_key=lambda k, default=None, **kw: host.config.setdefault(k, default), add_settings_field=lambda **k: None,
         on_startup=lambda f: startup.append(f), add_route=lambda *a, **k: None, on=lambda *a: None)

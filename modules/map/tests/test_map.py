@@ -280,8 +280,8 @@ def test_never_overwrite_existing_city(client, app, host, upload):
     p = _place(app, fn)
     assert p["city"] == "My Town" and p["admin1"] == "North Carolina" and p["source"] == "file"
     assert fn in _list(client, 'location:"my town"')
-    # a later tag edit (the core rewrites the sidecar) keeps the place fields
-    assert host.update_file(fn, add={"tags": ["holiday"]})["success"]
+    # a later metadata edit (the core rewrites the sidecar) keeps the place fields
+    assert host.update_file(fn, set={"description": "holiday"})["success"]
     side = _sidecar_text(fn)
     assert "My Town" in side and "North Carolina" in side
 

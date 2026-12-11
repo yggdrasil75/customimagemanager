@@ -1,7 +1,7 @@
 {
   "module": {
     "name": "Search & Sort",
-    "description": "Gallery filters (ratio, tags:+a,-b, person name, counts, rating, ext, text fields) and sort: keys."
+    "description": "Gallery filters (ratio, person name, counts, rating, ext, text fields) and sort: keys."
   },
   "ui": {
     "sort_key": {
@@ -16,7 +16,7 @@
       "ratio": "Aspect ratio",
       "minside": "Short side",
       "maxside": "Long side",
-      "tags": "Tag count",
+      "tagcount": "Tag count",
       "name": "Person name",
       "people": "People count",
       "rating": "Rating"

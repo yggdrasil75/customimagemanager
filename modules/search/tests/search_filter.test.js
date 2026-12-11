@@ -5,18 +5,18 @@ const { page, test, assert, skipUnless } = require("cim");
 const skip = skipUnless("search_sort");
 
 const INFO = { success: true, sections: [{ id: "search", title: "Search filters", rows: [
-  { token: "date:<YYYY[-MM[-DD]]>" }, { token: "tags:..." }, { token: "name:..." }, { token: "kind:..." },
+  { token: "date:<YYYY[-MM[-DD]]>" }, { token: "tag:..." }, { token: "-tag:..." }, { token: "name:..." }, { token: "kind:..." },
   { token: "fav:..." }, { token: "exif:..." }, { token: "ratio:..." }, { token: "near:..." },
-  { token: "rating:..." }] }] };
+  { token: "rating:..." }, { token: "sort:...", help: "sort:<key> or sort:-<key> (descending); keys: path, tagcount, width - tagcount: the number of tags" }] }] };
 
-function boot() {
+function boot(info) {
   const b = page({ modules: ["search_sort"] });
-  b.api.on("/api/info", INFO);
+  b.api.on("/api/info", info || INFO);
   b.api.on("/api/search_sort/values", { success: true, values: [{ value: "Canon EOS R5", count: 2 }] });
   return b;
 }
 
-const QUERY = "beach sort:-date tag:cat date:2024-01-01..2024-02-01 tags:+sun,-rain name:alice " +
+const QUERY = "beach sort:-date tagpath:cat date:2024-01-01..2024-02-01 tag:sun -tag:rain name:alice " +
   "rating:>=4 kind:video exif:Model:Canon%EOS fav:yes ratio:portrait min>=512 path:x width>100";
 
 test("opening the builder fills the fields from the box", { skip }, async () => {
@@ -58,7 +58,7 @@ test("apply round-trips the query and keeps unknown tokens", { skip }, async () 
   $("sf_btn").click();
   $("sf_apply").click();
   assert.equal($("search_input").value,
-    "beach sort:-date tag:cat path:x width>100 date:2024-01-01..2024-02-01 name:alice tags:+sun,-rain " +
+    "beach sort:-date tagpath:cat path:x width>100 date:2024-01-01..2024-02-01 name:alice tag:sun -tag:rain " +
     "rating:>=4 kind:video exif:Model:Canon%EOS fav:yes ratio:portrait min>=512");
   assert.ok($("sf_pop").classList.contains("hidden"));
   assert.ok($("sf_btn").classList.contains("sf-on"));
@@ -74,9 +74,9 @@ test("apply round-trips the query and keeps unknown tokens", { skip }, async () 
   const v = $("search_input").value;
   assert.match(v, /(^| )date:<=2024-02-01( |$)/);
   assert.match(v, /(^| )name:alice,Bob\*Smith( |$)/);
-  assert.match(v, /(^| )tags:\+sun( |$)/);
+  assert.match(v, /(^| )tag:sun( |$)/);
   assert.doesNotMatch(v, /fav:|kind:|-rain/);
-  assert.match(v, /^beach sort:-date tag:cat path:x width>100 /);
+  assert.match(v, /^beach sort:-date tagpath:cat path:x width>100 /);
 
   // reopen: the edited box parses back to the same fields
   $("sf_btn").click();
@@ -86,7 +86,7 @@ test("apply round-trips the query and keeps unknown tokens", { skip }, async () 
 
   // clear drops only the builder's tokens
   $("sf_clear").click();
-  assert.equal($("search_input").value, "sort:-date tag:cat path:x width>100");
+  assert.equal($("search_input").value, "sort:-date tagpath:cat path:x width>100");
   assert.ok(!$("sf_btn").classList.contains("sf-on"));
 });
 
@@ -103,4 +103,46 @@ test("a semantic query is kept whole until the form is filled", { skip }, async 
   $("sf_orient").value = "square";
   $("sf_apply").click();
   assert.equal($("search_input").value, "ratio:square");
+});
+
+test("tags: the tagging module's tag: tokens, quoted with a space; hidden without them", { skip }, async () => {
+  let b = boot();
+  let $ = id => b.document.getElementById(id);
+  $("search_input").value = 'x tag:"location:usa|north carolina" -tag:dog';
+  $("sf_btn").click();
+  assert.equal($("sf_tags_in").value, "location:usa|north carolina");
+  assert.equal($("sf_tags_out").value, "dog");
+  assert.equal($("sf_text").value, "x");
+  $("sf_tags_in").value = "character:hakurei reimu, cat";
+  $("sf_apply").click();
+  assert.equal($("search_input").value, 'x tag:"character:hakurei reimu" tag:cat -tag:dog');
+  await b.tick(20);
+  assert.ok(!$("sf_tags_in").closest("[data-sf-need]").classList.contains("hidden"));
+
+  // tagging off: no tag: token, no tags row; a typed tag: token is kept as it is
+  b = boot({ success: true, sections: [{ id: "search", rows: [{ token: "name:..." }] }] });
+  $ = id => b.document.getElementById(id);
+  $("search_input").value = "tag:cat";
+  $("sf_btn").click();
+  await b.tick(20);
+  assert.ok($("sf_tags_in").closest("[data-sf-need]").classList.contains("hidden"));
+});
+
+test("sort picker: the tag count row only while a module registers sort:tagcount", { skip }, async () => {
+  let b = boot();
+  let $ = id => b.document.getElementById(id);
+  const row = () => b.document.querySelector('#ss_sort_pop [data-ss-key="tagcount"]');
+  assert.ok(row().classList.contains("hidden"));
+  $("ss_sort_btn").click();
+  await b.tick(20);
+  assert.ok(!row().classList.contains("hidden"));
+  row().click();
+  assert.match($("search_input").value, /sort:tagcount/);
+
+  b = boot({ success: true, sections: [{ id: "search", rows: [{ token: "sort:...", help: "keys: path, width" }] }] });
+  $ = id => b.document.getElementById(id);
+  $("ss_sort_btn").click();
+  await b.tick(20);
+  assert.ok(b.document.querySelector('#ss_sort_pop [data-ss-key="tagcount"]').classList.contains("hidden"));
+  assert.ok(!b.document.querySelector('#ss_sort_pop [data-ss-key="width"]').classList.contains("hidden"));
 });

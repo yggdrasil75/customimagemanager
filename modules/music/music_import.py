@@ -90,31 +90,16 @@ def lrc_path(abs_path):
     return os.path.splitext(abs_path)[0] + ".lrc"
 
 
+def _amd():
+    """! @brief The music_metadata service (audio tags), or None."""
+    host = CTX.get("host")
+    return host.get_service("music_metadata") if host is not None else None
+
+
 def embedded_lyrics(abs_path):
     """! @brief Lyrics stored in the file's tags (ID3 USLT/SYLT, Vorbis LYRICS, MP4 ©lyr), or ""."""
-    if ml.MutagenFile is None:
-        return ""
-    try:
-        f = ml.MutagenFile(abs_path)
-    except Exception:
-        return ""
-    tags = getattr(f, "tags", None)
-    if not tags:
-        return ""
-    try:
-        for k in list(tags.keys()):
-            ku = str(k).upper()
-            if ku.startswith("USLT"):
-                return str(getattr(tags[k], "text", "") or "")
-            if ku.startswith("SYLT"):
-                return "\n".join(f"[{int(ms // 60000):02d}:{(ms % 60000) / 1000:05.2f}]{txt}"
-                                 for txt, ms in getattr(tags[k], "text", []) or [])
-            if ku in ("LYRICS", "UNSYNCEDLYRICS", "\xa9LYR", "UNSYNCED LYRICS"):
-                v = tags[k]
-                return str(v[0] if isinstance(v, (list, tuple)) and v else v or "")
-    except Exception:
-        return ""
-    return ""
+    amd = _amd()
+    return amd.embedded_lyrics(abs_path) if amd is not None else ""
 
 
 def has_lyrics_stream(abs_path):
@@ -235,6 +220,20 @@ def _accept(query, fields):
     return True
 
 
+def _hand_tags(reg, rel, tags):
+    """! @brief A lookup's tags (a music source's genres) to the tagging service; skipped
+    while tagging is off or the metadata-source hub is too old to hand them over."""
+    tg = CTX["host"].get_service("tagging")
+    if tg is None or not tags or not hasattr(reg, "apply_tags"):
+        return
+    try:
+        res = reg.apply_tags(tg, rel, tags)
+    except Exception as e:
+        res = {"success": False, "error": str(e)}
+    if res and not res.get("success"):
+        CTX["host"].logger.warning(f"music import: tags for {rel}: {res.get('error')}")
+
+
 def fill_tags(rel, abs_path, tags, overwrite=False):
     """! @brief Fill the song's missing tags from the metadata sources, into the file.
     @return the fields written ({} when nothing was missing or nothing matched)."""
@@ -252,6 +251,7 @@ def fill_tags(rel, abs_path, tags, overwrite=False):
     _sid, fields = reg.best("music", query, accept=_accept, log=CTX["host"].logger.warning)
     if not fields:
         return {}
+    _hand_tags(reg, rel, fields.get("tags"))
     out = {}
     for k in _FILL_KEYS:
         v = fields.get(k)
@@ -259,7 +259,7 @@ def fill_tags(rel, abs_path, tags, overwrite=False):
             continue
         if overwrite or tags.get(k) in (None, "", 0):
             out[k] = v
-    if out and ml.write_audio_metadata(abs_path, out):
+    if out and _amd().write_tags(abs_path, out):
         tags.update(out)
         return out
     return {}
@@ -321,7 +321,7 @@ def step_load(items, o, env):
             it["_stop"] = "missing"
             continue
         it["abs"] = ap
-        it["tags"] = ml.read_audio_metadata(ap)
+        it["tags"] = _amd().read_tags(ap)
         it.setdefault("log", [])
 
 
@@ -538,7 +538,7 @@ def register(host, *, file_index, embed_one, is_video, tr):
         if not rel:
             return jsonify({"success": False, "error": host.core.t("errors.file_not_found", None)}), 404
         try:
-            why = find_lyrics(ap, ml.read_audio_metadata(ap), force=bool(d.get("force")))
+            why = find_lyrics(ap, _amd().read_tags(ap), force=bool(d.get("force")))
         except Exception as e:
             return jsonify({"success": False, "error": str(e)}), 502
         return jsonify({"success": True, "result": why, "rel_path": rel, **read_lyrics(ap)})

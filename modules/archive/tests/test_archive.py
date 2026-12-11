@@ -5,7 +5,7 @@ import shutil
 import time
 
 import pytest
-from cimtest import media_path, read_meta
+from cimtest import media_path
 
 from modules.archive.module import TAG
 
@@ -42,6 +42,13 @@ def _row(host, table, fn):
     return host.db().execute(f"SELECT * FROM {table} WHERE rel_path=?", (fn,)).fetchone()
 
 
+def _tagged(host, fn, tag=TAG):
+    """! @brief Does the file carry `tag` (through the tagging service)?"""
+    tg = host.get_service("tagging")
+    want = tg.parse(tag)["text"].casefold()
+    return any(t["tag"].casefold() == want for t in tg.get(fn))
+
+
 def test_archive_hides_and_unarchive_shows(client, upload, host):
     fn = upload("arc_a.png", seed=11)
     assert _listed(client, fn)
@@ -50,7 +57,7 @@ def test_archive_hides_and_unarchive_shows(client, upload, host):
     assert not _listed(client, fn)
     row = _archived(client, fn)
     assert row and row["packed"] is False and row["reason"] == "test"
-    assert TAG in read_meta(client, fn)["tags"]
+    assert _tagged(host, fn)
     assert _row(host, "archived", fn)["reason"] == "test"
     # folders and the status counts see it too
     st = client.get("/api/archive/status").get_json()
@@ -59,8 +66,21 @@ def test_archive_hides_and_unarchive_shows(client, upload, host):
     assert j["success"] and j["count"] == 1
     assert _listed(client, fn)
     assert _archived(client, fn) is None
-    assert TAG not in read_meta(client, fn)["tags"]
+    assert not _tagged(host, fn)
     assert _row(host, "archived", fn) is None
+
+
+def test_a_file_tagged_archived_gets_its_row_back(client, upload, host):
+    """! @brief The archived tag in the file is what survives a DB rebuild: a scan / sync
+    (library.reconcile) seeds the row of a file that carries it."""
+    fn = upload("arc_seed.png", seed=20)
+    assert host.get_service("tagging").add(fn, [TAG])["success"]
+    assert _row(host, "archived", fn) is None
+    host.emit("library.reconcile")
+    assert _row(host, "archived", fn)["reason"] == "tag"
+    assert not _listed(client, fn)
+    client.post("/api/archive/set", json={"filenames": [fn], "archived": False})
+    assert not _tagged(host, fn) and _row(host, "archived", fn) is None
 
 
 def test_archive_list_honours_search_scope(client, upload):
@@ -86,7 +106,7 @@ def test_policy_archives_old_files_and_respects_exclude_tag(client, upload, host
     ancient = time.time() - 400 * 86400
     for fn in (old, kept):
         host.update_file(fn, db={"d_original": "2000-01-01", "d_original_epoch": ancient}, dont_write=True)
-    host.update_file(kept, add={"tags": ["keep"]})
+    assert host.get_service("tagging").add(kept, ["keep"])["success"]
     host.set_config("archive_policy_older_days", 365, save=False)
     host.set_config("archive_policy_exclude_tags", "keep", save=False)
     j = client.post("/api/archive/policy/run", json={}).get_json()
@@ -94,7 +114,7 @@ def test_policy_archives_old_files_and_respects_exclude_tag(client, upload, host
     assert _archived(client, old) and _archived(client, old)["reason"] == "policy"
     assert _archived(client, kept) is None
     assert _archived(client, fresh) is None
-    assert TAG in read_meta(client, old)["tags"]
+    assert _tagged(host, old)
     # a second run archives nothing new
     assert client.post("/api/archive/policy/run", json={}).get_json()["archived"] == 0
 
@@ -102,7 +122,8 @@ def test_policy_archives_old_files_and_respects_exclude_tag(client, upload, host
 def test_policy_by_tag_skips_album_members(client, upload, host, settings):
     tagged = upload("arc_tagged.png", seed=18)
     in_album = upload("arc_in_album.png", seed=19)
-    host.update_file([tagged, in_album], add={"tags": ["junk"]})
+    for fn in (tagged, in_album):
+        assert host.get_service("tagging").add(fn, ["junk"])["success"]
     host.db().execute("INSERT OR IGNORE INTO albums(name, description, cover, created) VALUES(?,?,?,?)",
                       ("arc_test_album", "", "", time.time()))
     host.db().execute("INSERT OR IGNORE INTO album_members(album, rel_path, added) VALUES(?,?,?)",
@@ -172,7 +193,7 @@ def test_pack_restore_and_repack(client, upload, host, settings):
         assert host.core.get_file_row(fn) is not None
         assert _row(host, "archive_members", fn) is None
         assert _row(host, "archived", fn) is None
-        assert TAG not in read_meta(client, fn)["tags"]
+        assert not _tagged(host, fn)
         assert _listed(client, fn)
     pack = host.db().execute("SELECT * FROM archive_packs WHERE id=?", (pack["id"],)).fetchone()
     assert pack["live"] == 1 and pack["files"] == 3

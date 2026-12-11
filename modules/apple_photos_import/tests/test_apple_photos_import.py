@@ -6,7 +6,7 @@ than the keep window, and not a favourite; an expired session asks to sign in.""
 import os, time, zipfile
 from datetime import datetime, timedelta, timezone
 import pytest
-from cimtest import png_bytes, read_meta
+from cimtest import png_bytes, read_tags
 from modules.fetch.tests.importtest import imports, ledger, run_source  # noqa: F401
 
 import modules.apple_photos_import.module as apple_mod
@@ -35,11 +35,11 @@ def test_apple_export(client, app, imports):
     assert run_source(client, app, "apple_export", sid)["status"] == "done"
     one = ledger(app, "apple_export", "IMG_0001.png")
     assert one["status"] == "done" and one["d_original"] == "2021-06-05" and one["rel_path"].startswith("apple-photos/2021/")
-    assert "favorite" in read_meta(client, one["rel_path"])["tags"]
+    assert "general:favorite" in _tags(client, one["rel_path"])
     assert "Summer" in app._file_albums(one["rel_path"])
     assert ledger(app, "apple_export", "IMG_0002.png")["status"] == "skipped"          # Recently Deleted
     three = ledger(app, "apple_export", "IMG_0003.png")
-    assert "hidden" in read_meta(client, three["rel_path"])["tags"]
+    assert "general:hidden" in _tags(client, three["rel_path"])
     mov = ledger(app, "apple_export", "IMG_0003.mov")
     assert mov["status"] == "done" and "Summer" in app._file_albums(mov["rel_path"])   # live video follows its still
 
@@ -47,6 +47,11 @@ def test_apple_export(client, app, imports):
 # -- live iCloud, faked -------------------------------------------------------
 OLD = datetime.now(timezone.utc) - timedelta(days=400)
 NEW = datetime.now(timezone.utc) - timedelta(days=2)
+
+
+def _tags(client, rel):
+    """! @brief A file's tag texts as the tagging module reads them ("general:favorite")."""
+    return {t["tag"] for t in read_tags(client, rel)}
 
 
 class Asset:
@@ -158,7 +163,7 @@ def test_icloud_sign_in_import_and_purge(client, app, imports, icloud):
     run_source(client, app, "icloud", sid)
     one = ledger(app, "icloud", "IMG_1.png")
     assert one["status"] == "done" and "Trip" in app._file_albums(one["rel_path"])
-    assert "hidden" in read_meta(client, ledger(app, "icloud", "IMG_H.png")["rel_path"])["tags"]
+    assert "general:hidden" in _tags(client, ledger(app, "icloud", "IMG_H.png")["rel_path"])
     assert ledger(app, "icloud", "IMG_4.MOV")["status"] == "done"
     assert not any(a.deleted for a in icloud.assets.values())           # first run: still ingesting, nothing purged
 

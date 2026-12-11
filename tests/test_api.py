@@ -3,7 +3,7 @@
 files via the `upload` fixture, which deletes them afterwards."""
 import io, os
 import pytest
-from cimtest import png_bytes
+from cimtest import png_bytes, read_tags
 
 
 def _read(client, fn):
@@ -12,9 +12,9 @@ def _read(client, fn):
     return r.get_json()["metadata"]
 
 
-def _write(client, fn, tags=None, desc="", regions=None):
-    r = client.post("/api/metadata", json={"filename": fn, "action": "write",
-                                            "tags": tags or [], "description": desc,
+def _write(client, fn, desc="", regions=None):
+    """! @brief Write the core fields (tags belong to the tagging module: modules/tagging/tests)."""
+    r = client.post("/api/metadata", json={"filename": fn, "action": "write", "description": desc,
                                             "regions": regions or []})
     assert r.get_json()["success"]
 
@@ -59,42 +59,28 @@ def test_upload_rejects_missing_file(client):
 
 def test_metadata_write_read(client, upload):
     fn = upload(seed=2)
-    _write(client, fn, ["cat", "?dog"], "hello", [BOX])
+    _write(client, fn, "hello", [BOX])
     m = _read(client, fn)
-    assert m["tags"] == ["cat", "?dog"] and m["description"] == "hello"
+    assert m["description"] == "hello"
     assert m["regions"][0]["region_type"] == "person" and m["regions"][0]["region_name"] == ""
-    assert _lst(client, q="cat")["total"] == 1
+    assert _lst(client, q="hello")["total"] == 1
     assert _lst(client, q="zzz")["total"] == 0
-    assert _lst(client, q="is:tagunconfirmed")["total"] == 1
     assert _lst(client, q="is:unconfirmed")["total"] == 1
     r = client.post("/api/metadata", json={"filename": "../etc/passwd", "action": "read"})
     assert r.get_json()["success"] is False
 
 
-def test_tag_review_flow(client, upload):
+def test_metadata_write_leaves_tags_to_the_tagging_module(client, upload):
+    """! @brief The core editor write no longer takes tags: a `tags` field is ignored and
+    the file's tags (the tagging module's) are kept."""
     fn = upload(seed=3)
-    _write(client, fn, ["?dog", "cat"])
-    j = client.post("/api/tag_review", json={"filename": fn, "tag": "dog", "action": "accept"}).get_json()
-    assert j["tags"] == ["dog", "cat"] and j["remaining_unconfirmed_tags"] == 0
-    j = client.post("/api/tag_review", json={"filename": fn, "tag": "cat", "action": "unconfirm"}).get_json()
-    assert "?cat" in j["tags"]
-    j = client.post("/api/tag_review", json={"filename": fn, "tag": "cat", "action": "reject"}).get_json()
-    assert j["tags"] == ["dog"]
-    j = client.post("/api/tag_review", json={"filename": fn, "tag": "new", "action": "accept"}).get_json()
-    assert "new" in j["tags"]                                        # unknown tag is added
-    _write(client, fn, ["?a", "?b"])
-    j = client.post("/api/confirm_all_tags", json={"filename": fn}).get_json()
-    assert j["confirmed"] == 2 and _read(client, fn)["tags"] == ["a", "b"]
-    assert client.post("/api/tag_review", json={"filename": fn, "tag": "", "action": "accept"}).get_json()["success"] is False
-
-
-def test_bulk_tag(client, upload):
-    a, b = upload("a.png", seed=4), upload("b.png", seed=5)
-    r = client.post("/api/bulk_tag", json={"filenames": [a, b], "tags": ["shared", " "]})
+    assert client.post("/api/tagging/set", json={"filename": fn, "tags": ["cat"]}).get_json()["success"]
+    r = client.post("/api/metadata", json={"filename": fn, "action": "write", "tags": ["dog"],
+                                            "description": "d", "regions": []})
     assert r.get_json()["success"]
-    assert "shared" in _read(client, a)["tags"] and "shared" in _read(client, b)["tags"]
-    assert _lst(client, q="shared")["total"] == 2
-    assert client.post("/api/bulk_tag", json={"filenames": [], "tags": ["x"]}).get_json()["success"] is False
+    assert [t["tag"] for t in read_tags(client, fn)] == ["general:cat"]
+    assert _read(client, fn)["tags"] == ["general:cat"]              # the tagging enricher's field
+    assert client.post("/api/bulk_tag", json={"filenames": [fn], "tags": ["x"]}).status_code == 404
 
 
 def test_bulk_runs_in_background_past_inline_budget(client, upload, app, monkeypatch):
@@ -104,7 +90,8 @@ def test_bulk_runs_in_background_past_inline_budget(client, upload, app, monkeyp
     import time
     monkeypatch.setattr(app, "BULK_INLINE_MAX", 1)
     files = [upload(f"bg{i}.png", seed=40 + i) for i in range(3)]
-    r = client.post("/api/bulk_tag", json={"filenames": files + ["nope.png"], "tags": ["bgtag"]}).get_json()
+    # tagging's bulk route runs on the core's run_bulk
+    r = client.post("/api/tagging/bulk", json={"filenames": files + ["nope.png"], "add": ["bgtag"]}).get_json()
     assert r["success"] and r["background"] and r["job"]["total"] == 3
     jid = r["job"]["id"]
     for _ in range(200):
@@ -113,10 +100,10 @@ def test_bulk_runs_in_background_past_inline_budget(client, upload, app, monkeyp
             break
         time.sleep(0.05)
     assert not j["running"] and j["done"] == 3 and j["errors"] == ["nope.png"]
-    assert all("bgtag" in _read(client, f)["tags"] for f in files)
+    assert all("general:bgtag" in [t["tag"] for t in read_tags(client, f)] for f in files)
     assert client.get("/api/job/zzz").status_code == 404
     # under the budget it is still inline, with the old reply shape
-    r = client.post("/api/bulk_untag", json={"filenames": files[:1], "tags": ["bgtag"]}).get_json()
+    r = client.post("/api/tagging/bulk", json={"filenames": files[:1], "remove": ["bgtag"]}).get_json()
     assert r["success"] and not r["background"] and r["updated"] == 1
 
 
@@ -169,12 +156,12 @@ def test_albums(client, upload):
 
 def test_folders_move_delete(client, upload):
     fn = upload("mv.png", seed=10)
-    _write(client, fn, ["keepme"])
+    _write(client, fn, "keepme")
     assert client.post("/api/move", json={"filename": fn, "new_folder": "sub/deep"}).get_json()["success"]
     new = "sub/deep/mv.jxl"
     assert os.path.exists(os.path.join("media", new)) and not os.path.exists(os.path.join("media", fn))
     assert os.path.exists(os.path.join("media", "sub/deep/mv.xmp"))   # sidecar travels
-    assert _read(client, new)["tags"] == ["keepme"]
+    assert _read(client, new)["description"] == "keepme"
     assert _lst(client, folder="sub/deep")["total"] == 1
     paths = {f["path"] for f in client.get("/api/folders").get_json()["folders"]}
     assert any("sub" in p for p in paths)
@@ -235,29 +222,21 @@ def test_settings_and_models(client):
     assert client.get("/api/workers").status_code == 200
 
 
-def test_bulk_query_tag_untag_and_dims(client, upload):
+def test_bulk_query_and_dims(client, upload):
     a = upload("bulk_a.png", seed=21, folder="bulkq")
     b = upload("bulk_b.png", seed=22, folder="bulkq")
-    _write(client, a, ["cat", "?dog"])
-    _write(client, b, ["dog"])
-    # tag: is an exact match on the bare name (sentinel-insensitive)
-    assert {f["filename"] for f in _lst(client, q="tag:dog", folder="bulkq")["files"]} == {a, b}
-    assert {f["filename"] for f in _lst(client, q="tag:cat", folder="bulkq")["files"]} == {a}
-    assert {f["filename"] for f in _lst(client, q="-tag:cat", folder="bulkq")["files"]} == {b}
-    assert _lst(client, q="tag:ca", folder="bulkq")["total"] == 0
+    _write(client, a, "cat dog")
+    _write(client, b, "dog")
     # min/max = shorter/longer side (fixtures are 48x32); colon optional
     assert _lst(client, q="min<40", folder="bulkq")["total"] == 2
     assert _lst(client, q="min:<30", folder="bulkq")["total"] == 0
     assert _lst(client, q="max>=48", folder="bulkq")["total"] == 2
     # list_all is the unpaged id set for the same query
-    j = client.get("/api/list_all", query_string={"q": "tag:dog", "folder": "bulkq"}).get_json()
+    j = client.get("/api/list_all", query_string={"q": "dog", "folder": "bulkq"}).get_json()
     assert j["success"] and set(j["filenames"]) == {a, b}
+    j = client.get("/api/list_all", query_string={"q": "cat", "folder": "bulkq"}).get_json()
+    assert j["success"] and set(j["filenames"]) == {a}
     assert client.get("/api/list_all", query_string={"q": "sem:x"}).get_json()["success"] is False
-    # bulk_untag strips by bare name, confirmed or not
-    j = client.post("/api/bulk_untag", json={"filenames": [a, b], "tags": ["dog"]}).get_json()
-    assert j["success"] and j["updated"] == 2
-    assert _read(client, a)["tags"] == ["cat"] and _read(client, b)["tags"] == []
-    assert _lst(client, q="tag:dog", folder="bulkq")["total"] == 0
 
 def test_next_page_reuses_the_module_results_of_the_first(app, client, monkeypatch):
     """Paging doesn't ask every search provider (music, books) for its whole result set

@@ -8,8 +8,10 @@ Pulls a user's whole Immich library over the Immich REST API with an API key
     checksum after download (a truncated transfer is retried, not ingested);
   * capture date with its time zone, GPS, description - written only where
     the file itself carries none, so the camera's EXIF always wins;
-  * albums (owned and shared-with-you) as albums, tags as tags;
-  * named people with their face boxes as confirmed face regions;
+  * albums (owned and shared-with-you) as albums, tags as tags (handed to the
+    tagging module by the upload, with their hierarchy; skipped while it is off);
+  * named people with their face boxes as confirmed face regions, their names
+    as tags in the people namespace;
   * favourite / archived as tags; trashed and locked assets are skipped;
   * the video half of a live photo, next to its still, with the same date.
 
@@ -151,14 +153,15 @@ class Immich:
         return out
 
     def tag_map(self):
-        """! @brief asset id -> [tag values] (hierarchical tags keep their 'a/b' path)."""
+        """! @brief asset id -> [tag texts]: Immich's hierarchical 'a/b' becomes the tagging
+        module's level separator 'a|b' (default namespace general)."""
         try:
             tags = self._json("GET", ["/tags", "/tag"])
         except ApiError:
             return {}
         out = {}
         for t in tags or []:
-            label = t.get("value") or t.get("name") or ""
+            label = "|".join(p.strip() for p in str(t.get("value") or t.get("name") or "").split("/") if p.strip())
             if not label:
                 continue
             for a in self.search({"tagIds": [t["id"]]}):

@@ -183,7 +183,7 @@ def region_at(regions, px, py, fx, fy, fw, fh):
 
 
 def tag_list(tags):
-    """! @brief Stored tags ("?" prefix: unconfirmed, common.TAG_UNCONF) -> [(name, confirmed)]."""
+    """! @brief A region's stored region_tags ("?" prefix: unconfirmed) -> [(name, confirmed)]."""
     out = []
     for t in tags or []:
         t = t.get("name", "") if isinstance(t, dict) else str(t)
@@ -192,5 +192,5 @@ def tag_list(tags):
 
 
 def stored_tags(pairs):
-    """! @brief [(name, confirmed)] -> the stored form (unconfirmed keep their "?")."""
+    """! @brief [(name, confirmed)] -> a region's stored region_tags (unconfirmed keep their "?")."""
     return [n if ok else "?" + n for n, ok in pairs]

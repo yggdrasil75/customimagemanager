@@ -4,11 +4,15 @@ gallery-dl knows here, and one site's login, field mapping and extra options in 
 form - drawn by the web page and the desktop app alike.
 
 A field's mapping is a select (ignore, tags, description, regions, an EXIF tag, an
-XMP property) with a tag prefix shown for "tags" and a token for "XMP property".
+XMP property) with a tagging namespace shown for "tags" (saved as "tags:<ns>") and a
+token for "XMP property". The namespaces are the tagging module's; while it is off the
+"tags" mapping is kept but writes nothing.
 """
 from flask import jsonify, request
 
 from modules import ui_kit as ui
+
+from . import gdl
 
 BASE_TARGETS = [["ignore", "Ignore"], ["tags", "Tags"], ["description", "Description"],
                 ["regions", "Regions (translation/note boxes)"]]
@@ -30,17 +34,35 @@ def guess(field):
     return "ignore"
 
 
-def mapping_fields(rec, exif_tags):
-    """! @brief The mapping inputs for a site's known, not hidden, fields."""
+def ns_options(namespaces, mapping=None):
+    """! @brief The namespace choices of a "tags" mapping: as the source wrote them (a known
+    namespace prefix kept, else general), each tagging namespace, and any namespace a saved
+    mapping names that the tagging module does not list (so a save keeps it).
+    @param namespaces  the tagging module's namespaces ([] while it is off)."""
+    opts = [["", "As written (general)"]] + [[n, n] for n in namespaces]
+    have = {o[0].casefold() for o in opts}
+    for t in (mapping or {}).values():
+        ns = gdl.tag_namespace(t)
+        if ns and ns.casefold() not in have:
+            have.add(ns.casefold())
+            opts.append([ns, ns])
+    return opts
+
+
+def mapping_fields(rec, exif_tags, namespaces=(), mapping=None):
+    """! @brief The mapping inputs for a site's known, not hidden, fields.
+    @param namespaces  the tagging module's namespaces, for the "tags" target's namespace.
+    @param mapping     the site's saved mapping {field: target}."""
     targets = BASE_TARGETS + [["exif:" + t, "EXIF " + t] for t in exif_tags] + [[XMP, "XMP property..."]]
+    spaces = ns_options(namespaces, mapping)
     out = []
     hide = set(rec.get("hidden") or [])
     for f in rec.get("fields") or []:
         if f in hide:
             continue
         out.append(ui.field("map:" + f, f, "select", options=targets, group="Field mapping"))
-        out.append(ui.field("pfx:" + f, "  tag prefix", placeholder="character:", group="Field mapping",
-                            show={"map:" + f: ["tags"]}))
+        out.append(ui.field("ns:" + f, "  tag namespace", "select", options=spaces, default="",
+                            group="Field mapping", show={"map:" + f: ["tags"]}))
         out.append(ui.field("xmp:" + f, "  XMP property", placeholder="Xmp.dc.creator", group="Field mapping",
                             show={"map:" + f: [XMP]}))
     return out
@@ -54,7 +76,7 @@ def mapping_values(rec, saved, offered):
         if t.startswith("xmp:"):
             vals.update({"map:" + f: XMP, "xmp:" + f: t[4:]})
         elif t == "tags" or t.startswith("tags:"):
-            vals.update({"map:" + f: "tags", "pfx:" + f: t[5:] if t.startswith("tags:") else ""})
+            vals.update({"map:" + f: "tags", "ns:" + f: gdl.tag_namespace(t)})
         else:
             vals["map:" + f] = t if t in offered else "ignore"
     return vals
@@ -71,8 +93,8 @@ def read_mapping(body):
             tok = str(body.get("xmp:" + f) or "").strip()
             out[f] = "xmp:" + tok if tok else "ignore"
         elif v == "tags":
-            p = str(body.get("pfx:" + f) or "").strip()
-            out[f] = "tags:" + p if p else "tags"
+            ns = gdl.tag_namespace("tags:" + str(body.get("ns:" + f) or ""))
+            out[f] = "tags:" + ns if ns else "tags"
         else:
             out[f] = v or "ignore"
     return out
@@ -100,7 +122,9 @@ def register(host, k):
         offered = {t[0] for t in BASE_TARGETS} | {"exif:" + t for t in tags}
         fields = [ui.field("hidden", "Hide fields", "checks",
                            options=[[f, f] for f in pub["fields"]], group="Fields")] if pub["fields"] else []
-        fields += mapping_fields({"fields": pub["fields"], "hidden": pub["hidden"]}, tags)
+        tg = host.get_service("tagging")
+        fields += mapping_fields({"fields": pub["fields"], "hidden": pub["hidden"]}, tags,
+                                 tg.namespaces() if tg is not None else [], pub["mapping"])
         vals = {"site": site, "method": a["method"], "username": a["username"], "password": "",
                 "cookies_text": "", "browser": a["browser"] or "firefox", "opts": "\n".join(pub["opts"]),
                 "hidden": list(pub["hidden"]), **mapping_values(pub, pub["mapping"], offered)}

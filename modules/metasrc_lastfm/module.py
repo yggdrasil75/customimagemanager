@@ -2,7 +2,8 @@
 @brief Last.fm - music metadata source (API key required)."""
 MANIFEST = {
     "id": "metasrc_lastfm", "name": "Last.fm (music)", "version": "1.0.0",
-    "description": "Track metadata from last.fm: title, artist, album, top tags as genre. "
+    "description": "Track metadata from last.fm: title, artist, album, top tags as genre "
+                   "(and as genre tags, with the tagging module). "
                    "Needs a Last.fm API key.",
     "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
     "default_enabled": False,
@@ -37,9 +38,11 @@ def register(host):
     def detail(tid):
         artist, _, name = tid.partition("\t")
         t = _call("track.getInfo", artist=artist, track=name).get("track") or {}
+        top = [x["name"] for x in (t.get("toptags") or {}).get("tag", []) if x.get("name")]
+        # the top tags: the genre field's text, and the tagging module's genre tags
         return {"album": (t.get("album") or {}).get("title", ""),
                 "albumartist": (t.get("album") or {}).get("artist", ""),
-                "genre": ", ".join(x["name"] for x in (t.get("toptags") or {}).get("tag", [])[:3])}
+                "genre": ", ".join(top[:3]), "tags": {"genre": top[:5]}}
 
     reg.register({"id": "lastfm", "label": "Last.fm", "kind": "music",
                   "available": lambda: bool(host.config.get("metasrc_lastfm_key")),

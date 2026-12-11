@@ -51,8 +51,8 @@ def songs(app, host):
 
 
 def _ml():
-    from modules.music import music_lib
-    return music_lib
+    from modules.music_metadata import audio_tags
+    return audio_tags
 
 
 def _art_row(app, rel):

@@ -2,14 +2,15 @@
 @brief The right pane (templates/partials/controls_pane.html): the controls tabs,
 the first being the editor of the open file, in the web page's order: the file's
 actions (ext area editor_actions + Delete), its albums, the flag banner, the
-regions with the region editor, tags (unconfirmed ones to confirm), the
+regions with the region editor, the
 description (ext area description_tools), the AI picker, the modules' AI tools
 (ext area ai_tools), Reconcile and the status line. Edits save by themselves a
 moment after the last change (gallery.js triggerAutosave).
 
 Module controls tabs that are declared panels (add_panel place "controls") are drawn
 here (panels.py); a pane a module draws with its own page script shows the panel it
-declared for the desktop, else offers the web app.
+declared for the desktop, else offers the web app. Tags are not the core's: a tagging
+module, when one is on, declares its own controls panel, drawn here like any other.
 """
 
 import webbrowser
@@ -26,7 +27,7 @@ MUTED = (140, 146, 158)
 
 
 class ControlsPane:
-    """! @brief The right pane; edits the app's open file (app.current, app.regions, app.tags)."""
+    """! @brief The right pane; edits the app's open file (app.current, app.regions)."""
 
     def __init__(self, app):
         self.app = app
@@ -80,14 +81,6 @@ class ControlsPane:
                                    callback=lambda s, v: self.add_region_tags(v))
                 dpg.add_input_text(tag="region_desc", multiline=True, height=50, width=-1, hint="region description",
                                    callback=lambda s, v: self.region_field("region_description", v))
-            with dpg.group(horizontal=True):
-                dpg.add_text("Tags", color=MUTED)
-                dpg.add_text("", tag="tag_count", color=MUTED)
-                dpg.add_button(label="Confirm all", tag="btn_confirm_all_tags", small=True, show=False,
-                               callback=self.confirm_all_tags)
-            dpg.add_group(tag="tag_list")
-            dpg.add_input_text(tag="tag_add_input", hint="add tag(s), comma separated", width=-1, on_enter=True,
-                               callback=lambda s, v: self.add_tags(v))
             with dpg.group(horizontal=True):
                 dpg.add_text("Description", color=MUTED)
                 dpg.add_group(tag="description_tools", horizontal=True)
@@ -165,7 +158,6 @@ class ControlsPane:
         if flag:
             dpg.set_value("flag_banner", "Flagged: " + str((flag or {}).get("reason") or "for deletion"))
         self.refresh_albums()
-        self.render_tags()
         self.render_regions()
         self.close_region_editor()
         dpg.set_value("status_text", "Ready")
@@ -214,65 +206,12 @@ class ControlsPane:
 
     def ready(self):
         """! @brief True once the open file's metadata is in: an edit before that would be
-        overwritten by it, or (saved first) would replace the tags the file has."""
-        if self.app.current and "tags" in self.app.meta:
+        overwritten by it, or (saved first) would replace the description and regions the
+        file has."""
+        if self.app.current and self.app.meta_for == self.app.current:
             return True
         dpg.set_value("status_text", "loading the file..." if self.app.current else "open a file first")
         return False
-
-    # -- tags ---------------------------------------------------------------------------------
-    def render_tags(self):
-        a = self.app
-        dpg.delete_item("tag_list", children_only=True)
-        row = None
-        for i, (name, ok) in enumerate(a.tags):
-            if i % 3 == 0:
-                row = dpg.add_group(horizontal=True, parent="tag_list")
-            if not ok:
-                dpg.add_button(label="? " + name, small=True, parent=row,
-                               callback=lambda s, _, u=i: self.confirm_tag(u))
-                dpg.bind_item_theme(dpg.last_item(), a.theme_amber)
-            else:
-                dpg.add_button(label=name, small=True, parent=row, enabled=False)
-            dpg.add_button(label="x", small=True, parent=row, callback=lambda s, _, u=i: self.remove_tag(u))
-        unconf = sum(1 for _, ok in a.tags if not ok)
-        dpg.set_value("tag_count", "{}{}".format(len(a.tags), " ({} to confirm)".format(unconf) if unconf else ""))
-        dpg.configure_item("btn_confirm_all_tags", show=unconf > 0)
-
-    def add_tags(self, text):
-        if not self.ready():
-            return
-        a = self.app
-        have = {n for n, _ in a.tags}
-        for t in schema.parse_tags(text):
-            if t not in have:
-                a.tags.append((t, True))
-        dpg.set_value("tag_add_input", "")
-        self.render_tags()
-        self.changed()
-
-    def confirm_tag(self, i):
-        if not self.ready():
-            return
-        a = self.app
-        a.tags[i] = (a.tags[i][0], True)
-        self.render_tags()
-        self.changed()
-
-    def confirm_all_tags(self):
-        if not self.ready():
-            return
-        a = self.app
-        a.tags = [(n, True) for n, _ in a.tags]
-        self.render_tags()
-        self.changed()
-
-    def remove_tag(self, i):
-        if not self.ready():
-            return
-        del self.app.tags[i]
-        self.render_tags()
-        self.changed()
 
     # -- regions --------------------------------------------------------------------------------
     def render_regions(self):
@@ -417,15 +356,13 @@ class ControlsPane:
             a.regions += d["regions"]
             self.render_regions()
             a.viewer.redraw()
-        if d.get("tags"):
-            have = {n for n, _ in a.tags}
-            a.tags += [p for p in layout.tag_list(d["tags"]) if p[0] not in have]
-            self.render_tags()
         if d.get("description"):
             cur = (dpg.get_value("meta_desc") or "").strip()
             dpg.set_value("meta_desc", (cur + "\n\n" if cur else "") + d["description"])
-        if d.get("regions") or d.get("tags") or d.get("description"):
+        if d.get("regions") or d.get("description"):
             self.changed()
+        # what a module wrote to the file itself (tags, ...) shows in its own panels
+        self.file_opened()
 
     # -- saving -----------------------------------------------------------------------------------
     def changed(self):
@@ -442,13 +379,13 @@ class ControlsPane:
         a.after(AUTOSAVE, lambda: mine == self._save_seq and self.save())
 
     def save(self):
-        """! @brief Write the open file's tags, description and regions now."""
+        """! @brief Write the open file's description and regions now."""
         a = self.app
         if not self.pending or self.pending != a.current:
             self.pending = None
             return
         key, self.pending = self.pending, None
-        payload = {"action": "write", "filename": key, "tags": layout.stored_tags(a.tags),
+        payload = {"action": "write", "filename": key,
                    "description": dpg.get_value("meta_desc") or "", "regions": a.regions}
         dpg.set_value("save_indicator", "saving...")
 
@@ -456,7 +393,7 @@ class ControlsPane:
             ok = schema.reply_ok(r)
             dpg.set_value("save_indicator", "saved" if ok else "save failed: " + str(r.get("error") or ""))
             if ok:
-                a.gallery.update_entry(key, tags=payload["tags"], description=payload["description"])
+                a.gallery.update_entry(key, description=payload["description"])
         a.bg(lambda: a.client.post("/api/metadata", payload), done)
 
     def flush(self):

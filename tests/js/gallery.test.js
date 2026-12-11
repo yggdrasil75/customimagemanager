@@ -5,7 +5,7 @@ const $ = id => b.document.getElementById(id);
 test("renderGallery builds one tile per file, books/comics excluded from selection set", () => {
   b.run(`renderGallery([
     {filename:"a.jxl",kind:"image",width:10,height:10,tags:[],description:""},
-    {filename:"b.jxl",kind:"image",width:10,height:10,tags:["?x"],description:""},
+    {filename:"b.jxl",kind:"image",width:10,height:10,tags:["general:x"],description:""},
     {kind:"comic",folder:"c",title:"C",page_count:3,cover:"",width:1,height:2},
     {kind:"book",rel_path:"b.epub",has_cover:false,book_kind:"book",title:"B",tags:[],fmt:"epub"}])`);
   const tiles = $("gallery_grid").querySelectorAll(".gallery-item");
@@ -36,14 +36,15 @@ test("_stripDateTokens drops date:* tokens only", () => {
   assert.deepEqual([...b.val(`_stripDateTokens("cat date:2024 is:tagged modified:>2023")`)], ["cat", "is:tagged"]);
 });
 
-test("selectFile reads metadata and populates tags/regions/description", async () => {
+test("selectFile reads metadata and populates regions/description (no core tags)", async () => {
   b.api.on("POST /api/metadata", c => c.body.action === "read"
-    ? { success: true, metadata: { tags: ["cat", "?dog"], description: "hello", regions: [{ class_name: "person", region_type: "person", region_name: "", cx: .5, cy: .5, w: .4, h: .8, confirmed: false, region_tags: [] }], albums: [] } }
+    ? { success: true, metadata: { description: "hello", regions: [{ class_name: "person", region_type: "person", region_name: "", cx: .5, cy: .5, w: .4, h: .8, confirmed: false, region_tags: [] }], albums: [] } }
     : { success: true });
   b.run(`selectFile("pic.jxl")`);
   await b.tick(30);
   assert.equal(b.run("window.currentFile"), "pic.jxl");
-  assert.deepEqual(b.val("currentTags"), ["cat", "?dog"]);
+  assert.equal(b.run(`typeof currentTags`), "undefined");
+  assert.equal(b.run(`typeof setTags`), "undefined");
   assert.equal(b.val("currentRegions").length, 1);
   assert.equal($("meta_desc").value, "hello");
   assert.equal(b.api.last("/api/metadata", "POST").body.filename, "pic.jxl");
@@ -61,14 +62,35 @@ test("selectAllMatching pulls the whole result set into the selection", async ()
 });
 
 test("bulk POSTs with many filenames are chunked and the replies merged", async () => {
-  b.api.on("POST /api/bulk_tag", c => ({ success: true, updated: c.body.filenames.length, errors: [] }));
-  b.run(`selectedFiles.clear(); for(let i=0;i<450;i++) selectedFiles.add("f"+i+".jxl");
-         document.getElementById('bulk_tag_input').value="zz"; applyBulkTag();`);
+  b.api.on("POST /api/bulk_box", c => ({ success: true, done: c.body.filenames.length, boxed: 1, errors: [] }));
+  b.run(`selectedFiles.clear(); for(let i=0;i<450;i++) selectedFiles.add("f"+i+".jxl"); bulkBox();`);
   await b.tick(30);
-  const calls = b.api.find("/api/bulk_tag", "POST");
+  const calls = b.api.find("/api/bulk_box", "POST");
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map(c => c.body.filenames.length), [200, 200, 50]);
-  assert.equal(calls[0].body.tags[0], "zz");
+  b.run(`selectedFiles.clear()`);
+});
+
+test("autosave POSTs the write packet once, debounced, without tags", async () => {
+  b.api.reset();
+  b.run(`window.currentFile="x.jxl"; currentRegions=[]; document.getElementById("meta_desc").value="d";
+         triggerAutosave(); triggerAutosave();`);
+  assert.equal($("save_indicator").innerText, "Saving...");
+  await b.tick(1000);
+  const w = b.api.find("/api/metadata", "POST");
+  assert.equal(w.length, 1);
+  assert.equal(w[0].body.action, "write");
+  assert.equal(w[0].body.filename, "x.jxl");
+  assert.equal(w[0].body.description, "d");
+  assert.ok(!("tags" in w[0].body));
+  assert.equal($("save_indicator").innerText, "✓ Saved");
+});
+
+test("the core page draws no tag box, bulk tag input or tag badge", () => {
+  for (const id of ["tag_list", "tag_add_input", "meta_tags", "bulk_tag_input", "bulk_untag_input"])
+    assert.equal($(id), null, id);
+  b.run(`renderGallery([{filename:"t.jxl",kind:"image",width:10,height:10,tags:["general:a","general:b"],description:""}])`);
+  assert.equal($("gallery_grid").querySelector(".tag-badge"), null);
 });
 test("the bulk bar follows the selection even when a caller skips refreshSelectionUI", async () => {
   b.run(`selectedFiles.clear(); selectedFiles.add("a.jxl"); selectedFiles.add("b.jxl");`);

@@ -3,9 +3,9 @@
 taken time, position, place, people, tags, albums and owner, plus embeddings.
 
 Everything is read in bulk from the DB tables the core and other modules keep
-(files, geo / places from map, face_regions from people, image_embeddings from
-embedding); a table that isn't there (its module is off) just leaves the field
-empty, so the pipeline degrades instead of failing.
+(files, geo / places from map, face_regions from people, tags from the tagging service,
+image_embeddings from embedding); a table that isn't there (its module is off) just
+leaves the field empty, so the pipeline degrades instead of failing.
 """
 
 import json
@@ -34,7 +34,14 @@ def _list(v):
                 out = [out]
         except (TypeError, ValueError):
             out = str(v).split(",")
-    return [str(x).strip().lstrip("?") for x in out if str(x).strip().lstrip("?")]
+    return [str(x).strip() for x in out if str(x).strip()]
+
+
+def tag_display(text):
+    """! @brief A tagging module tag ("ns:a|b") as the pipeline shows it: a general tag by
+    its name alone ("general:beach" -> "beach"), any other with its namespace."""
+    text = str(text or "").strip()
+    return text[len("general:"):] if text.casefold().startswith("general:") else text
 
 
 class Library:
@@ -87,14 +94,14 @@ class Library:
         buckets = TAKEN + (FILE_TIMES if self.use_file_dates else ())
         cols = ", ".join("%s_epoch" % c for c in buckets)
         rows = self.db.execute(
-            "SELECT rel_path, media_kind, rating, tags, albums, persons, %s FROM files WHERE rel_path IN %s"
+            "SELECT rel_path, media_kind, rating, albums, persons, %s FROM files WHERE rel_path IN %s"
             % (cols, self._in(rels)), rels).fetchall()
         for r in rows:
             t = next((r["%s_epoch" % c] for c in buckets if r["%s_epoch" % c] is not None), None)
             rel = r["rel_path"]
             self._items[rel] = {
                 "rel": rel, "t": t, "lat": None, "lon": None, "place": {},
-                "people": _list(r["persons"]), "tags": _list(r["tags"]),
+                "people": _list(r["persons"]), "tags": [],
                 "kind": r["media_kind"] or "image", "rating": r["rating"],
                 "folder": rel.rsplit("/", 1)[0] if "/" in rel else "",
                 "albums": _list(r["albums"]), "owner": self._owner_of(rel)}
@@ -111,6 +118,16 @@ class Library:
                 it["place"] = {k: r[k] for k in ("city", "admin1", "country", "cc") if r[k]}
                 if it["lat"] is None and r["lat"] is not None:
                     it.update(lat=r["lat"], lon=r["lon"])
+        tg = self.host.get_service("tagging")
+        if tg is not None:
+            # every file's tags from the tagging index in one read: general tags by name,
+            # the rest as "ns:path"
+            for rel, recs in tg.get_many(found).items():
+                tags = self._items[rel]["tags"]
+                for t in recs:
+                    name = tag_display(t["tag"])
+                    if name and name not in tags:
+                        tags.append(name)
         if self.has("face_regions"):
             for r in self.db.execute("SELECT rel_path, name FROM face_regions WHERE name != '' AND rel_path IN " + q, found):
                 ppl = self._items[r["rel_path"]]["people"]
