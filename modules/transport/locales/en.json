@@ -19,7 +19,7 @@
     },
     "trusted_proxies": {
       "label": "Trusted proxies",
-      "help": "Reverse proxies whose X-Forwarded-For / -Proto headers are believed. Empty: none."
+      "help": "Reverse proxies whose X-Forwarded-For / -Proto headers are believed: addresses, networks (172.16.0.0/12 for Docker) or host names (nginx, proxy.lan). The address the proxy connects to this app FROM, not its public URL. Comma separated. Empty: none."
     },
     "hsts": {
       "label": "HSTS on HTTPS",

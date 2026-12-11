@@ -293,7 +293,18 @@
     if (!Object.keys(_pendingFields).length) return { ok: true };
     const res = await window.postSettings(_pendingFields);
     if (!res.ok) return { ok: false, error: res.error || _t("errors.save_failed") };
-    _pendingFields = {};
+    // The server stores what passes validation and lists the rest under `errors`
+    // (success stays true). Those keys were NOT saved: keep them pending and say why,
+    // so the modal stays open instead of reporting "Saved" for a value it dropped.
+    // ("applied, handler error: ..." means it was stored; only its follow-up failed.)
+    const errs = Object.entries((res.data && res.data.errors) || {})
+      .filter(([, msg]) => !String(msg).startsWith("applied"));
+    const failed = Object.fromEntries(errs.map(([k]) => [k, _pendingFields[k]]));
+    _pendingFields = failed;
+    if (errs.length) {
+      const label = (k) => (_lastFields.find(f => f.key === k) || {}).label || k;
+      return { ok: false, error: errs.map(([k, msg]) => `${label(k)}: ${msg}`).join("; ") };
+    }
     return { ok: true };
   };
   if (window.registerSettingsPersist) window.registerSettingsPersist(window.persistModuleFields);

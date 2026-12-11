@@ -151,6 +151,37 @@ def test_an_admin_cannot_lock_out_their_own_connection(app, host, policy):
 
 
 @pytest.mark.parametrize("raw,want", [
+    ("https://10.0.0.9", "10.0.0.9"), ("http://10.0.0.9:8080/cim/", "10.0.0.9"),
+    ("10.0.0.9:443", "10.0.0.9"), ("[fd00::9]:443", "fd00::9"), ("https://[::1]/", "::1"),
+    ("172.16.0.0/12", "172.16.0.0/12"), ("localhost", "localhost"),
+    ("https://LOCALHOST:8443/x", "localhost"), ("10.0.0.9 10.0.0.9", "10.0.0.9")])
+def test_trusted_proxies_take_urls_and_host_names(host, policy, raw, want):
+    """! @brief What people paste into Trusted proxies: a URL, host:port, a name. Addresses are
+    normalised; a name is kept as a name (re-resolved while running)."""
+    policy(proxies=raw)
+    assert host.config[tm.PROXIES_KEY] == want
+
+
+def test_trusted_proxies_reject_what_cannot_be_used(host, policy):
+    for bad in ("no-such-host.invalid", "https://no-such-host.invalid/", "bad host!"):
+        with pytest.raises(ValueError):
+            host.set_config(tm.PROXIES_KEY, bad, save=False)
+
+
+def test_a_proxy_named_by_host_is_believed(client, policy, monkeypatch):
+    """! @brief A proxy listed by name (a Docker service) is trusted at its resolved address,
+    and a name that stops resolving is skipped without dropping the rest of the list."""
+    PROXY = "172.18.0.7"
+    real = tm._resolve
+    monkeypatch.setattr(tm, "_resolve", lambda h: [ipaddress.ip_network(PROXY)] if h == "nginx" else real(h))
+    policy(policy="local", proxies="nginx")
+    r = get(client, "/api/auth/config", PROXY, {"X-Forwarded-For": NET, "X-Forwarded-Proto": "https"})
+    assert r.status_code == 200 and r.headers.get("Strict-Transport-Security") == tm.HSTS_VALUE
+    nets = tm.parse_networks("nginx, gone.invalid, 10.0.0.1", on_error=lambda m: None)
+    assert [str(n) for n in nets] == [PROXY + "/32", "10.0.0.1/32"]
+
+
+@pytest.mark.parametrize("raw,want", [
     ("::ffff:10.0.0.1", "10.0.0.1"), ("[::1]", "::1"), ("fe80::1%eth0", "fe80::1"), ("nope", None)])
 def test_parse_ip(raw, want):
     ip = tm.parse_ip(raw)

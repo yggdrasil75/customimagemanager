@@ -46,6 +46,7 @@ browser that has seen the HTTPS address never falls back to plain HTTP for it.
 """
 
 import ipaddress
+import re
 import socket
 import threading
 import time
@@ -84,7 +85,9 @@ FIELDS = (
     (NETS_KEY, "Networks treated as local", "text", {
         "help": "VPNs that already encrypt, e.g. 100.64.0.0/10 (Tailscale). Comma separated."}),
     (PROXIES_KEY, "Trusted proxies", "text", {
-        "help": "Reverse proxies whose X-Forwarded-For / -Proto headers are believed. Empty: none."}),
+        "help": "Reverse proxies whose X-Forwarded-For / -Proto headers are believed: addresses, "
+                "networks (172.16.0.0/12 for Docker) or host names (nginx, proxy.lan). The address "
+                "the proxy connects to this app FROM, not its public URL. Comma separated. Empty: none."}),
     (HSTS_KEY, "HSTS on HTTPS", "toggle", {
         "help": "Browsers that saw the HTTPS address keep using HTTPS for it."}),
 )
@@ -110,22 +113,121 @@ def parse_ip(s):
     return ip
 
 
-def parse_networks(text):
-    """! @brief "10.8.0.0/24, 100.64.0.0/10, ::1" (commas, spaces or lines) -> [ip_network].
-    @throws ValueError naming the first entry that isn't an address or a network."""
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9_](?:[a-z0-9_-]{0,62}[a-z0-9_])?"
+                       r"(?:\.[a-z0-9_](?:[a-z0-9_-]{0,62}[a-z0-9_])?)*\.?$")
+
+
+def _entry_host(part):
+    """! @brief The host of one list entry as people paste it: a bare address or network,
+    a host name, host:port, or a URL (https://proxy.lan:443/path) -> "proxy.lan".
+    A network ("10.0.0.0/8") comes back unchanged."""
+    s = str(part or "").strip()
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    s = s.rsplit("@", 1)[-1]                       # user:pass@host
+    if "/" in s:
+        head, tail = s.split("/", 1)
+        # keep a prefix length (10.0.0.0/8, fd00::/8); drop a URL path
+        if not tail.isdigit():
+            s = head
+    if s.startswith("["):                          # [::1]:443
+        return s[1:].split("]", 1)[0]
+    if s.count(":") == 1:                          # host:port (IPv6 has several colons)
+        s = s.split(":", 1)[0]
+    return s
+
+
+def _resolve(host):
+    """! @brief A host name's addresses as single-address networks.
+    @throws ValueError when it doesn't resolve."""
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        infos = []
+    nets = []
+    for info in infos:
+        ip = parse_ip(info[4][0])
+        if ip is not None:
+            n = ipaddress.ip_network(ip)
+            if n not in nets:
+                nets.append(n)
+    if not nets:
+        raise ValueError("host name does not resolve: %r" % host)
+    return nets
+
+
+def _parse_entry(part):
+    """! @brief One entry -> ([ip_network], hostname or None).
+    @throws ValueError when it is neither an address, a network nor a host that resolves."""
+    try:
+        return [ipaddress.ip_network(part, strict=False)], None
+    except ValueError:
+        pass
+    host = _entry_host(part)
+    try:
+        return [ipaddress.ip_network(host, strict=False)], None
+    except ValueError:
+        pass
+    ip = parse_ip(host)
+    if ip is not None:
+        return [ipaddress.ip_network(ip)], None
+    name = host.lower()
+    if not _HOSTNAME.match(name):
+        raise ValueError("not an address, network or host name: %r" % part)
+    return _resolve(name), name.rstrip(".")
+
+
+def parse_networks(text, on_error=None):
+    """! @brief "10.8.0.0/24, 100.64.0.0/10, ::1, nginx, https://proxy.lan" (commas, spaces
+    or lines) -> [ip_network]. Host names and URLs are resolved to their current addresses.
+    @param on_error  fn(message) to skip a bad entry and go on; None raises instead.
+    @throws ValueError naming the first entry that isn't usable (on_error None)."""
     out = []
     for part in str(text or "").replace(",", " ").split():
         try:
-            out.append(ipaddress.ip_network(part, strict=False))
-        except ValueError:
-            raise ValueError("not an address or network: %r" % part)
+            nets, _ = _parse_entry(part)
+        except ValueError as e:
+            if on_error is None:
+                raise
+            on_error(str(e))
+            continue
+        out.extend(n for n in nets if n not in out)
     return out
 
 
+def has_hostnames(text):
+    """! @brief Does the list name a host (whose addresses can change: a container, DHCP)?"""
+    for part in str(text or "").replace(",", " ").split():
+        try:
+            ipaddress.ip_network(part, strict=False)
+            continue
+        except ValueError:
+            pass
+        host = _entry_host(part)
+        try:
+            ipaddress.ip_network(host, strict=False)
+        except ValueError:
+            if parse_ip(host) is None:
+                return True
+    return False
+
+
 def clean_networks(text):
-    """! @brief Settings validator: the list re-joined in a canonical form."""
-    return ", ".join(str(n) if n.num_addresses > 1 else str(n.network_address)
-                     for n in parse_networks(text))
+    """! @brief Settings validator: the list re-joined in a canonical form. Addresses and
+    networks are normalised; a host name (from a URL too) is kept as a name and
+    resolved again while running, so a proxy whose address changes stays trusted.
+    @throws ValueError for an entry that isn't usable (a name that doesn't resolve now)."""
+    out = []
+    for part in str(text or "").replace(",", " ").split():
+        nets, name = _parse_entry(part)
+        if name is not None:
+            item = name
+        else:
+            n = nets[0]
+            item = str(n) if n.num_addresses > 1 else str(n.network_address)
+        if item not in out:
+            out.append(item)
+    return ", ".join(out)
 
 
 def in_any(ip, nets):
@@ -265,21 +367,25 @@ def register(host):
         if prefix not in exempt:
             exempt.append(prefix)
 
-    # parsed lists, re-parsed only when the saved text changes
+    # parsed lists, re-parsed when the saved text changes, and every few minutes when the
+    # list names hosts (a proxy container's address changes when it is recreated)
     cache = {"lock": threading.Lock()}
+    logged = set()
 
     def nets(key):
         raw = host.config.get(key, DEFAULTS[key])
         hit = cache.get(key)
-        if hit is not None and hit[0] == raw:
+        now = time.monotonic()
+        if hit is not None and hit[0] == raw and (not hit[2] or now - hit[3] < OWN_TTL):
             return hit[1]
-        try:
-            parsed = parse_networks(raw)
-        except ValueError as e:             # a hand-edited config file: keep serving, say why
-            log.error("transport: %s: %s" % (key, e))
-            parsed = []
+
+        def bad(msg):                       # a hand-edited file, a host that's down: skip it, say why
+            if (key, msg) not in logged and len(logged) < 64:
+                logged.add((key, msg))
+                log.error("transport: %s: %s" % (key, msg))
+        parsed = parse_networks(raw, on_error=bad)
         with cache["lock"]:
-            cache[key] = (raw, parsed)
+            cache[key] = (raw, parsed, has_hostnames(raw), now)
         return parsed
 
     def policy():
@@ -381,7 +487,8 @@ def _policy_validator(host, tr):
         try:
             if has_request_context() and not request.is_secure:
                 svc_nets = host.config.get(NETS_KEY, "")
-                if not is_local(parse_ip(request.remote_addr), v, parse_networks(svc_nets)):
+                if not is_local(parse_ip(request.remote_addr), v,
+                                parse_networks(svc_nets, on_error=lambda _m: None)):
                     raise ValueError(tr("err.lockout", address=request.remote_addr or "?"))
         except ValueError:
             raise
