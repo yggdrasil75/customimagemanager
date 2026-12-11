@@ -49,7 +49,7 @@ def test_declared_buttons_are_runnable_by_any_front_end(client):
     for b in ui["buttons"]:
         assert b.get("url") or b.get("web_call") or b.get("opens"), b
         if b.get("opens"):
-            assert panels[b["opens"]]["where"]["kind"] == "dialog", b
+            assert panels[b["opens"]]["where"]["kind"] in ("dialog", "drawer"), b
         assert b.get("on_done") in (None, "apply", "refile", "reload", "show_files"), b
 
 
@@ -577,3 +577,35 @@ def test_window_gallery_view_switcher(window):
     assert want <= shown
     g.set_view("grid")
     assert g.list_url() == "/api/list"
+
+
+def test_window_view_strips_drawers_and_tabs(window):
+    """The pieces the module tabs needed, drawn here too: a gallery view's strip above the
+    grid (the archive's counts and Pack now), a drawer at the right edge that the same
+    opener closes, and a view's tabs in a tab bar."""
+    import dearpygui.dearpygui as dpg
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui.get("gallery_views"))
+    g = d.gallery
+    vid = next(p["where"]["arg"] for p in d.module_ui["panels"] if p["where"]["kind"] == "view")
+    g.set_view(vid)
+    assert g.view_strips and _until(d, lambda: len(dpg.get_item_children("gallery_view_strips", 1) or []) > 0)
+    g.set_view("grid")
+    assert not (dpg.get_item_children("gallery_view_strips", 1) or [])
+    spec = {"id": "dr_test", "title": "Drawer", "place": "drawer", "where": {"kind": "drawer", "arg": None},
+            "feature": None, "module_id": "t", "order": 1, "blocks": [{"type": "text", "id": "x", "text": "hi"}]}
+    d.module_ui["panels"].append(spec)
+    v = d.open_panel("dr_test", {"scope": "album"})
+    assert v is not None and dpg.get_item_pos(v.parent)[0] > 0
+    assert d.open_panel("dr_test", {"scope": "file"}) is v and v.extra == {"scope": "file"}
+    assert d.open_panel("dr_test", {"scope": "file"}) is None and not dpg.does_item_exist(v.parent)
+    with dpg.window(tag="tabs_probe"):
+        pass
+    from desktop import panels as dpanels
+    dpanels.draw_blocks(d, "tabs_probe", schema.view_blocks(
+        {"tabs": [{"id": "a", "label": "A", "view": {"lines": ["x"]}}, {"id": "b", "label": "B", "view": {}}]})["blocks"],
+        tabs={"open": "b"})
+    bars = [k for k in dpg.get_item_children("tabs_probe", 1) if dpg.get_item_type(k).endswith("mvTabBar")]
+    assert bars and dpg.get_item_user_data(dpg.get_value(bars[0])) == "b"
+    dpg.delete_item("tabs_probe")

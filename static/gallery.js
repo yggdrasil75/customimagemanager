@@ -411,6 +411,7 @@ function setGalleryView(id){
   host?.classList.toggle('hidden', grid);
   _renderGalleryViewSwitch();
   applyGalleryViewButtons();
+  document.dispatchEvent(new CustomEvent('cim:gallery-view', {detail: id}));
   if(typeof selectedFiles!=='undefined' && selectedFiles.clear){ selectedFiles.clear(); if(typeof refreshSelectionUI==='function') refreshSelectionUI(); }
   if(grid){ currentPage=0; loadGallery(); return; }
   syncUrl();
@@ -472,6 +473,7 @@ async function loadGallery(){
   renderGallery(data.files);
   _gridIsListing=true;      // renderGallery alone (similar, clusters...) clears it
   updatePager();
+  if(galleryView!=='grid') document.dispatchEvent(new CustomEvent('cim:gallery-listed', {detail: galleryView}));
   if(searchChanged) _autoSelectAfterSearch(prevFile, data);
 }
 

@@ -888,6 +888,7 @@ class Desktop:
         self.reopen()
         self.controls.file_opened()
         self.viewer.refresh_strips()
+        panels.refresh_drawers()
 
     def reopen(self):
         """! @brief Read the open file's metadata again (after a module or bulk action changed it)."""

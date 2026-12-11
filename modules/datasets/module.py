@@ -134,22 +134,24 @@ def _declare_ui(host, fetch, root):
             return {"success": False, "error": T("enter_link")}
         return queue(lines)
 
+    def intro():
+        return {"lines": [T("intro", dir=root)]}
+
     def zoos():
+        """! @brief A collapsible group per zoo (the first open), as the tab drew them:
+        each dataset with Download / Re-fetch and a mark when it is on disk."""
         have = set(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) \
             if os.path.isdir(root) else set()
-        items = []
+        sections = []
         for z in ds.zoo():
-            sub = T("labelled") if z.get("labelled") else T("unlabelled")
-            if not z["items"]:
-                items.append({"title": z["label"], "lines": [T("unavailable")], "tone": "muted"})
-            for it in z["items"]:
-                got = it["name"] in have
-                items.append({"title": it["label"], "lines": [z["label"] + sub.replace(",", " -", 1)],
-                              "badge": T("downloaded") if got else None, "badge_tone": "ok",
-                              "actions": [ui.row_action(T("refetch") if got else T("download"),
-                                                        url="/api/datasets/queue",
-                                                        body={"target": it["target"]})]})
-        return {"lines": [T("intro", dir=root)], "items": items}
+            rows = [{"cells": [it["label"], T("downloaded") if it["name"] in have else ""],
+                     "actions": [ui.row_action(T("refetch") if it["name"] in have else T("download"),
+                                               url="/api/datasets/queue", body={"target": it["target"]},
+                                               title=it["target"])]} for it in z["items"]]
+            sections.append({"title": z["label"], "open": z.get("id") == "pyiqa",
+                             "note": "({}{})".format(len(z["items"]), T("labelled") if z.get("labelled") else T("unlabelled")),
+                             "view": {"table": {"rows": rows}} if rows else {"note": T("unavailable")}})
+        return {"sections": sections}
 
     def queued():
         rows = host.db().execute("SELECT * FROM fetch_queue WHERE fetcher='datasets' ORDER BY id DESC LIMIT 50"
@@ -170,6 +172,7 @@ def _declare_ui(host, fetch, root):
     host.add_route("/api/datasets/queue", api_queue, methods=["POST"], endpoint="datasets_queue",
                    feature="fetch", level="write")
     host.add_panel("datasets_panel", "Datasets", place="settings:datasets", feature="fetch", blocks=[
+        ui.status(intro, id="intro"),
         ui.form("links", [ui.field("links", T("from_link"), "textarea", help=T("links_help"),
                                    placeholder="https://huggingface.co/datasets/owner/name split=train score=MOS")],
                 actions=[ui.action("queue", T("queue"), run=from_links, variant="primary", on_done="clear")]),

@@ -217,12 +217,13 @@ def test_bulk_button_archives_unarchives_and_panel_counts(client, upload, host):
     ui = client.get("/api/module_ui").get_json()
     btns = {x["id"]: x for x in ui["buttons"]}
     # Archive in the plain gallery; Unarchive / Restore while the archive view shows
-    assert btns["archive_bulk"]["views"] == ["grid"]
+    assert btns["archive_bulk"]["views"] is None                         # every view, as before
     assert btns["archive_unarchive"]["views"] == btns["archive_restore"]["views"] == ["archive"]
     assert client.post(btns["archive_bulk"]["url"], json={"filenames": [fn]}).get_json()["message"]
     assert _archived(client, fn)
     client.post(btns["archive_unarchive"]["url"], json={"filenames": [fn]})
     assert not _archived(client, fn)
     p = next(p for p in ui["panels"] if p["id"] == "archive_panel")
+    assert p["place"] == "view:archive"                                  # the view's header
     v = client.get(p["blocks"][0]["url"]).get_json()
     assert {a["url"] for a in v["actions"]} == {"/api/archive/policy/run", "/api/archive/pack/run"}

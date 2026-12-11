@@ -480,9 +480,10 @@ def R(x):
 
 
 def _declare_ui(host, jobs_route, server_route):
-    """! @brief Settings > Stats & jobs, declared (no script): Jobs - the memory / VRAM /
-    pool bars, a summary, every worker source with Pause / Resume, what runs now and the
-    recent jobs, re-read every 3 s - and Server: counts, storage bars, DB, users, models."""
+    """! @brief Settings > Stats & jobs, declared (no script), as the tab was: two panels side
+    by side - Jobs (memory / VRAM / pool bars, a one-line summary, then a box of fixed
+    height with three tabs - Sources with Pause / Resume, Running, Recent - scrolling
+    inside it; re-read every 3 s) and Server (counts, storage bars, DB, users, models)."""
     def T(key, **p):
         return host.core.t("stats.ui." + key, None, **p)
 
@@ -514,55 +515,51 @@ def _declare_ui(host, jobs_route, server_route):
                          + (T("saturated") if p.get("saturated") else "")))
         sources = d.get("sources") or {}
         names = sorted(sources)            # a stable order: Pause never moves under the pointer
-        rows, running = [], []
-
-        def active(s):
-            return s.get("running") or s.get("done") or s.get("failed") or s.get("paused") or s.get("last_error")
-
-        # a source that never ran is a count in the note, not a row each (still in name
-        # order: a re-sort every poll would move Pause under the pointer)
-        shown = [n for n in names if active(sources[n])]
-        idle = len(names) - len(shown)
+        rows = []
         for n in names:
-            for j in sources[n].get("running_jobs") or []:
-                running.append((n, j))
-        for n in shown:
             s = sources[n]
             state = T("paused") if s.get("paused") else (T("error") if s.get("last_error") else "")
             rows.append({"cells": [n, s.get("running") or "", s["done"], s["failed"], _fmt_secs(s.get("avg_seconds")),
                                    _fmt_secs(s.get("last_seconds")), _fmt_secs(s.get("max_seconds")), state],
-                         "tone": "warn" if s.get("paused") else ("danger" if s.get("last_error") else
-                                                                 (None if s.get("running") else "muted")),
+                         # paused amber, idle dimmed, as the tab drew them
+                         "tone": "warn" if s.get("paused") else (None if s.get("running") else "muted"),
                          "actions": [ui.row_action(T("resume" if s.get("paused") else "pause"),
                                                    url="/api/stats/jobs/" + ("resume" if s.get("paused") else "pause"),
                                                    body={"source": n}, variant="ok" if s.get("paused") else "warn")]})
+        running = [(n, j) for n in names for j in sources[n].get("running_jobs") or []]
         running.sort(key=lambda x: -(x[1].get("seconds") or 0))
+        by_source = {}
+        for n, _j in running:
+            by_source[n] = by_source.get(n, 0) + 1
         q = d.get("upload_queue") or {}
         paused_n = sum(1 for n in names if sources[n].get("paused"))
-        summary = " - ".join(x for x in (
-            T("sum_running", n=len(running)),
-            T("sum_busy", n=sum(1 for n in names if sources[n].get("running")), total=len(names))
-            + (", " + T("n_paused", n=paused_n) if paused_n else ""),
-            T("sum_queue") + " " + (", ".join("{} {}".format(k, v) for k, v in q.items()) or T("empty"))) if x)
+        summary = T("sum_running", n=len(running)) + \
+            (" ({})".format(", ".join("{} {}".format(k, by_source[k]) for k in sorted(by_source))) if running else "") + \
+            " \u00b7 " + T("sum_busy", n=sum(1 for n in names if sources[n].get("running")), total=len(names)) + \
+            (", " + T("n_paused", n=paused_n) if paused_n else "") + \
+            " \u00b7 " + T("sum_queue") + " " + (", ".join("{} {}".format(k, v) for k, v in q.items()) or T("empty"))
         hist = d.get("history") or []
-        return {"state": summary, "live": True, "items": items,
-                "lines": [T("gpu_line", gpu=st.get("gpu_kind") or T("none"), state=T("idle" if st.get("idle") else "active"),
-                            s=R(st.get("seconds_since_activity") or 0))],
+        # the three lists share one box of fixed height, a tab each, as the tab had them
+        tabs = [
+            {"id": "sources", "label": "{} ({})".format(T("tab_sources"), len(names)), "view": {
                 "table": {"head": [C("source"), C("running"), C("done"), C("failed"), C("avg"), C("last"), C("max"),
                                    C("state")], "rows": rows} if rows else None,
-                "rows": [{"label": n, "value": "{} - {}".format(j.get("key") or "", _fmt_secs(j.get("seconds")))}
-                         for n, j in running[:20]],
-                # the history lives in its own window: here it pushed the rest off screen
-                "actions": [ui.row_action(T("recent_jobs", n=len(hist)), open="stats_recent")] if hist else [],
-                "note": T("idle_sources", n=idle) if idle else (None if names else T("no_sources"))}
-
-    def recent():
-        hist = jobs_route().get_json().get("history") or []
-        return {"live": True, "table": {"head": [C("source"), "", C("last"), C("state")], "rows": [
-            {"cells": [j["source"], j.get("key") or "", _fmt_secs(j.get("seconds")),
-                       T("ok") if j.get("ok") else (j.get("error") or "")[:80]],
-             "tone": None if j.get("ok") else "danger"} for j in hist]} if hist else None,
-                "note": None if hist else T("no_recent")}
+                "note": None if names else T("no_sources")}},
+            {"id": "running", "label": "{} ({})".format(T("tab_running"), len(running)), "view": {
+                "table": {"head": [C("source"), C("key"), C("elapsed")], "rows": [
+                    [n, j.get("key") or "", _fmt_secs(j.get("seconds"))] for n, j in running]} if running else None,
+                "note": None if running else T("nothing_running")}},
+            {"id": "history", "label": "{} ({})".format(T("tab_recent"), len(hist)), "view": {
+                "table": {"head": [C("started"), C("source"), C("key"), C("time"), C("result")], "rows": [
+                    {"cells": [when(j.get("started")), j["source"], j.get("key") or "", _fmt_secs(j.get("seconds")),
+                               T("ok") if j.get("ok") else (j.get("error") or "")[:60]],
+                     "tone": None if j.get("ok") else "danger"} for j in hist]} if hist else None,
+                "note": None if hist else T("nothing_finished")}},
+        ]
+        return {"live": True, "items": items,
+                "lines": [T("gpu_line", gpu=st.get("gpu_kind") or T("none"), state=T("idle" if st.get("idle") else "active"),
+                            s=R(st.get("seconds_since_activity") or 0)), summary],
+                "tabs": tabs}
 
     def server():
         d = server_route().get_json()
@@ -599,9 +596,7 @@ def _declare_ui(host, jobs_route, server_route):
                      T("of_limit", limit=_fmt_bytes(u["limit_bytes"]), pct=u["percent"])
                      if u.get("limit_bytes") is not None else T("no_limit")] for u in usage]} if usage else None}
 
-    host.add_panel("stats_recent", T("recent_title"), place="dialog", feature=FEATURE,
-                   blocks=[ui.status(recent, id="recent", poll=3)])
-    host.add_panel("stats_panel", "Stats & jobs", place="settings:" + TAB, feature=FEATURE, blocks=[
+    host.add_panel("stats_panel", "Stats & jobs", place="settings:" + TAB, feature=FEATURE, columns=2, blocks=[
         ui.text(T("jobs"), id="jobs_h", tone="ok"),
         ui.status(jobs, id="jobs", poll=3),
         ui.text(T("server"), id="server_h", tone="ok"),

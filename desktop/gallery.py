@@ -124,6 +124,7 @@ class GalleryPane:
             dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=110,
                           show=False, callback=lambda s, a: self.set_view(self.view_ids.get(a, "grid")))
             dpg.add_text("", tag="showing_info", color=MUTED)
+        dpg.add_group(tag="gallery_view_strips")     # the shown gallery view's strips
         with dpg.child_window(tag="gallery_scroll", border=False, height=-1):
             with dpg.drawlist(tag="gallery_draw", width=400, height=10):
                 dpg.add_draw_layer(tag="grid_tiles")
@@ -150,6 +151,7 @@ class GalleryPane:
             self.view = "grid"
         dpg.set_value("gallery_view_combo", next(k for k, v in self.view_ids.items() if v == self.view))
         self.build_view_buttons()
+        self.build_view_strips()
         dpg.delete_item("album_tools", children_only=True)
         for b in schema.buttons_for(self.app.module_ui, ("album_tools",), needs="album"):
             self.app.declared_button(b, "album_tools")
@@ -176,7 +178,14 @@ class GalleryPane:
         self.view = vid
         self.app.set_selection(set())
         self.build_view_buttons()
+        self.build_view_strips()
         self.load()
+
+    def build_view_strips(self):
+        """! @brief The shown view's strips above the grid (add_panel place "view:<id>")."""
+        dpg.delete_item("gallery_view_strips", children_only=True)
+        self.view_strips = panels.build_view_strips(self.app, self.view, "gallery_view_strips") \
+            if self.view != "grid" else []
 
     def list_url(self):
         """! @brief The listing's route: the core's, or the module view's."""
@@ -235,6 +244,9 @@ class GalleryPane:
                 self.masonry.add(*layout.tile_size(e, self.kinds()))
             self.dirty = True
             self.update_info()
+            for v in getattr(self, "view_strips", []):   # a view's totals follow its listing
+                if v.alive():
+                    v.refresh()
             if a._nav_after_load is not None:          # Right pressed on the last loaded file
                 n, a._nav_after_load = a._nav_after_load, None
                 keys = self.keys()
@@ -359,6 +371,7 @@ class GalleryPane:
         self.album = name or ""
         for v in getattr(self, "album_strips", []) + getattr(self.app.viewer, "strips", []):
             v.refresh()
+        panels.refresh_drawers()
         info = next((x for x in self.app.albums if x.get("name") == self.album), {})
         dpg.configure_item("gallery_album_bar", show=bool(self.album))
         dpg.set_value("gallery_album_name", "Album: " + self.album)
@@ -383,6 +396,8 @@ class GalleryPane:
             with dpg.group(horizontal=True, parent="albums_list"):
                 dpg.add_button(label="{}  ({})".format(x["name"], x.get("count", 0)), width=-1,
                                callback=lambda s, a, u=x["name"]: self.open_album(u))
+            for note in x.get("notes") or []:       # modules' lines (register_album_enricher)
+                dpg.add_text("  " + note, parent="albums_list", color=MUTED)
         if not albums:
             dpg.add_text("No albums yet.", parent="albums_list", color=MUTED)
 

@@ -194,7 +194,7 @@ def register(host):
         return request.get_json(silent=True) or {}
 
     def codes_view(codes, title):
-        """! @brief The backup codes, shown once in a window of their own."""
+        """! @brief The backup codes, shown once in the panel's flow box."""
         return {"state": title, "lines": [tr("ui.codes_once")], "pre": codes}
 
     # -- routes -----------------------------------------------------------
@@ -237,13 +237,13 @@ def register(host):
         uri = totp.otpauth_uri(secret, g.user["username"], issuer())
         png = qr_png(uri)
         qr = ("data:image/png;base64," + base64.b64encode(png).decode("ascii")) if png else None
-        # `view`: what a declared panel shows (the QR code, the secret, what to do next)
+        # what the panel shows in its flow box, inline as before (the QR code, the secret, step 2)
         view = {"state": tr("ui.step1"), "image": {"src": qr, "alt": tr("ui.qr_alt")} if qr else None,
                 "note": None if qr else tr("ui.qr_unavailable"),
                 "rows": [{"label": tr("ui.secret"), "value": secret}, {"label": tr("ui.uri"), "value": uri}],
                 "lines": [tr("ui.step2")]}
         return jsonify({"success": True, "secret": secret, "otpauth_uri": uri, "pending": True,
-                        "qr_png": qr, "view": view})
+                        "qr_png": qr, "form": {"id": "flow", "result": view}})
 
     @host.route("/api/twofactor/qr.png", feature=FEATURE)
     def _qr():
@@ -275,7 +275,7 @@ def register(host):
         codes = issue_backup(g.user["id"])
         audit("twofactor_enabled", f"user={g.user['username']!r}")
         return jsonify({"success": True, "enabled": True, "backup_codes": codes,
-                        "view": codes_view(codes, tr("ui.your_codes"))})
+                        "form": {"id": "flow", "result": codes_view(codes, tr("ui.your_codes"))}})
 
     def reauth(row, data):
         """! @brief The current password (local) or a current code (LDAP) for a sensitive change.
@@ -319,7 +319,7 @@ def register(host):
         codes = issue_backup(g.user["id"])
         audit("twofactor_backup_regenerated", f"user={g.user['username']!r}")
         return jsonify({"success": True, "backup_codes": codes,
-                        "view": codes_view(codes, tr("ui.your_new_codes"))})
+                        "form": {"id": "flow", "result": codes_view(codes, tr("ui.your_new_codes"))}})
 
     def admin_only():
         """! @brief The error response for a non-admin caller, else None."""
@@ -378,21 +378,21 @@ def _declare_ui(host, tr, status_route, admin_route):
     def view():
         d = status_route().get_json()
         if not d.get("available"):
-            return {"lines": [d.get("note") or T("auth_off")],
-                    "forms": {f: {"hidden": True} for f in ("confirm", "disable")}}
-        out = {"forms": {"confirm": {"hidden": not d["pending"]}, "disable": {"hidden": not d["enabled"]}}}
+            return {"lines": [d.get("note") or T("auth_off")], "forms": {"confirm": {"hidden": True}}}
+        out = {"forms": {"confirm": {"hidden": not d["pending"]}}}
         if d["enabled"]:
             n = d["backup_remaining"]
             out["state"] = T("enabled") + " - " + T("since", when=when(d["confirmed_at"]))
             out["state_tone"] = "ok"
             out["lines"] = [T("codes_left.{}".format("one" if n == 1 else "other"), n=n)]
+            local = d.get("source") == "local"
             out["actions"] = [ui.row_action(T("regenerate"), url="/api/twofactor/backup/regenerate",
                                             ask={"label": T("regenerate_prompt"), "field": "code"},
-                                            title=T("regenerate_title"))]
-            local = d.get("source") == "local"
-            out["forms"]["disable"]["fields"] = [
-                ui.field("password", T("disable_prompt_password"), "password") if local
-                else ui.field("code", T("disable_prompt_code"))]
+                                            title=T("regenerate_title")),
+                              # the password (a code for LDAP accounts), asked as before
+                              ui.row_action(T("disable"), url="/api/twofactor/disable", variant="danger",
+                                            ask={"label": T("disable_prompt_password" if local else "disable_prompt_code"),
+                                                 "field": "password" if local else "code"})]
         else:
             out["state"] = T("off")
             out["lines"] = [l for l in (T("must_enrol") if d["must_enrol"] else None,
@@ -423,9 +423,9 @@ def _declare_ui(host, tr, status_route, admin_route):
     host.add_panel("twofactor_panel", "Two-factor auth", place="settings:twofactor", feature=FEATURE, blocks=[
         ui.text(T("intro"), id="intro"),
         ui.status(view, id="state"),
+        # the set-up flow's box: the QR code and secret, then the backup codes
+        ui.form("flow"),
         ui.form("confirm", [ui.field("code", T("step2"), placeholder="123456")], actions=[
             ui.action("enable", T("enable"), url="/api/twofactor/enable", variant="primary", on_done="clear")]),
-        ui.form("disable", [ui.field("password", T("disable_prompt_password"), "password")], actions=[
-            ui.action("disable", T("disable"), url="/api/twofactor/disable", variant="danger", on_done="clear")]),
         ui.status(accounts, id="accounts"),
     ])

@@ -307,7 +307,9 @@
     t.innerHTML = '<tr style="text-align:left;color:var(--cim-gray-400, #9ca3af)">' +
       ['user', 'source', 'admin', 'role', 'groups'].map(c => '<th>' + _t('users.col.' + c) + '</th>').join('') +
       xfFor('user').map(f => '<th>' + esc(f.label) + '</th>').join('') +
-      '<th>' + _t('users.col.disabled') + '</th><th></th></tr>';
+      '<th>' + _t('users.col.disabled') + '</th>' +
+      // modules' read-only columns (host.add_user_column: quotas' storage), before the buttons
+      (d.columns || []).map(c => '<th>' + esc(c.label) + '</th>').join('') + '<th></th></tr>';
     d.users.forEach(u => {
       const tr = document.createElement('tr');
       tr.style.borderTop = '1px solid var(--cim-gray-700, #374151)';
@@ -324,6 +326,10 @@
         esc(groupLabel(u.group_ids || (u.group_id ? [u.group_id] : []))) + '</button></td>' +
         xfFor('user').map(f => '<td>' + xfSelect(f, (u.extra || {})[f.key], 'data-uxf="' + f.key + '" data-uid="' + u.id + '"') + '</td>').join('') +
         '<td><input type="checkbox" ' + (u.disabled ? 'checked' : '') + ' data-d="' + u.id + '"></td>' +
+        (d.columns || []).map(c => { const v = (u.columns || {})[c.key];
+          return v ? '<td style="font-size:11px;white-space:nowrap;color:' + (v.tone === 'danger'
+            ? 'var(--cim-danger-400, #f87171)' : 'var(--cim-gray-300, #d1d5db)') + '"' +
+            (v.title ? ' title="' + esc(v.title) + '"' : '') + '>' + esc(v.text) + '</td>' : '<td></td>'; }).join('') +
         '<td style="text-align:right;white-space:nowrap">' +
         (u.is_admin ? '' : '<button data-feat="' + u.id + '" ' +
           'style="background:var(--cim-accent2-800, #3730a3);color:var(--cim-accent2-100, #e0e7ff);border:0;border-radius:5px;padding:3px 8px;cursor:pointer;margin-right:4px">' + _t('users.features') + '</button>') +

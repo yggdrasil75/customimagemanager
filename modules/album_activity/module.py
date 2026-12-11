@@ -567,22 +567,43 @@ def _declare_ui(host, db, user, likes, comment):
                    blocks=[ui.status(album_strip, id="bar")])
     host.add_panel("album_activity_file", "Photo activity", place="area:viewer_toggles", feature=FEATURE,
                    blocks=[ui.status(viewer_strip, id="file")])
-    host.add_panel("album_activity", "Activity", place="dialog", feature=FEATURE, blocks=[
+    # a drawer, as before: beside the gallery, following the open file and album
+    host.add_panel("album_activity", "Activity", place="drawer", feature=FEATURE, blocks=[
         ui.status(activity_view, id="list"),
         ui.form("compose", [ui.field("text", "Comment", "textarea", rows=3, placeholder="Write a comment...")],
                 actions=[ui.action("post", "Post", run=post, variant="primary", on_done="clear")]),
     ])
 
     def enrich(dbc, rels):
-        """! @brief Comment counts per file (in any album) for the tile badge."""
+        """! @brief Comment counts per file in the album the gallery lists (the listing's
+        `album`), for the tile badge; outside an album, none."""
+        from flask import has_request_context
+        album = request.args.get("album", "") if has_request_context() else ""
+        if not album or host.album_level(album) is None:
+            return {}
         out = {}
         rels = list(rels)
         for i in range(0, len(rels), 400):
             chunk = rels[i:i + 400]
             q = ",".join("?" * len(chunk))
             for r in dbc.execute(f"SELECT rel_path, COUNT(*) c FROM {TABLE} WHERE kind='comment' "
-                                 f"AND rel_path IN ({q}) GROUP BY rel_path", chunk).fetchall():
+                                 f"AND album=? AND rel_path IN ({q}) GROUP BY rel_path", [album] + chunk).fetchall():
                 out[r["rel_path"]] = {"aa_comments": r["c"]}
         return out
     host.register_file_enricher(enrich)
+
+    def album_notes(names):
+        """! @brief "3 comments, 2 likes" under each album with activity in the album list."""
+        out = {}
+        for i in range(0, len(names), 400):
+            chunk = names[i:i + 400]
+            q = ",".join("?" * len(chunk))
+            for r in db().execute(f"SELECT album, SUM(kind='comment') c, SUM(kind='like') l FROM {TABLE} "
+                                  f"WHERE album IN ({q}) GROUP BY album", chunk).fetchall():
+                parts = [x for x in (Tn("comments", r["c"]) if r["c"] else "",
+                                     Tn("likes", r["l"]) if r["l"] else "") if x]
+                if parts:
+                    out[r["album"]] = ", ".join(parts)
+        return out
+    host.register_album_enricher(album_notes)
     host.add_tile_badge("aa_comments", "\U0001f5e8 {value}", title="Comments", feature=FEATURE)

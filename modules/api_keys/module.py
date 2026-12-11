@@ -237,7 +237,8 @@ def _declare_ui(host, signed_in, list_route, create_from):
         d = resp.get_json() or {}
         if not d.get("success"):
             return {"success": False, "error": d.get("error") or T("create_failed")}
-        return {"view": {"state": T("copy_now"), "state_tone": "warn", "pre": d["key"]}}
+        # shown in the form, once, as before (not a window over it)
+        return {"form": {"id": "new", "result": {"state": T("copy_now"), "state_tone": "warn", "pre": d["key"]}}}
 
     def fill(level):
         def run(_body):

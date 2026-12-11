@@ -51,6 +51,13 @@ A VIEW (a status route's reply; settings sections use the same shape):
   progress {done, total, label?}
   log [{at, text}]   pre str | [str]   note str   state str + state_tone   link {url, label}
   image {src, alt?, size?}  a picture: a route of the module or a data: URL (a QR code)
+  (a reply's form may carry `result`: a view of these keys shown in the form until the
+  next one - the new API key, shown once)
+  sections [{title, note?, open?, view}]  collapsible groups, each a view of these keys
+                            whose content scrolls inside it (datasets' zoos)
+  tabs [{id, label, view}]  a box of fixed height whose tabs each show a view of these
+                            keys (Stats: sources / running / recent jobs); the box
+                            scrolls inside, the open tab stays open across refreshes
   busy / live bool   options {name: [[value, label]]}   disabled [action ids] (not now)
   actions [row action]  buttons of the view itself   hidden bool (an area strip: not now)
   forms {form id: {values?, fields?, hidden?}}   (values fill only fields the user has not
@@ -66,10 +73,17 @@ Placements (`place`):
   "settings:<pane>"         appended to a Settings pane (a module tab id, "storage", ...)
   "dialog"                  a dialog, opened by add_button(..., opens=<panel id>) or a
                             row action open=
+  "drawer"                  opened the same way, but a side panel that leaves the page
+                            usable and follows the open file and album (album
+                            comments); opening it again closes it
   "area:<button area>"      a compact strip in a button area (viewer_toggles, album_tools,
                             editor_actions, ...): its view's "actions" as buttons and its
                             lines as short text, re-read when the file or album changes;
                             "hidden": true in the view hides it
+  "view:<gallery view>"     the same strip above the grid while that gallery view
+                            (host.add_gallery_view) shows: its totals and its own
+                            buttons (the archive's Run policy, the trash's Empty trash);
+                            re-read on entering the view and after every listing
 
 Context: every request of a panel carries what the front end has open - `album` (an
 album is open in the gallery) and, for controls / area panels and dialogs opened from
@@ -81,7 +95,7 @@ dialog opened by a row action also gets that action's `context`.
 import json
 
 FIELD_KINDS = ("text", "textarea", "password", "number", "toggle", "select", "checks", "hidden")
-PLACES = ("left", "controls", "settings", "dialog", "area")
+PLACES = ("left", "controls", "settings", "dialog", "drawer", "area", "view")
 ## @brief Button areas a panel strip may sit in (place "area:<name>").
 AREAS = ("header_tools", "editor_actions", "description_tools", "ai_tools", "viewer_toggles",
          "gallery_bulk", "album_tools")
@@ -122,8 +136,12 @@ def status(url, *, id="status", poll=None):
 
 
 def field(key, label, kind="text", *, default=None, help=None, placeholder=None, options=None,
-          options_from=None, show=None, group=None, min=None, max=None, step=None, rows=None):
-    """! @brief One input of a form (see the file comment for the kinds)."""
+          options_from=None, show=None, group=None, min=None, max=None, step=None, rows=None,
+          context=False):
+    """! @brief One input of a form (see the file comment for the kinds).
+    @param context  a filter: its value goes into the panel's context (every status GET
+                    gets it as an argument) and the views are read again when it changes
+                    (sessions' account picker narrowing the list to that account)."""
     if kind not in FIELD_KINDS:
         raise ValueError(f"field {key}: kind {kind!r} is not one of {FIELD_KINDS}")
     if kind in ("select", "checks") and options is None and options_from is None:
@@ -131,6 +149,8 @@ def field(key, label, kind="text", *, default=None, help=None, placeholder=None,
     out = {"key": key, "label": label, "kind": kind, "default": default, "help": help,
            "placeholder": placeholder, "options": _opts(options), "options_from": options_from,
            "show": _conds(show), "group": group}
+    if context:
+        out["context"] = True
     for k, v in (("min", min), ("max", max), ("step", step), ("rows", rows)):
         if v is not None:
             out[k] = v
@@ -228,10 +248,12 @@ def parse_place(place):
     kind, _, arg = place.partition(":")
     if kind not in PLACES:
         raise ValueError(f"placement {place!r}: one of {PLACES}, optionally in:<host>|...")
-    if kind in ("controls", "dialog") and arg:
+    if kind in ("controls", "dialog", "drawer") and arg:
         raise ValueError(f"placement {place!r} takes no argument")
     if kind == "left" and arg not in ("", "tools"):
         raise ValueError(f"placement {place!r}: left or left:tools")
     if kind == "area" and arg not in AREAS:
         raise ValueError(f"placement {place!r}: area:<one of {AREAS}>")
+    if kind == "view" and not arg:
+        raise ValueError(f"placement {place!r}: view:<gallery view id>")
     return {"kind": kind, "arg": arg or None, "host": host}

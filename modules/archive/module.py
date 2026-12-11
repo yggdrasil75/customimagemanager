@@ -819,9 +819,9 @@ def _bytes(n):
 def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore):
     """! @brief The archive's UI, declared (no script ships): "Archive" in the gallery's
     view switcher listing archived and packed files in the grid (packed ones are entries
-    of kind "archived": their stored thumbnail, a "packed" badge, a click selects);
-    Archive on the viewer and the bulk bar, Unarchive / Restore on the bulk bar in the
-    archive view; the counts with Run policy / Pack now in Settings > Archive."""
+    of kind "archived": their stored thumbnail, a "packed" badge, a click selects) under
+    a strip of the counts with Run policy / Pack now; Archive on the viewer and the bulk
+    bar, Unarchive / Restore on the bulk bar in the archive view."""
     def T(key, **p):
         return tr("ui." + key, **p)
 
@@ -861,7 +861,7 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
     host.add_button("viewer_toggles", "archive_one", T("archive"), run=one, needs="file", feature=FEATURE,
                     title=T("archive_one_title"), on_done="reload")
     host.add_button("gallery_bulk", "archive_bulk", T("archive"), run=bulk_archive, needs="selection",
-                    feature=FEATURE, title=T("archive_title"), on_done="reload", views=["grid"])
+                    feature=FEATURE, title=T("archive_title"), on_done="reload")
     host.add_button("gallery_bulk", "archive_unarchive", T("unarchive"), run=bulk_unarchive, needs="selection",
                     feature=FEATURE, title=T("unarchive_title"), on_done="reload", views=["archive"])
     host.add_button("gallery_bulk", "archive_restore", T("restore"), run=bulk_restore, needs="selection",
@@ -882,5 +882,6 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
             ui.row_action(T("pack_now"), url="/api/archive/pack/run", body={"force": True}, variant="warn",
                           title=T("pack_now_title"))]}
 
-    host.add_panel("archive_panel", "Archive", place="settings:archive", feature=FEATURE,
+    # over the grid while the archive view shows, as the view's own header was
+    host.add_panel("archive_panel", "Archive", place="view:archive", feature=FEATURE,
                    blocks=[ui.status(view, id="summary")])

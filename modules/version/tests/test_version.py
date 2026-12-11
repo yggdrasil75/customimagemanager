@@ -262,6 +262,7 @@ def test_info_panel_view(client, monkeypatch, fake_root, clean_state):
     assert client.post("/api/version/check", json={}).get_json()["message"]
     v = client.get({b["id"]: b.get("url") for b in p["blocks"]}["changelog"]).get_json()
     assert v["state_tone"] == "warn" and "v1.1.0" in v["state"] and v["link"]["url"] == "https://x/rel"
-    assert [i["title"].split()[0] for i in v["items"]] == ["Unreleased", "0.9.0"]
-    assert v["items"][1]["lines"] == ["Fixed: a bug"]
+    assert [x["title"] for x in v["sections"]] == ["Unreleased", "0.9.0"]
+    assert v["sections"][0]["open"] and not v["sections"][1]["open"]
+    assert v["sections"][1]["view"]["rows"] == [{"label": "Fixed", "value": "a bug"}]
     assert "hidden" in v["forms"]["admin"]

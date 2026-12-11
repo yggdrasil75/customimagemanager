@@ -385,6 +385,7 @@ class FormState:
         self.touched = set()
         self.options = {}
         self.note = ""
+        self.result = None
 
     def fields(self):
         return list(self.spec.get("fields", [])) + list(self.dyn)
@@ -443,6 +444,8 @@ class FormState:
             self.touched.discard(k)
         if "note" in d:
             self.note = str(d.get("note") or "")
+        if "result" in d:              # an action's result shown in the form (a new key)
+            self.result = d.get("result") if isinstance(d.get("result"), dict) else None
         if isinstance(d.get("options"), dict):
             self.options = dict(self.options, **d["options"])
 
@@ -454,8 +457,9 @@ class FormState:
 def view_blocks(view):
     """! @brief A panel status view -> drawable blocks: status_blocks' plus
     ("progress", label, fraction), ("item", title, badge, tone, [(text, tone)], fraction|None,
-    [row actions], image src|None), ("chart", series, x_label), and table rows with their actions as
-    ("table", head, [[cells], tone], [[row actions]]).
+    [row actions], image src|None), ("chart", series, x_label), ("tabs", [(id, label, blocks)]),
+    ("section", title, note, open, blocks),
+    and table rows with their actions as ("table", head, [[cells], tone], [[row actions]]).
     @return status_blocks' dict plus "options", "forms", "disabled"."""
     base = status_blocks(view)
     if not isinstance(view, dict) or view.get("success") is False:
@@ -488,6 +492,14 @@ def view_blocks(view):
     if isinstance(c, dict) and any(s.get("points") for s in c.get("series") or []):
         blocks.append(("chart", [(str(s.get("name", "")), [(float(x), float(y)) for x, y in s.get("points") or []])
                                  for s in c["series"]], str(c.get("x_label") or "")))
+    for sec in v.get("sections") or []:
+        if isinstance(sec, dict):
+            blocks.append(("section", str(sec.get("title") or ""), str(sec.get("note") or ""), bool(sec.get("open")),
+                           view_blocks(sec.get("view") or {})["blocks"]))
+    tabs = [(str(t.get("id")), str(t.get("label") or t.get("id")), view_blocks(t.get("view") or {})["blocks"])
+            for t in v.get("tabs") or [] if isinstance(t, dict)]
+    if tabs:
+        blocks.append(("tabs", tabs))
     opts = {k: _options(o) for k, o in (v.get("options") or {}).items()}
     return dict(base, blocks=blocks, options=opts, forms=dict(v.get("forms") or {}),
                 disabled=list(v.get("disabled") or []), actions=list(v.get("actions") or []),

@@ -351,3 +351,30 @@ def test_buttons_for_a_gallery_view():
     ids = lambda v: [b["id"] for b in schema.buttons_for(mui, ("gallery_bulk",), view=v)]
     assert ids("grid") == ["a", "g"] and ids("trash") == ["a", "r"] and len(ids(None)) == 3
     assert schema.gallery_view(mui, "trash")["url"].endswith("/list") and schema.gallery_view(mui, "x") is None
+
+
+def test_view_tabs_sections_and_form_results():
+    """! The view keys the original module tabs needed: `tabs` (Stats' box), `sections`
+    (collapsible groups: datasets' zoos, version's releases) and a form's `result`
+    (the new API key shown in the form)."""
+    v = schema.view_blocks({"tabs": [{"id": "a", "label": "A (1)", "view": {"lines": ["x"]}}],
+                            "sections": [{"title": "Zoo", "note": "(2)", "open": True,
+                                          "view": {"table": {"rows": [["d1", ""]]}}}]})
+    kinds = [b[0] for b in v["blocks"]]
+    assert kinds == ["section", "tabs"]
+    sec, tabs = v["blocks"]
+    assert sec[1:4] == ("Zoo", "(2)", True) and sec[4][0][0] == "table"
+    assert tabs[1][0][:2] == ("a", "A (1)") and tabs[1][0][2][0] == ("text", "x", None)
+    st = schema.FormState(ui.form("new", [ui.field("name", "Name")]))
+    st.apply({"result": {"state": "Copy it now", "pre": "cim_x"}})
+    assert st.result["pre"] == "cim_x"
+
+
+def test_drawer_and_view_places_and_filter_fields():
+    assert ui.parse_place("drawer")["kind"] == "drawer"
+    assert ui.parse_place("view:trash") == {"kind": "view", "arg": "trash", "host": None}
+    for bad in ("drawer:x", "view:"):
+        with pytest.raises(ValueError):
+            ui.parse_place(bad)
+    assert ui.field("user_id", "Account", "select", options=[["", "-"]], context=True)["context"] is True
+    assert "context" not in ui.field("x", "X")

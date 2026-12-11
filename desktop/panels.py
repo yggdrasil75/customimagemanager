@@ -41,6 +41,7 @@ class PanelView:
     def __init__(self, app, spec, parent, with_file=False, extra=None, compact=False, close=None, width=700):
         self.app, self.spec, self.parent = app, spec, parent
         self.with_file, self.extra, self.compact = with_file, dict(extra or {}), compact
+        self.view_strip = False
         self.close = close
         self.width = width
         self.forms = {}         # block id -> (FormState, group tag)
@@ -51,25 +52,39 @@ class PanelView:
         self.root = _tag("panel_" + spec["id"])
         self.polling = False
         self._typing = {}
+        self.vtab = {}          # a view's open tab, per status block
+        blocks = spec.get("blocks") or []
+        ncol = 1 if compact else max(1, int(spec.get("columns") or 1))
+        per = -(-len(blocks) // ncol) if blocks else 1
         with dpg.group(parent=parent, tag=self.root, horizontal=compact):
-            for b in spec.get("blocks") or []:
+            cells = [self.root]
+            if ncol > 1:          # the blocks side by side, split evenly in their order
+                with dpg.table(header_row=False, policy=dpg.mvTable_SizingStretchSame):
+                    for _ in range(ncol):
+                        dpg.add_table_column()
+                    with dpg.table_row():
+                        cells = [dpg.add_group() for _ in range(ncol)]
+                self.width = max(200, width // ncol)
+            for i, b in enumerate(blocks):
                 if compact and b["type"] != "status":
                     continue
+                cell = cells[min(len(cells) - 1, i // per)]
                 if b["type"] == "text":
-                    dpg.add_text(schema.plain(b.get("text", "")), wrap=width, color=tone(b.get("tone") or "muted"))
+                    dpg.add_text(schema.plain(b.get("text", "")), wrap=self.width, color=tone(b.get("tone") or "muted"),
+                                 parent=cell)
                 elif b["type"] == "status":
-                    g = dpg.add_group(horizontal=compact)
+                    g = dpg.add_group(horizontal=compact, parent=cell, user_data=b["id"])
                     if not compact:
                         dpg.add_text("loading...", parent=g, color=MUTED)
                     self.status.append((b, g))
                 elif b["type"] == "form":
-                    g = dpg.add_group()
+                    g = dpg.add_group(parent=cell)
                     self.forms[b["id"]] = (schema.FormState(b), g)
                     self.draw_form(b["id"])
                     if b.get("fields_url"):
                         self.ask_fields(b["id"], None)
                 if not compact:
-                    dpg.add_spacer(height=6)
+                    dpg.add_spacer(height=6, parent=cell)
 
     def alive(self):
         return dpg.does_item_exist(self.root)
@@ -113,7 +128,8 @@ class PanelView:
             for a in v["actions"]:
                 dpg.add_button(label=schema.plain(a.get("label", "?")), parent=row, small=True,
                                callback=lambda s, x, u=a: self.row_action(u))
-        draw_blocks(self.app, g, v["blocks"], self.row_action, self.width)
+        draw_blocks(self.app, g, v["blocks"], self.row_action, self.width,
+                    tabs=self.vtab.setdefault((block or {}).get("id", ""), {}))
         for fid, (st, _g) in self.forms.items():
             redraw = st.set_options(v["options"])
             fd = v["forms"].get(fid)
@@ -157,8 +173,19 @@ class PanelView:
             self.draw_field(fid, st, f, g)
         if st.note:
             dpg.add_text(st.note, parent=g, wrap=self.width, color=MUTED)
+        self.draw_result(st, g)
         if spec.get("actions"):
             self.draw_actions(fid, spec, dpg.add_group(horizontal=True, parent=g))
+
+    def draw_result(self, st, g):
+        """! @brief An action's result shown in its form (reply form.result: a new key)."""
+        r = getattr(st, "result", None)
+        if not r:
+            return
+        v = schema.view_blocks(r)
+        if v["state"]:
+            dpg.add_text(v["state"], parent=g, color=tone(v["state_tone"]))
+        draw_blocks(self.app, g, v["blocks"], None, self.width)
 
     def draw_actions(self, fid, spec, row):
         for a in spec["actions"]:
@@ -181,6 +208,7 @@ class PanelView:
             self.draw_actions(fid, st.spec, dpg.add_group(horizontal=True, parent=g))
         if st.note:
             dpg.add_text(st.note, parent=g, wrap=self.width, color=MUTED)
+        self.draw_result(st, g)
         groups = {}
         for f in shown:
             if f.get("group"):
@@ -274,6 +302,9 @@ class PanelView:
             value = int(value)
         shown_before = [x["key"] for x in st.fields() if st.shown(x)]
         ask = st.set(key, value)
+        if f.get("context"):           # a filter field: the panel's views follow its value
+            self.extra[key] = value
+            self.refresh()
         if ask and f.get("kind") in ("text", "textarea", "password", "number"):
             # typing: ask once the value has rested a moment, not per key stroke
             self._typing[fid] = gen = self._typing.get(fid, 0) + 1
@@ -379,6 +410,8 @@ class PanelView:
             return
         if d.get("message") or d.get("note"):
             self.app.notify(d.get("message") or d.get("note"), OK)
+        if self.view_strip:            # a gallery view's strip: the grid under it lists again
+            self.app.gallery.load()
         p = d.get("prompt")
         if isinstance(p, dict) and p.get("url") and p.get("field"):
             def answered(v):
@@ -416,9 +449,28 @@ class PanelView:
         self.refresh()
 
 
-def draw_blocks(app, parent, blocks, on_row_action=None, width=700):
-    """! @brief A view's blocks (schema.view_blocks / status_blocks) as widgets."""
+def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
+    """! @brief A view's blocks (schema.view_blocks / status_blocks) as widgets.
+    @param tabs  {"open": tab id}: a view's tabs keep the open one across refreshes."""
     for b in blocks:
+        if b[0] == "section":
+            label = b[1] + ("  " + b[2] if b[2] else "")
+            with dpg.collapsing_header(label=label, parent=parent, default_open=b[3]) as sec:
+                pass
+            draw_blocks(app, sec, b[4], on_row_action, width - 20)
+            continue
+        if b[0] == "tabs":
+            keep = tabs if tabs is not None else {}
+            with dpg.tab_bar(parent=parent, callback=lambda s, a: keep.update(
+                    open=dpg.get_item_user_data(a))) as bar:
+                for tid, label, sub in b[1]:
+                    with dpg.tab(label=label, user_data=tid) as t:
+                        with dpg.child_window(height=240, border=True) as box:
+                            pass
+                        draw_blocks(app, box, sub, on_row_action, width - 20)
+                    if keep.get("open") == tid:
+                        dpg.set_value(bar, t)
+            continue
         if b[0] == "text":
             dpg.add_text(b[1], parent=parent, wrap=width, color=tone(b[2]))
         elif b[0] == "row":
@@ -556,22 +608,56 @@ def view_window(app, title, view):
         draw_blocks(app, win, schema.view_blocks(view)["blocks"], None, 600)
 
 
+_DRAWERS = {}     # panel id -> PanelView of an open drawer (place "drawer")
+
+
 def open_dialog(app, spec, context=None):
     """! @brief A dialog panel in its own window (add_button(..., opens=), a row action's
-    open=); `context` (the opener's) goes with its requests."""
+    open=); `context` (the opener's) goes with its requests. A drawer (place "drawer")
+    is a tall window at the right edge that follows the open file and album
+    (refresh_drawers); opening it again closes it."""
+    drawer = (spec.get("where") or {}).get("kind") == "drawer"
     win = _tag("dialog_" + spec["id"])
+    if drawer and spec["id"] in _DRAWERS and _DRAWERS[spec["id"]].alive():
+        old, want = _DRAWERS[spec["id"]], {k: v for k, v in (context or {}).items() if k != "filename"}
+        if old.extra != want:            # another opener (the file's comments): switch to it
+            old.extra = want
+            old.refresh()
+            return old
+        _DRAWERS.pop(spec["id"])          # the same opener closes it
+        dpg.delete_item(old.parent)
+        return None
     vw, vh = app._viewport_size()
-    w, h = min(760, vw - 40), min(640, vh - 40)
+    if drawer:
+        w, h = min(380, vw - 40), vh - 60
+        pos = (vw - w - 10, 30)
+    else:
+        w, h = min(760, vw - 40), min(640, vh - 40)
+        pos = (vw // 2 - w // 2, vh // 2 - h // 2)
+
+    def closed():
+        _DRAWERS.pop(spec["id"], None)
+        dpg.delete_item(win)
     with dpg.window(tag=win, label=schema.plain(spec.get("title") or spec["id"]), width=w, height=h,
-                    pos=(vw // 2 - w // 2, vh // 2 - h // 2), on_close=lambda: dpg.delete_item(win)):
+                    pos=pos, on_close=closed):
         pass
     ctx = dict(context or {})
-    with_file = "filename" in ctx
+    with_file = drawer or "filename" in ctx
     ctx.pop("filename", None)       # the window's open file is sent while it is the one open
-    view = PanelView(app, spec, win, with_file=with_file, extra=ctx, close=lambda: dpg.delete_item(win),
-                     width=w - 40)
+    view = PanelView(app, spec, win, with_file=with_file, extra=ctx, close=closed, width=w - 40)
+    if drawer:
+        _DRAWERS[spec["id"]] = view
     view.refresh()
     return view
+
+
+def refresh_drawers():
+    """! @brief The open drawers read again (the open file or album changed)."""
+    for pid, v in list(_DRAWERS.items()):
+        if v.alive():
+            v.refresh()
+        else:
+            _DRAWERS.pop(pid, None)
 
 
 _STRIPS = []      # the area strips drawn, for their shortcut keys
@@ -587,6 +673,20 @@ def strip_key(app, letter):
             v.row_action(a)
             return True
     return False
+
+
+def build_view_strips(app, vid, parent):
+    """! @brief The strips of gallery view `vid` (add_panel place "view:<id>") above the
+    grid: drawn when the view is picked, re-read after its listings.
+    @return their PanelViews."""
+    views = []
+    for spec in schema.panels_at(app.module_ui, "view"):
+        if (spec.get("where") or {}).get("arg") == vid:
+            v = PanelView(app, spec, parent, compact=True, width=600)
+            v.view_strip = True
+            v.refresh()
+            views.append(v)
+    return views
 
 
 def build_strips(app, area, parent):

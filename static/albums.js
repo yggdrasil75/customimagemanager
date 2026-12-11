@@ -84,7 +84,9 @@ function albumRow(a) {
       : '') +
     `<div class="text-xs text-gray-400">${_tn('albums.images', a.count)}` +
     (sortLbl ? ` <span class="album-sort text-gray-500" title="${_t('albums.sort_order')}">&middot; &#8645; ${escapeHtml(sortLbl)}</span>` : '') +
-    `</div>`;
+    `</div>` +
+    // modules' lines (host.register_album_enricher: album_activity's comments / likes)
+    (a.notes || []).map(n => `<div class="album-note text-[11px] text-gray-500 truncate">${escapeHtml(n)}</div>`).join('');
 
   // actions - stopPropagation so they don't also open the album
   const acts = document.createElement('div');

@@ -77,6 +77,9 @@ draw each kind of declaration:
 | `host.add_panel(place="area:<area>")` | a strip in that button area (the viewer's toggles, the album bar, the editor's actions): the view's buttons and short lines, re-read when the open file or album changes (`build_strips`) |
 | a view's `image`, an item's `image` | a picture in the panel (a QR code, a thumbnail): a data: URL or a route of the module, loaded in the background as a texture |
 | a strip button's `key` | a one-letter shortcut while the strip shows (`panels.strip_key` from `App.on_key`) |
+| `add_panel(place="view:<id>")`, `place="drawer"` | a strip above the grid while that gallery view shows; a tall window at the right edge that follows the open file and album |
+| view `tabs` / `sections`, panel `columns`, form `result`, filter fields | a tab bar in a fixed-height box; collapsing headers; a table of columns; the result under the form's buttons; a field whose value re-reads the views |
+| album `notes`, user columns | a line under the album in the album list (the users table is web only) |
 | `host.add_gallery_view` | an entry of the view switcher beside Select all: the grid lists the view's route (paging, Select all with `all=1`); module buttons declared `views=` show in those views only |
 | an entry's `thumb_url`, an entry kind `opens="select"` | the tile's thumbnail from the module's route; a click only selects it (a packed archive file) |
 | `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, `album_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |

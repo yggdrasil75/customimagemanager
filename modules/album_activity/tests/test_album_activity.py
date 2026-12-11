@@ -281,3 +281,19 @@ def test_album_rename_rewrites_file_entries(client, album, host):
         assert _data(host, a) is None
     finally:
         client.post("/api/albums/delete", json={"name": new})
+
+def test_album_list_notes_tile_badge_and_drawer(client, album):
+    """! As the script did: "3 comments, 2 likes" under the album in the album list, a
+    comment badge on tiles only while that album is listed, and the activity in a drawer
+    (not a dialog over the page)."""
+    name, (a, _b) = album["name"], album["files"]
+    client.post("/api/album_activity/comment", json={"album": name, "rel_path": a, "text": "one"})
+    client.post("/api/album_activity/like", json={"album": name, "like": True})
+    row = next(x for x in client.get("/api/albums").get_json()["albums"] if x["name"] == name)
+    assert row["notes"] == ["1 comment, 1 like"]
+    in_album = {f["filename"]: f for f in client.get("/api/list", query_string={"album": name}).get_json()["files"]}
+    assert in_album[a].get("aa_comments") == 1
+    anywhere = {f["filename"]: f for f in client.get("/api/list", query_string={"q": "aa_one"}).get_json()["files"]}
+    assert not anywhere.get(a, {}).get("aa_comments")
+    ui = client.get("/api/module_ui").get_json()
+    assert next(p for p in ui["panels"] if p["id"] == "album_activity")["where"]["kind"] == "drawer"

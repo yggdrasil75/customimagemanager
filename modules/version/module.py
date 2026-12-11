@@ -385,10 +385,14 @@ def register(host):
         elif v.get("checked_at"):
             out.update(state=T("up_to_date_v", version=v["version"]), state_tone="ok")
         rels = parse_changelog(read_changelog())
-        out["items"] = [{"title": str(r["version"]) + ("  " + r["date"] if r.get("date") else ""),
-                         "lines": ["{}: {}".format(sec, it) for sec, its in (r.get("sections") or {}).items()
-                                   for it in its] or [T("no_entries")]} for r in rels]
-        out["empty"] = T("no_changelog")
+        # a collapsible block per release, Unreleased open, as the panel drew them
+        out["sections"] = [{"title": str(r["version"]), "note": r.get("date") or "",
+                            "open": str(r["version"]).lower() == "unreleased",
+                            "view": {"rows": [{"label": sec, "value": it} for sec, its in (r.get("sections") or {}).items()
+                                              for it in its]} if r.get("sections") else {"note": T("no_entries")}}
+                           for r in rels]
+        if not rels:
+            out["note"] = T("no_changelog")
         out["forms"] = {"admin": {"hidden": not host.is_admin()}}
         return out
 

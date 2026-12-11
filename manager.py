@@ -5729,7 +5729,7 @@ def _semantic_list(query, offset, limit, folder='', album=''):
 @_auth.require_feature("tab.albums")
 def api_albums():
     """! @brief Every album with its count and cover."""
-    return jsonify({"success": True, "albums": _album_list()})
+    return jsonify({"success": True, "albums": module_host.enrich_album_rows(_album_list())})
 
 @app.route("/api/albums/create", methods=["POST"])
 @_auth.require_feature("tab.albums", level="write", action='album_create', fields=('name',))

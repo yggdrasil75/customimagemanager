@@ -224,12 +224,12 @@ def test_panel_follows_enrolment(app, client, auth_on, frozen_clock):
     v = client.get(url).get_json()
     assert v["actions"][0]["url"] == "/api/twofactor/setup" and v["forms"]["confirm"]["hidden"]
     s = client.post("/api/twofactor/setup", json={}, headers=h).get_json()
-    assert s["view"]["rows"][0]["value"] == s["secret"]
+    assert s["form"]["id"] == "flow" and s["form"]["result"]["rows"][0]["value"] == s["secret"]
     assert client.get(url).get_json()["forms"]["confirm"]["hidden"] is False
     e = client.post("/api/twofactor/enable", json={"code": totp.totp(s["secret"])}, headers=h).get_json()
-    assert e["view"]["pre"] == e["backup_codes"]
+    assert e["form"]["result"]["pre"] == e["backup_codes"]
     v = client.get(url).get_json()
     assert v["state_tone"] == "ok" and v["actions"][0]["ask"]["field"] == "code"
-    assert v["forms"]["disable"]["hidden"] is False and v["forms"]["disable"]["fields"][0]["key"] == "password"
+    assert v["actions"][1]["url"] == "/api/twofactor/disable" and v["actions"][1]["ask"]["field"] == "password"
     assert client.post("/api/twofactor/disable", json={"password": "pw"}, headers=h).get_json()["success"]
     client.post("/api/auth/logout", headers=h)

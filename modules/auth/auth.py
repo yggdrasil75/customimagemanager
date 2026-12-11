@@ -162,6 +162,34 @@ def _tr(key, default):
         return default
 
 
+# Read-only columns modules add to Settings > Users (host.add_user_column):
+# key -> {label, fn(users) -> {username: text | {text, tone, title}}, module_id}.
+_USER_COLUMNS = {}
+
+
+def register_user_column(key, label, fn, module_id=None):
+    """! @brief A read-only column in the users table: quotas' storage used.
+    @param fn  fn(users) -> {username: text, or {text, tone ("danger" ...), title}}."""
+    _USER_COLUMNS[str(key)] = {"key": str(key), "label": label or key, "fn": fn, "module_id": module_id}
+
+
+def user_columns(users):
+    """! @brief [{key, label}] of the columns, after filling each user's `columns`."""
+    out = []
+    for c in _USER_COLUMNS.values():
+        try:
+            vals = c["fn"](users) or {}
+        except Exception:
+            continue
+        ns = (f"{c['module_id']}." if c["module_id"] else "") + f"user_columns.{c['key']}"
+        out.append({"key": c["key"], "label": _tr(ns, c["label"])})
+        for u in users:
+            v = vals.get(u.get("username"))
+            if v is not None:
+                u.setdefault("columns", {})[c["key"]] = v if isinstance(v, dict) else {"text": str(v)}
+    return out
+
+
 def register_account_field(key, label, *, options=None, scopes=("user", "group"), help=None,
                            kind="select", module_id=None):
     """! @brief Add a field to the user / group editor.
@@ -987,7 +1015,9 @@ class Auth:
         @app.route("/api/auth/users")
         @require_admin(level="read")
         def _list_users():
-            return jsonify({"users": self.list_users(),
+            users = self.list_users()
+            return jsonify({"users": users,
+                            "columns": user_columns(users),
                             "groups": self.list_groups(),
                             "account_fields": account_fields(),
                             "mode": self.cfg().get("mode"),

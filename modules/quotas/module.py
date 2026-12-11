@@ -376,21 +376,26 @@ def register(host):
                     "state_tone": "danger" if (r["percent"] or 0) > 90 else None}
         return {"lines": [used_text(r)]}
 
-    def all_view():
-        if not host.is_admin():
-            return {}
-        rows = api_list().get_json()["users"]
-        return {"table": {"head": [tr("ui.account"), tr("ui.storage"), tr("ui.files_col")], "rows": [
-            {"cells": [x["username"] + (" (?)" if x.get("orphan") else ""), used_text(x), x["files"]],
-             "tone": "danger" if (x.get("percent") or 0) > 90 else None} for x in rows]}}
+    def storage_column(users):
+        """! @brief The Storage column of Settings > Users: used (/ limit), red past 90%."""
+        by = {x["username"]: x for x in api_list().get_json()["users"]}
+        out = {}
+        for u in users:
+            x = by.get(u.get("username"))
+            if not x:
+                continue
+            text = tr("ui.admin_used", used=fmt(x["used_bytes"])) if x.get("is_admin") else \
+                ("{} / {}".format(fmt(x["used_bytes"]), fmt(x["limit_bytes"])) if x.get("limit_bytes") is not None
+                 else fmt(x["used_bytes"]))
+            out[u["username"]] = {"text": text, "title": tr("ui.files", n=x["files"]),
+                                  "tone": "danger" if x.get("limit_bytes") is not None
+                                  and (x.get("percent") or 0) > 90 else None}
+        return out
 
-    host.add_panel("quotas_me", "Storage", place="settings:user", feature=FEATURE,
+    # a one-line bar in Settings > User settings, and a Storage column in Settings > Users
+    host.add_panel("quotas_me", "Storage", place="settings:user", feature=FEATURE, order=-1,
                    blocks=[ui.status(my_view, id="me")])
-    host.add_panel("quotas_all", "Storage per account", place="settings:users", feature=FEATURE, blocks=[
-        ui.status(all_view, id="all"),
-        ui.form("tools", actions=[ui.action("rescan", "Recount from disk", url="/api/quotas/rescan",
-                                            title="Recompute every account's usage from the files on disk")]),
-    ])
+    host.add_user_column("storage", "Storage", storage_column)
     host.provide_service("quotas", {"limit_bytes": limit_bytes, "usage": usage, "check": check,
                                     "rescan": rescan})
     log.info("quotas module registered")

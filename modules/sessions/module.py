@@ -366,19 +366,26 @@ def _declare_ui(host, tr, list_route, all_route):
         return out
 
     def admin_view():
+        """! @brief Every account's sessions, narrowed to the account picked above it."""
         if not host.is_admin():
             return {}
         d = all_route().get_json() or {}
         if not d.get("success"):
             return {}
-        return {"state": T("all_accounts"), "items": [item(x, False) for x in d.get("sessions") or []],
-                "options": {"users": [[str(u["id"]), u["username"]] for u in d.get("users") or []]}}
+        uid = str(request.args.get("user_id") or "")
+        rows = [x for x in d.get("sessions") or [] if not uid or str(x.get("user_id")) == uid]
+        return {"items": [item(x, False) for x in rows], "empty": T("none"),
+                "options": {"users": [["", T("every_account")]] +
+                            [[str(u["id"]), u["username"]] for u in d.get("users") or []]},
+                # Log out everywhere is for one picked account
+                "disabled": [] if uid else ["revoke_user"]}
 
     host.add_panel("sessions", "Sessions & devices", place="settings", feature="sessions", group="you", blocks=[
         ui.text(T("intro"), id="intro"),
         ui.status(view, id="mine"),
+        # admin: an account picker narrowing the list below it, with its Log out everywhere
+        ui.form("admin", [ui.field("user_id", T("all_accounts"), "select", options_from="users", context=True)],
+                actions=[ui.action("revoke_user", T("revoke_user"), url="/api/sessions/revoke_user", variant="danger",
+                                   title=T("revoke_user_title"), confirm=T("revoke_user_title") + "?")]),
         ui.status(admin_view, id="all"),
-        ui.form("admin", [ui.field("user_id", T("every_account"), "select", options_from="users")], actions=[
-            ui.action("revoke_user", T("revoke_user"), url="/api/sessions/revoke_user", variant="danger",
-                      title=T("revoke_user_title"), confirm=T("revoke_user_title") + "?")]),
     ])

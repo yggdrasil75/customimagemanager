@@ -681,6 +681,23 @@ Select all - so there is no view to write; `add_button(..., views=["trash"])` ke
 button to the views it belongs in. An entry may bring its own thumbnail route
 (`thumb_url`) and a kind (`add_entry_kind(kind, opens="select")`: nothing to open, a
 click selects it) - the archive's packed files and the trash bin's items work this way.
+A panel placed `view:<view id>` is a strip over the grid while that view shows (the
+archive's counts with Run policy / Pack now, the trash's totals with Empty trash).
+
+More places and keys a module's own page used to need:
+- `place="drawer"`: a side panel that leaves the page usable and follows the open file
+  and album (album_activity's comments); the opener that opened it closes it.
+- `add_panel(..., columns=2)`: blocks side by side on a wide screen (Stats' Jobs beside
+  Server); `order=-1` in a Settings pane: at its top (quotas' usage line).
+- view `tabs` (a fixed-height box of tabs: Stats' sources / running / recent) and
+  `sections` (collapsible groups: datasets' zoos, the changelog's releases).
+- a reply `{"form": {"id", "result": view}}` shows a result in the form until the next
+  one (the new API key, the 2FA QR code and backup codes).
+- `ui.field(..., context=True)`: a filter; its value goes with the views' requests
+  (sessions' account picker narrowing the list).
+- `host.register_album_enricher(fn(names) -> {name: text})`: a line under albums in the
+  album list; `host.add_user_column(key, label, fn(users))`: a read-only column in
+  Settings > Users (quotas' Storage).
 
 **No module styling.** Panels are drawn in the app's own look in both front ends, so a
 module ships no CSS for them; colours are roles (`ok` / `warn` / `danger` / `muted`

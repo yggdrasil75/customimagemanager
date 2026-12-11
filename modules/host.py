@@ -83,6 +83,7 @@ class Host:
         self._sweep_cpu = {}  # cap -> running batches on an ungated (CPU) model
         # fn(db, rel_paths) -> {rel_path: {field: value}}, merged into listing rows
         self.file_enrichers = []
+        self.album_enrichers = []
         # settings-UI field descriptors (see add_settings_field)
         self.settings_fields = []
         # setting key -> owning tab, for keys saved without a settings field
@@ -312,6 +313,13 @@ class Host:
         return self.core.auth.register_account_field(key, label, options=options,
                                                       scopes=scopes, help=help, kind=kind,
                                                       module_id=self._current_module)
+
+    def add_user_column(self, key, label, fn):
+        """! @brief A read-only column in Settings > Users (before the row's buttons):
+        quotas' storage used. Texts: user_columns.<key> in the module's locales.
+        @param fn  fn(users) -> {username: text, or {text, tone, title}}.
+        """
+        return self.core.auth.register_user_column(key, label, fn, module_id=self._current_module)
 
     def update_file(self, target=None, **kw):
         """! @brief Write file metadata or a per-file DB row (core update_file).
@@ -757,17 +765,23 @@ class Host:
 
     # -- panels: declared UI made of blocks (modules/ui_kit.py) ----------------
     def add_panel(self, pid, title, *, place, blocks, feature=None, level="read", icon="",
-                  order=100, admin_only=False, group="modules", web=True):
+                  order=100, admin_only=False, group="modules", web=True, columns=1):
         """! @brief A panel every front end draws from this declaration: blocks (text, a status
         view, forms with actions) in a place (left tab, controls tab, Settings tab or pane,
         dialog, or a host such as the web trainer's sub-tabs). See modules/ui_kit.py.
         @param feature  the permission to see it (read) and that run= actions need.
         @param web      False: only the desktop app draws it (the counterpart of a pane the
                         module draws itself on the web page, see register_left_pane).
+        @param order    sorts panels at one place; below 0 in a Settings pane: at its top
+                        (quotas' usage line above the user settings).
+        @param columns  2 or 3: the blocks side by side on a wide screen, split evenly in
+                        their order (Stats: Jobs beside Server).
         Callables in the blocks (status(fn), action(run=fn), form(fields_url=fn)) get
         routes under /api/ui/<module>/panel/<id>/..., gated on `feature`.
         """
         where = ui_kit.parse_place(place)
+        if columns not in (1, 2, 3):
+            raise ValueError(f"panel {pid!r}: columns is 1, 2 or 3")
         if any(p["id"] == pid for p in self.ui["panels"]):
             raise ValueError(f"panel {pid!r} is already declared")
         self._ref_feature(feature, f"panel {pid}")
@@ -778,7 +792,8 @@ class Host:
             self.add_settings_tab(pid, title, icon=icon, admin_only=admin_only, group=group)
         self.ui["panels"].append({"id": pid, "title": title, "place": place, "where": where,
                                   "blocks": out, "feature": feature, "level": level, "icon": icon,
-                                  "order": order, "web": bool(web), "module_id": self._current_module})
+                                  "order": order, "web": bool(web), "columns": columns,
+                                  "module_id": self._current_module})
         return pid
 
     def extend_panel(self, pid, blocks):
@@ -1376,6 +1391,29 @@ class Host:
             for name in table_names(t["ddl"]):
                 out[name] = {"kind": t.get("kind") or "state", "module_id": t["module_id"]}
         return out
+
+    def register_album_enricher(self, fn):
+        """! @brief A line under albums in the album list (both front ends draw an album's
+        `notes`): album_activity's "3 comments, 2 likes".
+        @param fn  fn(names) -> {album name: note text}; one query per call.
+        """
+        self.album_enrichers.append({"fn": fn, "module_id": self._current_module})
+
+    def enrich_album_rows(self, rows):
+        """! @brief Each album row's `notes` from the enabled modules' album enrichers."""
+        if not rows or not self.album_enrichers:
+            return rows
+        names = [r["name"] for r in rows]
+        for e in self.album_enrichers:
+            try:
+                notes = e["fn"](names) or {}
+            except Exception as ex:
+                self.logger.error(f"module '{e['module_id']}' album enricher failed: {ex}")
+                continue
+            for r in rows:
+                if notes.get(r["name"]):
+                    r.setdefault("notes", []).append(str(notes[r["name"]]))
+        return rows
 
     def register_file_enricher(self, fn):
         """! @brief Add per-file fields to gallery / list rows.

@@ -214,4 +214,16 @@ def test_settings_panel_is_declared(host):
         pytest.skip("datasets module off in this harness")
     assert not any(a["module_id"] == "datasets" for a in host.assets)
     p = next(p for p in host.ui["panels"] if p["id"] == "datasets_panel")
-    assert [b["id"] for b in p["blocks"]] == ["links", "zoos", "queue_h", "queue"]
+    assert [b["id"] for b in p["blocks"]] == ["intro", "links", "zoos", "queue_h", "queue"]
+
+
+def test_zoos_are_collapsible_groups(client, host):
+    """! Each zoo is a collapsible group of its datasets (Download per row), as the tab
+    drew them; the first (pyiqa) open."""
+    p = next((p for p in client.get("/api/module_ui").get_json()["panels"] if p["id"] == "datasets_panel"), None)
+    if p is None:
+        pytest.skip("datasets module off in this harness")
+    v = client.get({b["id"]: b.get("url") for b in p["blocks"]}["zoos"]).get_json()
+    assert v["sections"] and all("title" in s and "view" in s for s in v["sections"])
+    rows = [r for s in v["sections"] for r in ((s["view"].get("table") or {}).get("rows") or [])]
+    assert rows and rows[0]["actions"][0]["url"] == "/api/datasets/queue"

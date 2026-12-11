@@ -391,6 +391,14 @@ def _declare_ui(host, tr, list_route, user, set_many=None):
                 "total": d.get("total", 0)}
 
     host.add_gallery_view("favorites", T("favorites"), listing, feature=FEATURE, title=T("view_tip"))
+
+    def bar():
+        n = host.db().execute("SELECT COUNT(*) FROM favorites WHERE username=?", (user(),)).fetchone()[0]
+        return {"lines": ["\u2665 " + T("favorites"), T("files.{}".format("one" if n == 1 else "other"), n=n)]}
+
+    # over the grid while the favorites view shows, as the view's own bar was
+    host.add_panel("favorites_bar", T("favorites"), place="view:favorites", feature=FEATURE,
+                   blocks=[ui.status(bar, id="count")])
     host.add_button("gallery_bulk", "favorite_bulk", T("favorite"), run=lambda b: set_many(b, True),
                     needs="selection", feature=FEATURE, title=T("favorite_tip"), on_done="reload", variant="danger")
     host.add_button("gallery_bulk", "unfavorite_bulk", T("unfavorite"), run=lambda b: set_many(b, False),

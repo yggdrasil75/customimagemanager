@@ -167,3 +167,83 @@ test("a form in columns: ungrouped fields and buttons in one row, groups flow in
   assert.ok(head.querySelector("[data-k='name']"), "the name box and the Create button share the head row");
   assert.ok(!grid.contains(head));
 });
+
+test("tabs keep the open tab across refreshes; sections collapse; a form shows a result; a filter field re-reads", async () => {
+  const b = page({});
+  const spec = { id: "k", title: "K", place: "left:tools", where: { kind: "left", arg: "tools", host: null },
+    feature: null, web: true, module_id: "t", order: 1, columns: 2, blocks: [
+      { type: "status", id: "v", url: "/api/t/kview", poll: null },
+      { type: "form", id: "f", title: null, fields_url: null, depends: [], fields: [
+        F("who", "Who", "select", { options: [["", "all"], ["7", "seven"]], context: true })],
+        actions: [{ id: "make", label: "Make", url: "/api/t/make" }] }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [spec] });
+  b.api.on("/api/t/kview", { success: true, tabs: [{ id: "a", label: "A", view: { lines: ["in a"] } },
+                                                  { id: "b", label: "B", view: { lines: ["in b"] } }],
+    sections: [{ title: "Zoo", open: false, view: { lines: ["zoo line"] } }] });
+  b.api.on("POST /api/t/make", { success: true, form: { id: "f", result: { state: "Copy it now", pre: "cim_secret" } } });
+  await b.tick(60);
+  const el = b.document.getElementById("panel_pane_k");
+  assert.ok(el.querySelector(".md\\:grid-cols-2"), "two columns");
+  b.window.CIMPanels.get("k").refresh();
+  await b.tick(30);
+  el.querySelector('[data-vtab="b"]').click();
+  b.window.CIMPanels.get("k").refresh();
+  await b.tick(30);
+  assert.ok(el.querySelector('[data-vtab-body="a"]').classList.contains("hidden"), "tab b stayed open");
+  assert.ok(!el.querySelector('[data-vtab-body="b"]').classList.contains("hidden"));
+  assert.equal(el.querySelector("details summary").textContent.trim(), "Zoo");
+  el.querySelector('[data-act="make"]').click();
+  await b.tick(30);
+  assert.match(el.querySelector("[data-result]").textContent, /cim_secret/);
+  const sel = el.querySelector('[data-k="who"]');
+  sel.value = "7"; sel.dispatchEvent(new b.window.Event("change"));
+  await b.tick(30);
+  assert.equal(b.api.last("/api/t/kview").query.who, "7", "the filter reached the view");
+});
+
+test("a drawer sits beside the page, switches with another opener and closes with the same", async () => {
+  const b = page({});
+  const spec = { id: "dr", title: "Activity", place: "drawer", where: { kind: "drawer", arg: null, host: null },
+    feature: null, web: true, module_id: "t", order: 1, blocks: [{ type: "status", id: "s", url: "/api/t/dr", poll: null }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [spec] });
+  b.api.on("/api/t/dr", { success: true, lines: ["hi"] });
+  await b.tick(40);
+  b.window.CIMPanels.open("dr", { scope: "album" });
+  await b.tick(20);
+  const aside = b.document.querySelector('[data-drawer="dr"]');
+  assert.ok(aside && aside.tagName === "ASIDE" && !aside.classList.contains("inset-0"), "a side panel, no overlay");
+  assert.equal(b.api.last("/api/t/dr").query.scope, "album");
+  b.window.CIMPanels.open("dr", { scope: "file" });
+  await b.tick(20);
+  assert.equal(b.api.last("/api/t/dr").query.scope, "file");
+  assert.equal(b.document.querySelectorAll("[data-drawer]").length, 1);
+  b.window.CIMPanels.open("dr", { scope: "file" });
+  assert.equal(b.document.querySelectorAll("[data-drawer]").length, 0, "the same opener closes it");
+});
+
+test("a gallery view's strip (place view:<id>) shows above the grid only in that view", async () => {
+  const b = page({});
+  const spec = { id: "arc_strip", title: "A", place: "view:archive", where: { kind: "view", arg: "archive", host: null },
+    feature: null, web: true, module_id: "t", order: 1, blocks: [{ type: "status", id: "s", url: "/api/t/strip", poll: null }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [spec],
+    gallery_views: [{ id: "archive", label: "Archive", url: "/api/ui/t/view/archive/list", module_id: "t" }] });
+  b.api.on("/api/ui/t/view/archive/list", { success: true, total: 0, page: 0, page_size: 200, files: [] });
+  b.api.on("/api/list", { success: true, files: [], total: 0, page: 0, page_size: 200 });
+  b.api.on("/api/t/strip", { success: true, lines: ["3 archived"], actions: [{ label: "Pack now", url: "/api/t/pack" }] });
+  b.api.on("POST /api/t/pack", { success: true, message: "packing" });
+  await b.tick(60);
+  const strip = b.document.querySelector('[data-view-strip="archive"]');
+  assert.ok(strip, "the strip sits above the grid");
+  assert.ok(strip.classList.contains("hidden"), "hidden in the plain gallery");
+  b.run(`setGalleryView("archive")`);
+  await b.tick(40);
+  assert.ok(!strip.classList.contains("hidden"));
+  assert.match(strip.textContent, /3 archived/);
+  const before = b.api.find("/api/ui/t/view/archive/list").length;
+  strip.querySelector("[data-row-act]").click();
+  await b.tick(40);
+  assert.ok(b.api.find("/api/ui/t/view/archive/list").length > before, "the grid listed again");
+  b.run(`setGalleryView("grid")`);
+  await b.tick(20);
+  assert.ok(strip.classList.contains("hidden"));
+});

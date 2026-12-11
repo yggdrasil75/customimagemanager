@@ -163,6 +163,11 @@ def test_usage_limits_and_listing(app, client, upload, accounts, host, default_q
     assert rows[USER]["used_bytes"] == want and rows[USER]["files"] == 2
     assert rows[USER]["limit_bytes"] == 5 << 30 and rows[USER]["percent"] is not None
     assert rows[ADMIN]["is_admin"] and rows[ADMIN]["limit_bytes"] is None
+    # Settings > Users carries it as a Storage column (host.add_user_column), as before
+    users = client.get("/api/auth/users").get_json()
+    assert any(c["key"] == "storage" for c in users["columns"])
+    mine = next(u for u in users["users"] if u["username"] == USER)
+    assert mine["columns"]["storage"]["text"].endswith("5.0 GB") and mine["columns"]["storage"]["title"]
     _set_quota(client, alice["id"], "")
 
 

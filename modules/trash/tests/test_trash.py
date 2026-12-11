@@ -151,8 +151,11 @@ def test_trash_view_and_delete_forever(client, upload):
     ui = client.get("/api/module_ui").get_json()
     btns = {b["id"]: b for b in ui["buttons"]}
     assert "trash_open" not in btns and not any(p["id"] == "trash_bin" for p in ui["panels"])
-    assert btns["trash_restore"]["views"] == btns["trash_purge"]["views"] == btns["trash_empty"]["views"] == ["trash"]
-    assert btns["trash_forever"]["views"] == ["grid"]
+    assert btns["trash_restore"]["views"] == ["trash"] and btns["trash_forever"]["views"] is None
+    bar = next(p for p in ui["panels"] if p["id"] == "trash_bar")
+    assert bar["place"] == "view:trash"                                  # the view's own bar
+    acts = client.get(bar["blocks"][0]["url"]).get_json()["actions"]
+    assert [x["url"] for x in acts] == ["/api/trash/empty"]
     view = next(v for v in ui["gallery_views"] if v["id"] == "trash")
     a = upload(name="bin_g.png", seed=708, folder=FOLDER)
     post_json(client, "/api/bulk_delete", {"filenames": [a]})
@@ -162,6 +165,12 @@ def test_trash_view_and_delete_forever(client, upload):
     # the bulk bar's Restore gets the selected entries' names
     assert post_json(client, btns["trash_restore"]["url"], {"filenames": [e["filename"]]})["message"]
     assert _listed(client, a)
+    # Delete forever on a bin item (the trash view) purges it
+    post_json(client, "/api/bulk_delete", {"filenames": [a]})
+    e = next(f for f in client.get(view["url"]).get_json()["files"] if f["rel_path"] == a)
+    assert post_json(client, btns["trash_forever"]["url"], {"filenames": [e["filename"]]})["purged"] == 1
+    assert not any(f["rel_path"] == a for f in client.get(view["url"]).get_json()["files"])
+    a = upload(name="bin_g2.png", seed=709, folder=FOLDER)
     btn = btns["trash_forever"]
     assert btn["confirm"] and btn["needs"] == "selection"
     assert post_json(client, btn["url"], {"filenames": [a]})["message"]
