@@ -414,11 +414,18 @@ def register(host):
 
     def api_client():
         """! @brief What a phone or the uploader needs to find this server from outside (no
-        secrets): the gateways, STUN servers and whether the DHT is in use. Public; the
-        route only exists while the module is enabled."""
+        secrets): the gateways, STUN servers, whether the DHT is in use, and the link's UDP
+        port (so a device on the same network can dial this host directly, no gateway
+        needed). Public; the route only exists while the module is enabled."""
         c = cfg()
+        port = int(c["remote_access_port"])
+        if runner.running():
+            st = runner.call(lambda srv: srv.status())
+            if st and st.get("port"):
+                port = int(st["port"])
         return jsonify({"ok": True, "version": link.VER, "enabled": True,
-                        "gateways": c["gateways"], "stun": c["stun"], "dht": bool(c["remote_access_dht"])})
+                        "gateways": c["gateways"], "stun": c["stun"], "dht": bool(c["remote_access_dht"]),
+                        "port": port})
 
     host.add_public_prefix(PUB_PREFIX)
     # public and secret-free (how a device finds this server): served whatever plain-HTTP policy the

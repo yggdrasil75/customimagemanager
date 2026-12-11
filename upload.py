@@ -1908,6 +1908,39 @@ def fingerprint(pub_b64):
 
 
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+LINK_PORT_DEFAULT = 47100   # the server's remote_access_port default
+
+
+def normalize_url(url):
+    """! @brief `10.11.0.3` or `host:8000` -> `http://10.11.0.3` / `http://host:8000`
+    (a bare host has no scheme, so urllib can't use it and it never "answers")."""
+    url = (url or "").strip()
+    if url and "://" not in url:
+        url = "http://" + url
+    return url.rstrip("/")
+
+
+def direct_link_targets(cfg, urls=()):
+    """! @brief UDP addresses to dial the server's link at directly (same network: no
+    gateway or DHT needed): each known host of the server (the --url given, the last one
+    that answered, the one in the pairing code) on the link's port. @return [(ip, port)]."""
+    port = int(cfg.get("port") or LINK_PORT_DEFAULT)
+    hosts = []
+    for u in list(urls) + [cfg.get("lan_url") or "", cfg.get("server_url") or ""]:
+        h = urllib.parse.urlsplit(normalize_url(u)).hostname if u else None
+        if h and h not in hosts:
+            hosts.append(h)
+    out = []
+    for h in hosts:
+        try:
+            infos = socket.getaddrinfo(h, port, 0, socket.SOCK_DGRAM)
+        except (OSError, UnicodeError):
+            continue
+        for info in infos:
+            a = (info[4][0], port)
+            if a not in out:
+                out.append(a)
+    return out
 
 
 def is_loopback_url(url):
@@ -1970,7 +2003,9 @@ def refresh_link_config(url, cfg, verify=True, path=LINK_CONFIG):
         return
     if j.get("ok"):
         cfg.update(gateways=list(j.get("gateways") or []), stun=list(j.get("stun") or []) or DEFAULT_STUN,
-                   dht=bool(j.get("dht")))
+                   dht=bool(j.get("dht")), lan_url=url)
+        if j.get("port"):
+            cfg["port"] = int(j["port"])
         try:
             write_link_config(cfg, path)
         except OSError:
@@ -1981,10 +2016,11 @@ class LinkTunnel(object):
     """! @brief The direct link on its own thread: a 127.0.0.1 port that reaches the
     server's app. Everything else in this script talks to that port unchanged."""
 
-    def __init__(self, cfg, gateways=(), dht=False):
+    def __init__(self, cfg, gateways=(), dht=False, url=""):
         self.cfg = cfg
         self.gateways = list(cfg.get("gateways") or []) + [g for g in gateways if g not in (cfg.get("gateways") or [])]
         self.dht = dht or bool(cfg.get("dht"))
+        self.targets = direct_link_targets(cfg, [url] if url else [])
         self.loop = None
         self.client = None
         self.via = ""
@@ -1992,9 +2028,9 @@ class LinkTunnel(object):
     def start(self, timeout=45.0):
         """! @brief Find the server and connect. @return the local base URL."""
         link, dht = load_link()
-        if not self.gateways and not self.dht:
-            raise RuntimeError("no gateway known and the DHT is off: run once where the server answers, "
-                               "or pass --gateway host:port / --dht")
+        if not self.gateways and not self.dht and not self.targets:
+            raise RuntimeError("no gateway known, no server address and the DHT is off: pass --url "
+                               "<server address>, --gateway host:port or --dht")
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, name="cimlink", daemon=True).start()
 
@@ -2005,7 +2041,7 @@ class LinkTunnel(object):
             if self.dht:
                 c.dht = dht.Dht(c.sendto, c.resolve)
             try:
-                await c.connect(timeout=timeout)
+                await c.connect(extra_targets=self.targets, timeout=timeout)
             except Exception:
                 c.close()
                 raise
@@ -2049,6 +2085,7 @@ def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CO
           here (the server's "Plain HTTP from other machines" setting) - unpaired, that
           refusal is an error saying how to connect.
     @return (base_url, tunnel or None, error)."""
+    url = normalize_url(url)
     if link_mode == "off":
         return url, None, ""
     cfg = read_link_config(path)
@@ -2056,6 +2093,8 @@ def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CO
     if link_mode == "on" and not paired:
         return url, None, "Error: the link is on, but {} is not paired yet ({}).".format(who, pair_hint)
     why = "the link is on"
+    if link_mode == "on" and not is_loopback_url(url) and reachable(url):
+        refresh_link_config(url, cfg, verify, path)   # it answers: learn its link port and gateways
     if link_mode == "auto":
         if reachable(url):
             if is_loopback_url(url):
@@ -2077,7 +2116,7 @@ def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CO
         else:
             why = "{} does not answer from here".format(url)
     say("[*] {} - connecting over the direct link (end-to-end encrypted)...".format(why))
-    tunnel = LinkTunnel(cfg, gateways, dht)
+    tunnel = LinkTunnel(cfg, gateways, dht, url=url)
     try:
         base = tunnel.start()
     except RuntimeError as e:
@@ -2213,6 +2252,7 @@ def main():
             sys.exit(0)
         parser.error("source_dir is required (or --pair)")
     link_mode = args.link or read_link_config(args.link_config).get("link") or "auto"
+    args.url = normalize_url(args.url)
 
     # Password: --password-file, then $CIM_PASSWORD, then --password, then a prompt
     # (only with a tty, so cron never hangs).

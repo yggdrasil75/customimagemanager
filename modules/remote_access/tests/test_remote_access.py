@@ -34,7 +34,6 @@ from cimtest import png_bytes
 
 import upload as up
 from desktop import route
-from desktop import schema as dschema
 
 
 def _priv():
@@ -404,7 +403,8 @@ def test_dht_stale_cache_falls_back_to_the_routers():
 def test_client_config_is_public_and_carries_no_secret(client):
     j = client.get("/api/remote_access/pub/client").get_json()
     assert j["ok"] and isinstance(j["gateways"], list) and isinstance(j["stun"], list)
-    assert set(j) == {"ok", "version", "enabled", "gateways", "stun", "dht"}
+    assert set(j) == {"ok", "version", "enabled", "gateways", "stun", "dht", "port"}
+    assert isinstance(j["port"], int) and j["port"] > 0
 
 
 def test_family_share_hands_its_key_and_phones_to_the_link(host):
@@ -870,6 +870,7 @@ def test_the_desktop_app_pairs_and_works_over_the_link(app, client, host, tmp_pa
     local) is reached over the link by itself."""
     dpg = pytest.importorskip("dearpygui.dearpygui", exc_type=ImportError)
     import desktop.app as desktop_app       # only importable with dearpygui (skipped above)
+    from desktop import schema as dschema
     monkeypatch.setattr(desktop_app, "CONFIG_PATH", str(tmp_path / "config.json"))
     lpath = str(tmp_path / "link.json")
     loop = asyncio.new_event_loop()

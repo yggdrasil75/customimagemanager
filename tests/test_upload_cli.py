@@ -534,7 +534,7 @@ def test_open_route_follows_the_servers_policy(tmp_path, monkeypatch):
 
     class Tunnel(object):
         via = "test"
-        def __init__(self, cfg, gateways=(), dht=False):
+        def __init__(self, cfg, gateways=(), dht=False, url=""):
             started.append(cfg)
         def start(self):
             return "http://127.0.0.1:5555"
@@ -587,3 +587,16 @@ def test_a_code_that_shows_words_says_so():
     assert "sas" not in upcli.parse_pairing_code(upcli.pairing_code(cfg))
     cfg["sas"] = True
     assert upcli.parse_pairing_code(upcli.pairing_code(cfg))["sas"] == 1
+
+def test_bare_host_url_and_direct_link_targets():
+    """--url 10.11.0.3 (no scheme) is a usable URL, and a paired uploader on the same
+    network dials the server's host on the link port directly (no gateway, no DHT)."""
+    assert upcli.normalize_url("10.11.0.3") == "http://10.11.0.3"
+    assert upcli.normalize_url("10.11.0.3:8000/") == "http://10.11.0.3:8000"
+    assert upcli.normalize_url("https://media.example") == "https://media.example"
+    assert upcli.reachable(upcli.normalize_url("127.0.0.1:9")) is False   # parses, just closed
+    cfg = {"port": 47123, "lan_url": "http://127.0.0.1:8000", "server_url": ""}
+    assert upcli.direct_link_targets(cfg, ["10.11.0.3"]) == [("10.11.0.3", 47123), ("127.0.0.1", 47123)]
+    assert upcli.direct_link_targets({}, ["10.11.0.3"]) == [("10.11.0.3", upcli.LINK_PORT_DEFAULT)]
+    t = upcli.LinkTunnel({}, url="10.11.0.3")
+    assert t.targets == [("10.11.0.3", upcli.LINK_PORT_DEFAULT)] and not t.gateways
