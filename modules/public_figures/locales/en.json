@@ -1,0 +1,42 @@
+{
+  "module": {
+    "name": "Public figures",
+    "description": "Suggest famous people's names for faces that match them, from a gallery of Wikidata's best-known people built for the face model in use."
+  },
+  "fields": {
+    "public_figures_limit": {
+      "label": "People in the gallery",
+      "help": "The most known first; about 2 KB each."
+    },
+    "public_figures_min_sitelinks": {
+      "label": "How known",
+      "help": "Wikipedia language editions with an article on the person, at least."
+    },
+    "public_figures_url": {
+      "label": "Prebuilt gallery URL",
+      "help": "An .npz another install exported (Settings > Models > Public figures > Export), for the same face model."
+    }
+  },
+  "ui": {
+    "title": "Public figures",
+    "text": "Famous people's face vectors (Wikidata's best-known people), for the person pipeline's Public figures step: a face that matches one gets the name as a suggestion. A gallery belongs to the face identity model it was built with.",
+    "model": "Face model",
+    "people": "People in the gallery",
+    "job": "Build",
+    "finished": "finished",
+    "error": "Error",
+    "export": "Export gallery",
+    "build": "Build from Wikidata",
+    "build_confirm": "Download a picture of each of the best-known people from Wikimedia Commons and keep their face vectors? It takes a while; the pictures are not kept.",
+    "fetch": "Download prebuilt"
+  },
+  "msg": {
+    "busy": "A gallery is being built already.",
+    "started": "Building the gallery from Wikidata.",
+    "stopping": "Stopping after the current picture.",
+    "no_url": "Set the prebuilt gallery URL first.",
+    "fetched": "Downloaded a gallery of {n} people.",
+    "other_model": "It was built for {model}: it is used while that face model is picked.",
+    "none": "No gallery for this face model."
+  }
+}

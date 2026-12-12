@@ -355,5 +355,10 @@ def register(host):
             (rel,)).fetchall()],
         "recluster": pc._recluster,
         "run_person": pc._run_person,
+        # for person pipeline steps of other modules (public_figures):
+        # unnamed_faces(item) -> ([(face index, row id)] with no name, suggestion or user
+        # decision yet, {names the file's faces already carry}); people_excluded(rel)
+        "unnamed_faces": person_pipeline._unnamed,
+        "people_excluded": pc.people_excluded,
     })
     host.logger.info("people module: registered People tab, person records, scan worker")

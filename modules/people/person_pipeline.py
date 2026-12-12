@@ -3,7 +3,8 @@
 
     load -> detect faces -> detect people -> background regions -> landmarks
          -> face identity -> gender / age -> body identity -> save
-         -> match known people -> names from metadata -> names via LLM -> finish
+         -> match known people -> names from metadata
+         -> [public figures: the public_figures module's step] -> names via LLM -> finish
 
 ======================================================================
 Each step is a task_pipeline step (a node of the Person pipeline graph in
@@ -48,6 +49,10 @@ cv2, _HAVE_CV2 = optional_import("cv2")
 PID = "person"
 CAP = "people.pipeline"
 _STEP = "people."
+## @brief A step of another module that has a place in the default graph: the public
+# figures module's (switched off; skipped while that module is off, spliced in after
+# its predecessor when it comes on).
+_EXTERNAL = [("people.name_metadata", {"step": "people.name_public", "enabled": False})]
 
 # -- helpers ----------------------------------------------------------------------
 
@@ -739,6 +744,8 @@ STEPS = [
 
 # the LLM step costs a call per ambiguous file, so it starts switched off
 DEFAULT = [{"step": s["id"], "enabled": s["id"] != "people.name_llm"} for s in STEPS]
+for _after, _ext in _EXTERNAL:
+    DEFAULT.insert(next(i for i, d in enumerate(DEFAULT) if d["step"] == _after) + 1, _ext)
 
 
 def register(host):
@@ -858,7 +865,9 @@ def run_fixed(items, env):
     by_id = {s["id"]: s for s in STEPS}
     report = []
     for row in DEFAULT:
-        st = by_id[row["step"]]
+        st = by_id.get(row["step"])
+        if st is None:                       # another module's step: needs the task pipeline
+            continue
         if not (st.get("locked") or row["enabled"]):
             continue
         batch = items if st.get("always") else [it for it in items if not it.get("_stop")]
