@@ -4,7 +4,10 @@ moved here from the movies and tv modules), the service, and the keyword contrac
 for videos (delegating to the metadata module's sidecar reader / writer, stubbed)."""
 from types import SimpleNamespace
 
-from modules.video_metadata import keywords, nfo, subtitles
+import pytest
+
+from modules.video_metadata import images, keywords, nfo, subtitles
+from modules.video_metadata import module as vm_module
 
 
 # -- nfo.py ------------------------------------------------------------------
@@ -129,3 +132,117 @@ def test_service_is_published(host):
     assert ".srt" in vm.SUBTITLE_EXTS
     kw = vm.keywords
     assert kw.applies("movies/x.mkv") and not kw.applies("photos/x.jpg")
+
+
+# -- nfo.py: the full parse and build_nfo ------------------------------------------
+_KODI = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<movie>
+  <title>Heat</title><originaltitle>Heat</originaltitle><tagline>A Los Angeles crime saga</tagline>
+  <runtime>170 min</runtime><mpaa>Rated R</mpaa><premiered>1995-12-15</premiered>
+  <ratings><rating name="imdb" default="true" max="10"><value>8.3</value><votes>700000</votes></rating></ratings>
+  <thumb aspect="poster">https://img/poster.jpg</thumb><thumb aspect="banner">https://img/banner.jpg</thumb>
+  <uniqueid type="imdb" default="true">tt0113277</uniqueid><uniqueid type="tmdb">949</uniqueid>
+  <studio>Warner Bros.</studio><studio>Regency</studio><country>United States</country>
+  <director>Michael Mann</director><credits>Michael Mann</credits>
+  <actor><name>Al Pacino</name><role>Vincent Hanna</role><order>0</order><thumb>https://img/al.jpg</thumb></actor>
+  <actor><name>Robert De Niro</name><role>Neil McCauley</role><order>1</order></actor>
+  <lockdata>true</lockdata>
+</movie>"""
+
+
+def test_parse_nfo_reads_cast_crew_and_ids():
+    got = nfo.parse_nfo(_KODI)
+    assert got["rating"] == 8.3 and got["runtime"] == 170 and got["mpaa"] == "Rated R"
+    assert got["tagline"] == "A Los Angeles crime saga" and got["premiered"] == "1995-12-15"
+    assert got["studios"] == ["Warner Bros.", "Regency"] and got["countries"] == ["United States"]
+    assert got["directors"] == ["Michael Mann"] and got["writers"] == ["Michael Mann"]
+    assert got["actors"][0] == {"name": "Al Pacino", "role": "Vincent Hanna", "order": 0, "thumb": "https://img/al.jpg"}
+    assert got["actors"][1]["name"] == "Robert De Niro" and got["thumb"] == "https://img/poster.jpg"
+    assert got["ids"] == {"imdb": "tt0113277", "tmdb": "949"} and got["lockdata"] is True
+    # older scrapers: <id> / <imdbid>, no lockdata
+    old = nfo.parse_nfo("<movie><title>X</title><id>tt0000001</id><tmdbid>5</tmdbid></movie>")
+    assert old["ids"] == {"imdb": "tt0000001", "tmdb": "5"} and old["lockdata"] is False
+    assert nfo.parse_nfo("<tvshow><title>S</title><id>81189</id><status>Ended</status></tvshow>")["ids"] == {"tvdb": "81189"}
+    # the tag scan still gives every key (an IMDb id from the text)
+    bad = nfo.parse_nfo("<movie><title>A & B</title><tagline>t</tagline></movie>\nhttps://www.imdb.com/title/tt0113277/")
+    assert bad["tagline"] == "t" and bad["ids"] == {"imdb": "tt0113277"} and bad["actors"] == []
+
+
+def test_build_nfo_roundtrips_a_movie():
+    fields = {"title": "Heat", "originaltitle": "Heat", "year": 1995, "plot": "Cops & robbers <LA>.",
+              "tagline": "t", "genres": ["Crime", "Drama"], "runtime": 170, "rating": 8.3, "mpaa": "R",
+              "premiered": "1995-12-15", "studios": ["Warner Bros."], "directors": ["Michael Mann"],
+              "writers": ["Michael Mann"], "countries": ["United States"],
+              "actors": [{"name": "Al Pacino", "role": "Vincent Hanna", "thumb": "https://img/al.jpg"}, "Val Kilmer"],
+              "ids": {"imdb": "tt0113277", "tmdb": 949}, "poster": "https://img/p.jpg", "fanart": "https://img/f.jpg",
+              "lockdata": True}
+    text = nfo.build_nfo("movie", fields)
+    assert text.startswith("<?xml") and "<uniqueid type=\"tmdb\" default=\"true\">949</uniqueid>" in text
+    assert "Cops &amp; robbers &lt;LA&gt;." in text and '<thumb aspect="fanart">' in text
+    got = nfo.parse_nfo(text)
+    for k in ("title", "year", "plot", "genres", "runtime", "rating", "mpaa", "premiered", "studios",
+              "directors", "writers", "countries"):
+        assert got[k] == fields[k], k
+    assert [a["name"] for a in got["actors"]] == ["Al Pacino", "Val Kilmer"] and got["actors"][1]["order"] == 1
+    assert got["ids"] == {"imdb": "tt0113277", "tmdb": "949"} and got["lockdata"] is True
+    assert "<lockdata>" not in nfo.build_nfo("movie", {"title": "X"})
+
+
+def test_build_nfo_show_and_episode():
+    show = nfo.parse_nfo(nfo.build_nfo("tvshow", {"title": "Dark Matter", "year": 2015, "status": "Ended",
+                                                  "ids": {"tvdb": "292174", "imdb": "tt4159076"}}))
+    assert show["root"] == "tvshow" and show["status"] == "Ended" and show["ids"]["tvdb"] == "292174"
+    ep_text = nfo.build_nfo("episodedetails", {"title": "Dark Matter", "episode_title": "Episode One",
+                                               "episode_plot": "They wake up.", "season": 1, "episode": 1,
+                                               "aired": "2015-06-12", "directors": ["T. J. Scott"],
+                                               "guests": [{"name": "Guest", "role": "Someone"}]})
+    ep = nfo.parse_nfo(ep_text)
+    assert (ep["root"], ep["title"], ep["plot"], ep["season"], ep["episode"], ep["aired"]) == \
+        ("episodedetails", "Episode One", "They wake up.", 1, 1, "2015-06-12")
+    assert ep["actors"][0]["name"] == "Guest" and ep["directors"] == ["T. J. Scott"]
+    assert "<year>" not in ep_text and "<premiered>" not in ep_text
+
+
+def test_build_nfo_refuses_an_unknown_root():
+    with pytest.raises(ValueError):
+        nfo.build_nfo("song", {})
+
+
+# -- images.py ---------------------------------------------------------------------
+class _Resp:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, n=-1):
+        return self.data if n < 0 else self.data[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_download_image_is_atomic_and_only_keeps_pictures(tmp_path, monkeypatch):
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+    monkeypatch.setattr(images, "opener", lambda req, timeout=30: _Resp(jpeg))
+    dest = tmp_path / "Heat (1995)" / "poster.jpg"
+    assert images.download_image("https://img/p.jpg", str(dest)) is True
+    assert dest.read_bytes() == jpeg and [p.name for p in dest.parent.iterdir()] == ["poster.jpg"]
+    monkeypatch.setattr(images, "opener", lambda req, timeout=30: _Resp(b"<html>not found</html>"))
+    assert images.download_image("https://img/p.jpg", str(dest)) is False
+    assert dest.read_bytes() == jpeg                     # untouched
+    assert images.download_image("file:///etc/passwd", str(dest)) is False
+
+    def boom(req, timeout=30):
+        raise OSError("down")
+    monkeypatch.setattr(images, "opener", boom)
+    assert images.download_image("https://img/p.jpg", str(tmp_path / "x.jpg")) is False
+    assert images.looks_like_image(b"RIFF\x00\x00\x00\x00WEBPVP8 ") and not images.looks_like_image(b"RIFF\x00\x00\x00\x00WAVE")
+    assert images.looks_like_image(b"\x89PNG\r\n\x1a\n")
+
+
+def test_service_publishes_the_writers():
+    svc = vm_module.make_service(SimpleNamespace(get_service=lambda n: None))
+    assert svc.build_nfo is nfo.build_nfo and svc.download_image is images.download_image
+    assert svc.looks_like_image is images.looks_like_image and svc.MAX_IMAGE_BYTES == images.MAX_BYTES

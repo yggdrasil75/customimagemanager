@@ -123,6 +123,20 @@ def _single_value_keywords(tags):
         (EasyMP4Tags is not None and isinstance(tags, EasyMP4Tags))
 
 
+def split_genres(values):
+    """! @brief A genre value (text or a list of text) as a list: split on ";" and NUL (never
+    on "," or "/", which genre names contain), stripped, empty ones dropped, de-duplicated
+    case-insensitively, order kept."""
+    out, seen = [], set()
+    for v in values if isinstance(values, (list, tuple)) else [values]:
+        for g in re.split(r"[;\0]", str(v or "")):
+            g = g.strip()
+            if g and g.lower() not in seen:
+                seen.add(g.lower())
+                out.append(g)
+    return out
+
+
 def split_keywords(values):
     """! @brief A keyword value (text or a list of text) as a list: split on "," / ";" /
     NUL, stripped, empty ones dropped, de-duplicated case-insensitively, order kept."""
@@ -357,7 +371,7 @@ def read_audio_metadata(abs_path: str) -> dict:
     """! @brief Normalise tags from any container into one flat dict. Never raises."""
     out = {
         "title": "", "artist": "", "album": "", "albumartist": "",
-        "track": None, "disc": None, "year": "", "genre": "",
+        "track": None, "disc": None, "year": "", "genre": "", "genres": [],
         "composer": "", "comment": "", "keywords": [],
         "duration": 0.0, "bitrate": 0, "samplerate": 0, "channels": 0,
     }
@@ -383,7 +397,9 @@ def read_audio_metadata(abs_path: str) -> dict:
     out["artist"]      = _first(t, "artist")
     out["album"]       = _first(t, "album")
     out["albumartist"] = _first(t, "albumartist", "album artist")
-    out["genre"]       = _first(t, "genre")
+    out["genres"]      = split_genres([str(v) for v in (t.get("genre") or [])]
+                                  if isinstance(t.get("genre"), (list, tuple)) else t.get("genre"))
+    out["genre"]       = "; ".join(out["genres"])
     out["composer"]    = _first(t, "composer")
     out["comment"]     = _first(t, "comment")
     out["keywords"]    = split_keywords([str(v) for v in t.get("keywords") or []])
@@ -397,14 +413,16 @@ def read_audio_metadata(abs_path: str) -> dict:
 # mapping from our flat keys to EasyID3/easy-mp4/vorbis key names mutagen accepts
 _EASY_KEYS = {
     "title": "title", "artist": "artist", "album": "album",
-    "albumartist": "albumartist", "genre": "genre",
+    "albumartist": "albumartist",
     "composer": "composer", "year": "date",
 }
 
 
 def write_audio_metadata(abs_path: str, meta: dict) -> bool:
     """! @brief Write editable fields (title, artist, album, albumartist, genre, composer,
-    year, track, disc, comment, keywords) back into the file. Returns True on success."""
+    year, track, disc, comment, keywords) back into the file. Returns True on success.
+    `genre` is a list or "; "-separated text: each genre is its own tag value (ID3v2.4,
+    Vorbis, MP4 and APE all hold several)."""
     try:
         mf, tags, save = _open_tags(abs_path, create=True)
         if mf is None:
@@ -416,6 +434,12 @@ def write_audio_metadata(abs_path: str, meta: dict) -> bool:
                     _drop(tags, ezk)
                 else:
                     tags[ezk] = val
+        if meta.get("genre") is not None:
+            genres = split_genres(meta["genre"])
+            if genres:
+                tags["genre"] = genres
+            else:
+                _drop(tags, "genre")
         if meta.get("track") not in (None, ""):
             tags["tracknumber"] = str(meta["track"])
         if meta.get("disc") not in (None, ""):

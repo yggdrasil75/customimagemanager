@@ -34,7 +34,7 @@ def register(host):
                                                             if isinstance(a, dict)),
                                    "year": (rel.get("date") or "")[:4], "track": trk.get("number"),
                                    "disc": med.get("position"),
-                                   "genre": ", ".join(genres[:3]),
+                                   "genre": "; ".join(genres[:3]),
                                    # the tagging module's genre tags
                                    "tags": {"genre": genres[:5]}}})
         return out

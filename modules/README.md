@@ -363,12 +363,21 @@ date helpers and the keyword contract) and the format readers `exif`, `xmp`,
 `xmp.write`, `music.write_meta`, `books.update_meta` are thin wrappers over
 `update_file`. The media metadata modules publish the format layer of their kind:
 `music_metadata` (audio files: mutagen tag read / write, cover art, lyrics, the
-"audio" container and the audio writer), `video_metadata` (.nfo parsing, subtitle
+"audio" container and the audio writer), `video_metadata` (.nfo read and write:
+`parse_nfo` / `build_nfo` for movie, tvshow and episodedetails; `download_image`; subtitle
 sidecars), `book_metadata` (EPUB / PDF / FB2 / DOCX / HTML / ComicInfo read and
 write, covers, the "book" writer) and `comic_metadata` (ComicInfo.xml inside comic
 archives, also published as the `comicinfo` service; a folder comic's comic.json: load
 / write, page order, cover); `music`, `movies` / `tv`, `books` and `comics` require them.
 `tagging` (below) is the only module that knows what a tag is.
+
+`metasrc` is the registry of external metadata lookups (one `metasrc_<site>` module per
+site): `reg.register(source)` adds a source for a kind (photo, music, book, movie, tv;
+the source and field shapes are in `metasrc/module.py`), `reg.best(kind, query, accept=)`
+is a pipeline's lookup, and a module that owns a kind's files says how they are read and
+written with `reg.register_kind(kind, current=fn(rel), query=fn(rel, q, base),
+write=fn(rel, fields) -> (ok, error))` (movies and tv do; music and books use the
+built-in writers).
 
 ### Keywords and tags
 

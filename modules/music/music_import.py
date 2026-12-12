@@ -18,7 +18,8 @@ run in order):
                       upload's "_organize_music" hint (upload.py --organize-music), else
                       the server's "Organize uploaded songs" setting
   music.index         the music library's row and picture (locked)
-  music.embed         the audio embedding (Models -> Audio embedding) for similarity
+  music.embed         the audio embedding for similarity, with the model the step
+                      names, else the Models tab's pick (Models > Music models)
 
 Uploads queue here (one worker thread); /api/music/import runs it on tracks already in
 the library, /api/music/lyrics reads the lyrics the player shows.
@@ -380,12 +381,14 @@ def step_index(items, o, env):
 
 
 def step_embed(items, o, env):
+    """! @brief The audio embedding of each uploaded song of the music library, with the
+    step's model (else the Models tab's pick)."""
     host = CTX["host"]
     for it in items:
         if not host.db().execute("SELECT 1 FROM music WHERE rel_path=?", (it["rel"],)).fetchone():
             continue                        # not a track of the music library
         try:
-            CTX["embed_one"](it["rel"], it["abs"])
+            CTX["embed_one"](it["rel"], it["abs"], CTX["embed_provider"](o.get("backend")))
         except Exception as e:
             it["log"].append(f"embed: {e}")
 
@@ -422,7 +425,9 @@ STEPS = [
     {"id": "music.index", "label": "Index", "locked": True, "run": step_index,
      "summary": "The music library's row and the song's picture."},
     {"id": "music.embed", "label": "Audio embedding", "run": step_embed, "status": _embed_status,
-     "summary": "The audio embedding for similar songs, radio and shuffle-by."},
+     "summary": "The audio embedding for similar songs, radio and shuffle-by.",
+     "options": [{"key": "backend", "label": "Model", "kind": "select", "default": "picked",
+                  "choices": lambda: CTX["provider_choices"]()}]},
 ]
 DEFAULT = [s["id"] for s in STEPS]
 
@@ -489,9 +494,12 @@ def upload_hint():
     return None if v is None else bool(v)
 
 
-def register(host, *, file_index, embed_one, is_video, tr):
-    """! @brief Settings, pipeline steps, routes. Called by the music module."""
-    CTX.update(host=host, file_index=file_index, embed_one=embed_one, is_video=is_video)
+def register(host, *, file_index, embed_one, is_video, tr, provider_choices, embed_provider):
+    """! @brief Settings, pipeline steps, routes. Called by the music module.
+    @param provider_choices  fn() -> the embed step's model choices (music_identify's).
+    @param embed_provider    fn(option value) -> provider id, None for the Models tab pick."""
+    CTX.update(host=host, file_index=file_index, embed_one=embed_one, is_video=is_video,
+               provider_choices=provider_choices, embed_provider=embed_provider)
     truthy = lambda v: str(v).strip().lower() not in ("0", "false", "no", "off", "")
     host.add_config_key("music_import_on_upload", default=True, validate=truthy)
     host.add_config_key("music_organize_on_upload", default=False, validate=truthy)

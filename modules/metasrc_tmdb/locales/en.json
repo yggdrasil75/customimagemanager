@@ -1,0 +1,14 @@
+{
+  "module": {
+    "name": "TMDb (movies)",
+    "description": "Movie metadata from themoviedb.org: title, year, plot, cast and crew, genres, rating, runtime, studios, ids, poster and fanart. Needs a TMDb API key or read access token."
+  },
+  "fields": {
+    "metasrc_tmdb_key": {
+      "label": "TMDb API key (v3)"
+    },
+    "metasrc_tmdb_token": {
+      "label": "TMDb read access token (v4)"
+    }
+  }
+}

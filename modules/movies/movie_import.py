@@ -128,6 +128,14 @@ def parse_movie(inner_rel):
             "part": part, "extra": extra, "label": label, "stem": stem}
 
 
+def part_free_stem(stem):
+    """! @brief A movie file's stem without its part marker ("Heat (1995) - cd1" ->
+    "Heat (1995)"): the prefix every part and sidecar of the movie shares."""
+    stem = stem or ""
+    pm = _PART.search(stem)
+    return stem[:pm.start()].rstrip(" -_.") if pm else stem
+
+
 def _first(names, candidates, exts):
     """! @brief The first name in `names` whose stem is one of `candidates` and whose
     extension is in `exts`, trying the candidates in order; None when absent."""

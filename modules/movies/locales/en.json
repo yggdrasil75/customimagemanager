@@ -1,14 +1,17 @@
 {
   "module": {
     "name": "Movies",
-    "description": "Movie library with posters, fanart, .nfo metadata and subtitles; Movies tab."
+    "description": "Movie library with posters, fanart, .nfo metadata and subtitles; Movies tab; identifies movies from the metadata sources; Movie editor."
   },
   "msg": {
     "row_movies": "Movies",
     "row_extras": "Extras",
     "row_status": "Status",
     "already_scanning": "Already scanning the movies folders.",
-    "scanning": "Scanning the movies folders..."
+    "scanning": "Scanning the movies folders...",
+    "identify_nothing": "No movie to identify (or none you may change).",
+    "identify_job": "Identify movies",
+    "identify_done": "{identified} identified, {renamed} renamed, {unmatched} without a confident match."
   },
   "ui": {
     "load_failed": "Could not load the movies",
@@ -29,13 +32,20 @@
     "sort_year": "Year",
     "sort_added": "Recently added",
     "sort_path": "Path",
-    "genre": "Genre"
+    "genre": "Genre",
+    "sort_rating": "Rating"
   },
   "buttons": {
     "reindex": {
       "label": "Reindex",
       "title": "Walk the movies folders again (file names, .nfo, posters, subtitles)",
       "busy": "Scanning..."
+    },
+    "identify": {
+      "label": "Identify",
+      "title": "Identify every movie: cast, details, .nfo, poster, and the Title (Year) name",
+      "busy": "Identifying...",
+      "confirm": "Look every movie up, write .nfo files and art, and rename confident matches?"
     }
   },
   "left_tabs": {
@@ -49,5 +59,153 @@
   },
   "library_sections": {
     "movies": "Movies"
+  },
+  "controls_tabs": {
+    "movie_edit": "Movie"
+  },
+  "editor": {
+    "empty": "Pick a movie in the Movies tab to edit it.",
+    "not_a_movie": "Not a movie of the Movies section.",
+    "title_required": "A movie needs a title.",
+    "saved": "Saved the .nfo.",
+    "locked": "Locked",
+    "art_saved": "Picture saved.",
+    "art_download_failed": "Could not download that picture.",
+    "art_not_found": "That picture is not in the Movies section.",
+    "art_not_image": "Not a JPEG, PNG or WebP picture.",
+    "art_missing": "Pick a picture, give a URL or choose a file.",
+    "identified": "Identified.",
+    "not_identified": "Not identified.",
+    "no_candidates": "No candidates.",
+    "pick": "Use",
+    "field": {
+      "title": "Title",
+      "originaltitle": "Original title",
+      "year": "Year",
+      "sorttitle": "Sort title",
+      "edition": "Edition",
+      "plot": "Plot",
+      "tagline": "Tagline",
+      "genres": "Genres",
+      "runtime": "Runtime (minutes)",
+      "rating": "Rating (0-10)",
+      "mpaa": "Certification",
+      "premiered": "Premiered",
+      "studios": "Studios",
+      "directors": "Directors",
+      "writers": "Writers",
+      "countries": "Countries",
+      "actors": "Cast",
+      "ids": "Ids",
+      "poster": "Poster",
+      "fanart": "Fanart",
+      "lockdata": "Lock: identify leaves this movie alone",
+      "rename": "Rename to Title (Year)",
+      "path": "File",
+      "plex_name": "Plex name"
+    },
+    "ui": {
+      "title": "Movie",
+      "comma": "Comma separated",
+      "actor_name": "Name",
+      "actor_role": "Role",
+      "actor_thumb": "Photo URL",
+      "up": "Up",
+      "down": "Down",
+      "art_url": "Image URL",
+      "set_art": "Set",
+      "pick_folder": "A picture of the folder...",
+      "lock_title": "Writes lockdata into the .nfo: the identify pipeline will not change this movie",
+      "rename_title": "On save, file the movie as Title (Year)/Title (Year) with its parts, subtitles and art",
+      "reidentify": "Re-identify",
+      "reidentify_title": "Look this movie up again (a locked one too)",
+      "identifying": "Identifying...",
+      "search": "Search the sources",
+      "search_ph": "Title, or an id: tt0113277, Q..., TMDb number",
+      "search_btn": "Search",
+      "searching": "Searching...",
+      "plex_name": "Plex name: {name}"
+    }
+  },
+  "panels": {
+    "movie_editor": {
+      "title": "Movie",
+      "fields": {
+        "title": {
+          "label": "Title"
+        },
+        "originaltitle": {
+          "label": "Original title"
+        },
+        "year": {
+          "label": "Year"
+        },
+        "sorttitle": {
+          "label": "Sort title"
+        },
+        "edition": {
+          "label": "Edition"
+        },
+        "plot": {
+          "label": "Plot"
+        },
+        "tagline": {
+          "label": "Tagline"
+        },
+        "genres": {
+          "label": "Genres",
+          "help": "Comma separated"
+        },
+        "runtime": {
+          "label": "Runtime (minutes)"
+        },
+        "rating": {
+          "label": "Rating (0-10)"
+        },
+        "mpaa": {
+          "label": "Certification"
+        },
+        "premiered": {
+          "label": "Premiered"
+        },
+        "studios": {
+          "label": "Studios"
+        },
+        "directors": {
+          "label": "Directors"
+        },
+        "writers": {
+          "label": "Writers"
+        },
+        "countries": {
+          "label": "Countries"
+        },
+        "actors": {
+          "label": "Cast",
+          "help": "One per line: Name | Role | photo URL"
+        },
+        "ids": {
+          "label": "Ids",
+          "help": "One per line: imdb: tt0113277"
+        },
+        "lockdata": {
+          "label": "Lock: identify leaves this movie alone"
+        },
+        "rename": {
+          "label": "Rename to Title (Year)"
+        }
+      },
+      "actions": {
+        "save": {
+          "label": "Save"
+        },
+        "identify": {
+          "label": "Re-identify"
+        },
+        "search": {
+          "label": "Search..."
+        }
+      }
+    }
   }
 }

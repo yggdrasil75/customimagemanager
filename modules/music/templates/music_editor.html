@@ -1,8 +1,17 @@
-<!-- Track-mode controls pane: the tags of the track in the player.
+<!-- Track-mode controls pane: the tags of the track in the player, and the Album /
+     Artist editors for what is picked in the Music tab (music_editors.js).
 
      Body only: the core wraps this in #controls_pane_music
      (register_controls_pane). Fields carry data-mk; the metadata-source
      lookup (metasrc) reads and fills them inside #music_detail, so keep that id. -->
+<div id="music_editor_tabs" class="flex gap-1 mb-2 text-[10px] font-bold uppercase">
+  <button data-medit="track" onclick="musicEditorShow('track')"
+    class="px-2 py-1 rounded bg-gray-700 hover:bg-gray-600">{{ t('music.ui.editor.tab_track') }}</button>
+  <button data-medit="album" onclick="musicEditorShow('album')"
+    class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-600">{{ t('music.ui.editor.tab_album') }}</button>
+  <button data-medit="artist" onclick="musicEditorShow('artist')"
+    class="px-2 py-1 rounded bg-gray-800 hover:bg-gray-600">{{ t('music.ui.editor.tab_artist') }}</button>
+</div>
 <div id="music_detail" class="flex flex-col gap-2">
   <div class="flex justify-between items-center gap-2">
     <span class="text-sm font-bold text-gray-300">{{ t('music.ui.field.track') }}</span>
@@ -60,6 +69,37 @@
       <span id="mt_saved" class="text-[10px] text-gray-500"></span>
     </div>
 
+
+    <!-- identify (music_editors.js): what the identify pipeline found, ids, locks -->
+    <div id="mt_identify" class="border-t border-gray-800 pt-2 flex flex-col gap-1.5 text-xs">
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.identify') }}</span>
+        <span id="mt_id_src" class="text-[10px] text-gray-500"></span>
+        <button onclick="musicReidentify()" title="{{ t('music.ui.editor.reidentify_title') }}"
+          class="ml-auto text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('music.ui.editor.reidentify') }}</button>
+      </div>
+      <label class="flex items-center gap-2 text-[11px]" title="{{ t('music.ui.editor.lock_all_title') }}">
+        <input id="mt_lock_all" type="checkbox"> {{ t('music.ui.editor.lock_all') }}</label>
+      <div id="mt_locked" class="text-[10px] text-gray-500"></div>
+      <div id="mt_credits" class="text-[10px] text-gray-400 flex flex-col gap-0.5"></div>
+      <div class="grid grid-cols-2 gap-x-2 gap-y-1">
+        <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.label') }}</span>
+          <input data-mraw="label" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+        <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.mb_recording') }}</span>
+          <input data-mraw="musicbrainz_recordingid" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1 font-mono text-[10px]"></label>
+        <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.mb_release') }}</span>
+          <input data-mraw="musicbrainz_albumid" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1 font-mono text-[10px]"></label>
+        <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.mb_artist') }}</span>
+          <input data-mraw="musicbrainz_artistid" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1 font-mono text-[10px]"></label>
+        <label class="col-span-1 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.isrc') }}</span>
+          <input data-mraw="isrc" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1 font-mono text-[10px]"></label>
+        <label class="col-span-1 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.acoustid') }}</span>
+          <input data-mraw="acoustid_id" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1 font-mono text-[10px]"></label>
+      </div>
+      <button onclick="musicSaveTrackIdentify()"
+        class="bg-gray-700 hover:bg-gray-600 font-bold rounded py-1 text-[11px]">{{ t('music.ui.editor.save_identify') }}</button>
+    </div>
+
     <!-- lyrics (music_lyrics.js): the .lrc beside the song or the file's own -->
     <div class="border-t border-gray-800 pt-2 flex flex-col gap-1">
       <div class="flex items-center gap-2">
@@ -80,5 +120,89 @@
       <button onclick="musicFilterBy('album', musicEditField('album'), musicEditField('albumartist') || musicEditField('artist'))"
         class="text-left text-blue-400 hover:underline">{{ t('music.ui.whole_album') }}</button>
     </div>
+  </div>
+</div>
+
+<!-- Album editor (music_editors.js): every track of the album picked in the Music tab -->
+<div id="music_album_editor" class="hidden flex flex-col gap-2">
+  <div id="ma_empty" class="text-xs text-gray-500">{{ t('music.ui.editor.album_empty') }}</div>
+  <div id="ma_body" class="hidden flex flex-col gap-2">
+    <div class="flex gap-2 items-start">
+      <img id="ma_art" alt="" class="w-24 h-24 object-cover rounded bg-gray-800 border border-gray-700">
+      <div class="flex flex-col gap-1 text-[10px] text-gray-500 min-w-0">
+        <span id="ma_counts"></span>
+        <span id="ma_folder" class="break-all"></span>
+        <div class="flex flex-wrap gap-1">
+          <button onclick="musicAlbumCover({fetch: true})" title="{{ t('music.ui.editor.fetch_cover_title') }}"
+            class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('music.ui.editor.fetch_cover') }}</button>
+          <label class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded cursor-pointer">{{ t('music.ui.editor.upload') }}
+            <input type="file" accept="image/*" class="hidden" onchange="musicAlbumCoverUpload(this)"></label>
+          <select id="ma_pick" onchange="if (this.value) musicAlbumCover({pick: this.value})"
+            class="bg-gray-700 rounded border border-gray-600 px-1 py-0.5"></select>
+        </div>
+      </div>
+    </div>
+    <div class="grid grid-cols-6 gap-x-2 gap-y-1.5 text-xs">
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.sort.album') }}</span>
+        <input data-ma="album" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.field.albumartist') }}</span>
+        <input data-ma="albumartist" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.sort.year') }}</span>
+        <input data-ma="year" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-4 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.sort.genre') }}</span>
+        <input data-ma="genre" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.label') }}</span>
+        <input data-ma="label" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.total_tracks') }}</span>
+        <input data-ma="tracktotal" type="number" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.total_discs') }}</span>
+        <input data-ma="disctotal" type="number" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.mb_release') }}</span>
+        <input data-ma="musicbrainz_albumid" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.description') }}</span>
+        <textarea id="ma_desc" rows="3" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></textarea></label>
+    </div>
+    <label id="ma_rename_row" class="flex items-center gap-2 text-[11px]">
+      <input id="ma_rename" type="checkbox"> {{ t('music.ui.editor.rename_album_folder') }}</label>
+    <div class="text-[10px] text-gray-500">{{ t('music.ui.editor.album_note') }}</div>
+    <button onclick="musicSaveAlbum()"
+      class="bg-blue-600 hover:bg-blue-500 font-bold rounded py-1.5 text-sm">{{ t('music.ui.editor.save_album') }}</button>
+  </div>
+</div>
+
+<!-- Artist editor (music_editors.js): every track of the artist picked in the Music tab -->
+<div id="music_artist_editor" class="hidden flex flex-col gap-2">
+  <div id="mr_empty" class="text-xs text-gray-500">{{ t('music.ui.editor.artist_empty') }}</div>
+  <div id="mr_body" class="hidden flex flex-col gap-2">
+    <div class="flex gap-2 items-start">
+      <img id="mr_pic" alt="" class="w-24 h-24 object-cover rounded-full bg-gray-800 border border-gray-700">
+      <div class="flex flex-col gap-1 text-[10px] text-gray-500 min-w-0">
+        <span id="mr_counts"></span>
+        <span id="mr_folder" class="break-all"></span>
+        <div class="flex flex-wrap gap-1">
+          <button onclick="musicArtistPicture({fetch: true})" title="{{ t('music.ui.editor.fetch_picture_title') }}"
+            class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('music.ui.editor.fetch_picture') }}</button>
+          <label class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded cursor-pointer">{{ t('music.ui.editor.upload') }}
+            <input type="file" accept="image/*" class="hidden" onchange="musicArtistPictureUpload(this)"></label>
+          <select id="mr_pick" onchange="if (this.value) musicArtistPicture({pick: this.value})"
+            class="bg-gray-700 rounded border border-gray-600 px-1 py-0.5"></select>
+        </div>
+      </div>
+    </div>
+    <div class="grid grid-cols-6 gap-x-2 gap-y-1.5 text-xs">
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.sort.name') }}</span>
+        <input data-mr="name" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.sort_name') }}</span>
+        <input data-mr="sort_name" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.mb_artist') }}</span>
+        <input data-mr="musicbrainz_artistid" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('music.ui.editor.bio') }}</span>
+        <textarea id="mr_desc" rows="6" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></textarea></label>
+    </div>
+    <label id="mr_rename_row" class="flex items-center gap-2 text-[11px]">
+      <input id="mr_rename" type="checkbox"> {{ t('music.ui.editor.rename_artist_folder') }}</label>
+    <div class="text-[10px] text-gray-500">{{ t('music.ui.editor.artist_note') }}</div>
+    <button onclick="musicSaveArtist()"
+      class="bg-blue-600 hover:bg-blue-500 font-bold rounded py-1.5 text-sm">{{ t('music.ui.editor.save_artist') }}</button>
   </div>
 </div>

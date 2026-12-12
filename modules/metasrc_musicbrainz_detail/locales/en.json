@@ -1,0 +1,6 @@
+{
+  "module": {
+    "name": "MusicBrainz details (music)",
+    "description": "Recording, release and artist details by MusicBrainz id: composers, performers, label, release date, track position, artist biography and picture (Wikipedia / Wikidata). Used by the music identify pipeline."
+  }
+}

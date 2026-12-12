@@ -45,6 +45,9 @@ from modules.model_broker import NoProviderError
 from . import audio_id
 from . import music_lib as ml
 from . import music_import
+from . import music_editors
+from . import music_identify
+from . import genres as gnr
 from . import seasons as seas
 
 MANIFEST = {
@@ -57,7 +60,7 @@ MANIFEST = {
     "requires":    ["music_metadata"],   # audio tags, cover art frames, the audio writer
     "pip":         ["librosa"],
     "pip_optional": ["scikit-learn:sklearn", "soundfile"],   # soundfile: the radio's segment clips
-    "assets":      ["music.js", "music_lyrics.js"],
+    "assets":      ["music.js", "music_lyrics.js", "music_editors.js"],
 }
 
 _MIME = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".aac": "audio/aac",
@@ -131,6 +134,7 @@ def register(host):
                           section="gallery_tabs", section_label="Gallery tabs", default="read")
     host.add_asset("music.js")
     host.add_asset("music_lyrics.js")
+    host.add_asset("music_editors.js")
     host.register_left_pane("music_pane.html", tab_id="music", label="Music", feature="tab.music")
     # Same layout as books / comics: the browser on the left, the player in the
     # centre (swapped in by the media-mode registry), the tag editor as a
@@ -182,15 +186,16 @@ def register(host):
         note="Hand-crafted timbre/harmony/tempo statistics: no weights, no text "
              "search. Similar-sounding tracks only.")
 
-    def _audio_handle():
-        """! @brief (embed_fn, space, embed_text_or_None) for the picked audio model;
-        raises RuntimeError with the broker's reason when unusable."""
+    def _audio_handle(provider=None):
+        """! @brief (embed_fn, space, embed_text_or_None) for the picked audio model (or
+        `provider`, a pipeline step's own pick); raises RuntimeError with the broker's
+        reason when unusable."""
         try:
-            h = host.request_model("embed.audio")
+            h = host.request_model("embed.audio", provider=provider)
         except NoProviderError as e:
             raise RuntimeError(str(e))
         m = getattr(h, "model", None)
-        space = str(getattr(m, "space", None) or host.broker.selected_id("embed.audio") or "")
+        space = str(getattr(m, "space", None) or provider or host.broker.selected_id("embed.audio") or "")
         et = getattr(m, "embed_text", None)
         note = (host.get_service("embedding") or {}).get("note_loaded")
         if note:
@@ -285,6 +290,27 @@ def register(host):
     host.add_settings_field(key="music_generate_covers", label="Make a waveform cover for songs without art",
                             kind="toggle", pane="media", section="audio",
                             help="Written into the file. Existing art is kept.")
+
+    # -- genres: the tree the regrouping and the genre browser use -------------------------
+    _genre_base = gnr.load_tree()
+    _genre_cache = {"rows": None, "map": None}
+    host.add_config_key("music_genre_overrides", default=[], validate=gnr.clean_overrides)
+    host.add_settings_field(key="music_genre_overrides", label="Genre tree: your own rules", kind="rows",
+                            pane="media", section="audio",
+                            columns=[{"key": "name", "label": "Genre", "placeholder": "Shoegazing"},
+                                     {"key": "path", "label": "Goes under", "placeholder": "Rock|Alternative Rock|Shoegaze"}],
+                            help="Where a genre sits in the genre tree, levels separated by |. A rule can "
+                                 "add a genre, move one (with its subgenres) or map another spelling onto "
+                                 "one. The built-in tree covers the common genres.")
+
+    def genre_map():
+        """! @brief The genre tree: the bundled one with the Settings rules applied (rebuilt
+        when the rules change)."""
+        rows = host.config.get("music_genre_overrides") or []
+        if _genre_cache["map"] is None or _genre_cache["rows"] != rows:
+            _genre_cache.update(rows=[dict(r) for r in rows],
+                                map=gnr.GenreMap(_genre_base[0], _genre_base[1], rows))
+        return _genre_cache["map"]
 
     def _enc():
         return host.get_service("encoding")
@@ -546,11 +572,27 @@ def register(host):
         finally:
             state["embedding"] = False
 
-    # -- Settings > Models > Audio embedding > "Run in the background" -------------
-    # The same work as embed_all, one track at a time on the host's background worker,
-    # with its progress bar: tracks whose vector is missing or from another model.
+    # -- Settings > Models > Music models > Music pipeline > "Run in the background" ----
+    # The music pipeline (music_identify: identify, tags, names, art, index, embedding,
+    # clusters) one track at a time on the host's background worker, with its progress
+    # bar: the tracks whose vector is missing or from another model than the embed step's.
+    _sweep_spaces = {}
+
     def _sweep_sig():
-        return _quick_audio()[0]
+        """! @brief The vector space the pipeline's embed step fills: the Models tab pick's,
+        or (the step names its own model) that model's, learned once by loading it."""
+        svc = host.get_service("task_pipeline")
+        opt = svc["step_option"](music_identify.PID, "music.id_embed", "backend") \
+            if svc and svc.get("step_option") else None
+        prov = music_identify.embed_provider(opt)
+        if prov is None:
+            return _quick_audio()[0]
+        if prov not in _sweep_spaces:
+            try:
+                _sweep_spaces[prov] = _audio_handle(prov)[1]
+            except RuntimeError:
+                return ""
+        return _sweep_spaces[prov]
 
     def _sweep_pending(_db, n, after=""):
         sig = _sweep_sig()
@@ -561,9 +603,15 @@ def register(host):
             (sig, sig, after or "", n)).fetchall()]
 
     def _sweep_run(rel_path, abs_path, _handle):
-        embed, sig, _ = _audio_handle()
-        if not _embed_track(rel_path, abs_path, embed, sig):
-            raise RuntimeError("no embedding for this track")
+        """! @brief The music pipeline on one track; the last pending track's run is the
+        library run's end (the cluster step runs)."""
+        last = not [r for r in _sweep_pending(None, 2) if r != rel_path]
+        items = [{"rel": rel_path}]
+        music_identify.run(items, env={"final": last})
+        sig = _sweep_sig()
+        rel = items[0]["rel"]
+        if sig and db().execute(_PENDING_SQL + " AND m.rel_path=?", (sig, sig, rel)).fetchone():
+            raise RuntimeError("; ".join(items[0].get("log") or []) or "no embedding for this track")
 
     def _sweep_progress(_db):
         sig = _sweep_sig()
@@ -572,7 +620,22 @@ def register(host):
                                     (sig, sig)).fetchone()[0] if sig else 0
         return {"done": done, "total": total}
 
-    host.add_background_sweep("embed.audio", _sweep_pending, _sweep_run, progress=_sweep_progress)
+    host.declare_capability(
+        music_identify.CAP, label="Music pipeline", background=True, group="music", kind="pipeline",
+        media="audio",
+        summary="The music pipeline as one pass per track: identify, tags, file names, covers, the "
+                "audio embedding and, at the end, the clusters (steps and the embedding model: the "
+                "Music identify graph in Settings > Pipeline).",
+        input="rel_paths (the background sweep)", output="music rows, tags, embeddings, clusters")
+    host.provide_model(
+        music_identify.CAP, "task", label="Music identify pipeline", family="Task pipeline",
+        speed="balanced", supports_conf=False,
+        note="Runs the Music identify graph (Settings > Pipeline; without the Task pipeline module, "
+             "its steps in the default order). Its embedding model is the one picked on its "
+             "Audio embedding step (or here in the Models tab).",
+        loader=lambda: (lambda *a, **k: None), transform=None,
+        available=lambda: True, reason="", cost_mb=0)
+    host.add_background_sweep(music_identify.CAP, _sweep_pending, _sweep_run, progress=_sweep_progress)
 
     def where(clauses=(), params=(), column="rel_path"):
         """! @brief " WHERE ..." of the clauses plus the access policies' (another account's
@@ -655,12 +718,20 @@ def register(host):
             log.error(f"music index {rel_path}: {e}")
         return True                      # handled: core skips the image path
     host.on("file.index", _file_index)
-    def _embed_one(rel_path, abs_path):
-        """! @brief One track's audio embeddings (the import pipeline's last step)."""
-        embed, sig, _ = _audio_handle()
-        _embed_track(rel_path, abs_path, embed, sig, force=True)
+    def _embed_one(rel_path, abs_path, provider=None, force=True):
+        """! @brief One track's audio embeddings (the music pipelines' embed steps), with
+        the Models tab's pick or a step's own `provider`; force=False keeps vectors the
+        track already has in that model's space.
+        @return False when the model gave no vector."""
+        embed, sig, _ = _audio_handle(provider)
+        return _embed_track(rel_path, abs_path, embed, sig, force=force)
 
-    music_import.register(host, file_index=_file_index, embed_one=_embed_one, is_video=_is_video, tr=tr)
+    music_import.register(host, file_index=_file_index, embed_one=_embed_one, is_video=_is_video, tr=tr,
+                          provider_choices=music_identify.provider_choices,
+                          embed_provider=music_identify.embed_provider)
+    music_identify.register(host, file_index=_file_index, tr=tr, folder_image=ml.folder_image,
+                            genre_map=genre_map, embed_one=_embed_one, recluster=lambda: recluster(),
+                            folder_description=lambda d: ml.folder_description(d, _book_exts()))
 
     def _upload_stored(rel_path, filename):
         """! @brief A song arrived: the import pipeline (tags, lyrics, organize, index,
@@ -828,6 +899,26 @@ def register(host):
     def _desc():
         return request.args.get("dir", "").lower() in ("desc", "-", "1", "true")
 
+    def _genre_values():
+        """! @brief Every single genre value in the music library, each spelling once
+        (case aside): "Hard Rock" and "hard-rock" are both listed, for SQL to match."""
+        vals = {}
+        for r in db().execute("SELECT DISTINCT genre FROM music WHERE COALESCE(genre,'')<>''"):
+            for v in gnr.split_genres(r[0]):
+                vals.setdefault(v.lower(), v)
+        return list(vals.values())
+
+    def _genres_under(path, exact=False):
+        """! @brief The library's genre values that sit at `path` in the genre tree, or
+        anywhere under it (exact=False)."""
+        gm, want = genre_map(), [gnr.key(x) for x in path]
+        out = []
+        for v in _genre_values():
+            got = [gnr.key(x) for x in gm.node_path(v)]
+            if (got == want) if exact else (got[:len(want)] == want):
+                out.append(v)
+        return out
+
     def _filters(a, skip=()):
         """! @brief The shared browse filters (text, artist, album, genre, year, cluster)
         as (clauses, params), so every view narrows the same way."""
@@ -837,7 +928,15 @@ def register(host):
         if "album" not in skip and a.get("album", "").strip():
             clauses.append(_ALB + "=?"); params.append(a["album"].strip())
         if "genre" not in skip and a.get("genre", "").strip():
-            clauses.append(_GEN + "=?"); params.append(a["genre"].strip())
+            if a["genre"].strip() == "(none)":
+                clauses.append("COALESCE(genre,'')=''")
+            else:                   # one of the song's genres
+                c, p = gnr.like_any([a["genre"].strip()])
+                clauses.append(c); params += p
+        if "genre" not in skip and a.get("genre_path", "").strip():
+            c, p = gnr.like_any(_genres_under(gnr.parse_path(a["genre_path"]),
+                                              exact=a.get("genre_exact", "") in ("1", "true")))
+            clauses.append(c); params += p
         if a.get("year", "").strip():
             clauses.append("substr(year,1,4)=?"); params.append(a["year"].strip()[:4])
         if a.get("cluster", "").strip() != "":
@@ -887,14 +986,15 @@ def register(host):
                          daemon=True).start()
         return jsonify({"success": True})
 
-    def cluster():
+    def recluster(k=None):
+        """! @brief Cluster every embedded track again (the Cluster button and the music
+        pipeline's last step) and name each cluster after its top artist.
+        @return (number of clusters, None) or (None, error message key)."""
         if state["clustering"]:
-            return jsonify({"success": False, "error": tr("msg.already_clustering")})
-        k = (request.json or {}).get("k")
+            return None, "msg.already_clustering"
         paths, embs = load_embeddings(everyone=True)
         if len(paths) < 2:
-            return jsonify({"success": False,
-                            "error": tr("msg.need_two_embedded")})
+            return None, "msg.need_two_embedded"
         state["clustering"] = True
         try:
             labels, kk = ml.cluster_embeddings(paths, embs, k=int(k) if k else None, zscore=_zscore())
@@ -908,9 +1008,16 @@ def register(host):
                 db().execute("INSERT INTO music_clusters(cluster,label,size,created) VALUES(?,?,?,?)",
                              (c, (top["artist"] if top else "") or f"cluster {c}", len(members), time.time()))
             db().commit()
-            return jsonify({"success": True, "k": kk})
+            return kk, None
         finally:
             state["clustering"] = False
+
+    def cluster():
+        """! @brief POST {k?}: cluster the embedded tracks (see recluster)."""
+        kk, err = recluster((request.json or {}).get("k"))
+        if err:
+            return jsonify({"success": False, "error": tr(err)})
+        return jsonify({"success": True, "k": kk})
 
     def clusterlist():
         """! @brief The clusters with the tracks the requester may see: their count, and the
@@ -986,6 +1093,9 @@ def register(host):
         info = _folder_info(artist_dir)
         return {"folder": artist_dir, "picture_rel": info["image"],
                 "description_rel": info["description_rel"], "description": info["description"]}
+
+    music_editors.register(host, tr=tr, name_sql=_NAME, album_sql=_ALB, section_dirs=_section_dirs,
+                           folder_info=_folder_info)
 
     # -- music videos ------------------------------------------------------------
     # A video beside a track with the same name (Artist/Album/Song.flac +
@@ -1074,16 +1184,74 @@ def register(host):
             out.append(d)
         return jsonify({"success": True, "albums": out})
 
+    def _genre_groups(rows, tree, parent):
+        """! @brief Music rows grouped by genre: one group per genre value (a song with
+        several counts in each), or with `tree` one per child of `parent` in the genre tree
+        (a song counts in a child when one of its genres is in that subtree; one whose genre
+        is `parent` itself goes in the "self" group)."""
+        gm, pk, depth = genre_map(), [gnr.key(x) for x in parent], len(parent)
+        groups = {}
+        for r in rows:
+            for v in gnr.split_genres(r["genre"]) or [None]:
+                if v is None:
+                    if tree and depth:
+                        continue
+                    gk, name, path, deeper, own = "\0none", "(none)", "", False, False
+                elif tree:
+                    p = gm.node_path(v)
+                    keys = [gnr.key(x) for x in p]
+                    if keys[:depth] != pk or (depth and len(p) < depth):
+                        continue
+                    if len(p) == depth:
+                        gk, name, path, deeper, own = "\0self", parent[-1], gnr.PATH_SEP.join(p), False, True
+                    else:
+                        gk, name = keys[depth], p[depth]
+                        path, deeper, own = gnr.PATH_SEP.join(p[:depth + 1]), len(p) > depth + 1, False
+                else:
+                    gk, name, path, deeper, own = gnr.key(v), v, "", False, False
+                g = groups.setdefault(gk, {"name": name, "path": path, "self": own, "children": False,
+                                           "rels": set(), "albums": set(), "artists": set(),
+                                           "duration": 0.0, "added": 0.0, "cover": None, "maybe": None})
+                g["children"] = g["children"] or deeper
+                rel = r["rel_path"]
+                if rel in g["rels"]:
+                    continue
+                g["rels"].add(rel)
+                g["albums"].add(r["album"].lower())
+                g["artists"].add(r["artist"].lower())
+                g["duration"] += r["duration"] or 0
+                g["added"] = max(g["added"], r["created"] or 0)
+                slot = "cover" if r["has_cover"] == 1 else ("maybe" if r["has_cover"] is None else None)
+                if slot and (g[slot] is None or rel < g[slot]):
+                    g[slot] = rel
+        return [{"name": g["name"], "path": g["path"], "self": g["self"], "has_children": g["children"],
+                 "tracks": len(g["rels"]), "albums": len(g["albums"]), "artists": len(g["artists"]),
+                 "duration": g["duration"], "added": g["added"], "cover_rel": g["cover"] or g["maybe"]}
+                for g in groups.values()]
+
     def genres():
+        """! @brief GET -> {"genres": [...]}: the genres of the songs the browse filters
+        leave, each with its track / album / artist counts and a cover. ?tree=1 lists one
+        level of the genre tree (?parent=Rock|Hard Rock for its children; "path" and
+        "has_children" on each, "self" on the parent's own songs)."""
         a = request.args
         cl, cp = _filters(a, skip=("genre",))
         w, wp = where(cl, cp)
         rows = db().execute(
-            f"SELECT {_GEN} AS name, COUNT(*) AS tracks, COUNT(DISTINCT {_ALB}) AS albums, "
-            f"COUNT(DISTINCT {_NAME}) AS artists, SUM(COALESCE(duration,0)) AS duration, "
-            f"MAX(COALESCE(created,0)) AS added, {_COVER} AS cover_rel FROM music{w} "
-            f"GROUP BY {_GEN} ORDER BY {_order(_GROUP_SORTS, a.get('sort'), _desc())}", wp).fetchall()
-        return jsonify({"success": True, "genres": [dict(r) for r in rows]})
+            f"SELECT rel_path, genre, {_NAME} AS artist, {_ALB} AS album, COALESCE(duration,0) AS duration, "
+            f"COALESCE(created,0) AS created, has_cover FROM music{w}", wp).fetchall()
+        tree = a.get("tree", "") in ("1", "true")
+        parent = gnr.parse_path(a.get("parent")) if tree else []
+        out = _genre_groups(rows, tree, parent)
+        sort = (a.get("sort") or "").lower()
+        num = sort if sort in ("tracks", "albums", "duration", "added") else None
+        out.sort(key=lambda g: g["name"].lower())
+        if num:
+            out.sort(key=lambda g: g[num], reverse=_desc())
+        elif _desc():
+            out.reverse()
+        out.sort(key=lambda g: (not g["self"], g["name"] == "(none)"))   # the parent's own first, none last
+        return jsonify({"success": True, "genres": out, "tree": tree, "parent": parent})
 
     def semantic_songs(query, limit=200):
         """! @brief Text -> tracks through the audio model's text tower ("sem:christmas").
@@ -1292,6 +1460,8 @@ def register(host):
         re-index follows, and audit the edit. A keyword-slot write (the tagging module's,
         through the keyword contract) only moves the stamp: keywords are not indexed here."""
         row = {k: v for k, v in fields.items() if k != "keywords"}
+        if isinstance(row.get("genre"), (list, tuple)):     # several genres: one text in the row
+            row["genre"] = gnr.join_genres(row["genre"])
         audited = sorted(row)
         if written:
             # the song file changed under us: its new stamp, so no re-index follows
@@ -1342,9 +1512,19 @@ def register(host):
         rel = d.get("rel_path", "")
         if not host.check_path(rel, write=True):
             return jsonify({"success": False, "error": "file not found"}), 404
-        res = host.update_file(rel, set={k: d[k] for k in _META_KEYS if k in d})
+        fields = {k: d[k] for k in _META_KEYS if k in d}
+        before = db().execute("SELECT * FROM music WHERE rel_path=?", (rel,)).fetchone()
+        res = host.update_file(rel, set=fields)
         if not res.get("success"):
             return jsonify({"success": False, "error": res.get("error") or "file not found"}), 404
+        # a hand edit: the identify pipeline must not change these fields back
+        edited = [k for k, v in fields.items()
+                  if before is None or k not in before.keys() or str(before[k] or "") != str(v or "")]
+        if edited:
+            try:
+                music_identify.lock(rel, edited)
+            except Exception as e:
+                log.warning(f"music meta: lock {rel}: {e}")
         out = {"success": True, "file_written": res.get("file_written", False)}
         err = _set_song_tags(rel, d["tags"]) if "tags" in d else None
         if err:
@@ -1441,6 +1621,12 @@ def register(host):
                         validate=seas.clean)
     host.add_config_key("music_radio_seasonal_cutoff", default=0.0,
                         validate=lambda v: max(0.0, min(1.0, float(v if v not in (None, "") else 0.0))))
+    host.add_config_key("music_radio_keep_playlists", default=10,
+                        validate=lambda v: max(0, min(500, int(v if v not in (None, "") else 10))))
+    host.add_settings_field(key="music_radio_keep_playlists", label="Radio: save the last rounds as playlists",
+                            kind="number", pane="module",
+                            help="Each new radio round is saved as a playlist; older saved rounds past this "
+                                 "many are removed (one you renamed or edited is kept). 0 = don't save.")
     host.add_config_key("music_radio_min_stars", default=0,
                         validate=lambda v: max(0, min(5, int(v or 0))))
     host.add_settings_field(key="music_radio_min_gap_hours", label="Radio: hours of playback before a track may repeat",
@@ -1719,11 +1905,44 @@ def register(host):
             out.append({**x, "on": seas.active(x), "songs": sum(1 for ids in tagged.values() if x["id"] in ids)})
         return jsonify({"success": True, "seasons": out})
 
+    def radio_autosave(songs, info):
+        """! @brief Save a new radio round as one of the listener's playlists ("Radio
+        <date time>", with its season), keeping the newest music_radio_keep_playlists saved
+        rounds (one the listener edited or renamed is theirs and stays).
+        @return {"id", "name"} of the playlist, or None (off, or an empty round)."""
+        keep = int(host.config.get("music_radio_keep_playlists") or 0)
+        paths = [s_["rel_path"] for s_ in songs or []][:_PL_MAX_ITEMS]
+        if keep <= 0 or not paths:
+            return None
+        owner, now = _owner(), time.time()
+        name = tr("radio.playlist_name", when=time.strftime("%Y-%m-%d %H:%M", time.localtime(now)))
+        if info.get("season"):
+            name = tr("radio.playlist_name_season", name=name, season=info["season"])
+        conn = db()
+        pid = conn.execute("INSERT INTO music_playlists(owner, name, created, updated_at, source) "
+                           "VALUES(?,?,?,?,'radio')", (owner, name, now, now)).lastrowid
+        conn.executemany("INSERT INTO music_playlist_items(playlist_id, pos, rel_path) VALUES(?,?,?)",
+                         [(pid, i, p) for i, p in enumerate(paths)])
+        old = [r["id"] for r in conn.execute(
+            "SELECT id FROM music_playlists WHERE owner=? AND source='radio' "
+            "ORDER BY created DESC, id DESC LIMIT -1 OFFSET ?", (owner, keep))]
+        for oid in old:
+            conn.execute("DELETE FROM music_playlist_items WHERE playlist_id=?", (oid,))
+            conn.execute("DELETE FROM music_playlists WHERE id=?", (oid,))
+        conn.commit()
+        return {"id": pid, "name": name}
+
     def radio_next():
+        """! @brief POST {season?, seed?}: the next radio round, saved as one of the
+        listener's playlists (see radio_autosave) -> {songs, info: {..., playlist}}."""
         d = request.json or {}
         songs, info, err = radio_round(seed=d.get("seed"), season=(d.get("season") or None))
         if err:
             return jsonify({"success": False, "error": err})
+        try:
+            info["playlist"] = radio_autosave(songs, info)
+        except Exception as e:                 # the round plays whether or not it was saved
+            log.error(f"music radio: saving the round as a playlist: {e}")
         return jsonify({"success": True, "songs": songs, "info": info})
 
     def radio_played():
@@ -1789,13 +2008,22 @@ def register(host):
         return jsonify({"success": True, "songs": out})
 
     # -- playlists: per account, ordered, duplicates allowed ------------------
+    def _pl_migrate(conn):
+        """! @brief An older playlists table gets its `source` column ("radio": a radio round
+        saved on its own, pruned to the newest few; "": the listener's own)."""
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(music_playlists)")}
+        if "source" not in cols:
+            conn.execute("ALTER TABLE music_playlists ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+            conn.commit()
+
     host.add_table("""
         CREATE TABLE IF NOT EXISTS music_playlists (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             owner      TEXT NOT NULL DEFAULT '',
             name       TEXT NOT NULL,
             created    REAL,
-            updated_at REAL
+            updated_at REAL,
+            source     TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_music_playlists_owner ON music_playlists(owner);
         CREATE TABLE IF NOT EXISTS music_playlist_items (
@@ -1805,7 +2033,7 @@ def register(host):
             PRIMARY KEY (playlist_id, pos)
         );
         CREATE INDEX IF NOT EXISTS idx_music_playlist_items_path ON music_playlist_items(rel_path);
-    """, kind="state")  # user-made lists, nowhere else
+    """, kind="state", check=_pl_migrate)  # user-made lists and saved radio rounds, nowhere else
     _PL_MAX_ITEMS = 20000
 
     def _owner():
@@ -1833,7 +2061,7 @@ def register(host):
             songs_ = songs_for_ordered(_pl_paths(r["id"]))
             out.append({"id": r["id"], "name": r["name"], "count": len(songs_),
                         "seconds": round(sum(s_["duration"] or 0 for s_ in songs_), 1),
-                        "updated_at": r["updated_at"]})
+                        "updated_at": r["updated_at"], "radio": r["source"] == "radio"})
         return jsonify({"success": True, "playlists": out})
 
     def playlist():
@@ -1860,7 +2088,8 @@ def register(host):
             if r is None:
                 return jsonify({"success": False, "error": tr("msg.no_playlist")}), 404
             pid = r["id"]
-            conn.execute("UPDATE music_playlists SET name=?, updated_at=? WHERE id=?", (name, now, pid))
+            # an edited radio round is the listener's own from now on: never pruned
+            conn.execute("UPDATE music_playlists SET name=?, updated_at=?, source='' WHERE id=?", (name, now, pid))
         else:
             pid = conn.execute("INSERT INTO music_playlists(owner, name, created, updated_at) VALUES(?,?,?,?)",
                                (_owner(), name, now, now)).lastrowid

@@ -7578,6 +7578,10 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None,
         shutil.move(content, new_path)
         os.remove(old_path)
     new_rel = _rel(new_path)
+    # Nothing was at the target on disk (checked above), so rows still keyed to it are
+    # left from a file deleted behind the app's back: drop them, or repointing this
+    # file's rows onto that path collides with them (UNIQUE rel_path keys).
+    _purge_file_everywhere(new_rel)
     db = _db()
     for sql in ("UPDATE OR IGNORE album_members SET rel_path=? WHERE rel_path=?",
                 "UPDATE OR IGNORE file_history SET rel_path=? WHERE rel_path=?"):

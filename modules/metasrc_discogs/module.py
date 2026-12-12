@@ -34,12 +34,12 @@ def register(host):
                         "thumb": r.get("thumb"),
                         "fields": {"album": album or r.get("title", ""), "albumartist": artist,
                                    "artist": artist, "year": str(r.get("year") or ""),
-                                   "genre": ", ".join((r.get("style") or r.get("genre") or [])[:3])}})
+                                   "genre": "; ".join((r.get("style") or r.get("genre") or [])[:3])}})
         return out
 
     def detail(rid):                       # track number + title from the tracklist
         rel = reg.http_json(f"https://api.discogs.com/releases/{rid}", headers=_hdr())
-        return {"year": str(rel.get("year") or ""), "genre": ", ".join((rel.get("styles") or rel.get("genres") or [])[:3])}
+        return {"year": str(rel.get("year") or ""), "genre": "; ".join((rel.get("styles") or rel.get("genres") or [])[:3])}
 
     reg.register({"id": "discogs", "label": "Discogs", "kind": "music",
                   "available": lambda: bool(host.config.get("metasrc_discogs_token")),

@@ -18,7 +18,12 @@ This module owns:
   - /api/tv (shows, seasons, episodes, one episode, status, reindex, VTT subtitles);
   - a `show` / `season` / `episode` / `episode_title` enricher on file rows;
   - the TV left tab (tv_pane.html + tv.js): shows > seasons > episodes, and
-    playing an episode in the core's own video viewer (selectFile).
+    playing an episode in the core's own video viewer (selectFile);
+  - the TV controls tab (tv_editor.html + tv_editor.js): the show, season or episode
+    picked in the left tab, edited by hand (tv_edit.py);
+  - the "tv_identify" task pipeline (tv_identify.py): which show and episode each
+    file is, on the metadata sources (metasrc "tv" kind: TVmaze, TMDb), fixed names,
+    .nfo files with cast and crew, artwork; and the metasrc "tv" kind's handler.
 The pure Plex layout helpers live in movie_import.py; .nfo reading, subtitle names
 and SRT to VTT come from the video_metadata service.
 """
@@ -28,7 +33,7 @@ import time
 
 from flask import request, jsonify, Response
 
-from . import movie_import
+from . import movie_import, tv_edit, tv_identify
 
 MANIFEST = {
     "id":          "tv",
@@ -37,8 +42,9 @@ MANIFEST = {
     "description": "TV library with posters, fanart, .nfo metadata and subtitles; TV tab.",
     "core":        False,
     "requires":    ["video_metadata"],
+    "after":       ["metasrc", "task_pipeline"],
     "pip":         [],
-    "assets":      ["tv.js"],
+    "assets":      ["tv.js", "tv_editor.js"],
     "default_enabled": False,
 }
 
@@ -58,7 +64,15 @@ CREATE TABLE IF NOT EXISTS tv_shows (
     fanart_rel  TEXT,
     banner_rel  TEXT,
     nfo_rel     TEXT,
-    created     REAL
+    created     REAL,
+    originaltitle TEXT NOT NULL DEFAULT '',
+    premiered   TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT '',
+    rating      REAL,
+    studios     TEXT NOT NULL DEFAULT '[]',
+    actors      TEXT NOT NULL DEFAULT '[]',
+    ids         TEXT NOT NULL DEFAULT '{}',
+    locked      INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS tv_episodes (
     rel_path    TEXT PRIMARY KEY,
@@ -76,10 +90,35 @@ CREATE TABLE IF NOT EXISTS tv_episodes (
     season_poster_rel TEXT,
     nfo_rel     TEXT,
     subtitles   TEXT NOT NULL DEFAULT '[]',
-    created     REAL
+    created     REAL,
+    directors   TEXT NOT NULL DEFAULT '[]',
+    writers     TEXT NOT NULL DEFAULT '[]',
+    guests      TEXT NOT NULL DEFAULT '[]',
+    locked      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tv_episodes_show ON tv_episodes(show_rel, season, episode);
 """
+
+## @brief Columns added after the first release: (table, column, declaration), for
+# a database made before them (CREATE TABLE IF NOT EXISTS leaves an old table as it is).
+_ADDED_COLUMNS = (
+    ("tv_shows", "originaltitle", "TEXT NOT NULL DEFAULT ''"), ("tv_shows", "premiered", "TEXT NOT NULL DEFAULT ''"),
+    ("tv_shows", "status", "TEXT NOT NULL DEFAULT ''"), ("tv_shows", "rating", "REAL"),
+    ("tv_shows", "studios", "TEXT NOT NULL DEFAULT '[]'"), ("tv_shows", "actors", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tv_shows", "ids", "TEXT NOT NULL DEFAULT '{}'"), ("tv_shows", "locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("tv_episodes", "directors", "TEXT NOT NULL DEFAULT '[]'"), ("tv_episodes", "writers", "TEXT NOT NULL DEFAULT '[]'"),
+    ("tv_episodes", "guests", "TEXT NOT NULL DEFAULT '[]'"), ("tv_episodes", "locked", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def add_missing_columns(db):
+    """! @brief Bring an older tv_shows / tv_episodes table up to the current columns."""
+    for table, col, decl in _ADDED_COLUMNS:
+        have = {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
+        if have and col not in have:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    db.commit()
+
 
 _SHOW_SORTS = {
     "title": ("sort_title", "year"),
@@ -100,11 +139,13 @@ def register(host):
     vm = host.get_service("video_metadata")     # required: loaded before this module
     host.register_library_section(SECTION, label="TV", kinds={"video", "image", "book"},
                                   sidecars={".nfo", ".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx", ".sup"})
-    host.add_table(DDL, kind="mirrored")       # file names, .nfo and sidecars are the source
+    host.add_table(DDL, kind="mirrored", check=add_missing_columns)   # file names, .nfo, sidecars
     host.register_feature("tab.tv", "TV tab (read=watch, write=reindex)",
                           section="gallery_tabs", section_label="Gallery tabs", default="read")
     host.add_asset("tv.js")
-    host.register_left_pane("tv_pane.html", tab_id="tv", label="TV", feature="tab.tv")
+    host.register_left_pane("tv_pane.html", tab_id="tv", label="TV", feature="tab.tv", controls_tab="tv")
+    host.register_controls_pane("tv", "tv_editor.html", label="TV", mode_tab=True, feature="tab.tv",
+                                desktop="tv_editor")
     host.add_button("tv_tools", "reindex", "Reindex", url="/api/tv/reindex", needs=None,
                     feature="tab.tv", variant="primary", busy="Scanning...",
                     title="Walk the tv folders again (file names, .nfo, posters, subtitles)")
@@ -168,8 +209,8 @@ def register(host):
             _show_sig[show_rel] = sig
             return names
         title, year, plot, genres, sortt = info["show"], info["show_year"], "", [], ""
-        if nfo_abs:
-            nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("tvshow",))
+        nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("tvshow",)) if nfo_abs else {}
+        if nfo:
             title = nfo.get("title") or title
             year = nfo.get("year") or year
             plot = nfo.get("plot") or ""
@@ -184,7 +225,13 @@ def register(host):
                               "sort_title": movie_import.sort_title(sortt or title), "year": year,
                               "plot": plot, "genres": movie_import.dumps(genres),
                               "poster_rel": frel(sc["poster"]), "fanart_rel": frel(sc["fanart"]),
-                              "banner_rel": frel(sc["banner"]), "nfo_rel": frel(sc["nfo"])})
+                              "banner_rel": frel(sc["banner"]), "nfo_rel": frel(sc["nfo"]),
+                              "originaltitle": nfo.get("originaltitle") or "",
+                              "premiered": nfo.get("premiered") or "", "status": nfo.get("status") or "",
+                              "rating": nfo.get("rating"), "studios": movie_import.dumps(nfo.get("studios") or []),
+                              "actors": movie_import.dumps(nfo.get("actors") or []),
+                              "ids": movie_import.dumps(nfo.get("ids") or {}),
+                              "locked": 1 if nfo.get("lockdata") else 0})
         _show_sig[show_rel] = sig
         return names
 
@@ -210,8 +257,8 @@ def register(host):
                 return False
         season, episode, end, title, plot, aired = (info["season"], info["episode"], info["episode_end"],
                                                     info["title"], "", "")
-        if nfo_abs:
-            nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("episodedetails",))
+        nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("episodedetails",)) if nfo_abs else {}
+        if nfo:
             title = nfo.get("title") or title
             plot = nfo.get("plot") or ""
             aired = nfo.get("aired") or ""
@@ -228,6 +275,10 @@ def register(host):
                               "thumb_rel": f"{own_rel}/{sc['thumb']}" if sc["thumb"] else None,
                               "season_poster_rel": f"{show_rel}/{sp}" if sp else None,
                               "nfo_rel": f"{own_rel}/{sc['nfo']}" if nfo_abs else None,
+                              "directors": movie_import.dumps(nfo.get("directors") or []),
+                              "writers": movie_import.dumps(nfo.get("writers") or []),
+                              "guests": movie_import.dumps(nfo.get("actors") or []),
+                              "locked": 1 if nfo.get("lockdata") else 0,
                               "subtitles": movie_import.dumps([{"rel": f"{own_rel}/{s['file']}", "lang": s["lang"],
                                                         "forced": s["forced"], "sdh": s["sdh"]}
                                                        for s in vm.find_subtitles(own_names, info["stem"])])})
@@ -373,14 +424,19 @@ def register(host):
         return {"rel_path": r["rel_path"], "base": r["base"], "title": r["title"], "year": r["year"],
                 "plot": r["plot"], "genres": movie_import.loads(r["genres"]), "poster_rel": r["poster_rel"],
                 "fanart_rel": r["fanart_rel"], "banner_rel": r["banner_rel"], "nfo_rel": r["nfo_rel"],
-                "created": r["created"]}
+                "created": r["created"], "originaltitle": r["originaltitle"], "premiered": r["premiered"],
+                "status": r["status"], "rating": r["rating"], "studios": movie_import.loads(r["studios"]),
+                "actors": movie_import.loads(r["actors"]), "ids": movie_import.loads(r["ids"], {}),
+                "locked": bool(r["locked"])}
 
     def ep_dict(r):
         return {"rel_path": r["rel_path"], "show_rel": r["show_rel"], "season": r["season"],
                 "episode": r["episode"], "episode_end": r["episode_end"], "title": r["title"],
                 "extra": r["extra"], "plot": r["plot"], "aired": r["aired"], "thumb_rel": r["thumb_rel"],
                 "season_poster_rel": r["season_poster_rel"], "nfo_rel": r["nfo_rel"],
-                "subtitles": movie_import.loads(r["subtitles"]), "created": r["created"]}
+                "subtitles": movie_import.loads(r["subtitles"]), "created": r["created"],
+                "directors": movie_import.loads(r["directors"]), "writers": movie_import.loads(r["writers"]),
+                "guests": movie_import.loads(r["guests"]), "locked": bool(r["locked"])}
 
     def _order(key, desc):
         prim, tie = _SHOW_SORTS.get((key or "title").lower(), _SHOW_SORTS["title"])
@@ -425,14 +481,23 @@ def register(host):
         if s is None:
             return jsonify({"success": False, "error": host.core.t("errors.not_found", None)}), 404
         w, wp = where(["show_rel=?", "extra IS NULL"], [show_rel])
-        rows = db().execute(f"SELECT season, COUNT(*) episodes, MIN(season_poster_rel) poster_rel "
-                            f"FROM tv_episodes{w} GROUP BY season ORDER BY (season IS NULL), season", wp).fetchall()
+        rows = db().execute(f"SELECT season, COUNT(*) episodes, MIN(season_poster_rel) poster_rel, "
+                            f"MIN(rel_path) first FROM tv_episodes{w} GROUP BY season "
+                            "ORDER BY (season IS NULL), season", wp).fetchall()
+
+        def name_of(r):
+            """! @brief The season's own name, from season.nfo beside its episodes."""
+            folder = os.path.dirname(r["first"])
+            if r["season"] is None or folder == show_rel:
+                return ""
+            path = host.safe_path(host.media_dir, folder + "/season.nfo")
+            return tv_edit.parse_season_nfo(_read_text(path)).get("name", "") if path and os.path.exists(path) else ""
         return jsonify({"success": True, "show": show_dict(s),
                         "seasons": [{"season": r["season"], "episodes": r["episodes"],
-                                     "poster_rel": r["poster_rel"] or s["poster_rel"],
-                                     "label": tr("msg.specials") if r["season"] == 0 else
+                                     "poster_rel": r["poster_rel"] or s["poster_rel"], "name": name_of(r),
+                                     "label": name_of(r) or (tr("msg.specials") if r["season"] == 0 else
                                      (tr("msg.season", n=r["season"]) if r["season"] is not None
-                                      else tr("msg.unknown_season"))}
+                                      else tr("msg.unknown_season")))}
                                     for r in rows]})
 
     def episodes():
@@ -525,6 +590,10 @@ def register(host):
         return out
     host.register_file_enricher(enrich)
 
+    tv_identify.register(host, vm=vm, upsert=upsert, tr=tr)
+    tv_edit.register(host, vm=vm, upsert=upsert, tr=tr)
+
     host.provide_service("tv", {"index_all": index_all, "upsert": upsert, "state": state,
-                                "parse": movie_import.parse_episode})
+                                "parse": movie_import.parse_episode, "identify": tv_identify.run,
+                                "identify_job": tv_identify.JOB})
     log.info("tv module: tv section, tables, /api/tv, TV tab registered")

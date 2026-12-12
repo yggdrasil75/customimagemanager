@@ -1,0 +1,6 @@
+{
+  "module": {
+    "name": "Cover Art Archive (music)",
+    "description": "Album covers from coverartarchive.org by MusicBrainz release id, for the music identify pipeline (no key)."
+  }
+}

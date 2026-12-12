@@ -1,0 +1,223 @@
+{
+  "_comment": "The bundled genre tree of the music module's genre regrouping. 'tree': a parent holds its subgenres (an object for deeper levels, a list for leaves); the names are the canonical spellings written into the genre field. 'aliases': other spellings of a name in the tree. Settings > Media > Genre regrouping adds to and overrides both.",
+  "tree": {
+    "Rock": {
+      "Alternative Rock": ["Grunge", "Indie Rock", "Britpop", "Post-Grunge", "Shoegaze", "Dream Pop", "Noise Rock", "Math Rock", "Post-Rock"],
+      "Hard Rock": ["Glam Rock", "Stoner Rock", "Arena Rock"],
+      "Classic Rock": ["Southern Rock", "Heartland Rock", "Album Rock"],
+      "Psychedelic Rock": ["Acid Rock", "Space Rock", "Krautrock"],
+      "Progressive Rock": ["Art Rock", "Symphonic Rock"],
+      "Punk Rock": ["Hardcore Punk", "Pop Punk", "Post-Punk", "Skate Punk", "Ska Punk", "Emo", "Garage Punk"],
+      "Folk Rock": ["Celtic Rock"],
+      "Blues Rock": [],
+      "Garage Rock": [],
+      "Rock and Roll": ["Rockabilly", "Surf Rock"],
+      "Soft Rock": ["Power Ballad", "Yacht Rock"],
+      "Pop Rock": ["Power Pop", "Jangle Pop"],
+      "Gothic Rock": [],
+      "Industrial Rock": [],
+      "Christian Rock": []
+    },
+    "Metal": {
+      "Heavy Metal": ["NWOBHM", "Traditional Metal"],
+      "Thrash Metal": ["Crossover Thrash"],
+      "Death Metal": ["Melodic Death Metal", "Technical Death Metal", "Brutal Death Metal"],
+      "Black Metal": ["Symphonic Black Metal", "Atmospheric Black Metal"],
+      "Doom Metal": ["Sludge Metal", "Funeral Doom", "Stoner Metal"],
+      "Power Metal": [],
+      "Progressive Metal": ["Djent"],
+      "Symphonic Metal": [],
+      "Gothic Metal": [],
+      "Folk Metal": ["Viking Metal", "Pagan Metal"],
+      "Glam Metal": [],
+      "Nu Metal": [],
+      "Alternative Metal": ["Rap Metal", "Funk Metal"],
+      "Industrial Metal": [],
+      "Metalcore": ["Deathcore", "Mathcore"],
+      "Groove Metal": [],
+      "Speed Metal": [],
+      "Grindcore": []
+    },
+    "Pop": {
+      "Dance Pop": ["Electropop", "Teen Pop"],
+      "Synth-pop": ["New Wave", "Futurepop"],
+      "Indie Pop": ["Twee Pop", "Bedroom Pop"],
+      "Art Pop": ["Baroque Pop", "Chamber Pop"],
+      "K-Pop": [],
+      "J-Pop": ["City Pop", "Anime"],
+      "C-Pop": ["Mandopop", "Cantopop"],
+      "Europop": ["Italo Disco", "Eurodance"],
+      "Latin Pop": [],
+      "Sunshine Pop": [],
+      "Bubblegum Pop": [],
+      "Hyperpop": []
+    },
+    "Electronic": {
+      "House": ["Deep House", "Tech House", "Progressive House", "Acid House", "Electro House", "Tropical House", "Future House"],
+      "Techno": ["Minimal Techno", "Detroit Techno", "Hard Techno"],
+      "Trance": ["Progressive Trance", "Psytrance", "Uplifting Trance", "Goa Trance"],
+      "Drum and Bass": ["Liquid Funk", "Neurofunk", "Jungle"],
+      "Dubstep": ["Brostep", "Riddim"],
+      "Breakbeat": ["Big Beat", "Breaks"],
+      "UK Garage": ["2-Step", "Speed Garage", "Grime"],
+      "Ambient": ["Dark Ambient", "Ambient Techno", "Drone"],
+      "Downtempo": ["Chillout", "Trip Hop", "Lo-Fi", "Chillwave"],
+      "IDM": ["Glitch"],
+      "Electro": ["Electroclash"],
+      "Industrial": ["EBM", "Aggrotech"],
+      "Hardcore": ["Gabber", "Happy Hardcore", "Hardstyle"],
+      "Synthwave": ["Retrowave", "Darksynth", "Vaporwave"],
+      "Disco": ["Nu-Disco", "Post-Disco"],
+      "Chiptune": []
+    },
+    "Hip-Hop": {
+      "Rap": ["Gangsta Rap", "Conscious Rap", "Horrorcore", "Battle Rap"],
+      "Trap": ["Drill", "Phonk"],
+      "Boom Bap": [],
+      "East Coast Hip-Hop": [],
+      "West Coast Hip-Hop": ["G-Funk"],
+      "Southern Hip-Hop": ["Crunk", "Bounce"],
+      "Alternative Hip-Hop": ["Jazz Rap", "Abstract Hip-Hop", "Cloud Rap"],
+      "Instrumental Hip-Hop": [],
+      "UK Hip-Hop": []
+    },
+    "R&B": {
+      "Contemporary R&B": ["New Jack Swing", "Alternative R&B"],
+      "Soul": ["Neo Soul", "Northern Soul", "Southern Soul", "Motown", "Philly Soul"],
+      "Funk": ["P-Funk", "Boogie"],
+      "Doo-Wop": [],
+      "Quiet Storm": []
+    },
+    "Jazz": {
+      "Bebop": ["Hard Bop", "Post-Bop"],
+      "Swing": ["Big Band"],
+      "Cool Jazz": ["West Coast Jazz"],
+      "Free Jazz": ["Avant-Garde Jazz"],
+      "Jazz Fusion": ["Jazz-Funk", "Jazz Rock"],
+      "Smooth Jazz": [],
+      "Latin Jazz": ["Bossa Nova"],
+      "Vocal Jazz": [],
+      "Acid Jazz": [],
+      "Dixieland": ["Ragtime"],
+      "Nu Jazz": []
+    },
+    "Blues": {
+      "Delta Blues": [],
+      "Chicago Blues": [],
+      "Electric Blues": [],
+      "Country Blues": [],
+      "Rhythm and Blues": [],
+      "Jump Blues": []
+    },
+    "Country": {
+      "Bluegrass": [],
+      "Honky Tonk": [],
+      "Outlaw Country": [],
+      "Country Pop": [],
+      "Alt-Country": ["Americana"],
+      "Western Swing": [],
+      "Country Rock": []
+    },
+    "Folk": {
+      "Contemporary Folk": ["Singer-Songwriter", "Indie Folk", "Freak Folk"],
+      "Traditional Folk": ["Celtic", "Sea Shanty"],
+      "Folk Pop": [],
+      "Anti-Folk": [],
+      "Neofolk": []
+    },
+    "Classical": {
+      "Baroque": [],
+      "Classical Period": [],
+      "Romantic": [],
+      "Modern Classical": ["Minimalism", "Contemporary Classical", "Neoclassical"],
+      "Opera": ["Operetta"],
+      "Choral": [],
+      "Chamber Music": [],
+      "Orchestral": ["Symphony"],
+      "Early Music": ["Medieval", "Renaissance"]
+    },
+    "Reggae": {
+      "Roots Reggae": [],
+      "Dub": [],
+      "Dancehall": [],
+      "Ska": ["2 Tone", "Rocksteady"],
+      "Reggaeton": []
+    },
+    "Latin": {
+      "Salsa": [],
+      "Bachata": [],
+      "Merengue": [],
+      "Cumbia": [],
+      "Tango": [],
+      "Samba": [],
+      "Flamenco": [],
+      "Regional Mexican": ["Mariachi", "Norteño", "Banda", "Corridos"]
+    },
+    "World": {
+      "Afrobeat": ["Afrobeats", "Highlife"],
+      "Bhangra": [],
+      "Bollywood": [],
+      "Fado": [],
+      "Klezmer": [],
+      "Celtic Music": []
+    },
+    "Soundtrack": {
+      "Film Score": [],
+      "Video Game Music": [],
+      "Musical Theatre": ["Show Tunes"],
+      "Television Music": []
+    },
+    "Religious": {
+      "Gospel": ["Southern Gospel", "Contemporary Gospel"],
+      "Christian": ["Contemporary Christian", "Worship"],
+      "Spiritual": []
+    },
+    "Easy Listening": {
+      "Lounge": ["Exotica"],
+      "New Age": [],
+      "Adult Contemporary": []
+    },
+    "Experimental": {
+      "Noise": [],
+      "Avant-Garde": [],
+      "Musique Concrète": []
+    },
+    "Spoken Word": {
+      "Comedy": [],
+      "Audiobook": [],
+      "Podcast": [],
+      "Poetry": []
+    },
+    "Children's Music": {
+      "Lullaby": [],
+      "Nursery Rhymes": []
+    },
+    "Holiday": {
+      "Christmas": []
+    }
+  },
+  "aliases": {
+    "Alt Rock": "Alternative Rock", "Alternative": "Alternative Rock", "Alt-Rock": "Alternative Rock",
+    "Indie": "Indie Rock", "Prog Rock": "Progressive Rock", "Prog": "Progressive Rock",
+    "Psych Rock": "Psychedelic Rock", "Psychedelic": "Psychedelic Rock", "Punk": "Punk Rock", "Hardcore Punk Rock": "Hardcore Punk", "Rock 'n' Roll": "Rock and Roll", "Rock n Roll": "Rock and Roll",
+    "Classic Rock & Roll": "Rock and Roll", "Goth Rock": "Gothic Rock", "Goth": "Gothic Rock",
+    "AOR": "Album Rock", "Rock/Pop": "Pop Rock",
+    "Thrash": "Thrash Metal",
+    "Melodeath": "Melodic Death Metal", "Hair Metal": "Glam Metal", "Prog Metal": "Progressive Metal", "Sludge": "Sludge Metal", "Dance": "Dance Pop",
+    "Electronica": "Electronic", "EDM": "Electronic", "Electro-Dance": "Electronic", "Dance & Electronic": "Electronic",
+    "Electronic Dance Music": "Electronic", "DnB": "Drum and Bass", "D&B": "Drum and Bass", "Drum n Bass": "Drum and Bass", "Drum'n'Bass": "Drum and Bass", "Chill": "Chillout",
+    "Garage": "UK Garage", "Psychedelic Trance": "Psytrance", "Hip-Hop/Rap": "Hip-Hop", "Rap & Hip-Hop": "Hip-Hop",
+    "Hip Hop/Rap": "Hip-Hop", "Gangsta": "Gangsta Rap",
+    "RnB": "R&B", "R'n'B": "R&B", "R&B/Soul": "R&B",
+    "Fusion": "Jazz Fusion", "Bop": "Bebop",
+    "Country & Western": "Country", "Alternative Country": "Alt-Country",
+    "Folk, World, & Country": "Folk",
+    "Soundtracks": "Soundtrack", "OST": "Soundtrack", "Score": "Film Score", "Original Score": "Film Score",
+    "Game": "Video Game Music", "Video Game": "Video Game Music", "VGM": "Video Game Music",
+    "Musical": "Musical Theatre", "Musicals": "Musical Theatre", "Broadway": "Show Tunes",
+    "Christian & Gospel": "Gospel", "CCM": "Contemporary Christian", "Praise & Worship": "Worship",
+    "Holiday Music": "Holiday", "Xmas": "Christmas", "Christmas Music": "Christmas",
+    "Kids": "Children's Music", "Children's": "Children's Music", "Children": "Children's Music",
+    "Audiobooks": "Audiobook", "Spoken": "Spoken Word", "Stand-Up Comedy": "Comedy", "World Music": "World", "Classical Music": "Classical"
+  }
+}

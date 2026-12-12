@@ -15,7 +15,11 @@
  * ========================================================================== */
 
 let musicCurrentView = 'albums';
-let musicCtx = { artist: '', album: '', genre: '', cluster: '' };   // drill-down filters
+/** @brief No drill-down filter: genre is one genre value, genre_path a place in the genre
+ *  tree ("Rock|Hard Rock": the whole subtree, or with genre_exact just that genre). */
+function _emptyCtx() { return { artist: '', album: '', genre: '', genre_path: '', genre_exact: '', cluster: '' }; }
+let musicCtx = _emptyCtx();   // drill-down filters
+let musicGenreParent = [];    // the genre tree level the Genres view shows
 let musicPageNum = 0;
 let musicTotal = 0;
 let musicListSongs = [];      // the songs the list shows right now
@@ -130,7 +134,7 @@ function musicCoverBox(rel, name, glyph, rounded) {
 
 function _musicQs(extra) {
   const p = new URLSearchParams();
-  for (const k of ['artist', 'album', 'genre', 'cluster'])
+  for (const k of ['artist', 'album', 'genre', 'genre_path', 'genre_exact', 'cluster'])
     if (musicCtx[k] !== '' && musicCtx[k] != null) p.set(k, musicCtx[k]);
   const q = (_mq('music_search')?.value || '').trim();
   if (q) p.set('q', q);
@@ -300,7 +304,8 @@ function _pager(show) {
 }
 
 function emptyMsg() {
-  const anyFilter = musicCtx.artist || musicCtx.album || musicCtx.genre || musicCtx.cluster !== '' ||
+  const anyFilter = musicCtx.artist || musicCtx.album || musicCtx.genre || musicCtx.genre_path ||
+                    musicCtx.cluster !== '' ||
                     (_mq('music_search')?.value || '').trim();
   if (anyFilter)
     return `<div class="text-gray-500 text-sm p-1">${escHtml(_musT('empty.no_match'))} ` +
@@ -310,7 +315,10 @@ function emptyMsg() {
 }
 
 // -- filters (chips) -----------------------------------------------------------
-const _CTX_LABEL = { artist: _musT('sort.artist'), album: _musT('sort.album'), genre: _musT('sort.genre'), cluster: _musT('ctx_cluster') };
+const _CTX_LABEL = { artist: _musT('sort.artist'), album: _musT('sort.album'), genre: _musT('sort.genre'),
+                    genre_path: _musT('sort.genre'), cluster: _musT('ctx_cluster') };
+/** @brief A genre tree path ("Rock|Hard Rock") as the chips and crumbs show it. */
+function _genrePathLabel(path) { return String(path || '').split('|').join(' › '); }
 let _clusterNames = {};
 function _clusterName(c) { return _clusterNames[c] || _musT('cluster_n', { n: c }); }
 
@@ -320,11 +328,14 @@ function _renderCrumbs() {
   if (musicListLabel)
     chips.push(`<span class="px-2 py-0.5 rounded-full bg-indigo-800 text-indigo-100 flex items-center gap-1">
       ${escHtml(musicListLabel)}<button onclick="musicEndSpecial()" title="${escAttr(_musT('back_to_browsing'))}" class="hover:text-white">✕</button></span>`);
-  for (const k of ['artist', 'album', 'genre', 'cluster']) {
+  for (const k of ['artist', 'album', 'genre', 'genre_path', 'cluster']) {
     const v = musicCtx[k];
     if (v === '' || v == null) continue;
+    const shown = k === 'cluster' ? _clusterName(v)
+      : k === 'genre_path' ? (musicCtx.genre_exact ? _musT('genre_only', { name: _genrePathLabel(v) }) : _genrePathLabel(v))
+      : v;
     chips.push(`<span class="px-2 py-0.5 rounded-full bg-gray-700 text-gray-200 flex items-center gap-1">
-      <span class="text-gray-400">${escHtml(_CTX_LABEL[k])}:</span> ${escHtml(k === 'cluster' ? _clusterName(v) : v)}
+      <span class="text-gray-400">${escHtml(_CTX_LABEL[k])}:</span> ${escHtml(shown)}
       <button onclick="musicClearCtx('${k}')" title="${escAttr(_musT('remove_filter'))}" class="text-gray-400 hover:text-white">✕</button></span>`);
   }
   const n = chips.length;
@@ -336,12 +347,13 @@ function _renderCrumbs() {
 
 function musicClearCtx(k) {
   musicCtx[k] = '';
+  if (k === 'genre_path') musicCtx.genre_exact = '';
   if (k === 'artist') musicCtx.album = '';       // an album is (album, artist)
   musicPageNum = 0;
   musicReload();
 }
 function musicClearAll() {
-  musicCtx = { artist: '', album: '', genre: '', cluster: '' };
+  musicCtx = _emptyCtx();
   const s = _mq('music_search'); if (s) s.value = '';
   musicListLabel = ''; musicSimilarSeed = '';
   musicPageNum = 0;
@@ -354,21 +366,26 @@ function musicEndSpecial() {
 }
 
 /** @brief Narrow the browser to one artist / album / genre / cluster: an artist or
- *  genre opens its albums, an album or cluster its tracks. */
-function musicFilterBy(key, value, artist) {
+ *  genre opens its albums, an album or cluster its tracks. `extra`: more filters to set
+ *  with it (genre_exact). */
+function musicFilterBy(key, value, artist, extra) {
   if (value === '' || value == null) return;
   if (typeof setPane === 'function' && !musicActive()) setPane('music');
   musicListLabel = ''; musicSimilarSeed = '';
   const s = _mq('music_search'); if (s) s.value = '';
-  musicCtx = { artist: '', album: '', genre: '', cluster: '' };
+  musicCtx = _emptyCtx();
   musicCtx[key] = String(value);
+  Object.assign(musicCtx, extra || {});
   if (key === 'album') { musicCtx.artist = artist || ''; musicView('songs'); }
   else if (key === 'cluster') musicView('songs');
   else musicView('albums');
+  // the right panel edits what was picked (music_editors.js)
+  if (window.musicEditorPick && (key === 'album' || key === 'artist')) musicEditorPick(key, String(value), artist);
 }
 function drillAlbum(album, artist) {
   musicCtx = Object.assign({}, musicCtx, { artist: artist, album: album });
   musicView('songs');
+  if (window.musicEditorPick) musicEditorPick('album', album, artist);
 }
 function drillArtist(name) { musicFilterBy('artist', name); }
 function drillCluster(cluster) { musicFilterBy('cluster', String(cluster)); }
@@ -438,15 +455,75 @@ async function loadArtists(quiet) {
     ? `<div class="text-[10px] text-gray-500 mb-2">${escHtml(_musT('n_artists', { n: d.artists.length }))}</div>` + _groupRows(d.artists, 'artist')
     : emptyMsg();
 }
+/** @brief The Genres view: one level of the genre tree (musicGenreParent), a crumb trail
+ *  back up. A genre with subgenres opens its level; one without, its albums. */
 async function loadGenres(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
-  const d = await fetch('/api/music/genres?' + _musicQs()).then(r => r.json()).catch(() => null);
+  const qs = _musicQs({ tree: 1, parent: musicGenreParent.join('|') });
+  const d = await fetch('/api/music/genres?' + qs).then(r => r.json()).catch(() => null);
   if (!d || !d.success) { el.innerHTML = `<div class="text-red-400 p-1">${escHtml(_t('errors.failed'))}</div>`; return; }
   _pager(false);
-  el.innerHTML = d.genres.length
-    ? `<div class="text-[10px] text-gray-500 mb-2">${escHtml(_musT('n_genres', { n: d.genres.length }))}</div>` + _groupRows(d.genres, 'genre')
-    : emptyMsg();
-  _fillGenreList(d.genres);
+  const crumbs = [`<button onclick="musicGenreUp(0)" class="hover:underline ${musicGenreParent.length ? 'text-blue-400' : 'text-gray-300'}">${escHtml(_musT('all_genres'))}</button>`]
+    .concat(musicGenreParent.map((g, i) => i === musicGenreParent.length - 1
+      ? `<span class="text-gray-300">${escHtml(g)}</span>`
+      : `<button onclick="musicGenreUp(${i + 1})" class="text-blue-400 hover:underline">${escHtml(g)}</button>`));
+  const head = `<div class="text-[11px] mb-1 flex flex-wrap items-center gap-1">${crumbs.join('<span class="text-gray-600">›</span>')}</div>`;
+  el.innerHTML = head + (d.genres.length
+    ? `<div class="text-[10px] text-gray-500 mb-2">${escHtml(_musT('n_genres', { n: d.genres.filter(g => !g.self).length }))}</div>` + _genreRows(d.genres)
+    : emptyMsg());
+}
+/** @brief Back up the genre tree to its first `depth` levels (0: the top). */
+function musicGenreUp(depth) {
+  musicGenreParent = musicGenreParent.slice(0, depth);
+  loadGenres();
+}
+/** @brief Open a genre tree row: into its subgenres, or its albums (with exact, the songs
+ *  of that genre alone; with all, the albums of its whole subtree). */
+function musicGenreOpen(path, hasChildren, exact, all) {
+  if (hasChildren && !exact && !all) {
+    musicGenreParent = String(path).split('|');
+    loadGenres();
+    return;
+  }
+  musicFilterBy('genre_path', path, '', exact ? { genre_exact: '1' } : null);
+}
+/** @brief The genre tree rows: a cover, the counts, open / all albums / shuffle / play. */
+function _genreRows(items) {
+  return items.map(a => {
+    const name = a.self ? _musT('genre_only', { name: a.name }) : a.name;
+    const path = a.path || a.name;
+    const exact = a.self || a.name === '(none)';
+    const open = a.name === '(none)' ? `musicFilterBy('genre', '(none)')`
+      : `musicGenreOpen(${jsArg(path)}, ${!!a.has_children}, ${!!a.self})`;
+    const play = (shuffle) => a.name === '(none)'
+      ? `musicPlayFiltered('genre', '(none)'${shuffle ? ', true' : ''})`
+      : `musicPlayGenrePath(${jsArg(path)}, ${!!exact}, ${!!shuffle})`;
+    return `
+    <div onclick="${open}"
+         class="group px-2 py-1.5 rounded hover:bg-gray-800 cursor-pointer flex items-center gap-3 border-b border-gray-800">
+      <div class="w-10 h-10 flex-shrink-0">${musicCoverBox(a.cover_rel, a.name, '♫', 'rounded')}</div>
+      <div class="min-w-0 flex-1">
+        <div class="text-sm truncate">${escHtml(name)}${a.has_children ? ' <span class="text-gray-500">›</span>' : ''}</div>
+        <div class="text-[10px] text-gray-500 truncate">${escHtml(_musT('genre_sub', { artists: a.artists, albums: a.albums, tracks: a.tracks }))}</div>
+      </div>
+      ${a.has_children ? `<button onclick="event.stopPropagation();musicGenreOpen(${jsArg(path)}, true, false, true)"
+        title="${escAttr(_musT('genre_all_albums', { name: a.name }))}" class="text-[10px] text-gray-400 hover:text-white opacity-0 group-hover:opacity-100 px-1">${escHtml(_musT('genre_all'))}</button>` : ''}
+      <button onclick="event.stopPropagation();${play(true)}"
+        title="${escAttr(_musT('shuffle_all'))}" class="text-xs text-gray-400 hover:text-white opacity-0 group-hover:opacity-100 px-1">⇄</button>
+      <button onclick="event.stopPropagation();${play(false)}"
+        title="${escAttr(_musT('play_all'))}" class="w-7 h-7 rounded-full bg-blue-600 hover:bg-blue-500 text-xs opacity-0 group-hover:opacity-100">▶</button>
+    </div>`;
+  }).join('');
+}
+/** @brief Queue every track under a genre tree path (exact: that genre alone). */
+async function musicPlayGenrePath(path, exact, shuffle) {
+  const p = new URLSearchParams(_musicQs({ per: 2000, page: 0 }));
+  p.delete('genre'); p.delete('sort'); p.delete('dir');
+  p.set('genre_path', path);
+  if (exact) p.set('genre_exact', '1'); else p.delete('genre_exact');
+  const d = await fetch('/api/music/songs?' + p).then(r => r.json()).catch(() => null);
+  if (!d || !d.success || !d.songs.length) { showToastM(_musT('nothing_to_play')); return; }
+  musicPlay(shuffle ? _shuffled(d.songs) : d.songs, 0, _genrePathLabel(path));
 }
 function _fillGenreList(genres) {
   const dl = _mq('music_genre_list');
@@ -1282,7 +1359,9 @@ async function radioNextRound(autoplay) {
     (inf.versions_skipped ? ' | ' + _musT('radio.versions_held', { n: inf.versions_skipped }) : '');
   _showSpecial(d.songs, label);
   _radioButton();
-  showToastM(_musT('radio.toast', { round: inf.round, tracks: inf.tracks, hours: inf.hours }));
+  showToastM(_musT('radio.toast', { round: inf.round, tracks: inf.tracks, hours: inf.hours }) +
+    (inf.playlist ? ' | ' + _musT('radio.saved_as', { name: inf.playlist.name }) : ''));
+  if (inf.playlist && musicCurrentView === 'playlists' && !_musicPlaylist) loadPlaylists(true);
   if (autoplay !== false) _playOrdered(d.songs, 0, _musT('radio.round', { round: inf.round }));
 }
 /** @brief Fill the radio picker: the normal radio, then each season (its song count,
@@ -1441,6 +1520,7 @@ function fillMusicEditor(s) {
     fetch('/api/music/genres').then(r => r.json()).then(d => { if (d.success) _fillGenreList(d.genres); }).catch(() => {});
   }
   if (window.refreshControlButtons) refreshControlButtons();   // module buttons (metasrc lookup)
+  if (window.musicLoadTrackIdentify) { musicEditorShow('track'); musicLoadTrackIdentify(s.rel_path); }
 }
 
 /** @brief A tag as the editor shows it: the tagging page script's form when it is loaded

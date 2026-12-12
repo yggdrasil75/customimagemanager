@@ -29,7 +29,7 @@ def register(host):
         genre = ""
         if alb.get("id"):
             a = reg.http_json(f"{_API}/album/{alb['id']}")
-            genre = ", ".join(g["name"] for g in (a.get("genres") or {}).get("data", [])[:3])
+            genre = "; ".join(g["name"] for g in (a.get("genres") or {}).get("data", [])[:3])
             alb = a
         return {"track": t.get("track_position"), "disc": t.get("disk_number"),
                 "year": (t.get("release_date") or "")[:4],

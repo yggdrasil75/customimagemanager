@@ -27,6 +27,7 @@ search asks its files_with); the books table's old `tags` column is no longer us
 import logging
 import threading
 
+from . import book_genres
 from . import book_id
 from . import book_routes
 from . import book_index as bi
@@ -158,6 +159,8 @@ def register(host):
                 logging.getLogger("books").info(f"books: gave {n} existing book(s) a cover")
         except Exception as e:
             logging.getLogger("books").warning(f"books: cover backfill: {e}")
+    # genres regrouped on the book genre tree (genre:Fantasy|High Fantasy tags)
+    book_genres.register(host, tr=lambda key, **p: host.core.t("books." + key, None, **p))
     host.add_config_key("books_generate_covers", default=True, on_change=_covers_turned_on,
                         validate=lambda v: str(v).strip().lower() not in ("0", "false", "no", "off", ""))
     host.add_settings_field(key="books_generate_covers", label="Make covers for books without one",

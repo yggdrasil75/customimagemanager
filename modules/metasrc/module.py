@@ -13,7 +13,7 @@ metasrc_musicbrainz, metasrc_danbooru, ...) that registers into the
 A source is a dict:
     id          stable id ("openlibrary")
     label       human label
-    kind        "photo" | "music" | "book"
+    kind        "photo" | "music" | "book" | "movie" | "tv"
     priority    optional int; higher sorts first in the candidate list
     available() -> bool             (optional; key configured, etc.)
     search(query) -> [candidate]    query: {"q", "rel_path", "abs_path",
@@ -29,10 +29,24 @@ A candidate is {"id", "title", "subtitle", "thumb", "fields"}; the hub adds
            city, state, country, country_code, location (written to
            photoshop:City / State / Country, Iptc4xmpCore:CountryCode /
            Location - the homes the map module fills - never as tags)
-    music  title, artist, album, albumartist, track, disc, year, genre, composer,
-           tags
+    music  title, artist, album, albumartist, track, disc, year, genre (several
+           separated by "; ", each its own tag value in the file), composer, tags
     book   title, authors[], series, series_index, publisher, published,
            language, isbn, description, subjects[], identifiers{}
+    movie  title, originaltitle, year, plot, tagline, genres[], runtime, rating,
+           mpaa, premiered, studios[], directors[], writers[], countries[],
+           actors[{name, role, order, thumb}], ids{imdb, tmdb, tvdb, wikidata},
+           poster, fanart (image URLs), tags
+    tv     the show: title, originaltitle, year, plot, genres[], premiered, status,
+           studios[], actors[...], ids{...}, poster, fanart; one episode (query
+           season / episode given): season, episode, episode_title, aired,
+           episode_plot, directors[], writers[], guests[...], thumb
+
+The movie and tv kinds belong to the modules that own those libraries: they register
+how to read a file's current fields, build its query and write the result with
+`register_kind(kind, current=fn(rel), query=fn(rel, q, base) -> dict,
+write=fn(rel, fields) -> (ok, error))`. A kind without a handler is searchable from an
+import pipeline (Registry.best) but its /api/metasrc/apply answers "module is off".
 
 Tags (any kind) are handed to the tagging module, never written here: `tags` is
 either a list of tag texts (general, unless a text starts with a namespace tagging
@@ -70,7 +84,7 @@ MANIFEST = {
     "assets":      ["metasrc.js"],
 }
 
-KINDS = ("photo", "music", "book")
+KINDS = ("photo", "music", "book", "movie", "tv")
 USER_AGENT = "customimagemanager/1.0 (+https://github.com/yggdrasil75/customimagemanager)"
 _MUSIC_KEYS = ("title", "artist", "album", "albumartist", "track", "disc", "year", "genre", "composer")
 _BOOK_KEYS = ("title", "authors", "series", "series_index", "publisher", "published",
@@ -256,6 +270,7 @@ def apply_tags(tagger, rel, tags, confirmed=True):
 class Registry:
     def __init__(self):
         self._sources = {}
+        self._kinds = {}
         self.http_json = http_json
         self.http_multipart = http_multipart
 
@@ -266,6 +281,16 @@ class Registry:
 
     def get(self, sid):
         return self._sources.get(sid)
+
+    def register_kind(self, kind, current=None, query=None, write=None):
+        """! @brief The owner of a kind (movies, tv) says how to read a file's current
+        fields, build its query and write a result (see the file comment)."""
+        assert kind in KINDS, f"metasrc: bad kind {kind!r}"
+        self._kinds[kind] = {"current": current, "query": query, "write": write}
+
+    def kind_handler(self, kind):
+        """! @brief The handler register_kind left for a kind, or {}."""
+        return self._kinds.get(kind) or {}
 
     def for_kind(self, kind):
         return sorted((s for s in self._sources.values() if s["kind"] == kind),
@@ -339,6 +364,11 @@ def register(host):
 
     ## @brief -- what we already know about the file (query hints + fill baseline) --
     def _current(kind, rel):
+        own = reg.kind_handler(kind)
+        if callable(own.get("current")):
+            return own["current"](rel) or {}
+        if kind in ("movie", "tv"):
+            return {}
         if kind == "music":
             r = host.db().execute("SELECT * FROM music WHERE rel_path=?", (rel,)).fetchone()
             return {k: r[k] for k in _MUSIC_KEYS} if r else {}
@@ -360,7 +390,14 @@ def register(host):
         cur = _current(kind, rel) if rel else {}
         query = {"rel_path": rel, "abs_path": ap, "current": cur, "q": (q or "").strip()}
         stem = os.path.splitext(os.path.basename(rel or ""))[0]
-        if kind == "music":
+        own = reg.kind_handler(kind)
+        if callable(own.get("query")):
+            query.update(own["query"](rel, q, dict(query)) or {})
+            query["q"] = query.get("q") or stem
+        elif kind in ("movie", "tv"):
+            query.update(title=stem)
+            query["q"] = query["q"] or stem
+        elif kind == "music":
             query.update(title=cur.get("title") or stem, artist=cur.get("artist") or "",
                          album=cur.get("album") or "")
             query["q"] = query["q"] or " ".join(x for x in (query["artist"], query["title"]) if x)
@@ -388,6 +425,11 @@ def register(host):
     def _write(kind, rel, fields):
         # One write path for every kind: core.update_file hands music / book
         # fields to the writer their module registered for that media kind.
+        own = reg.kind_handler(kind)
+        if kind in ("movie", "tv"):
+            if not callable(own.get("write")):
+                return False, f"{kind} module is off"
+            return own["write"](rel, fields)
         if kind == "music":
             if not host.has_service("music"):
                 return False, "music module is off"

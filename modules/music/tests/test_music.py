@@ -85,11 +85,16 @@ def test_track_in_gallery(client, mp3):
     files = client.get("/api/list?q=is:tagged&folder=&page=0").get_json().get("files", [])
     assert not [f for f in files if f.get("kind") == "audio"]
 
-def test_audio_embedding_is_a_background_sweep(app, host):
-    """Settings > Models > Audio embedding: the "Run in the background" switch has work
-    behind it (tracks without a vector from the picked model) and a progress bar."""
-    sw = host.background_sweeps["embed.audio"]
+def test_music_pipeline_is_the_background_sweep(app, host, client):
+    """Settings > Models > Music models: the Music pipeline heads the group (the audio
+    embedding is one of its models) and its "Run in the background" switch has work behind
+    it (tracks without a vector from the embed step's model) and a progress bar."""
+    caps = {c["id"]: c for c in client.get("/api/models").get_json()["capabilities"]}
+    assert caps["music.pipeline"]["group"] == "music" and caps["music.pipeline"]["kind"] == "pipeline"
+    assert caps["embed.audio"]["group"] == "music" and not caps["embed.audio"]["background"]
+    assert "embed.audio" not in host.background_sweeps
+    sw = host.background_sweeps["music.pipeline"]
     assert sw["progress"] is not None
     rows = {r["cap"]: r for r in host.sweep_progress(max_age=0)}
-    r = rows["embed.audio"]
+    r = rows["music.pipeline"]
     assert r["total"] is not None and 0 <= r["done"] <= r["total"]

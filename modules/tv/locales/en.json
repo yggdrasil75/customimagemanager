@@ -11,7 +11,26 @@
     "row_episodes": "Episodes",
     "row_status": "Status",
     "already_scanning": "Already scanning the tv folders.",
-    "scanning": "Scanning the tv folders..."
+    "scanning": "Scanning the tv folders...",
+    "identify_busy": "TV identify is already running.",
+    "identify_started": "Identifying {n} files of the tv section...",
+    "identify_no_source": "No TV metadata source is on (Settings > Modules: TVmaze, TMDb).",
+    "row_identify": "Identified",
+    "row_moved": "Renamed or moved",
+    "row_weak": "Weak or no match",
+    "col_file": "File",
+    "col_show": "Show",
+    "col_result": "Result",
+    "edit_not_found": "Not a show, season or episode of the tv section.",
+    "edit_no_writer": "The video metadata module cannot write .nfo files.",
+    "edit_title_required": "A show needs a title.",
+    "edit_save_failed": "Could not save: {error}",
+    "edit_target_exists": "{name} exists already: nothing was renamed.",
+    "edit_left_behind": "{n} files could not be moved and stay in the old folder.",
+    "edit_saved": "Saved the changes.",
+    "edit_bad_season": "The season number must be 0 or more.",
+    "edit_season_taken": "Season {n} has episodes already.",
+    "edit_numbers_required": "An episode needs a season and an episode number."
   },
   "ui": {
     "load_shows_failed": "Could not load the shows",
@@ -43,13 +62,86 @@
     "sort_title": "Title",
     "sort_year": "Year",
     "sort_added": "Recently added",
-    "sort_path": "Path"
+    "sort_path": "Path",
+    "edit": {
+      "title": "TV",
+      "kind_show": "Show",
+      "kind_season": "Season",
+      "kind_episode": "Episode",
+      "empty": "Pick a show, season or episode in the TV tab to edit it.",
+      "lock": "Lock",
+      "lock_title": "Don't correct this automatically: TV identify leaves a locked item alone (lockdata in the .nfo).",
+      "identify": "Identify",
+      "report_only": "Report only",
+      "again": "Re-identify",
+      "again_title": "Run TV identify on this again, even when it is locked",
+      "search_ph": "Show title, or an id",
+      "id_kind": "What the text is",
+      "by_title": "Title",
+      "search": "Find",
+      "searching": "Searching the metadata sources...",
+      "pick": "Pick the right show: it is applied to every episode.",
+      "none_found": "No show found.",
+      "score": "match {s}",
+      "use": "Use",
+      "running": "Identifying: {done}/{total}",
+      "finished": "Identify finished",
+      "person_name": "Name",
+      "person_role": "Role",
+      "move_up": "Move up",
+      "move_down": "Move down",
+      "nobody": "Nobody listed.",
+      "cast": "Cast",
+      "guests": "Guest stars",
+      "f_title": "Title",
+      "f_originaltitle": "Original title",
+      "f_sorttitle": "Sort title",
+      "f_year": "Year",
+      "f_premiered": "Premiered",
+      "f_status": "Status",
+      "f_genres": "Genres (comma separated)",
+      "f_studios": "Networks / studios",
+      "f_plot": "Plot",
+      "f_poster_url": "New poster (image URL)",
+      "f_fanart_url": "New fanart (image URL)",
+      "f_season": "Season",
+      "f_season_name": "Season name",
+      "f_episode": "Episode",
+      "f_episode_end": "Last episode (multi-episode file)",
+      "f_episode_title": "Episode title",
+      "f_aired": "Aired",
+      "f_directors": "Directors",
+      "f_writers": "Writers",
+      "f_thumb_url": "New thumb (image URL)",
+      "rename_folder": "Rename the folder to {name}",
+      "rename_file": "Rename the file to {name}",
+      "no_season_folder": "the episodes are not in a season folder, so the name and plot are not kept",
+      "plex_name": "Plex name"
+    }
   },
   "buttons": {
     "reindex": {
       "label": "Reindex",
       "title": "Walk the tv folders again (file names, .nfo, posters, subtitles)",
       "busy": "Scanning..."
+    },
+    "identify": {
+      "label": "Identify",
+      "title": "Find each show and episode of the tv section on the metadata sources, fix the names and fetch .nfo files and artwork",
+      "busy": "Identifying...",
+      "options": {
+        "apply": "Identify and fix",
+        "report": "Only report"
+      }
+    },
+    "tv_identify": {
+      "label": "Identify TV episodes",
+      "title": "Identify the selected episodes of the tv section",
+      "busy": "Identifying...",
+      "options": {
+        "apply": "Identify and fix",
+        "report": "Only report"
+      }
     }
   },
   "left_tabs": {
@@ -63,5 +155,69 @@
   },
   "library_sections": {
     "tv": "TV"
+  },
+  "sections": {
+    "tv_identify": {
+      "title": "TV identify",
+      "text": "The last run of the TV identify pipeline (TV tab: Identify)."
+    }
+  },
+  "controls_tabs": {
+    "tv": "TV"
+  },
+  "panels": {
+    "tv_editor": {
+      "title": "Episode",
+      "fields": {
+        "season": {
+          "label": "Season"
+        },
+        "episode": {
+          "label": "Episode"
+        },
+        "episode_end": {
+          "label": "Last episode (multi-episode file)"
+        },
+        "episode_title": {
+          "label": "Episode title"
+        },
+        "aired": {
+          "label": "Aired"
+        },
+        "episode_plot": {
+          "label": "Plot"
+        },
+        "directors": {
+          "label": "Directors"
+        },
+        "writers": {
+          "label": "Writers"
+        },
+        "guests": {
+          "label": "Guest stars",
+          "help": "One per line: Name | Role"
+        },
+        "thumb": {
+          "label": "New thumb (image URL)"
+        },
+        "lockdata": {
+          "label": "Lock: identify leaves this episode alone"
+        },
+        "rename": {
+          "label": "Rename the file to the Plex pattern"
+        }
+      },
+      "actions": {
+        "save": {
+          "label": "Save"
+        },
+        "again": {
+          "label": "Re-identify the show"
+        },
+        "search": {
+          "label": "Find the show..."
+        }
+      }
+    }
   }
 }

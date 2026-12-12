@@ -4,7 +4,8 @@
 // grid; picking one calls the core's selectFile(), so the video plays in the
 // centre viewer exactly as any clip does, and the movie's subtitle files are
 // attached to the <video> as WebVTT tracks (/api/movies/subtitle/<rel>).
-// The Movies tab and the Reindex button are declared in module.py.
+// The Movies tab, the Reindex and Identify buttons and the Movie controls tab
+// (movie_editor.js) are declared in module.py.
 
 let moviesPageNum = 0;
 let moviesTotal = 0;
@@ -95,6 +96,7 @@ function moviesOpen(m) {
     else _moviesAttachSubtitles(rel, m.subtitles || []);
   }
   _moviesDetail(m);
+  if (typeof window.movieEditorLoad === 'function') window.movieEditorLoad(rel);   // the Movie controls pane
 }
 
 /** @brief The details block above the list: title, year, plot, parts and extras. */

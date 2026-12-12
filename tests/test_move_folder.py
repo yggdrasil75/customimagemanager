@@ -94,3 +94,31 @@ def test_a_folder_comic_moves_with_its_folder(app, client, upload, host):
     finally:
         restore()
         _clear(app, client, "mvf_comic", "mvf_comics_shelf")
+
+
+def test_a_move_onto_a_path_with_leftover_rows_succeeds(app, client, upload):
+    """A file deleted behind the app's back leaves rows keyed to its path (the metadata
+    index here); moving another file onto that path drops them instead of colliding."""
+    restore = _keep_uploads(app)
+    try:
+        a = upload("a.png", seed=311, folder="mvs_src")
+        src = a["rel_path"] if isinstance(a, dict) else a
+        dst = "mvs_dst/" + os.path.basename(src)
+        db = app._db()
+        db.execute("INSERT OR REPLACE INTO metadata_index(rel_path, ns, tag, value) VALUES(?,?,?,?)",
+                   (dst, "xmp", "xmp:MetadataDate", "stale"))
+        mine = db.execute("SELECT ns, tag FROM metadata_index WHERE rel_path=?", (src,)).fetchall()
+        if not any((r["ns"], r["tag"]) == ("xmp", "xmp:MetadataDate") for r in mine):
+            db.execute("INSERT OR REPLACE INTO metadata_index(rel_path, ns, tag, value) VALUES(?,?,?,?)",
+                       (src, "xmp", "xmp:MetadataDate", "mine"))
+        db.commit()
+        ok, err = app._move_file(src, dst)
+        assert ok, err
+        rows = db.execute("SELECT value FROM metadata_index WHERE rel_path=? AND ns='xmp' AND tag='xmp:MetadataDate'",
+                          (dst,)).fetchall()
+        assert rows and all(r["value"] != "stale" for r in rows)
+        assert not db.execute("SELECT 1 FROM metadata_index WHERE rel_path=?", (src,)).fetchone()
+        assert _row(app, dst) and not _row(app, src)
+    finally:
+        restore()
+        _clear(app, client, "mvs_src", "mvs_dst")

@@ -4,7 +4,8 @@
 // episode calls the core's selectFile(), so the video plays in the centre
 // viewer exactly as any clip does, with the episode's subtitle files attached
 // to the <video> as WebVTT tracks (/api/tv/subtitle/<rel>).
-// The TV tab and the Reindex button are declared in module.py.
+// The TV tab and the Reindex button are declared in module.py; picking a show,
+// season or episode also opens it in the TV controls tab (tv_editor.js).
 
 let tvShows = [];
 let tvCtx = { show: null, season: null };     // where the browser is: a show, a season of it
@@ -94,11 +95,20 @@ function _tvArt(rel) {
 function tvOpenShow(show) {
   tvCtx = { show, season: null };
   tvReload();
+  if (window.tvEditor) tvEditor.load('show', show);
 }
 
 /** @brief Browse into a season: its episodes. */
 function tvOpenSeason(season) {
   tvCtx.season = season;
+  tvReload();
+  if (window.tvEditor && tvCtx.show) tvEditor.load('season', { show: tvCtx.show.rel_path, season });
+}
+
+/** @brief After an edit: follow a renamed show folder and reload the browser. */
+function tvRefresh(showRel) {
+  if (showRel && tvCtx.show) tvCtx.show = Object.assign({}, tvCtx.show, { rel_path: showRel });
+  tvRefreshStatus();
   tvReload();
 }
 
@@ -165,6 +175,7 @@ async function _tvEpisodes() {
 /** @brief Play an episode in the core's viewer. @param e an episode row */
 function tvPlay(e) {
   if (!e || !e.rel_path) return;
+  if (window.tvEditor) tvEditor.load('episode', e);
   if (typeof window.selectFile === 'function') {
     const p = window.selectFile(e.rel_path);
     if (p && typeof p.then === 'function') p.then(() => _tvAttachSubtitles(e.rel_path, e.subtitles || []));
@@ -238,6 +249,7 @@ window.tvOpenShow = tvOpenShow;
 window.tvOpenSeason = tvOpenSeason;
 window.tvPlay = tvPlay;
 window.tvRefreshStatus = tvRefreshStatus;
+window.tvRefresh = tvRefresh;
 window.tvSearchDebounced = tvSearchDebounced;
 window.tvSortChanged = tvSortChanged;
 window.tvToggleDir = tvToggleDir;

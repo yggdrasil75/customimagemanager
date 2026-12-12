@@ -1,0 +1,6 @@
+{
+  "module": {
+    "name": "Wikidata (movies)",
+    "description": "Movie metadata from Wikidata (no key): title, year, cast with roles, directors, writers, genres, studios, countries, runtime, IMDb / TMDb ids and the poster."
+  }
+}

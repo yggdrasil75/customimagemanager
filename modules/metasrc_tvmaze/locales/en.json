@@ -1,0 +1,6 @@
+{
+  "module": {
+    "name": "TVmaze (TV)",
+    "description": "TV show and episode metadata from tvmaze.com: titles, years, plot, genres, network, cast, posters, episode titles, air dates and guests."
+  }
+}

@@ -16,6 +16,14 @@ This module owns:
   - indexing on the library walk (`file.index`, beside the core's own video
     row), after upload, on rename / delete and on demand (Reindex);
   - /api/movies (list, one item, genres, status, reindex, subtitles as VTT);
+  - the "movie_identify" task pipeline (identify_pipeline.py: look each movie up in the
+    metadata sources, write its .nfo and art, rename it to Title (Year)) and
+    /api/movies/identify, the pane's Identify button;
+  - the movie kind of the metadata sources (metasrc register_kind), so the Lookup
+    dialog applies to movies too;
+  - the Movie editor (editor.py): the controls pane for correcting a movie by hand
+    (an unknown home video or fan edit too), Re-identify with candidates to pick and
+    Lock (<lockdata>, which the pipeline respects);
   - a `movie_title` / `movie_year` enricher on file rows, a tile badge;
   - the Movies left tab (movies_pane.html + movies.js): the list, and playing a
     movie in the core's own video viewer (selectFile).
@@ -29,7 +37,7 @@ import time
 
 from flask import request, jsonify, Response
 
-from . import movie_import
+from . import editor, identify_pipeline, movie_import
 
 MANIFEST = {
     "id":          "movies",
@@ -38,6 +46,7 @@ MANIFEST = {
     "description": "Movie library with posters, fanart, .nfo metadata and subtitles; Movies tab.",
     "core":        False,
     "requires":    ["video_metadata"],
+    "after":       ["metasrc", "task_pipeline", "tagging"],   # the movie kind, the pipeline, genre tags
     "pip":         [],
     "assets":      ["movies.js"],
     "default_enabled": False,
@@ -65,16 +74,50 @@ CREATE TABLE IF NOT EXISTS movies (
     fanart_rel  TEXT,
     nfo_rel     TEXT,
     subtitles   TEXT NOT NULL DEFAULT '[]',
-    created     REAL
+    created     REAL,
+    originaltitle TEXT NOT NULL DEFAULT '',
+    tagline     TEXT NOT NULL DEFAULT '',
+    runtime     INTEGER,
+    rating      REAL,
+    mpaa        TEXT NOT NULL DEFAULT '',
+    studios     TEXT NOT NULL DEFAULT '[]',
+    directors   TEXT NOT NULL DEFAULT '[]',
+    writers     TEXT NOT NULL DEFAULT '[]',
+    countries   TEXT NOT NULL DEFAULT '[]',
+    actors      TEXT NOT NULL DEFAULT '[]',
+    ids         TEXT NOT NULL DEFAULT '{}',
+    locked      INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_movies_folder ON movies(folder);
 CREATE INDEX IF NOT EXISTS idx_movies_title ON movies(sort_title, year);
 """
 
+## @brief Columns added after the first release: (name, type and default) for an older table.
+_LATER_COLUMNS = (("originaltitle", "TEXT NOT NULL DEFAULT ''"), ("tagline", "TEXT NOT NULL DEFAULT ''"),
+                  ("runtime", "INTEGER"), ("rating", "REAL"), ("mpaa", "TEXT NOT NULL DEFAULT ''"),
+                  ("studios", "TEXT NOT NULL DEFAULT '[]'"), ("directors", "TEXT NOT NULL DEFAULT '[]'"),
+                  ("writers", "TEXT NOT NULL DEFAULT '[]'"), ("countries", "TEXT NOT NULL DEFAULT '[]'"),
+                  ("actors", "TEXT NOT NULL DEFAULT '[]'"), ("ids", "TEXT NOT NULL DEFAULT '{}'"),
+                  ("locked", "INTEGER NOT NULL DEFAULT 0"))
+## @brief The JSON list columns filled from the .nfo.
+_NFO_LISTS = ("studios", "directors", "writers", "countries", "actors")
+
+
+def _add_columns(db):
+    """! @brief Give a movies table made by an older version the columns added since
+    (the table is mirrored: a sync fills them from the .nfo files)."""
+    have = {r[1] for r in db.execute("PRAGMA table_info(movies)").fetchall()}
+    for name, decl in _LATER_COLUMNS:
+        if name not in have:
+            db.execute(f"ALTER TABLE movies ADD COLUMN {name} {decl}")
+    db.commit()
+
+
 _SORTS = {
     "title": ("sort_title", "year, part"),
     "year":  ("(year IS NULL), year", "sort_title, part"),
     "added": ("COALESCE(created,0)", "sort_title, part"),
+    "rating": ("(rating IS NULL), rating", "sort_title, part"),
     "path":  ("rel_path", ""),
 }
 
@@ -90,11 +133,12 @@ def register(host):
     vm = host.get_service("video_metadata")     # required: loaded before this module
     host.register_library_section(SECTION, label="Movies", kinds={"video", "image", "book"},
                                   sidecars={".nfo", ".srt", ".vtt", ".ass", ".ssa", ".sub", ".idx", ".sup"})
-    host.add_table(DDL, kind="mirrored")       # file names, .nfo and sidecars are the source
+    host.add_table(DDL, kind="mirrored", check=_add_columns)   # file names, .nfo and sidecars are the source
     host.register_feature("tab.movies", "Movies tab (read=watch, write=reindex)",
                           section="gallery_tabs", section_label="Gallery tabs", default="read")
     host.add_asset("movies.js")
-    host.register_left_pane("movies_pane.html", tab_id="movies", label="Movies", feature="tab.movies")
+    host.register_left_pane("movies_pane.html", tab_id="movies", label="Movies", feature="tab.movies",
+                            controls_tab="movie_edit")
     # the pane's Reindex button: declared here, drawn by the core into the pane's
     # data-ext-area="movies_tools"
     host.add_button("movies_tools", "reindex", "Reindex", url="/api/movies/reindex", needs=None,
@@ -168,6 +212,7 @@ def register(host):
             if row and row["sig"] == sig:
                 return False
         title, year, plot, genres, sortt = info["title"], info["year"], "", [], ""
+        nfo = {}
         if nfo_abs:
             nfo = vm.parse_nfo(_read_text(nfo_abs), roots=("movie",))
             title = nfo.get("title") or title
@@ -175,6 +220,10 @@ def register(host):
             plot = nfo.get("plot") or ""
             genres = nfo.get("genres") or []
             sortt = nfo.get("sorttitle") or ""
+        more = {k: movie_import.dumps(nfo.get(k) or []) for k in _NFO_LISTS}
+        more.update(originaltitle=nfo.get("originaltitle") or "", tagline=nfo.get("tagline") or "",
+                    runtime=nfo.get("runtime"), rating=nfo.get("rating"), mpaa=nfo.get("mpaa") or "",
+                    ids=json.dumps(nfo.get("ids") or {}), locked=1 if nfo.get("lockdata") else 0)
 
         def frel(name):
             return f"{folder_rel}/{name}" if name else None
@@ -192,7 +241,7 @@ def register(host):
                               "genres": movie_import.dumps(genres), "poster_rel": frel(sc["poster"]),
                               "fanart_rel": frel(sc["fanart"]),
                               "nfo_rel": frel(sc["nfo"]) if nfo_abs else None,
-                              "subtitles": movie_import.dumps(sub_rows)})
+                              "subtitles": movie_import.dumps(sub_rows), **more})
         db().commit()
         return True
 
@@ -326,7 +375,10 @@ def register(host):
                 "extra": r["extra"], "label": r["label"], "plot": r["plot"],
                 "genres": movie_import.loads(r["genres"]), "poster_rel": r["poster_rel"],
                 "fanart_rel": r["fanart_rel"], "nfo_rel": r["nfo_rel"],
-                "subtitles": movie_import.loads(r["subtitles"]), "created": r["created"]}
+                "subtitles": movie_import.loads(r["subtitles"]), "created": r["created"],
+                "originaltitle": r["originaltitle"], "tagline": r["tagline"], "runtime": r["runtime"],
+                "rating": r["rating"], "mpaa": r["mpaa"], "ids": movie_import.loads(r["ids"], {}),
+                "locked": bool(r["locked"]), **{k: movie_import.loads(r[k]) for k in _NFO_LISTS}}
 
     def _key(r):
         """! @brief What groups the parts of one movie: its folder, or title + year
@@ -357,10 +409,15 @@ def register(host):
             clauses.append("genres LIKE ?"); params.append(f'%{json.dumps(a["genre"].strip())}%')
         if a.get("folder", "").strip():
             clauses.append("folder=?"); params.append(a["folder"].strip())
+        for key, col in (("actor", "actors"), ("director", "directors")):
+            if a.get(key, "").strip():
+                clauses.append(f"{col} LIKE ?"); params.append(f'%"name": {json.dumps(a[key].strip())}%'
+                                                                if key == "actor" else f'%{json.dumps(a[key].strip())}%')
         for term in a.get("q", "").split():
             like = f"%{term}%"
-            clauses.append("(title LIKE ? OR plot LIKE ? OR genres LIKE ? OR year LIKE ? OR rel_path LIKE ?)")
-            params += [like] * 5
+            clauses.append("(title LIKE ? OR originaltitle LIKE ? OR plot LIKE ? OR genres LIKE ? OR year LIKE ?"
+                           " OR rel_path LIKE ? OR actors LIKE ? OR directors LIKE ?)")
+            params += [like] * 8
         return clauses, params
 
     def _order(key, desc):
@@ -465,6 +522,65 @@ def register(host):
         return out
     host.register_file_enricher(enrich)
 
+    # -- identify pipeline, the metasrc movie kind, the Movie editor ----------------
+    identify_pipeline.CTX.update(host=host, vm=vm, movie_of=_movie_of, upsert=upsert,
+                                 refresh_folder=_refresh_folder, image_exts=_image_exts)
+    identify_pipeline.register_pipeline(host)
+
+    def identify_items(rel_paths=None):
+        """! @brief The items of an identify run: the given files, else one per movie of
+        the sections (its first part), each only where the requester may write."""
+        if rel_paths:
+            rels = [str(r).strip("/") for r in rel_paths if str(r or "").strip()]
+        else:
+            w, wp = where(["extra IS NULL"])
+            rows = db().execute(f"SELECT * FROM movies{w} ORDER BY sort_title, year, part", wp).fetchall()
+            rels = [g["rel_path"] for g in _group(rows)]
+        return [r for r in rels if host.check_path(r, write=True) and _is_movie(r)
+                and os.path.exists(host.safe_path(host.media_dir, r) or "")]
+
+    def identify_route():
+        """! @brief POST {rel_paths? | filenames? | filename?, organize? "move" | "report" | "off",
+        force?}: run the movie identify pipeline (on every movie of the sections when no
+        file is named), in the background past a few movies."""
+        d = request.get_json(silent=True) or {}
+        named = d.get("rel_paths") or d.get("filenames") or ([d["filename"]] if d.get("filename") else None)
+        rels = identify_items(named)
+        if not rels:
+            return jsonify({"success": False, "error": tr("msg.identify_nothing")}), 400
+        org = d.get("organize") if d.get("organize") in ("move", "report", "off") else None
+        force = bool(d.get("force"))
+
+        def work(rel, job):
+            """! @brief Identify one movie for the background job; stops the job item when the pipeline stopped it."""
+            it = {"rel": rel, "organize": org, "force": force}
+            identify_pipeline.run([it])
+            stop = it.get("_stop")
+            key = "identified" if not stop else ("locked" if stop == "locked" else "unmatched")
+            job["counts"][key] = job["counts"].get(key, 0) + 1
+            if any(x.startswith("organize: ") and " moved" in x for x in it["log"]):
+                job["counts"]["renamed"] = job["counts"].get("renamed", 0) + 1
+            log.info(f"movie identify {rel}: " + "; ".join(it["log"]))
+            return not stop or stop == "locked"
+        res = host.core.run_bulk(tr("msg.identify_job"), rels, work, audit_action="movies_identify")
+        if not res.get("background"):
+            c = res.get("counts") or {}
+            res["message"] = tr("msg.identify_done", identified=c.get("identified", 0),
+                                renamed=c.get("renamed", 0), unmatched=c.get("unmatched", 0))
+        return jsonify(res)
+
+    host.add_route("/api/movies/identify", identify_route, methods=["POST"], feature="tab.movies", level="write")
+    host.add_button("movies_tools", "identify", "Identify", url="/api/movies/identify", needs=None,
+                    feature="tab.movies", busy="Identifying...",
+                    confirm="Look every movie up, write .nfo files and art, and rename confident matches?",
+                    title="Identify every movie: cast, details, .nfo, poster, and the Title (Year) name")
+
+    reg = host.get_service("metasrc")
+    if reg is not None and hasattr(reg, "register_kind"):
+        reg.register_kind("movie", current=editor.kind_current, query=editor.kind_query,
+                          write=editor.kind_write)
+    editor.register(host, tr=tr)
+
     host.provide_service("movies", {"index_all": index_all, "upsert": upsert, "state": state,
-                                    "parse": movie_import.parse_movie})
+                                    "parse": movie_import.parse_movie, "identify": identify_pipeline.run})
     log.info("movies module: movies section, table, /api/movies, Movies tab registered")

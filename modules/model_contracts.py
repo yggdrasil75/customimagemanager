@@ -153,7 +153,7 @@ CORE_CAPABILITIES = {
     "embed.audio": {
         "label": "Audio embedding",
         "media": "audio",
-        "background": True,  # non-region: the music module's sweep
+        "group": "music",    # under the Music pipeline, whose background sweep embeds
         "summary": "Whole-track audio embedding for similarity, clustering and "
                    "shuffle-by. A model with a joint text space (CLAP, MuQ-MuLan) "
                    "also exposes .embed_text so 'sem:christmas' works on music.",

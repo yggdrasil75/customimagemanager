@@ -1,0 +1,119 @@
+<!-- Movie controls pane: correct the movie open in the Movies tab by hand.
+
+     Body only: the core wraps this in #controls_pane_movie_edit
+     (register_controls_pane). Fields carry data-me; the cast and ids are rows
+     drawn by movie_editor.js. Save writes the .nfo (and, with Rename, files the
+     movie as Title (Year)); Re-identify runs the movie identify pipeline. -->
+<div id="movie_editor" class="flex flex-col gap-2">
+  <div class="flex justify-between items-center gap-2">
+    <span class="text-sm font-bold text-gray-300">{{ t('movies.editor.ui.title') }}</span>
+    <span id="me_lock_badge" class="hidden text-[10px] px-1.5 py-0.5 rounded bg-yellow-800 text-yellow-100">{{ t('movies.editor.locked') }}</span>
+  </div>
+
+  <div id="me_empty" class="text-xs text-gray-500">{{ t('movies.editor.empty') }}</div>
+
+  <div id="me_body" class="hidden flex flex-col gap-2">
+    <div id="me_path" class="text-[10px] text-gray-500 break-all"></div>
+    <div id="me_plex" class="text-[10px] text-gray-400 break-all"></div>
+
+    <div class="grid grid-cols-6 gap-x-2 gap-y-1.5 text-xs">
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.title') }}</span>
+        <input data-me="title" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-4 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.originaltitle') }}</span>
+        <input data-me="originaltitle" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.year') }}</span>
+        <input data-me="year" type="number" min="1800" max="2200" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.sorttitle') }}</span>
+        <input data-me="sorttitle" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.edition') }}</span>
+        <input data-me="edition" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.plot') }}</span>
+        <textarea data-me="plot" rows="4" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></textarea></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.tagline') }}</span>
+        <input data-me="tagline" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.genres') }}</span>
+        <input data-me="genres" type="text" placeholder="{{ t('movies.editor.ui.comma') }}" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.runtime') }}</span>
+        <input data-me="runtime" type="number" min="0" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.rating') }}</span>
+        <input data-me="rating" type="number" min="0" max="10" step="0.1" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-2 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.mpaa') }}</span>
+        <input data-me="mpaa" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.premiered') }}</span>
+        <input data-me="premiered" type="text" placeholder="YYYY-MM-DD" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.countries') }}</span>
+        <input data-me="countries" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-6 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.studios') }}</span>
+        <input data-me="studios" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.directors') }}</span>
+        <input data-me="directors" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+      <label class="col-span-3 flex flex-col gap-0.5"><span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.writers') }}</span>
+        <input data-me="writers" type="text" class="bg-gray-700 rounded border border-gray-600 px-2 py-1"></label>
+    </div>
+
+    <!-- the cast: rows of name / role / photo URL, reordered with the arrows -->
+    <div class="border-t border-gray-800 pt-2 flex flex-col gap-1">
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.actors') }}</span>
+        <button onclick="movieEditorAddActor()" class="ml-auto text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('common.add') }}</button>
+      </div>
+      <div id="me_actors" class="flex flex-col gap-1 max-h-64 overflow-y-auto"></div>
+    </div>
+
+    <!-- ids: rows of type / value -->
+    <div class="border-t border-gray-800 pt-2 flex flex-col gap-1">
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.ids') }}</span>
+        <button onclick="movieEditorAddId()" class="ml-auto text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('common.add') }}</button>
+      </div>
+      <div id="me_ids" class="flex flex-col gap-1"></div>
+    </div>
+
+    <!-- poster / fanart: the current picture, one of the folder's, a URL or an upload -->
+    <div class="border-t border-gray-800 pt-2 grid grid-cols-2 gap-2 text-[10px]">
+      <div class="flex flex-col gap-1" data-me-art="poster">
+        <span class="font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.poster') }}</span>
+        <img data-me-img alt="" class="hidden w-full aspect-[2/3] object-cover rounded bg-gray-800">
+        <select data-me-pick class="bg-gray-700 rounded border border-gray-600 px-1 py-0.5"></select>
+        <input data-me-url type="text" placeholder="{{ t('movies.editor.ui.art_url') }}" class="bg-gray-700 rounded border border-gray-600 px-1 py-0.5">
+        <input data-me-file type="file" accept="image/jpeg,image/png,image/webp" class="text-[10px]">
+        <button data-me-set class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('movies.editor.ui.set_art') }}</button>
+      </div>
+      <div class="flex flex-col gap-1" data-me-art="fanart">
+        <span class="font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.field.fanart') }}</span>
+        <img data-me-img alt="" class="hidden w-full aspect-video object-cover rounded bg-gray-800">
+        <select data-me-pick class="bg-gray-700 rounded border border-gray-600 px-1 py-0.5"></select>
+        <input data-me-url type="text" placeholder="{{ t('movies.editor.ui.art_url') }}" class="bg-gray-700 rounded border border-gray-600 px-1 py-0.5">
+        <input data-me-file type="file" accept="image/jpeg,image/png,image/webp" class="text-[10px]">
+        <button data-me-set class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('movies.editor.ui.set_art') }}</button>
+      </div>
+    </div>
+
+    <div class="border-t border-gray-800 pt-2 flex flex-col gap-1 text-xs">
+      <label class="flex items-center gap-2" title="{{ t('movies.editor.ui.lock_title') }}">
+        <input data-me="lockdata" type="checkbox"> {{ t('movies.editor.field.lockdata') }}</label>
+      <label class="flex items-center gap-2" title="{{ t('movies.editor.ui.rename_title') }}">
+        <input id="me_rename" type="checkbox"> {{ t('movies.editor.field.rename') }}</label>
+    </div>
+
+    <div class="flex items-center gap-2 mt-1">
+      <button onclick="movieEditorSave()"
+        class="flex-1 bg-blue-600 hover:bg-blue-500 font-bold rounded py-1.5 text-sm">{{ t('common.save') }}</button>
+      <button onclick="movieEditorIdentify()" title="{{ t('movies.editor.ui.reidentify_title') }}"
+        class="bg-gray-700 hover:bg-gray-600 rounded py-1.5 px-2 text-xs">{{ t('movies.editor.ui.reidentify') }}</button>
+    </div>
+    <span id="me_status" class="text-[10px] text-gray-500 whitespace-pre-wrap"></span>
+
+    <!-- manual search: a title or an id (tt..., Q..., a TMDb number); a candidate is picked -->
+    <div class="border-t border-gray-800 pt-2 flex flex-col gap-1">
+      <span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('movies.editor.ui.search') }}</span>
+      <div class="flex gap-1">
+        <input id="me_q" type="text" placeholder="{{ t('movies.editor.ui.search_ph') }}"
+          onkeydown="if (event.key === 'Enter') movieEditorSearch()"
+          class="flex-1 bg-gray-700 rounded border border-gray-600 text-xs px-2 py-1">
+        <button onclick="movieEditorSearch()" class="bg-gray-700 hover:bg-gray-600 rounded px-2 text-xs">{{ t('movies.editor.ui.search_btn') }}</button>
+      </div>
+      <div id="me_candidates" class="flex flex-col gap-1"></div>
+    </div>
+  </div>
+</div>

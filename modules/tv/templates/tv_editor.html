@@ -1,0 +1,46 @@
+<!-- TV controls pane: the show, season or episode picked in the TV left tab, edited by hand.
+
+     Body only: the core wraps this in #controls_pane_tv (register_controls_pane).
+     tv_editor.js fills #tv_edit_form for the kind picked and talks to /api/tv/edit/*
+     and /api/tv/identify/*. -->
+<div id="tv_editor" class="flex flex-col gap-2 text-xs">
+  <div class="flex justify-between items-center gap-2">
+    <span id="tv_edit_kind" class="text-sm font-bold text-gray-300">{{ t('tv.ui.edit.title') }}</span>
+    <label id="tv_edit_lock_box" class="hidden flex items-center gap-1 text-[10px] text-gray-400"
+      title="{{ t('tv.ui.edit.lock_title') }}">
+      <input id="tv_edit_lock" type="checkbox"> {{ t('tv.ui.edit.lock') }}
+    </label>
+  </div>
+  <div id="tv_edit_path" class="text-[10px] text-gray-500 break-all"></div>
+  <div id="tv_edit_empty" class="text-gray-500">{{ t('tv.ui.edit.empty') }}</div>
+  <div id="tv_edit_form" class="hidden flex flex-col gap-1.5"></div>
+  <div id="tv_edit_actions" class="hidden flex items-center gap-2 mt-1">
+    <button onclick="tvEditor.save()"
+      class="flex-1 bg-blue-600 hover:bg-blue-500 font-bold rounded py-1.5 text-sm">{{ t('common.save') }}</button>
+    <span id="tv_edit_state" class="text-[10px] text-gray-500"></span>
+  </div>
+
+  <div id="tv_ident" class="hidden border-t border-gray-800 pt-2 flex flex-col gap-1.5">
+    <div class="flex items-center gap-2">
+      <span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('tv.ui.edit.identify') }}</span>
+      <label class="ml-auto flex items-center gap-1 text-[10px] text-gray-400">
+        <input id="tv_ident_report" type="checkbox"> {{ t('tv.ui.edit.report_only') }}</label>
+      <button onclick="tvEditor.again()" title="{{ t('tv.ui.edit.again_title') }}"
+        class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('tv.ui.edit.again') }}</button>
+    </div>
+    <div class="flex gap-1">
+      <input id="tv_ident_q" type="text" placeholder="{{ t('tv.ui.edit.search_ph') }}"
+        class="flex-1 min-w-0 bg-gray-700 rounded border border-gray-600 px-2 py-1">
+      <select id="tv_ident_idkind" class="bg-gray-700 rounded border border-gray-600 px-1 text-[10px]"
+        title="{{ t('tv.ui.edit.id_kind') }}">
+        <option value="">{{ t('tv.ui.edit.by_title') }}</option>
+        <option value="imdb">IMDb</option><option value="tvdb">TVDB</option>
+        <option value="tmdb">TMDb</option><option value="tvmaze">TVmaze</option>
+      </select>
+      <button onclick="tvEditor.search()"
+        class="text-[10px] bg-indigo-700 hover:bg-indigo-600 px-2 rounded">{{ t('tv.ui.edit.search') }}</button>
+    </div>
+    <div id="tv_ident_state" class="text-[10px] text-gray-500"></div>
+    <div id="tv_ident_results" class="flex flex-col gap-1 max-h-80 overflow-y-auto"></div>
+  </div>
+</div>

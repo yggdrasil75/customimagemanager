@@ -1,0 +1,19 @@
+{
+  "module": {
+    "name": "TMDb (TV)",
+    "description": "TV show and episode metadata from themoviedb.org: titles, plot, genres, networks, cast, posters, fanart, season posters, episode titles, guests and crew. Needs a TMDb API key or read access token."
+  },
+  "fields": {
+    "metasrc_tmdb_tv_key": {
+      "label": "TMDb API key (v3)"
+    },
+    "metasrc_tmdb_tv_token": {
+      "label": "TMDb read access token (v4)",
+      "help": "Used instead of the API key when set."
+    },
+    "metasrc_tmdb_tv_language": {
+      "label": "TMDb language",
+      "help": "The language of titles and plots, e.g. en-US or de-DE."
+    }
+  }
+}

@@ -37,6 +37,18 @@
         "start": "From (MM-DD)",
         "end": "To (MM-DD)"
       }
+    },
+    "music_genre_overrides": {
+      "label": "Genre tree: your own rules",
+      "help": "Where a genre sits in the genre tree, levels separated by |. A rule can add a genre, move one (with its subgenres) or map another spelling onto one. The built-in tree covers the common genres.",
+      "columns": {
+        "name": "Genre",
+        "path": "Goes under"
+      }
+    },
+    "music_radio_keep_playlists": {
+      "label": "Radio: save the last rounds as playlists",
+      "help": "Each new radio round is saved as a playlist; older saved rounds past this many are removed (one you renamed or edited is kept). 0 = don't save."
     }
   },
   "ui": {
@@ -163,7 +175,8 @@
       "season_option": "{name} radio ({n} songs)",
       "season_on": "in season",
       "season_label": "{season} radio round {round} | {tracks} tracks | {hours} h",
-      "pick_title": "Which radio: the normal one (a seasonal song only in its season), or one season's songs"
+      "pick_title": "Which radio: the normal one (a seasonal song only in its season), or one season's songs",
+      "saved_as": "saved as {name}"
     },
     "auto_similar_on": "Next track picked by similarity to the one playing.",
     "auto_similar_off": "Auto-similar off.",
@@ -264,7 +277,60 @@
         "no_title___artist": "The song needs a title and an artist to look up.",
         "not_found": "LRCLIB has no lyrics for this song."
       }
-    }
+    },
+    "editor": {
+      "tab_track": "Track",
+      "tab_album": "Album",
+      "tab_artist": "Artist",
+      "identify": "Identify",
+      "reidentify": "Re-identify",
+      "reidentify_title": "Run the identify pipeline on this song now",
+      "identifying": "Identifying...",
+      "lock_all": "Lock: never auto-correct this song",
+      "lock_all_title": "The identify pipeline leaves this song's tags and file name alone",
+      "locked": "Edited by hand (kept): {fields}",
+      "identified_by": "{source}, {score}%",
+      "label": "Label",
+      "mb_recording": "MusicBrainz recording id",
+      "mb_release": "MusicBrainz release id",
+      "mb_artist": "MusicBrainz artist id",
+      "isrc": "ISRC",
+      "acoustid": "AcoustID",
+      "save_identify": "Save ids and lock",
+      "credit_composers": "Composer",
+      "credit_lyricists": "Lyricist",
+      "credit_writers": "Writer",
+      "credit_performers": "Performers",
+      "credit_producers": "Production",
+      "release_date": "Released",
+      "original_date": "First released",
+      "album_empty": "Pick an album in the Music tab.",
+      "artist_empty": "Pick an artist in the Music tab.",
+      "fetch_cover": "Fetch cover",
+      "fetch_cover_title": "The front cover from the Cover Art Archive, by the MusicBrainz release id",
+      "fetch_picture": "Fetch picture",
+      "fetch_picture_title": "The artist's picture from Wikidata, by the MusicBrainz artist id",
+      "upload": "Upload",
+      "pick_image": "Use an image of the folder...",
+      "total_tracks": "Total tracks",
+      "total_discs": "Total discs",
+      "description": "Description",
+      "rename_album_folder": "Rename the album folder after the album",
+      "rename_artist_folder": "Rename the artist folder after the artist",
+      "album_note": "Saved into every track of the album; the identify pipeline will not change these fields again.",
+      "artist_note": "Renames the artist on every track; the identify pipeline will not change it again.",
+      "save_album": "Save album",
+      "save_artist": "Save artist",
+      "sort_name": "Sort name",
+      "bio": "Biography",
+      "album_counts": "{tracks} tracks, {discs} disc(s)",
+      "artist_counts": "{albums} albums, {tracks} tracks",
+      "no_folder": "(no folder of its own)"
+    },
+    "all_genres": "All genres",
+    "genre_only": "{name} (only)",
+    "genre_all": "All",
+    "genre_all_albums": "Every album in {name} and its subgenres"
   },
   "msg": {
     "already_clustering": "already clustering",
@@ -299,5 +365,44 @@
   },
   "library_sections": {
     "music": "Music"
+  },
+  "identify": {
+    "title": "Identify songs",
+    "text": "Fingerprint every song (AcoustID), look it up on MusicBrainz, correct wrong tags and file names, and fetch covers, credits and artist info. Fields edited by hand are never changed. Steps and options: Settings > Pipeline: Music identify.",
+    "run_all": "Identify the whole music library",
+    "run_all_confirm": "Identify every song in the music library? Wrong tags are corrected and files may be renamed.",
+    "nothing": "No song selected.",
+    "done": "Identified {n} song(s), {changed} changed.",
+    "busy": "An identify job is already running.",
+    "started": "Identifying {n} songs in the background.",
+    "status": {
+      "progress": "Songs done",
+      "identified": "Identified by sound",
+      "corrected": "Tags corrected",
+      "renamed": "Files renamed",
+      "acoustid": "Fingerprinting off",
+      "coverart": "Covers off",
+      "regrouped": "Genres regrouped"
+    },
+    "genres_all": "Regroup genres in the whole library",
+    "genres_all_confirm": "Rewrite the genre field of every song with the genre tree's spellings and tag each genre with its place in the tree?"
+  },
+  "editor": {
+    "not_found": "Not found in the music library.",
+    "not_in_folder": "Pick an image from this folder.",
+    "no_coverart": "The Cover Art Archive module is off.",
+    "fetch_failed": "Nothing could be fetched.",
+    "no_image": "No image found.",
+    "bad_image": "Not a JPEG, PNG, WebP or GIF image.",
+    "no_folder": "This is not in an album / artist folder of the music library.",
+    "save_failed": "Could not save.",
+    "album_saved": "Album saved on {n} track(s).",
+    "artist_saved": "Artist saved on {n} track(s).",
+    "cover_saved": "Cover saved.",
+    "picture_saved": "Picture saved."
+  },
+  "radio": {
+    "playlist_name": "Radio {when}",
+    "playlist_name_season": "{name} ({season})"
   }
 }

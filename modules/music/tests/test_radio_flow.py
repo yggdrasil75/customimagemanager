@@ -70,7 +70,7 @@ def test_tracks_without_segments_fall_back_to_their_middle():
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
-def test_segments_are_embedded_and_drive_the_round(app, host, fake_model):
+def test_segments_are_embedded_and_drive_the_round(app, host, client, fake_model):
     """Embedding a track stores its three segment vectors (through the picked model, from
     clips of the sound); the radio then routes by them."""
     import soundfile
@@ -99,10 +99,8 @@ def test_segments_are_embedded_and_drive_the_round(app, host, fake_model):
         for rel in rels:
             db.execute("UPDATE music SET emb=NULL WHERE rel_path=?", (rel,))
         db.commit()
-        from modules.music import module as mm  # noqa: F401  (registered already)
-        r = host.update_file  # noqa: F841
         # the background pass over what is missing
-        sweep = app.module_host.background_sweeps["embed.audio"]
+        sweep = app.module_host.background_sweeps["music.pipeline"]
         for rel in sweep["pending"](db, 50):
             sweep["run"](rel, os.path.join(app.MEDIA_DIR, rel), None)
         rows = {r_["rel_path"]: r_ for r_ in db.execute("SELECT * FROM music_segments WHERE sig='test-seg'")}
@@ -116,7 +114,36 @@ def test_segments_are_embedded_and_drive_the_round(app, host, fake_model):
         assert not sweep["pending"](db, 50), "nothing left to embed"
         songs, info, err = svc["radio_round"]()
         assert not err and info["joined"] >= 3
+        # the sweep's last track ended the library run: the clusters were made again
+        assert db.execute("SELECT COUNT(*) FROM music_clusters").fetchone()[0] >= 1
+        assert db.execute("SELECT COUNT(*) FROM music WHERE rel_path LIKE 'music/Flow/%' "
+                          "AND cluster IS NOT NULL AND cluster>=0").fetchone()[0] == 3
+        # every new round is saved as a playlist; only the newest saved rounds are kept
+        host.set_config("music_radio_keep_playlists", 2)
+        made = []
+        for _ in range(3):
+            j = client.post("/api/music/radio/next", json={}).get_json()
+            assert j["success"], j
+            made.append(j["info"]["playlist"])
+            assert made[-1]["name"].startswith("Radio ")
+        lists = {p_["id"]: p_ for p_ in client.get("/api/music/playlists").get_json()["playlists"]}
+        assert made[0]["id"] not in lists and made[1]["id"] in lists and made[2]["id"] in lists
+        assert lists[made[2]["id"]]["radio"] and lists[made[2]["id"]]["count"] == len(j["songs"])
+        # renamed: the listener's own, never pruned
+        assert client.post("/api/music/playlists/save", json={"id": made[1]["id"], "name": "Keeper"}).get_json()["success"]
+        for _ in range(2):
+            client.post("/api/music/radio/next", json={})
+        lists = {p_["id"]: p_ for p_ in client.get("/api/music/playlists").get_json()["playlists"]}
+        assert made[1]["id"] in lists and not lists[made[1]["id"]]["radio"]
+        assert sum(1 for p_ in lists.values() if p_["radio"]) == 2
+        host.set_config("music_radio_keep_playlists", 0)
+        assert client.post("/api/music/radio/next", json={}).get_json()["info"]["playlist"] is None
     finally:
+        host.set_config("music_radio_keep_playlists", 10)
+        db = app.module_host.db()
+        db.execute("DELETE FROM music_playlist_items")
+        db.execute("DELETE FROM music_playlists")
+        db.commit()
         for rel in rels:
             host.emit("file.deleted", rel_path=rel)
         db = app.module_host.db()

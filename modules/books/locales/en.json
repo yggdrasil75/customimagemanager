@@ -14,6 +14,14 @@
     "books_generate_covers": {
       "label": "Make covers for books without one",
       "help": "Title and author on a plain cover, written into the book's own cover slot (EPUB, FB2, DOCX). PDFs and comics use their first page."
+    },
+    "books_genre_overrides": {
+      "label": "Book genre tree: your own rules",
+      "help": "Where a book genre sits in the genre tree, levels separated by |. A rule can add a genre, move one (with its subgenres) or map another spelling onto one. The built-in tree covers the common genres.",
+      "columns": {
+        "name": "Genre",
+        "path": "Goes under"
+      }
     }
   },
   "ui": {
@@ -223,5 +231,21 @@
   },
   "library_sections": {
     "books": "Books"
+  },
+  "genres": {
+    "title": "Book genres",
+    "text": "Put each book's genres in their place in the book genre tree as tags (High Fantasy becomes genre:Fantasy|High Fantasy). The publisher's subjects are read, never changed.",
+    "run_all": "Regroup book genres",
+    "run_all_confirm": "Tag every book's genres with their place in the genre tree, and replace flat genre tags the tree covers?",
+    "nothing": "No book chosen.",
+    "busy": "Book genres are being regrouped already.",
+    "started": "Regrouping the genres of {n} books.",
+    "done": "Regrouped the genres of {n} books.",
+    "tagging_off": "Needs the tagging module.",
+    "status": {
+      "progress": "Books",
+      "changed": "Books regrouped",
+      "tagging": "Tags"
+    }
   }
 }

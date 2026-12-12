@@ -1,0 +1,12 @@
+{
+  "module": {
+    "name": "AcoustID (music)",
+    "description": "Identify songs by their sound: a Chromaprint fingerprint looked up on acoustid.org gives the MusicBrainz recording, whatever the tags or file name say. Needs fpcalc (or pyacoustid with chromaprint) and an AcoustID key."
+  },
+  "fields": {
+    "metasrc_acoustid_key": {
+      "label": "AcoustID application API key",
+      "help": "Free from acoustid.org/new-application. Songs are fingerprinted with fpcalc (Chromaprint)."
+    }
+  }
+}
