@@ -1,0 +1,34 @@
+/* Rating module: the per-image star control and the gallery tile badge. */
+#meta_stars .star {
+  cursor: pointer;
+  color: var(--cim-gray-600, #4b5563);
+  transition: color .08s
+}
+
+#meta_stars .star.on {
+  color: var(--cim-warn-400, #fbbf24)
+}
+
+#meta_stars:hover .star {
+  color: var(--cim-gray-600, #4b5563)
+}
+
+#meta_stars .star:hover,
+#meta_stars .star:hover~.star {
+  color: var(--cim-gray-600, #4b5563)
+}
+
+.iqa-stars {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  background: rgba(0, 0, 0, .7);
+  border-radius: 99px;
+  padding: 1px 5px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #cbd5e1;              /* IQA estimate: muted */
+  letter-spacing: 1px;
+  line-height: 1.2
+}
+.iqa-stars-manual { color: var(--cim-warn-400, #fbbf24); }   /* a rating you set: amber */

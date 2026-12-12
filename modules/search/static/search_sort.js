@@ -9,9 +9,9 @@
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const KEYS = ["", "path", "filename", "date", "mtime", "width", "height", "pixels", "ratio",
     "minside", "maxside", "tagcount", "name", "people", "rating"].map(k => [k, T("sort_key." + (k || "default"))]);
-  // keys another module registers (tagcount: the tagging module): a row shows only
-  // while /api/info's sort: help lists the key
-  const OPTIONAL = new Set(["tagcount"]);
+  // keys another module registers (tagcount: the tagging module, rating: the rating
+  // module): a row shows only while /api/info's sort: help lists the key
+  const OPTIONAL = new Set(["tagcount", "rating"]);
   let known = null;             // Set of registered sort keys, once /api/info answered
   let infoPromise = null;
   const SORT_RE = /(^|\s)sort:\S*/gi;

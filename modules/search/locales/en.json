@@ -1,7 +1,7 @@
 {
   "module": {
     "name": "Search & Sort",
-    "description": "Gallery filters (ratio, person name, counts, rating, ext, text fields) and sort: keys."
+    "description": "Gallery filters (ratio, person name, counts, ext, text fields) and sort: keys."
   },
   "ui": {
     "sort_key": {

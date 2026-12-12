@@ -94,7 +94,7 @@ class Library:
         buckets = TAKEN + (FILE_TIMES if self.use_file_dates else ())
         cols = ", ".join("%s_epoch" % c for c in buckets)
         rows = self.db.execute(
-            "SELECT rel_path, media_kind, rating, albums, persons, %s FROM files WHERE rel_path IN %s"
+            "SELECT rel_path, media_kind, albums, persons, %s FROM files WHERE rel_path IN %s"
             % (cols, self._in(rels)), rels).fetchall()
         for r in rows:
             t = next((r["%s_epoch" % c] for c in buckets if r["%s_epoch" % c] is not None), None)
@@ -102,7 +102,7 @@ class Library:
             self._items[rel] = {
                 "rel": rel, "t": t, "lat": None, "lon": None, "place": {},
                 "people": _list(r["persons"]), "tags": [],
-                "kind": r["media_kind"] or "image", "rating": r["rating"],
+                "kind": r["media_kind"] or "image", "rating": None,
                 "folder": rel.rsplit("/", 1)[0] if "/" in rel else "",
                 "albums": _list(r["albums"]), "owner": self._owner_of(rel)}
         found = [r for r in rels if r in self._items]
@@ -118,6 +118,11 @@ class Library:
                 it["place"] = {k: r[k] for k in ("city", "admin1", "country", "cc") if r[k]}
                 if it["lat"] is None and r["lat"] is not None:
                     it.update(lat=r["lat"], lon=r["lon"])
+        rs = self.host.get_service("rating")
+        if rs is not None:
+            # the user's own stars (an IQA estimate is not a rating)
+            for rel, stars in rs.user_stars(found).items():
+                self._items[rel]["rating"] = stars
         tg = self.host.get_service("tagging")
         if tg is not None:
             # every file's tags from the tagging index in one read: general tags by name,

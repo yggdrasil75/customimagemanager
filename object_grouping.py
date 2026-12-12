@@ -1,5 +1,5 @@
 """! @file
-@brief Region embeddings and cross-image grouping (faces, bodies, embedding, rating).
+@brief Region embeddings and cross-image grouping (faces, bodies, embedding).
 
 Embeddings come from a CNN backbone when torch/timm are installed, else from a
 cv2 colour/shape descriptor. Grouping clusters by cosine distance with an HNSW

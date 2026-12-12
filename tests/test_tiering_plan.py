@@ -11,9 +11,9 @@ import tiering
 MB = 1_000_000
 
 
-def _f(rel, size_mb, kind="image", bitrate=None, stars=None, cur=None, pages=None):
+def _f(rel, size_mb, kind="image", bitrate=None, priority=0, cur=None, pages=None):
     return {"rel": rel, "abs": rel, "size": size_mb * MB, "kind": kind, "bitrate": bitrate,
-            "stars": tiering.UNRATED_STARS if stars is None else stars, "cur": cur, "indexed": True,
+            "priority": priority, "cur": cur, "indexed": True,
             "streamed": kind == "video" or bitrate is not None,
             "view": size_mb * MB / pages if pages else size_mb * MB}
 
@@ -69,29 +69,43 @@ def test_one_big_file_never_fills_a_tier(plan):
     assert stats[0]["planned_bytes"] <= stats[0]["budget_bytes"]
 
 
-def test_user_rating_counts_ai_score_does_not(plan):
+def test_a_module_priority_goes_first(plan):
     files, _caps, run = plan
     _library(files)
-    files.append(_f("favourite.tif", 40, stars=5))            # big, but the user loves it
+    files.append(_f("favourite.tif", 40, priority=2.5))      # big, but a module ranks it up
     to, _ = run()
     assert to["favourite.tif"] == 0
-    # an AI quality score is not even read: _collect_files fills "stars" from rating
-    # only where rating_user = 1 (see test below)
 
 
-def test_collect_files_reads_only_user_ratings(tmp_path):
+def test_collect_files_sums_the_priority_hooks(tmp_path, monkeypatch):
+    """Tiering knows no ratings: modules rank files through register_priority (the rating
+    module: stars - 2.5), and a failing hook is skipped."""
     import sqlite3
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE files (rel_path TEXT, media_kind TEXT, duration REAL, rating INTEGER, "
-               "rating_user INTEGER, iqa_score REAL)")
-    (tmp_path / "a.jpg").write_bytes(b"x")
-    (tmp_path / "b.jpg").write_bytes(b"x")
-    db.execute("INSERT INTO files VALUES ('a.jpg', 'image', NULL, 5, 1, 1.0)")
-    db.execute("INSERT INTO files VALUES ('b.jpg', 'image', NULL, 4, 0, 5.0)")    # rating from AI
+    db.execute("CREATE TABLE files (rel_path TEXT, media_kind TEXT, duration REAL)")
+    for n in ("a.jpg", "b.jpg"):
+        (tmp_path / n).write_bytes(b"x")
+        db.execute("INSERT INTO files VALUES (?, 'image', NULL)", (n,))
     cfg = {**tiering.DEFAULT_CFG, "tiers": []}
-    got = {f["rel"]: f["stars"] for f in tiering._collect_files(db, str(tmp_path), cfg)}
-    assert got == {"a.jpg": 5, "b.jpg": tiering.UNRATED_STARS}
+    monkeypatch.setattr(tiering, "_priority_hooks", [])
+    got = {f["rel"]: f["priority"] for f in tiering._collect_files(db, str(tmp_path), cfg)}
+    assert got == {"a.jpg": 0, "b.jpg": 0}                  # no module: no opinion
+    asked = []
+
+    def stars(rels):
+        asked.append(sorted(rels))
+        return {"a.jpg": 2.5}
+
+    def boom(rels):
+        raise RuntimeError("down")
+    tiering.register_priority(stars)
+    tiering.register_priority(stars)                         # twice: once
+    tiering.register_priority(boom)
+    tiering.register_priority(lambda rels: {"a.jpg": 1, "b.jpg": -1})
+    got = {f["rel"]: f["priority"] for f in tiering._collect_files(db, str(tmp_path), cfg)}
+    assert got == {"a.jpg": 3.5, "b.jpg": -1}
+    assert asked == [["a.jpg", "b.jpg"]]
 
 
 def test_a_tier_never_takes_more_than_its_disk(plan):
@@ -111,11 +125,10 @@ def test_hints_from_the_modules_that_own_the_files(monkeypatch, tmp_path):
     import media_types as mt
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE files (rel_path TEXT, media_kind TEXT, duration REAL, rating INTEGER, "
-               "rating_user INTEGER)")
+    db.execute("CREATE TABLE files (rel_path TEXT, media_kind TEXT, duration REAL)")
     for n in ("a.jpg", "lossless.flac", "lossy.mp3", "novel.epub", "comic.cbz"):
         (tmp_path / n).write_bytes(b"x" * 10)
-    db.execute("INSERT INTO files VALUES ('a.jpg', 'image', NULL, NULL, 0)")
+    db.execute("INSERT INTO files VALUES ('a.jpg', 'image', NULL)")
     monkeypatch.setattr(tiering, "_unindexed_files", lambda m, c, k: [
         ("lossless.flac", "audio"), ("lossy.mp3", "audio"), ("novel.epub", "book"), ("comic.cbz", "book")])
     monkeypatch.setitem(mt._MEDIA_TYPES, "audio", {"tier_hint": [

@@ -797,20 +797,9 @@ def _init_db():
         "ALTER TABLE files ADD COLUMN analysis TEXT DEFAULT ''",
         "ALTER TABLE files ADD COLUMN flagged_delete INTEGER DEFAULT 0",
         "ALTER TABLE files ADD COLUMN flag_reason TEXT DEFAULT ''",
-        # NR-IQA quality, 0..5 stars (NULL = not scored); iqa_brisque keeps the raw
-        # score. iqa_manual is obsolete: user ratings are rating / rating_user.
-        "ALTER TABLE files ADD COLUMN iqa_score REAL DEFAULT NULL",
-        "ALTER TABLE files ADD COLUMN iqa_brisque REAL DEFAULT NULL",
-        # model that produced iqa_score, so a model change rescans only its rows
-        "ALTER TABLE files ADD COLUMN iqa_model TEXT DEFAULT NULL",
-        "ALTER TABLE files ADD COLUMN iqa_manual INTEGER DEFAULT 0",
         # 'image' or 'video'; duration in seconds for videos
         "ALTER TABLE files ADD COLUMN media_kind TEXT DEFAULT 'image'",
         "ALTER TABLE files ADD COLUMN duration REAL DEFAULT NULL",
-        # User rating 0..5 (NULL = none), mirrored from EXIF Rating. rating_user=1
-        # marks a real user rating, which beats the IQA estimate.
-        "ALTER TABLE files ADD COLUMN rating INTEGER DEFAULT NULL",
-        "ALTER TABLE files ADD COLUMN rating_user INTEGER DEFAULT 0",
         # dc:creator and dc:language from the XMP; '' = unknown
         "ALTER TABLE files ADD COLUMN artist TEXT DEFAULT ''",
         "ALTER TABLE files ADD COLUMN language TEXT DEFAULT ''",
@@ -878,20 +867,6 @@ def _init_db():
     try:
         if "upload_ctx" not in {r[1] for r in db.execute("PRAGMA table_info(upload_queue)")}:
             db.execute("ALTER TABLE upload_queue ADD COLUMN upload_ctx TEXT DEFAULT '{}'")
-            db.commit()
-    except Exception:
-        pass
-    # Fold legacy manual IQA stars (iqa_manual=1) into rating / rating_user,
-    # for rows without a user rating yet. Idempotent.
-    try:
-        cols = {r[1] for r in db.execute("PRAGMA table_info(files)").fetchall()}
-        if "iqa_manual" in cols:
-            db.execute(
-                "UPDATE files SET rating=CAST(ROUND(iqa_score) AS INTEGER), "
-                "rating_user=1 "
-                "WHERE COALESCE(iqa_manual,0)=1 AND COALESCE(rating_user,0)=0 "
-                "AND iqa_score IS NOT NULL")
-            db.execute("UPDATE files SET iqa_manual=0 WHERE COALESCE(iqa_manual,0)=1")
             db.commit()
     except Exception:
         pass
@@ -1803,7 +1778,7 @@ def _query_files(search: str, offset: int, limit: int,
         batch.append({"kind": "image", "filename": r["rel_path"],
                       "description": r["description"] or "",
                       "width": r["width"] or 0, "height": r["height"] or 0})
-    # module fields (rating, tags, ...) from the registered enrichers
+    # module fields from the registered file enrichers
     module_host.enrich_file_rows(_db(), batch)
 
     entries, i, j, rest = [], 0, 0, keyed[before:]
@@ -2258,8 +2233,6 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
         # the file has a value, so a re-index never wipes an in-app edit.
         row = {"analysis": json.dumps(_an) if _an else '', "flagged_delete": fd,
                "flag_reason": fr, "unconfirmed_count": _uc}
-        if meta.get('rating') is not None:
-            row.update(rating=int(meta['rating']), rating_user=1)
         for col in ('artist', 'language', 'event', 'catalog_sets', 'persons', 'genre', 'alt_of'):
             if meta.get(col):
                 row[col] = meta[col]
@@ -2952,25 +2925,6 @@ def _set_compressed_bpp(filepath: str, width: int | None = None,
     except Exception as e:
         access_logger.warning(f"_set_compressed_bpp {filepath}: {e}")
 
-def _exif_rating(filepath: str) -> int | None:
-    """! @brief EXIF RatingPercent (else Rating) as 0..5 stars, or None."""
-    try:
-        edata = exif_import.read_exif(filepath)
-        raw = {}
-        for grp in edata.get("groups", []):
-            for f in grp.get("fields", []):
-                if f.get("present") and f.get("name") in ("Rating", "RatingPercent"):
-                    raw[f["name"]] = f.get("raw")
-        for name, conv in (("RatingPercent", exif_export._rating_percent),
-                           ("Rating",        exif_export._rating_halfstar)):
-            if name in raw and raw[name] is not None:
-                stars = conv(raw[name])
-                if stars is not None:
-                    return int(stars)
-    except Exception as e:
-        access_logger.warning(f"EXIF rating read {filepath}: {e}")
-    return None
-
 def _exif_description(filepath: str) -> str:
     """! @brief EXIF ImageDescription, or ''."""
     try:
@@ -3144,10 +3098,10 @@ def set_file_data(rel_path: str, key: str, value) -> dict:
             obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)})
 
 def read_metadata(filepath: str) -> dict:
-    """! @brief Everything known about a file: description, rating, regions and
-    folded XMP / EXIF fields (EXIF only when there is no XMP); `file_data` is the
-    decoded Xmp.cim.Data object (per-file module data). Keywords (and so tags) are not
-    read here: the metadata modules' keyword contract and the tagging module own them.
+    """! @brief Everything known about a file: description, regions and folded XMP /
+    EXIF fields (EXIF only when there is no XMP); `file_data` is the decoded Xmp.cim.Data
+    object (per-file module data). Fields a module owns (keywords and so tags, ...) are
+    not read here: that module reads its own.
     """
     try:
         desc, regions = "", []
@@ -3161,7 +3115,6 @@ def read_metadata(filepath: str) -> dict:
                 xdesc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
             xdesc, xprov = _ingest_xp(filepath, xdesc)
             return {"description": xdesc,
-                    "rating": _exif_rating(filepath),
                     "artist": "", "language": "",
                     "event": "", "catalog_sets": "",
                     "ai_generated": False, "model_age": None, "persons": "",
@@ -3217,7 +3170,6 @@ def read_metadata(filepath: str) -> dict:
         if xprov:
             analysis = {**(analysis or {}), **xprov}
 
-        acd_rating = None
         acd_event, acd_catsets = "", ""
         try:
             acd = xmp_import.folded_values(filepath)
@@ -3227,7 +3179,6 @@ def read_metadata(filepath: str) -> dict:
                     desc = fold_desc
                 elif fold_desc not in desc:
                     desc = f"{desc}\n{fold_desc}".strip()
-            acd_rating = acd.get("rating")
             acd_event = acd.get("event") or ""
             acd_catsets = ", ".join(acd.get("catalog_sets") or [])
         except Exception as e:
@@ -3245,10 +3196,6 @@ def read_metadata(filepath: str) -> dict:
                     acd_catsets = ", ".join(existing)
         except Exception as e:
             access_logger.warning(f"mwg fold {filepath}: {e}")
-
-        rating = _exif_rating(filepath)
-        if rating is None:
-            rating = acd_rating
 
         artist, language = "", ""
         try:
@@ -3301,7 +3248,6 @@ def read_metadata(filepath: str) -> dict:
             albums = []
 
         return {"description": desc, "regions": regions,
-                "rating": rating,
                 "artist": artist, "language": language,
                 "event": acd_event, "catalog_sets": acd_catsets,
                 "ai_generated": ai_generated, "model_age": model_age,
@@ -3314,7 +3260,7 @@ def read_metadata(filepath: str) -> dict:
                 "pose": _read_pose_from_xmp(xmp_path)}
     except Exception as e:
         access_logger.error(f"read_metadata {filepath}: {e}")
-        return {"description": "", "regions": [], "rating": None,
+        return {"description": "", "regions": [],
                 "artist": "", "language": "",
                 "event": "", "catalog_sets": "",
                 "ai_generated": False, "model_age": None, "persons": "",
@@ -3965,23 +3911,13 @@ def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
 
 
 def _mirror_exif_db(rel, db_cols):
-    """! @brief Mirror the DB columns an EXIF write reports (description, rating)."""
+    """! @brief Mirror the files columns an EXIF write reports (description)."""
     db = _db()
     for col, val in (db_cols or {}).items():
         if col not in _EXIF_DB_COLUMNS:
             continue
-        if col == "rating":
-            if val is None:
-                db.execute("UPDATE files SET rating=NULL, rating_user=0 WHERE rel_path=?", (rel,))
-            else:
-                try:
-                    db.execute("UPDATE files SET rating=?, rating_user=1 WHERE rel_path=?",
-                               (int(val), rel))
-                except (TypeError, ValueError):
-                    continue
-        else:
-            db.execute(f"UPDATE files SET {_ident(col)}=? WHERE rel_path=?",
-                       ("" if val is None else str(val), rel))
+        db.execute(f"UPDATE files SET {_ident(col)}=? WHERE rel_path=?",
+                   ("" if val is None else str(val), rel))
 
 
 def _describe_rows(target, key, where) -> str:
@@ -4905,7 +4841,7 @@ def static_asset(filename):
     return send_file(fp, mimetype=mime)
 
 # Columns an EXIF field may mirror into. Interpolated into SQL: keep this a fixed allowlist.
-_EXIF_DB_COLUMNS = {"description", "rating"}
+_EXIF_DB_COLUMNS = {"description"}
 
 def _resolve_media(filename):
     """! @brief A rel path under MEDIA_DIR. @return (abs_path, None) or (None, (json, status))."""
@@ -8285,19 +8221,10 @@ def api_metadata():
                 meta["adjust"] = _image_adjust(fp)
             _meta_cache_put(fn, mt_, meta)
         meta = dict(meta)  # per-request copy: enricher fields must not touch the cached dict
-        # rating fields come from the rating module's enricher (absent when it is off)
+        # module fields from the registered file enrichers
         _rr = [{"filename": fn}]
         module_host.enrich_file_rows(_db(), _rr)
-        _r = _rr[0]
-        # every enricher field, plus the rating fields under their old names
-        meta.update({k: v for k, v in _r.items() if k != "filename"})
-        brisque = _r.get("iqa_score")
-        user = _r.get("rating") if _r.get("rating_user") else None
-        meta["iqa_score"]   = _r.get("effective_rating")
-        meta["iqa_manual"]  = bool(_r.get("rating_user"))
-        meta["brisque"]     = brisque
-        meta["rating"]      = user
-        meta["rating_user"] = bool(_r.get("rating_user"))
+        meta.update({k: v for k, v in _rr[0].items() if k != "filename"})
         return jsonify({"success":True,"metadata":meta})
     elif d.get("action")=="write":
         u = g.get("user") or {}
@@ -9476,7 +9403,7 @@ def _storage_full_reply(reason):
 # where the core schema's data lives (see host.add_table kinds)
 for _t, _k in (
         # mirrored from the files; its DB-only columns (autotag_done, face_done,
-        # iqa_*, metadata_error, ...) are progress markers and caches, recomputable
+        # metadata_error, ...) are progress markers and caches, recomputable
         ("files", "mirrored"),
         # also written to EXIF ImageHistory, but the undone flags and non-EXIF
         # entries exist only here

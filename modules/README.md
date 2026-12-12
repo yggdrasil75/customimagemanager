@@ -413,6 +413,23 @@ The tagging module serves the tag box, bulk tag / untag, `tag:` / `tagpath:` /
 enricher), the AI action target `tags` and Settings -> Tags. A module that is useless
 without tags lists `tagging` in its manifest `after`.
 
+### Ratings
+
+A star rating (1..5) belongs to the `rating` module (`modules/rating/README.md`) the same
+way: it lives in the file (EXIF Rating / RatingPercent, read with the folded XMP
+acdsee / dex ratings) and the module mirrors it, with the IQA estimate, in its `ratings`
+table. The core has no rating column, field, search token or UI. Ask it, and handle None
+(rating off: everything is unrated):
+
+```python
+api = host.feature_api("rating")      # a user's request: runs as the requester
+rs = host.get_service("rating")       # a worker / import / pipeline: trusted
+if rs is not None:
+    rs.get(rel)        # {"stars": 1..5 | None, "iqa": estimate | None, "user": bool, "effective": ...}
+    rs.set(rel, 4)     # writes the file, then the mirror; None clears
+    rs.user_stars(rels)                              # {rel: stars} of the rated ones
+```
+
 ### Custom metadata fields: the `metadata` service
 
 A module keeps its own data in any metadata container without a change to the core

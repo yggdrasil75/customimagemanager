@@ -5,8 +5,8 @@ A tiered file is a symlink at its usual rel_path pointing at
 <tier>/cim-objects/<aa>/<DocumentID><ext>; everything that opens it follows
 the link. Each tier has a path, a share of the library (ratio) and a read
 speed; what a tier takes is capped by its share and by the free space on its
-disk. The tiers fill fastest first; files the user rated higher go first (an AI
-quality score does not count), then:
+disk. The tiers fill fastest first; files a module ranks higher go first (its
+priority hook, register_priority), then:
   1. files that are looked at (pictures, books, the files beside them), fewest bytes
      per view first: a picture's size, a book's bytes per page (its module's
      media_types.tier_hints) - small pictures and text books on the fastest tier,
@@ -226,17 +226,40 @@ def _unindexed_files(media_dir, cfg, known):
     return out
 
 
+## @brief Placement priority hooks: fn([rel]) -> {rel: number}. Higher goes to a faster
+# tier, negative behind the rest; a file a hook leaves out counts 0 from it. The
+# priorities of several hooks add up.
+_priority_hooks = []
+
+
+def register_priority(fn):
+    """! @brief Let a module rank files for placement (see _priority_hooks). Registering
+    the same fn twice is a no-op."""
+    if callable(fn) and fn not in _priority_hooks:
+        _priority_hooks.append(fn)
+
+
+def _priorities(rels):
+    """! @brief {rel: summed priority} from every hook; a failing hook is logged and skipped."""
+    out = {}
+    for fn in list(_priority_hooks):
+        try:
+            for rel, v in (fn(rels) or {}).items():
+                out[rel] = out.get(rel, 0) + float(v or 0)
+        except Exception as e:
+            log.warning(f"tiering: priority hook {getattr(fn, '__name__', fn)}: {e}")
+    return out
+
+
 def _collect_files(db, media_dir, cfg):
     """! @brief One record per library file (every kind: images, video, music, books,
-    comics, and files on disk the index has no row for): size, bitrate, user rating."""
+    comics, and files on disk the index has no row for): size, bitrate, priority."""
     out = []
-    rows = [dict(r) for r in db.execute(
-        "SELECT rel_path, media_kind, duration, "
-        "CASE WHEN COALESCE(rating_user, 0) = 1 THEN rating END AS stars FROM files"
-    ).fetchall()]
+    rows = [dict(r) for r in db.execute("SELECT rel_path, media_kind, duration FROM files").fetchall()]
     known = {r["rel_path"] for r in rows}
-    rows += [{"rel_path": rel, "media_kind": k, "duration": None, "stars": None, "unindexed": True}
+    rows += [{"rel_path": rel, "media_kind": k, "duration": None, "unindexed": True}
              for rel, k in _unindexed_files(media_dir, cfg, known)]
+    prio = _priorities([r["rel_path"] for r in rows]) if _priority_hooks else {}
     for r in rows:
         rel = r["rel_path"]
         ap  = os.path.join(media_dir, rel)
@@ -253,8 +276,8 @@ def _collect_files(db, media_dir, cfg):
         out.append({
             "rel": rel, "abs": ap, "size": size, "kind": kind,
             "bitrate": bitrate_mbps,
-            # the user's own stars (a rating they set); unrated sits in the middle
-            "stars": r["stars"] if r["stars"] is not None else UNRATED_STARS,
+            # what the modules' priority hooks say (0: no opinion)
+            "priority": prio.get(rel, 0),
             "cur": current_tier_of(ap, cfg),
             "indexed": not r.get("unindexed"),
             "streamed": kind == "video",
@@ -275,8 +298,6 @@ def _collect_files(db, media_dir, cfg):
                 f["view"] = h["view_bytes"]
     return out
 
-## @brief Stars an unrated file counts as when ordering (rated 3+ go ahead of it, 2- after).
-UNRATED_STARS = 2.5
 ## @brief The largest share of a tier's room one file may take.
 MAX_FILE_SHARE = 0.25
 ## @brief Free space left on a tier's disk when its capacity is worked out.
@@ -336,14 +357,14 @@ def plan(db=None, aggressive=False):
         used[t] += f["size"]
 
     assign = {}  # rel -> target tier
-    # 1) files that are looked at (pictures, books, ...): higher user rating first, then
+    # 1) files that are looked at (pictures, books, ...): higher priority first, then
     #    the fewest bytes per view (a picture's size, a book's bytes per page)
-    for f in sorted((f for f in files if not f["streamed"]), key=lambda f: (-f["stars"], f["view"])):
+    for f in sorted((f for f in files if not f["streamed"]), key=lambda f: (-f["priority"], f["view"])):
         place(f)
-    # 2) streamed files (videos, songs): higher user rating first, then densest (no
+    # 2) streamed files (videos, songs): higher priority first, then densest (no
     #    bitrate known: by size)
     for v in sorted((f for f in files if f["streamed"]),
-                    key=lambda f: (-f["stars"], -(f["bitrate"] or 0), -f["size"])):
+                    key=lambda f: (-f["priority"], -(f["bitrate"] or 0), -f["size"])):
         place(v)
 
     # 3) compare with where files are, with hysteresis

@@ -91,6 +91,10 @@ test("the core page draws no tag box, bulk tag input or tag badge", () => {
     assert.equal($(id), null, id);
   b.run(`renderGallery([{filename:"t.jxl",kind:"image",width:10,height:10,tags:["general:a","general:b"],description:""}])`);
   assert.equal($("gallery_grid").querySelector(".tag-badge"), null);
+  // nor a star badge: ratings are the rating module's
+  b.run(`renderGallery([{filename:"r.jxl",kind:"image",width:10,height:10,rating:4,rating_user:true,effective_rating:4}])`);
+  assert.equal($("gallery_grid").querySelector(".iqa-stars"), null);
+  assert.equal($("meta_stars"), null);
 });
 test("the bulk bar follows the selection even when a caller skips refreshSelectionUI", async () => {
   b.run(`selectedFiles.clear(); selectedFiles.add("a.jxl"); selectedFiles.add("b.jxl");`);

@@ -54,7 +54,9 @@ test("the album banner shows the description and sort, and saves both", async ()
   assert.equal(c.document.getElementById("gallery_album_desc").textContent, "Old text");
   const sel = c.document.getElementById("gallery_album_sort");
   assert.equal(sel.value, "added");
-  assert.ok(sel.options.length >= 8);
+  assert.ok(sel.options.length >= 7);
+  // no rating module on the page: its sort is not offered
+  assert.ok(![...sel.options].some(o => /rating/.test(o.value)));
   // inline edit: the pencil swaps in an input, Enter saves
   c.run(`albumEditDescription()`);
   const inp = c.document.getElementById("gallery_album_desc_input");

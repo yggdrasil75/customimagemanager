@@ -41,12 +41,12 @@ test("opening the builder fills the fields from the box", { skip }, async () => 
   assert.equal($("sf_orient").value, "portrait");
   assert.equal($("sf_min").value, "512");
   await b.tick(20);
-  // rows follow /api/info: near: is registered, location: is not; rating needs the rating module's JS
+  // rows follow /api/info: near: and rating: (the rating module's) are registered, location: is not
   const row = id => $(id).closest("[data-sf-need]");
   assert.ok(!row("sf_people").classList.contains("hidden"));
   assert.ok(!row("sf_near").classList.contains("hidden"));
   assert.ok(row("sf_location").classList.contains("hidden"));
-  assert.ok(row("sf_rating").classList.contains("hidden"));
+  assert.ok(!row("sf_rating").classList.contains("hidden"));
   assert.ok(b.api.last("/api/search_sort/values"), "camera suggestions requested");
   assert.equal($("sf_camera_list").querySelectorAll("option").length, 1);
 });
@@ -126,6 +126,8 @@ test("tags: the tagging module's tag: tokens, quoted with a space; hidden withou
   $("sf_btn").click();
   await b.tick(20);
   assert.ok($("sf_tags_in").closest("[data-sf-need]").classList.contains("hidden"));
+  // likewise the rating module off: no rating: token, no rating row
+  assert.ok($("sf_rating").closest("[data-sf-need]").classList.contains("hidden"));
 });
 
 test("sort picker: the tag count row only while a module registers sort:tagcount", { skip }, async () => {

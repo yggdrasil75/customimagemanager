@@ -26,7 +26,9 @@
     "rate_selected": "Rate selected",
     "rate_selected_tip": "Score image quality (NR-IQA) for every selected image - model is set in Settings",
     "rate_library": "Rate library",
-    "rate_library_tip": "Score image quality (NR-IQA) for the whole library - model is set in Settings"
+    "rate_library_tip": "Score image quality (NR-IQA) for the whole library - model is set in Settings",
+    "sort_desc": "Rating, highest first",
+    "sort_asc": "Rating, lowest first"
   },
   "msg": {
     "bad_stars": "Invalid stars value.",

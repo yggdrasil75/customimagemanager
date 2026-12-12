@@ -610,7 +610,6 @@ function renderGallery(files){
     div.innerHTML=`<div class="skeleton"></div>
       <img alt="">
       ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':''}
-      ${typeof starBadge==='function'?starBadge(item):''}
       <span class="label">${_esc(item.title||f.split('/').pop())}</span>
       ${_tileCaption(item)}
       <span class="sel-check hidden absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 border-2 border-white flex items-center justify-center text-[8px] font-bold text-white">✓</span>`;

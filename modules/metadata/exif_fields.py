@@ -33,7 +33,7 @@ class EXIFField:
     values: Optional[dict] = None  # enum {raw: label}
     multiline: bool = False  # textarea
     db_field: Optional[str] = None  # files column this tag mirrors into (ImageDescription -> description)
-    db_transform: Optional[str] = None  # converter before the DB mirror (rating_halfstar, rating_percent)
+    db_transform: Optional[str] = None  # converter before the DB mirror (a name in exif_export._DB_TRANSFORMS)
     generated: bool = False  # computed by the app (implies writable)
     note: str = ""  # hint shown in the editor
     aliases: tuple = ()  # other names of this tag id (exiv2 'DateTimeDigitized' = ExifTool 'CreateDate')
@@ -521,18 +521,16 @@ IMAGE_FIELDS = [
     EXIFField(0x03e7, "USPTOMiscellaneous", TYPE_BINARY, writable=False,
               note="USPTO-specific; read-only"),
 
-    # -- ratings, mirrored to the 0..5 rating column: Rating 0..10 is half stars
-    # (other values are 'likes', not mirrored); RatingPercent / 20 --
-    EXIFField(0x4746, "Rating", TYPE_INT16, db_field="rating",
-              db_transform="rating_halfstar",
+    # -- ratings (the rating module reads and writes them): Rating 0..10 is half
+    # stars (other values are 'likes'); RatingPercent / 20 --
+    EXIFField(0x4746, "Rating", TYPE_INT16,
               note="0-5 star rating (stored as 0-10 half-star units; 1=½★, "
                    "2=★). Values >10 or <0 are a raw 'likes' count"),
     EXIFField(0x4747, "XP_DIP_XML", TYPE_BINARY, writable=False,
               note="Microsoft XP DIP XML; read-only"),
     EXIFField(0x4748, "StitchInfo", TYPE_BINARY, writable=False,
               note="Microsoft Stitch info; read-only"),
-    EXIFField(0x4749, "RatingPercent", TYPE_INT16, db_field="rating",
-              db_transform="rating_percent",
+    EXIFField(0x4749, "RatingPercent", TYPE_INT16,
               note="0-100 rating; always maps to a 0-5 star rating "
                    "(stars = round(percent / 20))"),
 

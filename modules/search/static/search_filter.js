@@ -177,8 +177,7 @@
     if (!pop) return;
     pop.querySelectorAll("[data-sf-need]").forEach(row => {
       const needs = row.dataset.sfNeed.split(" ");
-      let ok = needs.every(n => n === "js:rating" ? typeof window.ratingSet === "function"
-        : n === "view:archive" ? !!(window._galleryViews && window._galleryViews.archive)
+      let ok = needs.every(n => n === "view:archive" ? !!(window._galleryViews && window._galleryViews.archive)
         : !!(prefixes && prefixes.has(n)));
       row.classList.toggle("hidden", !ok);
     });
@@ -275,7 +274,7 @@
              <input id="sf_tags_in" type="text" class="${inp}" placeholder="${esc(T("tags_in_ph"))}">
              <input id="sf_tags_out" type="text" class="${inp}" placeholder="${esc(T("tags_out_ph"))}"></div>`, "tag:")}
          ${row(T("rating"), `<select id="sf_rating" class="${inp}">${opts([["", T("any")], ["1", T("stars_min", { n: 1 })], ["2", T("stars_min", { n: 2 })],
-             ["3", T("stars_min", { n: 3 })], ["4", T("stars_min", { n: 4 })], ["5", T("stars_5")]])}</select>`, "rating: js:rating")}
+             ["3", T("stars_min", { n: 3 })], ["4", T("stars_min", { n: 4 })], ["5", T("stars_5")]])}</select>`, "rating:")}
          ${row(T("media"), `<select id="sf_kind" class="${inp}">${opts(KINDS)}</select>`, "kind:")}
          ${row(T("camera"), `<input id="sf_camera" type="text" list="sf_camera_list" class="${inp}" placeholder="${esc(T("camera_ph"))}">
              <datalist id="sf_camera_list"></datalist>`, "exif:")}

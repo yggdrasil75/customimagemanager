@@ -1,10 +1,10 @@
-/* Rating module front-end.
+/* Rating module front-end: everything about star ratings on the web page.
  *
- * Owns the rating ACTIONS and buttons. The small display primitives
- * (starBadge, renderStars, updateTileStar) stay in core globals.js and just
- * render whatever rating data the backend enricher attaches - they no-op when
- * the module is off. This file provides:
- *   - window.ratingSet: the write called by the core star control;
+ * Core knows nothing about ratings. The listing rows and /api/metadata carry the
+ * rating enricher's fields (rating, rating_user, rating_iqa, effective_rating),
+ * absent while the module is off. This file provides:
+ *   - the tile badge (a gallery tile hook) and the per-image star control;
+ *   - window.ratingSet: write one user rating;
  *   - bulkRate: rate the current selection (gallery bulk bar);
  *   - iqaScan: rate the whole library (review pane button);
  *   - injected buttons in the gallery bulk area and the review pane. */
@@ -13,31 +13,27 @@
   const T = (k, p) => _t("rating.ui." + k, p);
   const H = (k, p) => String(T(k, p)).replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  // Per-file state lives HERE, filled from meta.iqa_score / meta.iqa_manual by
-  // the core file-meta hook on every selectFile - never in core globals (a
-  // top-level `let` in globals.js is not window.X, which is how the old shared
-  // `window.currentIqa` ended up showing one rating on every image).
+  // Per-file state lives HERE, filled from the open file's metadata by the core
+  // file-meta hook on every selectFile - never in core globals (a top-level `let`
+  // in globals.js is not window.X, which is how the old shared `window.currentIqa`
+  // ended up showing one rating on every image).
   let iqa = null, manual = false;
   if (window.registerFileMetaHook) registerFileMetaHook((meta) => {
-    iqa = (meta && meta.iqa_score !== undefined) ? meta.iqa_score : null;
-    manual = !!(meta && meta.iqa_manual);
+    const eff = meta ? meta.effective_rating : null;
+    iqa = (eff !== undefined && eff !== null) ? eff : null;
+    manual = !!(meta && meta.rating_user);
     renderStars();
   });
 
-  // -- star display primitives (moved from core globals.js) ---------------------
-  /** @brief Compact star badge for a gallery tile. Kept a simple display fn so the core
-   *  tile template can call it (guarded) - it renders whatever iqa_score the
-   *  rating enricher attached, and returns '' when the module is off.
-   *  Tile badge. Takes the gallery row (or a bare number): a manual rating
-   *  wins over the IQA estimate - the enricher's effective_rating - and is
-   *  marked so the two are told apart at a glance.
+  /** @brief Compact star badge for a gallery tile, from the listing row (or a bare
+   *  number): your rating wins over the IQA estimate - the enricher's effective_rating -
+   *  and is marked so the two are told apart at a glance. '' when unrated.
    */
   window.starBadge = function (item) {
     let score, manual = false;
     if (item !== null && typeof item === "object") {
       manual = !!item.rating_user;
-      score = item.effective_rating !== undefined && item.effective_rating !== null
-        ? item.effective_rating : item.iqa_score;
+      score = item.effective_rating;
     } else {
       score = item;
     }
@@ -46,8 +42,24 @@
     let s = "★".repeat(full) + (half ? "½" : "");
     if (!s) s = "|";
     const title = manual ? H("yours", { score }) : H("estimated", { score });
-    return `<span class="iqa-stars${manual ? " iqa-stars-manual" : ""}" title="${title}">${s}</span>`;
+    return `<span class="iqa-stars${manual ? " iqa-stars-manual" : ""}" data-feature="rating" title="${title}">${s}</span>`;
   };
+
+  /** @brief Put a row's badge on a freshly drawn tile. */
+  function tileHook(tile, item) {
+    const html = starBadge(item);
+    if (!html) return;
+    const tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    const node = tmp.firstElementChild;
+    if (node) tile.insertBefore(node, tile.querySelector(".label"));
+  }
+  if (window.registerGalleryTileHook) registerGalleryTileHook(tileHook);
+  // the album banner's sort choices (sort:rating is this module's sort key)
+  if (typeof registerAlbumSort === "function") {
+    registerAlbumSort("-rating", T("sort_desc"));
+    registerAlbumSort("rating", T("sort_asc"));
+  }
 
   /** @brief Interactive 0..5 star control in the per-image controls pane. */
   window.renderStars = function () {
@@ -89,7 +101,7 @@
     if (score !== null && score !== undefined) {
       const tmp = document.createElement("div");
       tmp.innerHTML = starBadge({ effective_rating: score, rating_user: manual !== false });
-      const node = tmp.firstElementChild; if (node) tile.appendChild(node);
+      const node = tmp.firstElementChild; if (node) tile.insertBefore(node, tile.querySelector(".label"));
     }
   };
 
@@ -109,10 +121,10 @@
     if (btn) { btn.innerText = og; btn.disabled = false; }
   };
 
-  /** @brief Write a single user rating. Called by core setStars/clearStars. */
+  /** @brief Write a single user rating (setStars / clearStars). */
   window.ratingSet = async function (filename, stars) {
     try {
-      await fetch("/api/iqa_set", {
+      await fetch("/api/rating/set", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename, stars }),
       }).then((r) => r.json());
@@ -171,7 +183,7 @@
     if (!window.registerControlButton) return;
     // Per-image quality control + score-this button, in the AI tools area.
     registerControlButton("ai_tools",
-      '<div data-feature="ai.iqa" class="w-full">' +
+      '<div data-feature="rating" class="w-full">' +
       '<div class="flex justify-between items-center mb-1">' +
       '<label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">' + H("quality") + '</label>' +
       '<span id="iqa_manual_badge" class="hidden text-[9px] text-amber-400 uppercase font-bold">' + H("manual") + '</span>' +
@@ -179,8 +191,9 @@
       '<div class="flex items-center gap-2">' +
       '<div id="meta_stars" class="flex items-center gap-0.5 text-xl leading-none select-none"></div>' +
       cimButton({label: T("clear"), onclick: "clearStars()", title: T("clear_tip"), variant: "neutral", size: "xs"}) +
+      '<span data-feature="ai.iqa">' +
       cimButton({label: "★ " + T("rate"), onclick: "rateThis()", id: "btn_rate_this", title: T("rate_tip"),
-                 variant: "ok", size: "xs"}) +
+                 variant: "ok", size: "xs"}) + '</span>' +
       '<span id="iqa_brisque_hint" class="text-[10px] text-gray-500"></span>' +
       '</div></div>');
     registerControlButton("gallery_bulk", {label: "★ " + T("rate_selected"), onclick: "bulkRate()", feature: "ai.iqa",

@@ -10,12 +10,12 @@ Filters (prefix any with '-' to negate):
   name:alice             person name in the image (face or body region); '*'
                          wildcard, ',' all-of, '|' any-of
   people:>=2             number of detected faces
-  rating:>=4             stars (user rating, else IQA estimate)
   ext:png|jpg  path:holiday  desc:beach  artist:ann  event:wedding  lang:en
   kind:photo|video|raw   media kind (raw = developed from a camera raw)
 
-Tags are the tagging module's (tag:, -tag:, tagpath:, sort:tagcount); the filter
-builder offers its tag fields only while the tag: token is registered.
+Tags are the tagging module's (tag:, -tag:, tagpath:, sort:tagcount) and star ratings
+the rating module's (rating:, -rating:, sort:rating); the filter builder offers its tag
+and rating fields only while those tokens are registered.
 
 The filter builder (search_filter.js, a funnel icon in the search box) writes
 these tokens from a form; GET /api/search_sort/values lists indexed metadata
@@ -35,7 +35,7 @@ MANIFEST = {
     "name":        "Search & Sort",
     "version":     "1.0.0",
     "description": "Gallery filters (ratio, person name, counts, "
-                   "rating, ext, text fields) and sort: keys.",
+                   "ext, text fields) and sort: keys.",
     "core":        False,
     "requires":    [],
     "pip":         [],
@@ -203,12 +203,6 @@ def register(host):
         return ("(SELECT COUNT(*) FROM face_regions fr WHERE fr.rel_path=files.rel_path "
                 "AND COALESCE(fr.not_face,0)=0)")
 
-    def rating_expr():
-        if not has("ratings"):
-            return None
-        return ("(SELECT COALESCE(user_stars, iqa_stars) FROM ratings r "
-                "WHERE r.rel_path=files.rel_path)")
-
     def person_name_expr():
         if not has("face_regions"):
             return None
@@ -246,7 +240,6 @@ def register(host):
         "name":     (name_clause, "name:alice | name:al* | name:alice,bob (both) | "
                                   "name:alice|bob (either) - named person in the image"),
         "people":   (count_or_none(people_count), "people:>=2 | people:0 - detected faces"),
-        "rating":   (count_or_none(rating_expr), "rating:>=4 - stars (user, else IQA)"),
         "ext":      (ext_clause, "ext:png|jpg - file extension"),
         "path":     (text_col("rel_path"), "path:holiday - path contains"),
         "desc":     (text_col("description"), "desc:beach - description contains"),
@@ -278,8 +271,6 @@ def register(host):
         "name":     person_name_expr,
         "person":   person_name_expr,
         "people":   people_count,
-        "rating":   lambda: (f"({rating_expr()} IS NULL), {rating_expr()}"
-                             if rating_expr() else None),
     }
     for k, e in sort_keys.items():
         host.register_sort_key(k, e)

@@ -1167,7 +1167,6 @@ def query_books(text: str, folder: str, structured: list | None = None) -> list:
             # the gallery's tile image (the grid knows nothing of this module's routes)
             "cover_url": ("/api/books/cover/" + quote(r["rel_path"])) if r["cover"] else "",
             "sort": _gallery_sort(r["rel_path"], mtime=r["mtime"], date=r["published"] or None),
-            "iqa_score": None,
             # Book covers are 2:3-ish; comics vary. The grid needs *an* aspect
             # ratio up front or every tile reflows once its image loads.
             "width": 2, "height": 3,

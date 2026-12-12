@@ -738,6 +738,18 @@ def _tags_api():
     return _HOST.feature_api("tagging") if _HOST else None
 
 
+def _file_stars(rel):
+    """! @brief A file's user rating (1..5) from the `rating` feature as the requester;
+    None while unrated, the rating module is off or the requester may not see ratings."""
+    api = _HOST.feature_api("rating") if _HOST else None
+    if api is None:
+        return None
+    try:
+        return (api.get(rel) or {}).get("stars")
+    except PermissionError:
+        return None
+
+
 def _file_tags(rel):
     """! @brief A file's tags [{"tag", "confirmed"}] from the tagging feature; [] while
     tagging is off or the requester may not read tags."""
@@ -853,7 +865,8 @@ def dedup_compare_meta():
             add("File", k, ffa[k], ffb.get(k))
 
     def _library():
-        ma, mb = (read_metadata(pa) or {}), (read_metadata(pb) or {})
+        ma, mb = dict(read_metadata(pa) or {}), dict(read_metadata(pb) or {})
+        ma["rating"], mb["rating"] = _file_stars(fa), _file_stars(fb)
         ta = sorted({t["tag"] for t in _file_tags(fa)})
         tb = sorted({t["tag"] for t in _file_tags(fb)})
         tags.update(common=sorted(set(ta) & set(tb)),

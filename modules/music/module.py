@@ -1445,7 +1445,6 @@ def register(host):
                  "title": r["title"] or r["rel_path"].rsplit("/", 1)[-1],
                  "artist": r["albumartist"] or r["artist"] or "", "album": r["album"] or "",
                  "duration": r["duration"] or 0, "has_cover": r["has_cover"] != 0,
-                 "iqa_score": None,
                  "width": 1, "height": 1} for r in rows]
     host.register_search_provider(query_music, feature="tab.music")
 
@@ -1680,10 +1679,10 @@ def register(host):
         db().execute("INSERT OR REPLACE INTO music_radio(k,v) VALUES(?,?)", (k, json.dumps(v))); db().commit()
 
     def _stars():
-        """! @brief {rel_path: user_stars} from the rating module's cache, if present."""
+        """! @brief {rel_path: user stars} from the rating module ({} while it is off)."""
+        rs = host.get_service("rating")
         try:
-            return {r["rel_path"]: r["user_stars"] for r in
-                    db().execute("SELECT rel_path, user_stars FROM ratings WHERE user_stars IS NOT NULL")}
+            return rs.user_stars() if rs is not None else {}
         except Exception:
             return {}
 

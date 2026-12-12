@@ -339,11 +339,20 @@ async function removeCurrentFromAlbum(name) {
 // albums table and mirrors them into the cover file. The grid of an open album
 // follows its sort unless the search box carries its own sort: token.
 
-/** @brief The sort tokens an album offers, with their labels ('' = by path). */
+/** @brief The sort tokens an album offers, with their labels ('' = by path). Modules
+ *  add theirs with registerAlbumSort (the token must be a sort key they register). */
 const ALBUM_SORTS = [
   ['', 'path'], ['taken', 'taken'], ['-taken', 'taken_desc'], ['added', 'added'], ['-added', 'added_desc'],
-  ['-rating', 'rating_desc'], ['rating', 'rating'], ['-path', 'path_desc'], ['manual', 'manual'],
+  ['-path', 'path_desc'], ['manual', 'manual'],
 ].map(([tok, k]) => [tok, _t('albums.sort.' + k)]);
+
+/** @brief Offer a module's sort in the album banner: registerAlbumSort('-<key>', label), where
+ *  <key> is a sort key the module registers. */
+function registerAlbumSort(tok, label) {
+  if (!tok || ALBUM_SORTS.some(s => s[0] === tok)) return;
+  const at = ALBUM_SORTS.findIndex(s => s[0] === '-path');      // before the path / manual tail
+  ALBUM_SORTS.splice(at < 0 ? ALBUM_SORTS.length : at, 0, [tok, label || tok]);
+}
 
 /** @brief A sort token's label (the token itself when unknown). */
 function albumSortLabel(tok) {

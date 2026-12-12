@@ -214,6 +214,19 @@ def register(host):
         return [r[0] for r in db.execute(
             "SELECT album FROM album_members WHERE rel_path=? ORDER BY album COLLATE NOCASE", (rel,))]
 
+    def _stars(rel):
+        """! @brief The file's user rating from the rating service as text ('' when unrated
+        or the module is off)."""
+        rs = host.get_service("rating")
+        if rs is None:
+            return ""
+        try:
+            stars = rs.get(rel)["stars"]
+        except Exception as e:
+            host.logger.warning(f"reorganize: rating of {rel}: {e}")
+            return ""
+        return "" if stars is None else str(stars)
+
     def _tags(rel):
         """! @brief The file's confirmed tags from the tagging service ([] while it is off),
         as (template text, canonical text) pairs: a general tag without "general:" (as
@@ -323,7 +336,7 @@ def register(host):
             "tag": lambda: tags()[0][0] if tags() else "",
             "tag_prefix": tag_prefix,
             "make": make, "model": model, "camera": camera,
-            "rating": "" if row.get("rating") is None else str(row.get("rating")),
+            "rating": lambda: _stars(rel),
             "artist": artist or "",
             "title": music.get("title") or book.get("title") or "",
             "genre": music.get("genre") or row.get("genre") or "",

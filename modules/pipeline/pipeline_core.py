@@ -316,14 +316,28 @@ def _adopt_learned(pid):
     return True
 
 
+def _stars(rel):
+    """! @brief A file's user rating (1..5) from the rating module; None while unrated or
+    the module is off."""
+    rs = HOST.get_service("rating") if HOST else None
+    if rs is None or not rel:
+        return None
+    try:
+        return rs.get(rel)["stars"]
+    except Exception as e:
+        access_logger.warning(f"pipeline: rating of {rel}: {e}")
+        return None
+
+
 def _metadata_context(fp):
     """! @brief What the graph's Start.metadata port carries: the sidecar dict
-    (description, regions, rating, analysis, ...), `tags` (bare names, from the tagging
-    module; [] while it is off) plus a flat `exif` map {TagName: raw} from the metadata
-    module, so meta_get can read DateTimeOriginal / Artist / ... and the editor can list
-    the names."""
+    (description, regions, analysis, ...), `tags` (bare names, from the tagging module;
+    [] while it is off), `rating` (the user's stars, from the rating module; None while
+    unrated or off) plus a flat `exif` map {TagName: raw} from the metadata module, so
+    meta_get can read DateTimeOriginal / Artist / ... and the editor can list the names."""
     meta = dict(read_metadata(fp) or {})
     meta["tags"] = _tag_names(_rel(fp))
+    meta["rating"] = _stars(_rel(fp))
     exif = {}
     svc = HOST.get_service("exif") if HOST else None
     if svc:

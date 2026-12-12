@@ -340,8 +340,6 @@
       "taken_desc": "Date taken, newest first",
       "added": "Added, oldest first",
       "added_desc": "Added, newest first",
-      "rating_desc": "Rating, highest first",
-      "rating": "Rating, lowest first",
       "path_desc": "Path, reversed",
       "manual": "Manual (drag to reorder)"
     },

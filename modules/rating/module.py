@@ -1,79 +1,108 @@
-"""! @file
-@brief Rating module.
-======================================================================
-Owns image quality rating end to end: the star UI, the four endpoints
-(iqa_models, iqa_scan, iqa_set, quality_sweep), the bulk "rate library"
-action, and - new - its OWN storage, moved out of the core files table.
-
-Architecture (as specified):
-  * SOURCE OF TRUTH is the file's own XMP/EXIF rating. A user rating is
-    written into the file through the core write path (host.update_file),
-    so it travels with the file and survives a DB rebuild.
-  * A module-owned `ratings` table is the long-term READ CACHE: one row per
-    file holding the user star rating (mirrored from XMP) and the IQA
-    estimate (user rating wins). Core gallery/list rows are enriched from
-    this table via a registered file-enricher, so no core column is needed.
-  * STARTUP CONSISTENCY CHECK reconciles the cache: rows whose file no
-    longer exists are dropped; that keeps the cache honest without a full
-    re-read of every file's XMP on boot (a scan re-syncs on demand).
-  * BULK actions may write-cache to the table first and flush XMP in the
-    background, but single-rating writes go to XMP immediately.
-
-Because this is the first module to add a searchable table + enrich core
-rows, it exercises host.add_table + host.register_file_enricher.
-"""
-
 import os
+import re
+import threading
 
 from flask import request, jsonify
 
 from modules.model_broker import NoProviderError
-from . import quality_heuristic
+from . import quality_heuristic, service
+from . import stars as S
 
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
-    "requires":    [],          # soft-needs an 'iqa' provider; degrades if none
+    "requires":    ["metadata"],  # soft-needs an 'iqa' provider; degrades if none
     "pip":         [],
-    "assets":      ["rating.js"],
+    "assets":      ["rating.js", "rating.css"],
 }
 
-# -- the read-cache table -----------------------------------------------------
-_DDL = """
-CREATE TABLE IF NOT EXISTS ratings (
-    rel_path    TEXT PRIMARY KEY,
-    user_stars  INTEGER,            -- 0..5 user rating (from XMP), NULL if none
-    iqa_stars   INTEGER,            -- 0..5 IQA estimate, NULL if unscored
-    iqa_raw     REAL,               -- model's native score, for reference
-    iqa_model   TEXT                -- which IQA model produced iqa_*
-);
-"""
+## @property FEATURE
+# The permission for user star ratings: read = see them, write = rate. Scoring with an
+# IQA model is the separate ai.iqa.
+FEATURE = "rating"
+## @property _NUM_RE
+# A rating: token's value: "<op>N" ("=" when no op).
+_NUM_RE = re.compile(r"^(<=|>=|!=|<|>|=)?(-?\d+(?:\.\d+)?)$")
 
 
-def _effective(row):
-    """! @brief user rating wins over the IQA estimate."""
-    if row is None:
-        return None
-    us = row["user_stars"] if not isinstance(row, dict) else row.get("user_stars")
-    iq = row["iqa_stars"] if not isinstance(row, dict) else row.get("iqa_stars")
-    return us if us is not None else iq
+def _num_clause(expr, value):
+    """! @brief `expr` against "<op>N" or "a..b"; ("", []) for a value it can't read."""
+    value = str(value or "").strip().strip('"')
+    try:
+        if ".." in value:
+            lo, hi = value.split("..", 1)
+            return f"({expr} BETWEEN ? AND ?)", [float(lo), float(hi)]
+        m = _NUM_RE.match(value)
+        if not m:
+            return "", []
+        return f"({expr} {m.group(1) or '='} ?)", [float(m.group(2))]
+    except ValueError:
+        return "", []
+
+
+def _migrate_legacy(db, log):
+    """! @brief Fold the ratings the core files table held (rating / rating_user, the
+    IQA columns, the older iqa_manual stars) into `ratings`, where a row lacks them, then
+    blank those columns so a later clear is never undone. Idempotent; a no-op on a
+    library that never had them."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(files)").fetchall()}
+    blank = {"rating": "NULL", "rating_user": "0", "iqa_score": "NULL", "iqa_brisque": "NULL",
+             "iqa_model": "NULL", "iqa_manual": "0"}
+    blank = {c: v for c, v in blank.items() if c in cols}
+    if not blank:
+        return
+    # rows still holding something; none once folded, so a later start reads one row at most
+    held = " OR ".join(f"{c} IS NOT NULL" if v == "NULL" else f"COALESCE({c},0)<>0"
+                       for c, v in blank.items())
+    if not db.execute(f"SELECT 1 FROM files WHERE {held} LIMIT 1").fetchone():
+        return
+    n = 0
+    if {"rating", "rating_user"} <= cols:
+        n += db.execute(
+            "INSERT INTO ratings(rel_path, user_stars) "
+            "SELECT rel_path, rating FROM files WHERE COALESCE(rating_user,0)=1 AND rating > 0 "
+            "ON CONFLICT(rel_path) DO UPDATE SET user_stars=excluded.user_stars "
+            "WHERE ratings.user_stars IS NULL").rowcount
+    if {"iqa_manual", "iqa_score"} <= cols:
+        n += db.execute(
+            "INSERT INTO ratings(rel_path, user_stars) "
+            "SELECT rel_path, CAST(ROUND(iqa_score) AS INTEGER) FROM files "
+            "WHERE COALESCE(iqa_manual,0)=1 AND ROUND(iqa_score) > 0 "
+            "ON CONFLICT(rel_path) DO UPDATE SET user_stars=excluded.user_stars "
+            "WHERE ratings.user_stars IS NULL").rowcount
+    if "iqa_score" in cols:
+        raw = "iqa_brisque" if "iqa_brisque" in cols else "NULL"
+        model = "iqa_model" if "iqa_model" in cols else "NULL"
+        manual = "AND COALESCE(iqa_manual,0)=0 " if "iqa_manual" in cols else ""
+        n += db.execute(
+            f"INSERT INTO ratings(rel_path, iqa_stars, iqa_raw, iqa_model) "
+            f"SELECT rel_path, iqa_score, {raw}, {model} FROM files "
+            f"WHERE iqa_score IS NOT NULL {manual}"
+            f"ON CONFLICT(rel_path) DO UPDATE SET iqa_stars=excluded.iqa_stars, "
+            f"iqa_raw=excluded.iqa_raw, iqa_model=excluded.iqa_model "
+            f"WHERE ratings.iqa_stars IS NULL").rowcount
+    db.execute(f"UPDATE files SET {', '.join(f'{c}={v}' for c, v in blank.items())} WHERE {held}")
+    db.commit()
+    if n:
+        log.info(f"rating: folded {n} legacy rating(s) from the files table")
 
 
 def register(host):
-    host.add_asset("rating.js")
-    host.register_feature("ai.iqa", "Image quality (IQA)", section="ai_tooling",
-                          section_label="AI Tooling", default="write")
-
+    """! @brief Wire the rating module into the app."""
     core = host.core
+    svc = service.Rating(host)
 
     def tr(key, **params):
         """! @brief This module's text `key` ("rating.<key>" in locales/) in the request's
         language."""
         return core.t("rating." + key, None, **params)
+
+    host.register_feature("ai.iqa", "Image quality (IQA)", section="ai_tooling",
+                          section_label="AI Tooling", default="write")
 
     ## @brief The rating module OWNS the iqa_model setting now: declaring it here seeds
     # the default, persists it, and - via on_change - points the broker at the
@@ -82,9 +111,6 @@ def register(host):
         ok, _ = host.broker.select("iqa", new)
         if ok:
             host.persist_model_selection(save=False)   # the settings save that fired this persists
-    def _valid_iqa_model(v):
-        return v if host.broker.selected_id("iqa") is not None or \
-            v in [p["id"] for p in host.broker.providers_for("iqa")] else v
     host.add_config_key("iqa_model", default="brisque",
                         on_change=_on_iqa_model)
 
@@ -95,11 +121,11 @@ def register(host):
         if pick and host.broker.selected_id("iqa") is None and host.broker.select("iqa", pick)[0]:
             host.persist_model_selection()
     host.on_startup(_adopt_saved_pick)
+
     def _to_stars(q, blank=False):
         """! @brief Normalized quality (0..1, higher=better) -> 0..5 half-stars.
 
-        Owned by the rating module now (was iqa.to_stars). Blank/featureless
-        images are capped at 1 star so undistorted junk can't score five."""
+        Blank/featureless images are capped at 1 star so undistorted junk can't score five."""
         if q is None:
             return None
         stars = round(5.0 * max(0.0, min(1.0, float(q))) * 2) / 2.0
@@ -112,29 +138,12 @@ def register(host):
 
     # -- table + consistency check ----------------------------------------
     def _consistency_check(db):
-        # One-time migration: pull existing ratings out of the core files table
-        # into this module's table, then rely on the table thereafter. Runs only
-        # while the files columns still exist and the ratings table is empty.
+        """! @brief Startup: fold the legacy core columns in once, then drop rows of files
+        that no longer exist (a scan or a re-index re-populates)."""
         try:
-            have = db.execute("SELECT COUNT(*) c FROM ratings").fetchone()["c"]
-            cols = {r["name"] for r in db.execute("PRAGMA table_info(files)").fetchall()}
-            if have == 0 and {"rating", "iqa_score", "rating_user"} <= cols:
-                db.execute(
-                    "INSERT OR REPLACE INTO ratings"
-                    "(rel_path, user_stars, iqa_stars, iqa_raw, iqa_model) "
-                    "SELECT rel_path, "
-                    "  CASE WHEN COALESCE(rating_user,0)=1 THEN rating ELSE NULL END, "
-                    "  iqa_score, "
-                    + ("iqa_brisque, " if "iqa_brisque" in cols else "NULL, ")
-                    + ("iqa_model " if "iqa_model" in cols else "NULL ")
-                    + "FROM files WHERE rating IS NOT NULL OR iqa_score IS NOT NULL")
-                db.commit()
-                n = db.execute("SELECT COUNT(*) c FROM ratings").fetchone()["c"]
-                host.logger.info(f"rating: migrated {n} ratings from files table")
+            _migrate_legacy(db, host.logger)
         except Exception as e:
             host.logger.error(f"rating migration: {e}")
-        # Drop cache rows for files that no longer exist. Cheap and keeps the
-        # cache from serving ratings for deleted images. A scan re-populates.
         try:
             rows = db.execute("SELECT rel_path FROM ratings").fetchall()
             gone = [r["rel_path"] for r in rows
@@ -150,24 +159,108 @@ def register(host):
         except Exception as e:
             host.logger.error(f"rating consistency check: {e}")
 
-    host.add_table(_DDL, kind="mirrored", check=_consistency_check)  # user_stars mirror the file's rating; iqa_* recompute
+    host.add_table(service.DDL, kind="mirrored", check=_consistency_check)  # user_stars mirror the file; iqa_* recompute
 
-    # -- enrich core gallery/list rows from the cache ---------------------
+    # -- the feature and the service --------------------------------------
+    def _set_action(rel, stars):
+        """! @brief The feature's set: only files the requester may write."""
+        if not host.check_path(rel, write=True):
+            raise PermissionError(f"no write access to {rel}")
+        return svc.set(rel, stars)
+
+    file_param = {"type": "string", "description": "the file's rel path"}
+    host.register_feature(FEATURE, "Star ratings (write=rate)", section="annotations",
+                          section_label="Image annotations", default="write",
+                          role_defaults={"viewer": "read", "uploader": "block"}, actions={
+        "get": {"fn": svc.get, "level": "read",
+                "description": "A file's rating: {stars, iqa, user, effective}.",
+                "params": {"type": "object", "properties": {"rel": file_param}, "required": ["rel"]}},
+        "set": {"fn": _set_action, "description": "Set a file's user rating (1..5; null or 0 clears).",
+                "params": {"type": "object", "properties": {
+                    "rel": file_param, "stars": {"type": ["integer", "null"]}}, "required": ["rel", "stars"]}},
+    })
+    host.provide_service("rating", svc)
+
+    # -- the mirror follows the files -------------------------------------
+    host.on("file.indexed", lambda rel_path, abs_path=None: svc.refresh(rel_path, abs_path))
+
+    def _metadata_changed(rel_path, abs_path=None, fields=()):
+        """! @brief A metadata write that may have touched the rating: re-read it."""
+        if S.touches(fields):
+            svc.refresh(rel_path, abs_path)
+    host.on("file.metadata_changed", _metadata_changed)
+    host.on("file.deleted", lambda rel_path: svc.drop(rel_path))
+    host.on("file.renamed", lambda old_rel, new_rel: svc.repoint(old_rel, new_rel))
+    host.on("library.sync", lambda direction, rel_paths=None:
+            svc.rebuild(rel_paths) if direction == "pull" else None)
+
+    # once per install: a library indexed while this module was off (or before it read
+    # ratings from the files) is read in the background; later files come by file.indexed
+    host.add_config_key("rating_backfilled", default=False)
+
+    def _backfill():
+        """! @brief Read every file's rating into the mirror once, in the background."""
+        if host.config.get("rating_backfilled"):
+            return
+        if not host.db().execute("SELECT 1 FROM files LIMIT 1").fetchone():
+            host.set_config("rating_backfilled", True)       # empty library: index does it
+            return
+
+        def run():
+            svc.rebuild()
+            host.set_config("rating_backfilled", True)
+        threading.Thread(target=run, daemon=True, name="rating_backfill").start()
+    host.on_startup(_backfill)
+
+    # -- storage tiers: rated 3+ go ahead of unrated files, 2- behind them ---
+    _NEUTRAL = 2.5
+
+    def _tier_priority(rels):
+        """! @brief {rel: stars - 2.5} of the files you rated (an IQA estimate never counts)."""
+        return {rel: stars - _NEUTRAL for rel, stars in svc.user_stars(rels).items()}
+    tiering = getattr(core, "tiering", None)
+    if tiering is not None and hasattr(tiering, "register_priority"):
+        tiering.register_priority(_tier_priority)
+
+    # -- search, sort, listing rows ---------------------------------------
+    def _rating_token(negate):
+        """! @brief rating:>=4 / rating:3..5 over the effective rating (unrated files never match)."""
+        def handler(tok, value):
+            sql, params = _num_clause(service.EFFECTIVE_SQL, value)
+            if not sql:
+                return "", []
+            return (f"NOT {sql}" if negate else sql), params
+        return handler
+    host.register_search_type("rating:", _rating_token(False),
+                              help="rating:>=4 | rating:3..5 - stars (yours, else the IQA estimate) "
+                                   "(-rating: negates)")
+    host.register_search_type("-rating:", _rating_token(True))
+    host.search_help.pop("-rating:", None)
+
+    prev_is = host.search_types.get("is:")
+    is_values = {"rated": f"{service.USER_SQL} IS NOT NULL",
+                 "unrated": f"{service.USER_SQL} IS NULL"}
+
+    def _is_token(tok, value):
+        """! @brief is:rated / is:unrated (a user rating or not); other values go to
+        whoever handled is: before."""
+        sql = is_values.get(str(value or "").strip().strip('"').lower())
+        if sql:
+            return sql, []
+        return prev_is(tok, value) if prev_is else ("", [])
+    host.register_search_type("is:", _is_token,
+                              help="is:rated / is:unrated - has a star rating you set / has none")
+    host.register_sort_key("rating", f"({service.EFFECTIVE_SQL} IS NULL), {service.EFFECTIVE_SQL}",
+                           help="rating: stars (yours, else the IQA estimate); unrated last")
+
     def _enricher(db, rel_paths):
+        """! @brief rating (your stars), rating_user, rating_iqa (the estimate) and
+        effective_rating (yours, else the estimate) on listing and metadata rows."""
         out = {}
         try:
-            for i in range(0, len(rel_paths), 400):
-                chunk = rel_paths[i:i+400]
-                q = ("SELECT rel_path, user_stars, iqa_stars FROM ratings "
-                     "WHERE rel_path IN (%s)" % ",".join("?" * len(chunk)))
-                for r in db.execute(q, chunk).fetchall():
-                    eff = r["user_stars"] if r["user_stars"] is not None else r["iqa_stars"]
-                    out[r["rel_path"]] = {
-                        "rating": r["user_stars"],
-                        "iqa_score": r["iqa_stars"],
-                        "rating_user": r["user_stars"] is not None,
-                        "effective_rating": eff,
-                    }
+            for rel, rec in svc.get_many(rel_paths).items():
+                out[rel] = {"rating": rec["stars"], "rating_user": rec["user"],
+                            "rating_iqa": rec["iqa"], "effective_rating": rec["effective"]}
         except Exception as e:
             host.logger.error(f"rating enricher: {e}")
         return out
@@ -198,22 +291,9 @@ def register(host):
     host.register_pipeline_stage("rate", _pipeline_rate,
                                  label="Rate (image quality)")
 
-    # -- storage helpers --------------------------------------------------
-    def _write_user_rating(db, fp, rel_path, stars):
-        """! @brief Write a user rating: the file's EXIF Rating first (source of truth,
-        0..10 half-stars, 0 = cleared), then the cache row."""
-        res = host.update_file(fp, exif={"Rating": 0 if stars is None else int(stars) * 2})
-        if not res.get("success"):
-            host.logger.error(f"rating write {rel_path}: {res.get('error')}")
-        host.update_file(rel_path, table="ratings",
-                         set={"user_stars": None if stars is None else int(stars)},
-                         dont_write=True)
-
     def _write_iqa(db, rel_path, stars, raw, model):
         """! @brief IQA estimate: a DB cache only (recomputable), never written to the file."""
-        host.update_file(rel_path, table="ratings",
-                         set={"iqa_stars": stars, "iqa_raw": raw, "iqa_model": model},
-                         dont_write=True, commit=False)
+        svc.set_iqa(rel_path, stars, raw, model)
 
     ## @brief Background sweep (Models -> Image quality -> "Run in background"): images
     # with no user rating that the background IQA model hasn't scored yet.
@@ -261,19 +341,22 @@ def register(host):
                         "active": _selected_iqa_id()})
 
     def iqa_set():
+        """! @brief POST {filename, stars}: set (1..5) or clear (null / 0) your rating."""
         body = request.json or {}
         fn = body.get("filename", "")
-        stars = body.get("stars", None)
         fp = host.safe_path(host.media_dir, fn)
         if not fp or not os.path.exists(fp):
             return jsonify({"success": False, "error": core.t("errors.file_not_found", None)})
-        if stars is not None:
-            try:
-                stars = int(max(0, min(5, round(float(stars)))))
-            except Exception:
-                return jsonify({"success": False, "error": tr("msg.bad_stars")})
-        _write_user_rating(host.db(), fp, fn, stars)
-        return jsonify({"success": True, "stars": stars})
+        if not host.check_path(core.rel(fp), write=True):
+            return jsonify({"success": False, "error": core.t("errors.feature_not_permitted", None)}), 403
+        try:
+            S.clamp(body.get("stars"))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": tr("msg.bad_stars")})
+        res = svc.set(core.rel(fp), body.get("stars"))
+        if not res.get("success"):
+            return jsonify({"success": False, "error": res.get("error")})
+        return jsonify({"success": True, "stars": res["stars"]})
 
     def iqa_scan():
         body = request.json or {}
@@ -408,10 +491,11 @@ def register(host):
 
     host.add_route("/api/iqa_models", api_iqa_models)
     host.add_route("/api/quality_sweep", quality_sweep, methods=["POST"], feature="ai.iqa", level="write")
-    host.add_route("/api/iqa_set", iqa_set, methods=["POST"], feature="ai.iqa", level="write")
+    host.add_route("/api/rating/set", iqa_set, methods=["POST"], feature=FEATURE, level="write")
+    host.add_route("/api/iqa_set", iqa_set, methods=["POST"], feature=FEATURE, level="write",
+                   endpoint="rating_iqa_set")   # the old name, kept for scripts
     host.add_route("/api/iqa_scan", iqa_scan, methods=["POST"], feature="ai.iqa", level="write")
 
-    def _file_deleted(rel_path):
-        host.update_file(rel_path, table="ratings", remove=True, dont_write=True)
-    host.on("file.deleted", _file_deleted)
-    host.logger.info("rating module: registered ratings table + iqa endpoints")
+    for name in MANIFEST["assets"]:
+        host.add_asset(name)
+    host.logger.info("rating module: service, feature, ratings table, search and iqa endpoints registered")

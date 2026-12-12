@@ -241,29 +241,9 @@ def _enum_int_keys(field):
             pass
     return keys
 
-# DB mirror converters: EXIF value -> column value, None to leave the column alone.
-def _rating_halfstar(v):
-    """! @brief Rating 0..10 half-stars -> 0..5 stars (out of range: None, a 'likes' count)."""
-    try:
-        iv = int(v)
-    except (ValueError, TypeError):
-        return None
-    if 0 <= iv <= 10:
-        return round(iv / 2)
-    return None
-
-def _rating_percent(v):
-    """! @brief RatingPercent 0..100 -> 0..5 stars."""
-    try:
-        iv = int(v)
-    except (ValueError, TypeError):
-        return None
-    return max(0, min(5, round(iv / 20)))
-
-_DB_TRANSFORMS = {
-    "rating_halfstar": _rating_halfstar,
-    "rating_percent":  _rating_percent,
-}
+# DB mirror converters by name: EXIF value -> column value, None to leave the column
+# alone. None at present (the star rating is the rating module's, read from the file).
+_DB_TRANSFORMS = {}
 
 def _apply_db_transform(field, coerced):
     """! @brief The DB column value for a coerced EXIF value (through db_transform).
@@ -313,7 +293,7 @@ def write_exif(filepath, patch, allow_repackage=False):
             result["rejected"].append({"tag": tag_name, "reason": err})
             continue
 
-        # DB-backed tags report the column value (ratings converted to stars)
+        # DB-backed tags report the column value (through db_transform)
         if fld.db_field:
             db_val, skip = _apply_db_transform(fld, coerced)
             if not skip:
