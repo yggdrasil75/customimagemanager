@@ -324,9 +324,12 @@ def _video_floor_tier(bitrate_mbps, cfg):
             return i
     return 0
 
-def plan(db=None, aggressive=False):
+def plan(db=None, aggressive=False, pin_tiered=False):
     """! @brief Plan moves.
     @param aggressive  ignore hysteresis: every file off its target tier moves.
+    @param pin_tiered  files already in a tier stay where they are and keep their room;
+                       only untiered files (still in media/) are placed, in what is left.
+                       Used to empty media/ before the tiers themselves are rebalanced.
     @return (moves [{rel, from, to, size}], tier stats).
     """
     cfg = _state["cfg"] or load_cfg()
@@ -357,13 +360,19 @@ def plan(db=None, aggressive=False):
         used[t] += f["size"]
 
     assign = {}  # rel -> target tier
+    if pin_tiered:
+        for f in files:
+            if f["cur"] is not None:
+                assign[f["rel"]] = f["cur"]
+                used[f["cur"]] += f["size"]
+    todo = [f for f in files if f["rel"] not in assign]
     # 1) files that are looked at (pictures, books, ...): higher priority first, then
     #    the fewest bytes per view (a picture's size, a book's bytes per page)
-    for f in sorted((f for f in files if not f["streamed"]), key=lambda f: (-f["priority"], f["view"])):
+    for f in sorted((f for f in todo if not f["streamed"]), key=lambda f: (-f["priority"], f["view"])):
         place(f)
     # 2) streamed files (videos, songs): higher priority first, then densest (no
     #    bitrate known: by size)
-    for v in sorted((f for f in files if f["streamed"]),
+    for v in sorted((f for f in todo if f["streamed"]),
                     key=lambda f: (-f["priority"], -(f["bitrate"] or 0), -f["size"])):
         place(v)
 
@@ -913,6 +922,7 @@ def restore_orphans(cfg=None):
     referenced = _referenced_objects(media_dir)
     homes = None
     restored = []
+    _state["restore_failed"] = 0
     for obj in _store_objects(cfg):
         if os.path.realpath(obj) in referenced:
             continue
@@ -940,6 +950,7 @@ def restore_orphans(cfg=None):
             restored.append(rel)
         except OSError as e:
             log.error(f"restore {rel} -> {obj}: {e}")
+            _state["restore_failed"] = _state.get("restore_failed", 0) + 1
     if restored:
         log.info(f"restore: relinked {len(restored)} tier objects at their library paths")
     return restored
@@ -1003,9 +1014,35 @@ def _execute_move(mv, cfg, mbps=None):
             except OSError: pass
         return False
 
+def _gc_unsafe(cfg):
+    """! @brief Why deleting unreferenced tier objects is not safe right now, or None.
+
+    An object nothing links to is only garbage when its link was removed on purpose. When
+    media/ is (nearly) full a link can fail to be created (restore, a move's relink, a
+    rename), and an object whose sidecar could not be written has no DocumentID to tie
+    it back to its library path - so it looks exactly like garbage while it is the only
+    copy of the file. Never delete then."""
+    media_dir = _state["media_dir"]
+    try:
+        du = shutil.disk_usage(media_dir)
+        if du.free < du.total * DISK_RESERVE:
+            return (f"media/ disk has {du.free / 1e9:.1f} GB free "
+                    f"(under {DISK_RESERVE:.0%}): links may have failed to be made")
+    except OSError as e:
+        return f"cannot measure the media/ disk: {e}"
+    if _state.get("restore_failed"):
+        return f"{_state['restore_failed']} lost objects could not be relinked"
+    if _state.get("dangling"):
+        return f"{_state['dangling']} library links point at missing objects"
+    return None
+
 def gc_orphans():
-    """! @brief Delete unreferenced tier objects older than an hour."""
+    """! @brief Delete unreferenced tier objects older than an hour - unless _gc_unsafe()."""
     cfg = _state["cfg"] or load_cfg()
+    why = _gc_unsafe(cfg)
+    if why:
+        log.warning(f"gc: skipped, kept every unreferenced tier object ({why})")
+        return 0
     media_dir = _state["media_dir"]
     referenced = _referenced_objects(media_dir)
     homes = _homeless_sidecars(media_dir)
@@ -1029,6 +1066,31 @@ def _idle():
     cfg = _state["cfg"]
     ga = _state["get_last_activity"]
     return (time.time() - ga()) >= cfg.get("idle_sec", 120) if ga else True
+
+def _run_moves(moves, cfg, run, aggressive):
+    """! @brief Execute planned moves, waiting for idle as rebalance does.
+    @return False when the run was cancelled."""
+    for mv in moves:
+        if run["cancel"]:
+            run["phase"] = "cancelled"; return False
+        if not aggressive and not run.get("force") and not _idle():
+            run["phase"] = "waiting for idle"
+            while not run.get("force") and not _idle() and not run["cancel"]:
+                time.sleep(5)
+            if run["cancel"]:
+                run["phase"] = "cancelled"; return False
+            run["phase"] = "moving"
+        run["current"] = mv["rel"]
+        try:
+            moved = _execute_move(mv, cfg, mbps=0 if aggressive else None)
+        finally:
+            run["current"] = None
+        if moved:
+            run["done"] += 1
+            run["moved_bytes"] += mv["size"]
+        else:
+            run["errors"] += 1
+    return True
 
 def rebalance(block=False, aggressive=False, manual=False):
     """! @brief Start a rebalance.
@@ -1056,7 +1118,7 @@ def rebalance(block=False, aggressive=False, manual=False):
             if cfg["tiers"]:
                 # Relink lost objects first, even with tiering off: the objects exist.
                 run["phase"] = "restore"
-                repair_dangling(cfg)
+                _state["dangling"] = len(repair_dangling(cfg)[1])
                 adopt_ids(cfg)
                 restore_orphans(cfg)
             if not cfg["enabled"] or not cfg["tiers"]:
@@ -1070,35 +1132,25 @@ def rebalance(block=False, aggressive=False, manual=False):
                 os.symlink(__file__, probe); os.remove(probe)
             except OSError as e:
                 run["phase"] = f"error: symlinks unavailable ({e})"; return
-            moves, _ = plan(aggressive=aggressive)
-            run["planned"] = len(moves)
-            run["phase"] = "moving"
-            if aggressive:
-                log.info(f"boot rebalance: {len(moves)} moves, unthrottled")
-            for mv in moves:
-                if run["cancel"]:
-                    run["phase"] = "cancelled"; break
-                if not aggressive and not run.get("force") and not _idle():
-                    run["phase"] = "waiting for idle"
-                    while not run.get("force") and not _idle() and not run["cancel"]:
-                        time.sleep(5)
-                    if run["cancel"]:
-                        run["phase"] = "cancelled"; break
-                    run["phase"] = "moving"
-                run["current"] = mv["rel"]
-                try:
-                    moved = _execute_move(mv, cfg, mbps=0 if aggressive else None)
-                finally:
-                    run["current"] = None
-                if moved:
-                    run["done"] += 1
-                    run["moved_bytes"] += mv["size"]
-                else:
-                    run["errors"] += 1
+            # Two passes: first empty media/ into the room the tiers have left, every
+            # tiered file staying where it is; then plan again on the disks as they are
+            # now and rebalance the tiers. With a single plan, files leaving a full
+            # media/ disk waited behind demotions out of tiers judged over budget while
+            # media/ was still full.
+            for pin in (True, False):
+                moves, _ = plan(aggressive=aggressive, pin_tiered=pin)
+                run["planned"] = run["done"] + run["errors"] + len(moves)
+                run["phase"] = "moving"
+                if aggressive or pin:
+                    log.info(f"{'media/ -> tiers' if pin else 'tier rebalance'}: {len(moves)} moves"
+                             + (", unthrottled" if aggressive else ""))
+                if not _run_moves(moves, cfg, run, aggressive):
+                    break
+            if run["phase"] == "cancelled":
+                return                      # a cancelled run deletes nothing
             run["phase"] = "gc"
             gc_orphans()
-            if run["phase"] != "cancelled":
-                run["phase"] = "idle"
+            run["phase"] = "idle"
         except Exception as e:
             log.error(f"rebalance failed: {e}")
             run["phase"] = f"error: {e}"

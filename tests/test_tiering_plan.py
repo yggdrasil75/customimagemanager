@@ -163,3 +163,47 @@ def test_flac_before_mp3_after_pictures(plan):
     assert {to["p%d.jpg" % i] for i in range(100)} == {0}
     assert {to["flac%d.flac" % i] for i in range(10)} == {1}
     assert {to["mp3%d.mp3" % i] for i in range(75)} == {2}
+
+def test_pin_tiered_empties_media_into_the_room_left(plan):
+    """First pass of a rebalance: nvme and ssd are over budget, but nothing leaves them;
+    media/ files go to the tiers that still have room (hdd, then backup-like slowest)."""
+    files, caps, run = plan
+    files += [_f("n1", 300, cur=0), _f("s1", 900, cur=1),           # over their budgets
+              _f("m1", 10), _f("m2", 20), _f("m3", 30)]               # still in media/
+    caps.update({0: 100 * MB, 1: 300 * MB})
+    moves, _ = tiering.plan(aggressive=True, pin_tiered=True)
+    assert {m["rel"]: m["to"] for m in moves} == {"m1": 2, "m2": 2, "m3": 2}
+    assert all(m["from"] is None for m in moves)
+    # the second pass may then rebalance the tiers themselves
+    moved, _ = run()
+    assert "n1" in moved or "s1" in moved
+
+
+def test_gc_keeps_orphans_when_media_disk_is_full(monkeypatch, tmp_path):
+    """With media/ full a link can fail to be made: an unreferenced object may be the only
+    copy of a file, so gc deletes nothing."""
+    import os, time
+    from collections import namedtuple
+    DU = namedtuple("DU", "total used free")
+    obj_dir = tmp_path / "n" / tiering.OBJECT_DIR / "ab"
+    obj_dir.mkdir(parents=True)
+    obj = obj_dir / "abcd.flac"
+    obj.write_bytes(b"only copy")
+    old = time.time() - 7200
+    os.utime(obj, (old, old))
+    saved = {k: tiering._state.get(k) for k in ("cfg", "media_dir", "restore_failed", "dangling")}
+    tiering._state.update(cfg={**tiering.DEFAULT_CFG, "enabled": True,
+                               "tiers": [{"name": "n", "path": str(tmp_path / "n"),
+                                          "ratio": 1, "speed_mbps": 1}]},
+                          media_dir=str(tmp_path / "media"), restore_failed=0, dangling=0)
+    (tmp_path / "media").mkdir()
+    try:
+        monkeypatch.setattr(tiering.shutil, "disk_usage", lambda p: DU(2516e9, 2496e9, 20e9))
+        assert tiering.gc_orphans() == 0 and obj.exists()
+        monkeypatch.setattr(tiering.shutil, "disk_usage", lambda p: DU(2516e9, 1000e9, 1516e9))
+        tiering._state["restore_failed"] = 3
+        assert tiering.gc_orphans() == 0 and obj.exists()
+        tiering._state["restore_failed"] = 0
+        assert tiering.gc_orphans() == 1 and not obj.exists()   # room and nothing failed
+    finally:
+        tiering._state.update(saved)
