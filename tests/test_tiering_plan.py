@@ -204,6 +204,9 @@ def test_gc_keeps_orphans_when_media_disk_is_full(monkeypatch, tmp_path):
         tiering._state["restore_failed"] = 3
         assert tiering.gc_orphans() == 0 and obj.exists()
         tiering._state["restore_failed"] = 0
-        assert tiering.gc_orphans() == 1 and not obj.exists()   # room and nothing failed
+        # room and nothing failed: still kept - nothing says it was deleted on purpose
+        assert tiering.gc_orphans() == 0 and obj.exists()
+        tiering.discard(str(obj))                                 # a tombstone
+        assert tiering.gc_orphans() == 1 and not obj.exists()
     finally:
         tiering._state.update(saved)

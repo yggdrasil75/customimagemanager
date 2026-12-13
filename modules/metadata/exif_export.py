@@ -24,6 +24,17 @@ import tempfile
 
 log = logging.getLogger("exif_export")
 
+def _write_path(path):
+    """! @brief The file to rewrite for library file `path`: its tier object when it is a
+    tier link. Replacing the link itself would pull the whole file back into media/
+    and strand the object on its tier."""
+    try:
+        import tiering
+        return tiering.write_target(path)
+    except Exception:
+        return path
+
+
 _JXL_REPACKAGE_EXTS = {".jxl"}
 _EXIF_DATE_RE = re.compile(r"^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$")
 # marks the Exiv2 error a repackage can fix
@@ -388,8 +399,9 @@ def _repackage_jxl_bare(path):
     if shutil.which("cjxl") is None:
         log.warning("cannot repackage JXL: cjxl not found on PATH")
         return False
+    path = _write_path(path)            # a tier link: repackage its object in place
     d = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(suffix=".jxl", dir=d)
+    fd, tmp = tempfile.mkstemp(prefix=".", suffix=".jxl", dir=d)
     os.close(fd)
     try:
         r = subprocess.run(["cjxl", path, tmp, "-d", "0", "--container=0"],

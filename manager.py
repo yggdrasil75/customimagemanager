@@ -7491,7 +7491,8 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None,
         return False, "extension must not change"
     if os.path.normcase(os.path.abspath(old_path)) == os.path.normcase(os.path.abspath(new_path)):
         if content is not None:  # same name: swap the bytes and re-read the file
-            shutil.move(content, old_path)
+            # a tier link keeps its object (bytes swapped there), not a real file in media/
+            tiering.replace_content(content, old_path)
             _thumb_drop(rel_path)
             _meta_cache_drop(rel_path)
             _index_file(rel_path, force=True)
@@ -7512,7 +7513,7 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None,
             shutil.move(src, dst)
     if content is not None:
         shutil.move(content, new_path)
-        os.remove(old_path)
+        tiering.safe_remove(old_path)     # a tier link: its object goes too (or is tombstoned)
     new_rel = _rel(new_path)
     # Nothing was at the target on disk (checked above), so rows still keyed to it are
     # left from a file deleted behind the app's back: drop them, or repointing this

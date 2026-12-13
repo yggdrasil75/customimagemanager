@@ -96,6 +96,32 @@ def _new_id():
     return f"{int(time.time() * 1000):x}-{secrets.token_hex(4)}"
 
 
+def _tiering():
+    """! @brief The tiering module, or None (tests / tools without it)."""
+    try:
+        import tiering
+        return tiering
+    except Exception:
+        return None
+
+
+def _drop_tier_links(folder):
+    """! @brief Delete the library links in a bin item for good, with the tier objects
+    they point at (tiering.safe_remove). A link moved into the bin keeps its object
+    alive (tiering counts links anywhere in media/); purging the item must release it
+    on purpose, or the object stays as a lost file."""
+    tr = _tiering()
+    if tr is None or not os.path.isdir(folder):
+        return
+    for n in os.listdir(folder):
+        p = os.path.join(folder, n)
+        if os.path.islink(p):
+            try:
+                tr.safe_remove(p)
+            except OSError:
+                pass
+
+
 def _move(src, dst):
     """! @brief Move a file, same filesystem first (os.replace), then shutil.move."""
     try:
@@ -225,7 +251,11 @@ def register(host):
         be = backend()
         names = [os.path.basename(m) for m in members]
         if be == "os":
+            tr = _tiering()
             for m in members:
+                if tr is not None and os.path.islink(m):
+                    # the OS bin gets the link only: its tier object is deleted on purpose
+                    tr.discard(os.path.realpath(m))
                 send2trash(m)
             restorable = 0
         else:
@@ -261,6 +291,7 @@ def register(host):
         """! @brief Delete an item's files (internal bin) and its row."""
         item_dir = os.path.join(trash_dir, row["id"])
         if row["backend"] != "os" and os.path.isdir(item_dir):
+            _drop_tier_links(item_dir)
             shutil.rmtree(item_dir, ignore_errors=True)
         db = host.db()
         db.execute("DELETE FROM trash_items WHERE id=?", (row["id"],))

@@ -19,13 +19,20 @@ No file takes more than MAX_FILE_SHARE of a tier: one Blu-ray never fills the
 NVMe, it goes to a slower tier instead (even one slower than its bitrate wants).
 A hysteresis margin stops small imbalances from moving files.
 
-The sidecar keeps the file's DocumentID, which names the object, so lost
-symlinks are rebuilt by restore_orphans(). Moves run in a daemon thread while
-the server is idle: copy, fsync, verify, swap the symlink, delete the old copy,
-throttled to `throttle_mbps`. gc_orphans() removes objects nothing points at.
+Which library path an object belongs to is kept in two places: the sidecar's
+DocumentID (which names the object) and the tier's manifest, a small SQLite file on
+the tier's own disk (<tier>/cim-objects/.manifest.db) that holds every object's
+rel_path whatever its kind - music, books, .cue files and files whose sidecar could
+not be written included - and survives media/ being lost or full. restore_orphans()
+rebuilds lost symlinks from the sidecar, then the manifest, then a sha256 match
+against the `files` table. Moves run in a daemon thread while the server is idle:
+copy, fsync, verify, swap the symlink, delete the old copy, throttled to
+`throttle_mbps`. gc_orphans() deletes only objects marked deleted on purpose (a
+tombstone in the manifest): an object nothing points at is otherwise a lost file,
+kept until it is relinked.
 """
 
-import os, json, time, uuid, shutil, threading, logging
+import os, json, time, uuid, shutil, sqlite3, hashlib, threading, logging
 
 try:
     import media_types as mt          # what kind each unindexed file is
@@ -174,8 +181,13 @@ def safe_remove(path):
             for root in _tier_roots(cfg):
                 if target.startswith(_object_root(root) + os.sep):
                     if not _shared(target, but=os.path.abspath(path)):
-                        try: os.remove(target)
-                        except FileNotFoundError: pass
+                        try:
+                            os.remove(target)
+                            forget(target, cfg)
+                        except FileNotFoundError:
+                            forget(target, cfg)
+                        except OSError:
+                            discard(target, cfg)   # gc_orphans deletes it later
                     break
         return
     os.remove(path)
@@ -714,8 +726,10 @@ def retarget_ext(link_path):
         return False
     new = _claim(root, stem, want, os.path.relpath(link_path, _state.get("media_dir") or "/"))
     os.replace(obj, new)
+    _renamed(obj, new, cfg)
     _relink(link_path, new)
     _repoint(obj, new, skip=link_path)      # other copies of the link follow
+    remember(new, os.path.relpath(link_path, _state["media_dir"]).replace("\\", "/"), cfg)
     return True
 
 def is_object_path(rel):
@@ -732,14 +746,207 @@ def _store_objects(cfg):
                     continue
                 yield os.path.join(dirpath, n)
 
+
+# -- manifest: object -> rel_path, on each tier's own disk ---------------------------
+MANIFEST = ".manifest.db"          # dot name: _store_objects never takes it for an object
+
+def _tier_root_of(obj, cfg=None):
+    """! @brief (object root, name relative to it) of a tier object, or (None, None)."""
+    cfg = cfg or _state["cfg"] or load_cfg()
+    real = os.path.realpath(obj)
+    for t in cfg["tiers"]:
+        root = os.path.realpath(_object_root(t["path"]))
+        if real.startswith(root + os.sep):
+            return root, os.path.relpath(real, root).replace("\\", "/")
+    return None, None
+
+def _manifest_db(root):
+    """! @brief The manifest of one object root (created on first use)."""
+    os.makedirs(root, exist_ok=True)
+    c = sqlite3.connect(os.path.join(root, MANIFEST), timeout=60)
+    c.execute("""CREATE TABLE IF NOT EXISTS objects(
+                     name     TEXT PRIMARY KEY,   -- path under the object root
+                     rel_path TEXT NOT NULL,      -- its library path when last linked
+                     size     INTEGER,
+                     deleted  REAL,               -- set: deleted on purpose (a tombstone)
+                     at       REAL)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_objects_rel ON objects(rel_path)")
+    c.execute("""CREATE TABLE IF NOT EXISTS hashes(
+                     name TEXT PRIMARY KEY, size INTEGER, mtime REAL, sha256 TEXT)""")
+    return c
+
+def _manifest_do(obj, fn, cfg=None):
+    """! @brief Run fn(conn, name) on the manifest holding `obj`; errors are logged, never
+    raised (a manifest that can't be written must not stop a move)."""
+    root, name = _tier_root_of(obj, cfg)
+    if root is None:
+        return None
+    try:
+        c = _manifest_db(root)
+        try:
+            out = fn(c, name)
+            c.commit()
+            return out
+        finally:
+            c.close()
+    except Exception as e:
+        log.error(f"manifest {obj}: {e}")
+        return None
+
+def _is_library_rel(rel):
+    """! @brief A rel_path in the library proper (not a dot folder such as the trash)."""
+    return not any(part.startswith(".") for part in rel.split("/")[:-1])
+
+def remember(obj, rel, cfg=None):
+    """! @brief Record that tier object `obj` is library file `rel` (clears a tombstone)."""
+    if not _is_library_rel(rel):
+        return
+    try:
+        size = os.path.getsize(obj)
+    except OSError:
+        size = None
+    _manifest_do(obj, lambda c, n: c.execute(
+        "INSERT INTO objects(name, rel_path, size, deleted, at) VALUES(?,?,?,NULL,?) "
+        "ON CONFLICT(name) DO UPDATE SET rel_path=excluded.rel_path, size=excluded.size, "
+        "deleted=NULL, at=excluded.at", (n, rel, size, time.time())), cfg)
+
+def forget(obj, cfg=None):
+    """! @brief Drop an object's record (the object itself is gone)."""
+    _manifest_do(obj, lambda c, n: (c.execute("DELETE FROM objects WHERE name=?", (n,)),
+                                    c.execute("DELETE FROM hashes WHERE name=?", (n,))), cfg)
+
+def discard(obj, cfg=None):
+    """! @brief Mark an object deleted on purpose: gc_orphans may delete it once nothing
+    links to it. Only this (or deleting it outright) lets an object go."""
+    _manifest_do(obj, lambda c, n: c.execute(
+        "INSERT INTO objects(name, rel_path, size, deleted, at) VALUES(?, '', NULL, ?, ?) "
+        "ON CONFLICT(name) DO UPDATE SET deleted=excluded.deleted",
+        (n, time.time(), time.time())), cfg)
+
+def _renamed(old, new, cfg=None):
+    """! @brief An object was renamed within its tier: its record follows."""
+    root_o, name_o = _tier_root_of(old, cfg)
+    root_n, name_n = _tier_root_of(new, cfg)
+    if root_o is None or root_o != root_n:
+        return
+    def fn(c, _n):
+        c.execute("DELETE FROM objects WHERE name=?", (name_n,))
+        c.execute("UPDATE objects SET name=? WHERE name=?", (name_n, name_o))
+        c.execute("DELETE FROM hashes WHERE name=?", (name_o,))
+    _manifest_do(new, fn, cfg)
+
+def _manifest_record(obj, cfg=None):
+    """! @brief (rel_path, deleted) recorded for an object, or None."""
+    return _manifest_do(obj, lambda c, n: c.execute(
+        "SELECT rel_path, deleted FROM objects WHERE name=?", (n,)).fetchone(), cfg)
+
+def sync_manifest(cfg=None, links=None):
+    """! @brief Record every live library link in its tier's manifest: objects stored
+    before the manifest existed get their record, renamed / moved library files their
+    new rel_path. Records of objects nothing links to are kept (lost files).
+    @return how many records were written."""
+    cfg = cfg or _state["cfg"] or load_cfg()
+    links = links if links is not None else _links_by_object(_state["media_dir"])
+    roots = {os.path.realpath(_object_root(t["path"])): [] for t in cfg["tiers"]}
+    now = time.time()
+    for obj, rels in links.items():
+        rel = next((r for r in rels if _is_library_rel(r)), None)
+        if rel is None:
+            continue
+        for root, rows in roots.items():
+            if obj.startswith(root + os.sep):
+                try:
+                    size = os.path.getsize(obj)
+                except OSError:
+                    break                      # dangling: keep whatever was recorded
+                rows.append((os.path.relpath(obj, root).replace("\\", "/"), rel, size, now))
+                break
+    n = 0
+    for root, rows in roots.items():
+        if not rows or not os.path.isdir(root):
+            continue
+        try:
+            c = _manifest_db(root)
+            try:
+                c.executemany(
+                    "INSERT INTO objects(name, rel_path, size, deleted, at) VALUES(?,?,?,NULL,?) "
+                    "ON CONFLICT(name) DO UPDATE SET rel_path=excluded.rel_path, "
+                    "size=excluded.size, deleted=NULL, at=excluded.at", rows)
+                c.commit()
+                n += len(rows)
+            finally:
+                c.close()
+        except Exception as e:
+            log.error(f"manifest sync {root}: {e}")
+    if n:
+        log.info(f"manifest: recorded {n} tier objects")
+    return n
+
+def _object_sha256(obj, cfg=None):
+    """! @brief sha256 of an object, cached in its manifest by size and mtime."""
+    try:
+        st = os.stat(obj)
+    except OSError:
+        return None
+    got = _manifest_do(obj, lambda c, n: c.execute(
+        "SELECT sha256 FROM hashes WHERE name=? AND size=? AND mtime=?",
+        (n, st.st_size, st.st_mtime)).fetchone(), cfg)
+    if got:
+        return got[0]
+    h = hashlib.sha256()
+    try:
+        with open(obj, "rb") as fh:
+            for buf in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+                h.update(buf)
+    except OSError:
+        return None
+    sha = h.hexdigest()
+    _manifest_do(obj, lambda c, n: c.execute(
+        "INSERT OR REPLACE INTO hashes(name, size, mtime, sha256) VALUES(?,?,?,?)",
+        (n, st.st_size, st.st_mtime, sha)), cfg)
+    return sha
+
+def write_target(path):
+    """! @brief Where to write new bytes for library file `path`: its tier object when it
+    is a tier link, else the path itself. Writers put their temporary file beside this
+    and replace it, so an edit changes the object in place: replacing the link with a
+    real file would pull the whole file back into media/ and strand the object."""
+    if os.path.islink(path):
+        root, _ = _tier_root_of(path)
+        if root is not None:
+            return os.path.realpath(path)
+    return path
+
+def replace_content(src, path):
+    """! @brief Put file `src` in place of library file `path` (same name), moving it.
+    A tier link keeps pointing at its object, whose bytes are swapped atomically."""
+    dest = write_target(path)
+    if dest == path:
+        shutil.move(src, path)
+        return
+    tmp = os.path.join(os.path.dirname(dest), "." + os.path.basename(dest) + ".part")
+    shutil.copyfile(src, tmp)
+    with open(tmp, "rb+") as fh:
+        os.fsync(fh.fileno())
+    try:
+        shutil.copymode(dest, tmp)
+    except OSError:
+        pass
+    os.replace(tmp, dest)
+    os.remove(src)
+    remember(dest, os.path.relpath(path, _state["media_dir"]).replace("\\", "/"))
+
 def _links_by_object(media_dir):
     """! @brief {realpath(object): [rel_path, ...]} for every symlink in the library - more
     than one when a file was copied with its symlink kept (cp -a, rsync -l): every one of
     them must follow when the object is renamed or moved. Also remembered in
-    _state["links"] for safe_remove."""
+    _state["links"] for safe_remove.
+
+    Dot folders count too: the trash bin moves a library link into media/.trash, and
+    the object must outlive it while the item can still be restored."""
     out = {}
     for dirpath, dirs, names in os.walk(media_dir):
-        dirs[:] = [d for d in dirs if d != OBJECT_DIR and not d.startswith(".")]
+        dirs[:] = [d for d in dirs if d != OBJECT_DIR]
         for n in names:
             p = os.path.join(dirpath, n)
             if os.path.islink(p):
@@ -816,6 +1023,7 @@ def repair_dangling(cfg=None):
             if hit:
                 try:
                     _relink(p, hit)
+                    remember(hit, rel, cfg)
                     fixed.append(rel)
                 except OSError as e:
                     broken.append((rel, str(e)))
@@ -874,6 +1082,7 @@ def adopt_ids(cfg=None):
                     # as they are rather than overwrite it
                     continue
                 os.rename(obj, new)
+                _renamed(obj, new, cfg)
                 # every link to the object follows, not just the first (copies of a link)
                 _repoint(obj, new, links)
                 n += 1
@@ -913,46 +1122,100 @@ def homeless_media(media_dir=None):
                 out.append(os.path.relpath(os.path.join(dirpath, n[:-4]), media_dir).replace("\\", "/"))
     return out
 
+def _free_link_spot(link):
+    """! @brief True when a library link may be made at `link` (nothing there, or a
+    dangling link, which is removed)."""
+    if not os.path.lexists(link):
+        return True
+    if os.path.islink(link) and not os.path.exists(link):
+        os.remove(link)
+        return True
+    return False
+
+def _sha_homes(sha):
+    """! @brief rel_paths of `files` rows with this sha256 whose file is missing."""
+    factory = _state.get("db_factory")
+    if not (factory and sha):
+        return []
+    media_dir = _state["media_dir"]
+    try:
+        db = factory()
+        rows = db.execute("SELECT rel_path FROM files WHERE sha256=?", (sha,)).fetchall()
+    except Exception as e:
+        log.warning(f"restore: sha256 lookup failed: {e}")
+        return []
+    out = []
+    for r in rows:
+        rel = r[0]
+        p = os.path.join(media_dir, rel)
+        if not os.path.exists(p) and not is_object_path(rel):
+            out.append(rel)
+    return out
+
 def restore_orphans(cfg=None):
-    """! @brief Relink every unreferenced object at its sidecar's rel_path.
+    """! @brief Relink every unreferenced object at its library path, found from (1) its
+    sidecar's DocumentID, (2) its tier manifest, (3) a `files` row with the same sha256
+    whose file is missing (a unique one). An object whose path is taken by another
+    file, or that matches nothing, is kept and reported, never deleted.
     @return the restored rel_paths.
     """
     cfg = cfg or _state["cfg"] or load_cfg()
     media_dir = _state["media_dir"]
-    referenced = _referenced_objects(media_dir)
+    links = _links_by_object(media_dir)
+    referenced = {obj: rels[0] for obj, rels in links.items()}
     homes = None
-    restored = []
+    restored, kept = [], []
     _state["restore_failed"] = 0
     for obj in _store_objects(cfg):
-        if os.path.realpath(obj) in referenced:
+        real = os.path.realpath(obj)
+        if real in referenced:
             continue
         try:
             if os.path.getsize(obj) == 0:
                 continue                      # a move's placeholder left by a crash
         except OSError:
             continue
+        rec = _manifest_record(obj, cfg)
+        if rec and rec[1]:
+            continue                          # deleted on purpose: gc_orphans' job
         if homes is None:
             homes = _homeless_sidecars(media_dir)
         stem, ext = os.path.splitext(os.path.basename(obj))
-        rel_stem = homes.get(_key(stem))
-        if not rel_stem:
-            continue
-        rel = rel_stem + ext
-        link = os.path.join(media_dir, rel)
-        if os.path.lexists(link):
-            if os.path.islink(link) and not os.path.exists(link):
-                os.remove(link)  # dangling link
-            else:
+        rel, how = None, ""
+        if homes.get(_key(stem)):
+            rel, how = homes[_key(stem)] + ext, "sidecar"
+        elif rec and rec[0]:
+            rel, how = rec[0], "manifest"
+        else:
+            cands = _sha_homes(_object_sha256(obj, cfg))
+            if len(cands) == 1:
+                rel, how = cands[0], "sha256"
+            elif cands:
+                kept.append((obj, f"{len(cands)} library files with its sha256 are missing"))
                 continue
+        if not rel:
+            kept.append((obj, "nothing names its library path"))
+            continue
+        link = os.path.join(media_dir, rel)
         try:
+            if not _free_link_spot(link):
+                kept.append((obj, f"{rel} is taken by another file"))
+                continue
+            os.makedirs(os.path.dirname(link), exist_ok=True)
             os.symlink(obj, link)
-            referenced[os.path.realpath(obj)] = rel
+            referenced[real] = rel
+            remember(obj, rel, cfg)
             restored.append(rel)
+            log.info(f"restore: {rel} -> {obj} (by {how})")
         except OSError as e:
             log.error(f"restore {rel} -> {obj}: {e}")
             _state["restore_failed"] = _state.get("restore_failed", 0) + 1
+    _state["lost"] = kept
     if restored:
         log.info(f"restore: relinked {len(restored)} tier objects at their library paths")
+    if kept:
+        log.warning(f"restore: kept {len(kept)} tier objects that could not be relinked "
+                    f"(first: {kept[0][0]}: {kept[0][1]}); none is deleted")
     return restored
 
 def _throttled_copy(src, dst, mbps):
@@ -996,11 +1259,15 @@ def _execute_move(mv, cfg, mbps=None):
         # atomic swap: build the new link beside the old one
         _relink(link_path, dst)
         swapped = True
+        remember(dst, mv["rel"], cfg)
         if was_link and src_real != dst:
             # other copies of the link (cp -a) follow the object before the old copy goes
             _repoint(src_real, dst, skip=link_path)
-            try: os.remove(src_real)
-            except OSError: pass
+            try:
+                os.remove(src_real)
+                forget(src_real, cfg)
+            except OSError:
+                discard(src_real, cfg)   # its bytes are safe at dst: gc may delete it
         return True
     except Exception as e:
         # one bad file must not end the whole rebalance
@@ -1037,7 +1304,10 @@ def _gc_unsafe(cfg):
     return None
 
 def gc_orphans():
-    """! @brief Delete unreferenced tier objects older than an hour - unless _gc_unsafe()."""
+    """! @brief Delete tier objects nothing links to that were deleted on purpose (a
+    manifest tombstone) or are a crashed move's empty placeholder, older than an hour -
+    and nothing at all while _gc_unsafe(). Any other unreferenced object is a lost file:
+    it is kept for restore_orphans or the recovery tool."""
     cfg = _state["cfg"] or load_cfg()
     why = _gc_unsafe(cfg)
     if why:
@@ -1045,21 +1315,25 @@ def gc_orphans():
         return 0
     media_dir = _state["media_dir"]
     referenced = _referenced_objects(media_dir)
-    homes = _homeless_sidecars(media_dir)
     removed = 0
     cutoff = time.time() - 3600
     for p in _store_objects(cfg):
         try:
-            if os.path.realpath(p) in referenced or os.stat(p).st_mtime >= cutoff:
+            if os.path.realpath(p) in referenced:
                 continue
-            # An object with a sidecar was lost, not deleted: restore_orphans relinks it.
-            if _key(os.path.splitext(os.path.basename(p))[0]) in homes:
+            st = os.stat(p)
+            if st.st_mtime >= cutoff:
                 continue
+            if st.st_size > 0:
+                rec = _manifest_record(p, cfg)
+                if not (rec and rec[1]):
+                    continue                  # not deleted on purpose: a lost file
             os.remove(p); removed += 1
+            forget(p, cfg)
         except OSError:
             pass
     if removed:
-        log.info(f"gc: removed {removed} orphaned tier objects")
+        log.info(f"gc: removed {removed} deleted tier objects")
     return removed
 
 def _idle():
@@ -1118,6 +1392,7 @@ def rebalance(block=False, aggressive=False, manual=False):
             if cfg["tiers"]:
                 # Relink lost objects first, even with tiering off: the objects exist.
                 run["phase"] = "restore"
+                sync_manifest(cfg)            # what is linked now, before anything changes
                 _state["dangling"] = len(repair_dangling(cfg)[1])
                 adopt_ids(cfg)
                 restore_orphans(cfg)

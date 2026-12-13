@@ -21,6 +21,17 @@ TEXT_TYPES = (b"tEXt", b"zTXt", b"iTXt")
 ## @brief Largest decompressed text read from a zTXt / iTXt chunk (a zip bomb guard).
 MAX_TEXT = 64 * 1024 * 1024
 
+def _write_path(path):
+    """! @brief The file to rewrite for library file `path`: its tier object when it is a
+    tier link. Replacing the link itself would pull the whole file back into media/
+    and strand the object on its tier."""
+    try:
+        import tiering
+        return tiering.write_target(path)
+    except Exception:
+        return path
+
+
 
 class PNGError(ValueError):
     """! @brief The file is not a PNG, or not an intact one."""
@@ -188,8 +199,9 @@ def write_text(path, patch):
     out = SIGNATURE + b"".join(r for _t, r in kept[:at]) + b"".join(new) + \
         b"".join(r for _t, r in kept[at:])
 
+    path = _write_path(path)            # a tier link: rewrite its object in place
     folder = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(suffix=".png.tmp", dir=folder)
+    fd, tmp = tempfile.mkstemp(prefix=".", suffix=".png.tmp", dir=folder)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(out)

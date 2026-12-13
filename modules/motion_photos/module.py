@@ -61,6 +61,17 @@ _HIDE_CLAUSE = ("rel_path NOT IN (SELECT video_rel FROM motion "
                 "WHERE kind='paired' AND hidden=1 AND video_rel IS NOT NULL)")
 
 
+def _remove_library_file(path):
+    """! @brief Delete a library file; a tier link takes its tier object along (marked
+    deleted with it, so tiering never relinks it)."""
+    try:
+        import tiering
+    except Exception:
+        os.remove(path)
+        return
+    tiering.safe_remove(path)
+
+
 def _truthy(v):
     """! @brief A settings value as a bool ("false", "0", "off" and "" are False)."""
     if isinstance(v, str):
@@ -408,7 +419,7 @@ def register(host):
                 if row["kind"] == "companion":
                     comp = companion_path(fp)
                     if os.path.exists(comp):
-                        os.remove(comp)
+                        _remove_library_file(comp)
                 elif row["kind"] == "paired" and exists_rel(row["video_rel"]):
                     core.delete_file(row["video_rel"], permanent=True)
         host.update_file(table="motion", where=("video_rel=? AND kind='paired'", (rel_path,)),

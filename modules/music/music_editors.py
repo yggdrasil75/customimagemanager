@@ -37,6 +37,17 @@ BIO_NAME = {"artist": "artist.txt", "album": "album.txt"}
 CTX = {}
 
 
+def _remove_library_file(path):
+    """! @brief Delete a library file; a tier link takes its tier object along (marked
+    deleted with it, so tiering never relinks it)."""
+    try:
+        import tiering
+    except Exception:
+        os.remove(path)
+        return
+    tiering.safe_remove(path)
+
+
 def _host():
     """! @brief The host register() kept."""
     return CTX["host"]
@@ -187,7 +198,7 @@ def save_image(folder_rel, stem, blob, ext, replace=True):
     for e in IMAGE_EXTS + (".jxl", ".avif"):
         old = os.path.join(folder, stem + e)
         if replace and os.path.exists(old) and e != ext:
-            os.remove(old)
+            _remove_library_file(old)
             host.core.delete_file_row(f"{folder_rel}/{stem}{e}")
     ap = os.path.join(folder, stem + ext)
     with open(ap, "wb") as fh:
