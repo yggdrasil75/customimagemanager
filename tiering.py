@@ -1038,7 +1038,13 @@ def repair_dangling(cfg=None):
     return fixed, broken
 
 def _homeless_sidecars(media_dir):
-    """! @brief {DocumentID key: sidecar stem} for sidecars whose media is missing."""
+    """! @brief {DocumentID key: sidecar stem} for sidecars whose media is missing.
+
+    DocumentIDs are random (uuid4) when the app makes them, but they do repeat: a file
+    copied with its sidecar, or a "Save As" / export that kept the embedded id. Two
+    homeless sidecars with one id can't say which of them an object belongs to, so
+    such a key maps to None (ambiguous): restore falls back to the manifest / sha256
+    instead of guessing, and gc_orphans still sees the key as claimed."""
     read_id = _state.get("read_document_id")
     if not read_id:
         return {}
@@ -1046,7 +1052,12 @@ def _homeless_sidecars(media_dir):
     for stem in homeless_media(media_dir):
         k = _key(read_id(os.path.join(media_dir, stem + ".xmp")))
         if k:
-            out[k] = stem
+            if k in out and out[k] != stem:
+                log.warning(f"restore: DocumentID {k} is in more than one homeless sidecar "
+                            f"({out[k] or '...'}, {stem}): not used to place an object")
+                out[k] = None
+            else:
+                out[k] = stem
     return out
 
 def adopt_ids(cfg=None):
@@ -1182,7 +1193,7 @@ def restore_orphans(cfg=None):
             homes = _homeless_sidecars(media_dir)
         stem, ext = os.path.splitext(os.path.basename(obj))
         rel, how = None, ""
-        if homes.get(_key(stem)):
+        if homes.get(_key(stem)):            # None: a DocumentID several sidecars share
             rel, how = homes[_key(stem)] + ext, "sidecar"
         elif rec and rec[0]:
             rel, how = rec[0], "manifest"
@@ -1365,6 +1376,33 @@ def _run_moves(moves, cfg, run, aggressive):
         else:
             run["errors"] += 1
     return True
+
+class busy(Exception):
+    """! @brief A rebalance (or another exclusive job) is running."""
+
+
+class exclusive:
+    """! @brief Run a job on the tier stores while no rebalance runs, and keep one from
+    starting meanwhile (it sees the run active and returns): `with exclusive("lost and
+    found"):`. Raises tiering.busy when a run is active already."""
+    def __init__(self, phase):
+        self.phase = phase
+
+    def __enter__(self):
+        run = _state["run"]
+        with _state["lock"]:
+            if run["active"]:
+                raise busy(run.get("phase") or "busy")
+            run.update(active=True, phase=self.phase, current=None)
+        return self
+
+    def __exit__(self, *exc):
+        run = _state["run"]
+        run["active"] = False
+        run["phase"] = "idle"
+        _status_cache["at"] = 0.0
+        return False
+
 
 def rebalance(block=False, aggressive=False, manual=False):
     """! @brief Start a rebalance.

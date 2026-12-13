@@ -157,3 +157,17 @@ def test_metadata_swap_write_keeps_the_tier_link(lib):
     assert os.path.islink(link) and os.path.realpath(link) == obj
     assert open(obj, "rb").read() == b"before+edit"
     assert not [n for n in os.listdir(os.path.dirname(obj)) if n.endswith(".tmp")]
+
+
+def test_a_repeated_document_id_is_not_used_to_place_a_file(lib, monkeypatch):
+    """Two lost copies whose sidecars share a DocumentID: restore must not guess."""
+    media, _db, _add, _tier_it, _age = lib
+    ids = {}
+    monkeypatch.setitem(tiering._state, "read_document_id",
+                        lambda p: ids.get(os.path.basename(p)))
+    for d in ("a", "b"):
+        (media / d).mkdir()
+        (media / d / "pic.xmp").write_text("<x/>")
+        ids["pic.xmp"] = "shared-id"
+    homes = tiering._homeless_sidecars(str(media))
+    assert homes == {"sharedid": None}

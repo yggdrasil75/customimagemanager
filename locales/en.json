@@ -130,7 +130,8 @@
         "moving": "moving",
         "cancelled": "cancelled",
         "waiting for idle": "waiting for idle",
-        "gc": "cleaning up"
+        "gc": "cleaning up",
+        "lost and found": "sorting lost files"
       }
     },
     "usage": {

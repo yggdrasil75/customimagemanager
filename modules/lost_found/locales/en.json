@@ -1,0 +1,45 @@
+{
+  "module": {
+    "name": "Lost and found",
+    "description": "Finds files in the storage tiers that nothing in the library uses, and moves the ones the library has no copy of into a Lost and Found folder."
+  },
+  "fields": {
+    "folder": "Lost and found folder",
+    "folder_help": "Library folder the unknown files are moved into (one subfolder per tier). The files stay on their tier: only a link is added.",
+    "interval": "Scan every (hours)",
+    "interval_help": "0 scans only when you press Scan and sort.",
+    "discard": "Delete spare copies",
+    "discard_help": "A lost file whose bytes the library already has is marked deleted; it is removed once tiering's cleanup runs with the main disk not full. Off: only reported."
+  },
+  "ui": {
+    "title": "Lost and found",
+    "text": "Files in the tier folders that nothing in the library links to. Restore runs first; what is left is hashed and compared with every library file. Files the library has no copy of are moved into the Lost and Found folder; spare copies are marked deleted.",
+    "note": "Unknown files go to {folder}/<tier>/ in the library.",
+    "check": "Check only",
+    "scan": "Scan and sort",
+    "scan_confirm": "Relink what can be relinked, move unknown files into {folder}/ and mark spare copies deleted?",
+    "started_check": "Checking the tier folders...",
+    "started_scan": "Sorting lost files into {folder}/...",
+    "running": "A scan is already running.",
+    "last_scan": "Last scan",
+    "never": "never",
+    "dry_run": "(check)",
+    "moved": "Moved to lost and found",
+    "duplicates": "Spare copies",
+    "ambiguous": "Left in place (several possible homes)",
+    "error": "Error",
+    "col_action": "Action",
+    "col_tier": "Tier",
+    "col_size": "Size",
+    "col_where": "Library path",
+    "col_file": "Tier file"
+  },
+  "action": {
+    "moved": "moved",
+    "would_move": "would move",
+    "duplicate": "spare copy",
+    "duplicate_discarded": "spare copy, deleted",
+    "ambiguous": "several homes",
+    "error": "error"
+  }
+}
