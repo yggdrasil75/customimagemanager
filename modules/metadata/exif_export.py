@@ -5,6 +5,7 @@ must be declared ones, and an empty value deletes the tag. Never raises: the
 result lists what was written, deleted, skipped and rejected.
 """
 
+import contextlib
 import os
 import re
 import logging
@@ -18,6 +19,7 @@ except Exception:  # pragma: no cover
 from . import exif_fields as efields
 from . import exiv2_keys
 from . import exif_import
+from . import xmp_import
 import shutil
 import subprocess
 import tempfile
@@ -421,3 +423,40 @@ def _repackage_jxl_bare(path):
                 os.remove(tmp)
             except OSError:
                 pass
+
+## @brief Pixel-size tags a copy with new pixels gets its own values in.
+_DIM_TAGS = ("Exif.Photo.PixelXDimension", "Exif.Photo.PixelYDimension",
+             "Exif.Image.ImageWidth", "Exif.Image.ImageLength")
+
+
+def copy_embedded(src, dst, width=None, height=None):
+    """! @brief Every block of metadata src carries inside itself (EXIF, IPTC, XMP, ICC,
+    comment) into dst, a derived picture (an upscale, a re-encode): all of it, then only
+    what no longer holds for new pixels is set right (Orientation 1, the pixel size,
+    no stale thumbnail). Formats exiv2 can't write keep their pixels and lose nothing
+    else. The sidecar is not touched (core copy_file / move_file carry it).
+    @return "" when done, else the reason (also logged)."""
+    if pyexiv2 is None:
+        return "pyexiv2 unavailable"
+    try:
+        with xmp_import.open_image(src) as s, contextlib.closing(pyexiv2.Image(dst)) as d:
+            try:
+                s.copy_to_another_image(d, exif=True, iptc=True, xmp=True, comment=True,
+                                        icc=True, thumbnail=False)
+            except Exception as e:
+                log.warning(f"metadata copy {src} -> {dst}: {e}")
+            patch = {"Exif.Image.Orientation": 1}
+            have = d.read_exif() or {}
+            if width and height:
+                for k, v in zip(_DIM_TAGS, (width, height, width, height)):
+                    if k in have:
+                        patch[k] = v
+            d.modify_exif(patch)
+            if "Xmp.tiff.Orientation" in (d.read_xmp() or {}):
+                d.modify_xmp({"Xmp.tiff.Orientation": "1"})
+            with contextlib.suppress(Exception):
+                d.clear_thumbnail()
+    except Exception as e:
+        log.warning(f"could not write metadata into {dst}: {e}")
+        return str(e)
+    return ""

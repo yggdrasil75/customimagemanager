@@ -87,4 +87,4 @@ def test_tags_action_without_tagging_writes_nothing(host, jpeg, monkeypatch):
     act = {"target": "tags", "prompt": "tags please"}
     assert actions.apply(fp, act) is False
     assert actions.run_one(act, fp, None) == {"tags": []}
-    assert "cat" not in (host.core.read_metadata(fp).get("description") or "")
+    assert "cat" not in host.get_service("metadata").description.read(fp)

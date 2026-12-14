@@ -1018,7 +1018,9 @@
     "twofactor": "Two-factor authentication",
     "panorama": "Panorama viewer (360 photos and video)",
     "slideshow": "Slideshow (play the gallery full screen)",
-    "stacks": "Stacks (read=view, write=group / merge / split)"
+    "stacks": "Stacks (read=view, write=group / merge / split)",
+    "meta_png": "PNG text chunks (read=view, write=edit)",
+    "meta_audio": "Audio tags (read=view, write=edit)"
   },
   "sections": {
     "server": {

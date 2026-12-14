@@ -148,7 +148,15 @@ the `llm` service, person detection the `people` service's `run_person`.
 
 Media storage and thumbnails: `move_file(rel, new_rel, content=None)` moves a file with
 its sidecars and rows; with `content` (a re-encoded file) the media file is replaced and
-the extension may change. `thumb_bytes(rel, abs)` / `thumb_drop(rel)` / `thumb_reset()`
+the extension may change. `copy_file(rel, new_rel, content=None)` copies one with its
+sidecars as they are (all its metadata, whatever modules keep there; the copy gets its own
+DocumentID), indexes it and raises `file.copied(old_rel, new_rel)` for rows of your own
+(the owner, the quota); with `content` (an upscale) that file is the copy's media file,
+and `metadata.copy_embedded(src, dst, w, h)` fills its embedded blocks first.
+`rebuild_sidecar(rel)` replaces an unreadable sidecar: `sidecar.rebuild(rel_path)` asks
+every module that mirrors sidecar data for fn() writing its part back (tags, the
+description; the core restores albums). `search_catalog()` lists every search token
+the gallery understands now (the core's and each module's). `thumb_bytes(rel, abs)` / `thumb_drop(rel)` / `thumb_reset()`
 (forget every thumbnail). Thumbnail size, quality and format, and every codec option, are
 Settings -> Media, owned by the core `encoding` module (`modules/encoding/schema.py` holds
 the fields as data; `GET /api/encoding/schema` serves them to the module's own
@@ -200,7 +208,7 @@ touching `media_types.py`.
 | `host.on_startup(fn)` | run once after the server is up |
 | `host.update_file(target, set=, add=, remove=, exif=, xmp=, db=, table=, key=, where=, dont_write=)` | THE write path for file metadata and per-file DB rows (below) |
 | `host.register_metadata_writer(kind, fn)` | own how `update_file(set=...)` reaches files of a media kind you registered |
-| `host.register_text_match(fn)` | match the gallery's free text in a field of your own (tagging: tag names): `fn(text)` -> `(sql over files, params)` or `("", [])`, OR'ed with the file name and description; a failing matcher is logged and skipped |
+| `host.register_text_match(fn)` | match the gallery's free text in a field of your own (tagging: tag names): `fn(text)` -> `(sql over files, params)` or `("", [])`, OR'ed with the file name (the description is the metadata module's own match); a failing matcher is logged and skipped |
 | `host.register_review_queue(key, where)` | a queue in the Review tab (tagging: `tag`, files with suggestions): the files matching `where` (SQL over `files`, or `(sql, params)`); a core key (`delete`, `box`) is replaced; its page comes from `/api/review_list?queue=<key>`, whose items carry your file enrichers' fields; its group is drawn by `registerReviewGroup({key, title, hint, open, badge(item)})` in your JS |
 | `host.set_config(key, value, save=True)` | change a setting from code, through its validator / change hook |
 | `host.persist_model_selection(save=True)` | store the broker's picks after you called `broker.select` |
@@ -358,7 +366,8 @@ user triggers.
 
 Current services include `comicinfo` (ComicInfo.xml read / write from the comics
 module, used by books for comic archives), `metadata` (custom fields, below, the
-date helpers and the keyword contract) and the format readers `exif`, `xmp`,
+date helpers, descriptions, native homes and whole-sidecar export / import) and the
+format readers `exif`, `xmp`,
 `metadata_readers`, `exiv2`, `metadata_schema`; `metadata_write`, `exif.write`,
 `xmp.write`, `music.write_meta`, `books.update_meta` are thin wrappers over
 `update_file`. The media metadata modules publish the format layer of their kind:
@@ -381,17 +390,19 @@ built-in writers).
 
 ### Keywords and tags
 
-Each metadata module (`music_metadata`, `video_metadata`, `comic_metadata` (a folder
-comic's cover page, reading an old comic.json's "tags" until the cover has a tree),
-`book_metadata`, and the core `metadata` as the fallback for everything else) has a `keywords` attribute on
-its service: `applies(rel)`, `read(rel)` -> `{tree, has_tree, keywords, hierarchies}`
-(the mwg-kw keyword tree with each node's Applied flag, the flat keyword list, the
-lr / digiKam paths) and `write(rel, tree=, keywords=, hierarchies=)` (None leaves a
-part alone). They are item-agnostic: no namespaces, suggestions or "tags". The core
-`metadata` one owns the only mwg-kw build / parse (`modules/metadata/keywords.py`) and
-adds `read_sidecar(rel)` / `write_sidecar(rel, ...)`, the same three parts in the XMP
-sidecar whatever the media kind; the media modules use it and add their format's
-native keyword slot.
+Keywords are the `tagging` module's. It reads and writes them as plain XMP properties through
+`metadata.read` / `metadata.write`:
+
+- whoever writes `Xmp.dc.subject` (tagging, an editor), its MWG copies follow: IPTC
+  Keywords, XPKeywords and the embedded packet (while `metadata_mwg_sync` is on), and
+  the ACDSee / PRISM / person lists in the sidecar;
+- a format with a home of its own for a property registers it once:
+  `metadata.register_native("Xmp.dc.subject", applies=fn(rel), read=fn(rel),
+  write=fn(rel, value))`. `music_metadata` does (a song's keyword slot), `book_metadata`
+  (a book's subjects / keywords), `comic_metadata` (an old comic.json "tags" list,
+  retired on the first write). The metadata module adopts that value into the sidecar
+  when the file is indexed, answers it from there while the sidecar has none, and
+  writes it back whenever the property changes.
 
 Tags (`<namespace>:<seg>[|<seg>...]`, a suggestion is an Applied=False node, never a
 "?" prefix) belong to the `tagging` module (`modules/tagging/README.md`), the only
@@ -497,7 +508,8 @@ the core then reaches your module without a change.
 host.update_file(rel, add={"albums": ["Trip"]})                  # union by name
 host.update_file(rel, remove={"albums": ["Old"]})
 host.update_file(rel, set={"regions": regions}, meta=meta)       # meta= : the packet you just read, skips a re-read
-host.update_file(rel, add={"regions": new, "description": "Detected text: ..."})
+host.update_file(rel, add={"regions": new})
+host.update_file(rel, set={"description": "A pier at dusk"})    # routed to the metadata module
 host.update_file(rel, remove={"regions": lambda r: r.get("debug"), "pose": True})
 host.update_file(rel, set={"flag": {"delete": True, "reason": "blurry"}})
 host.update_file(rel, exif={"Rating": 8}, xmp={"dc.source": url})
@@ -506,10 +518,11 @@ host.update_file(rel, db={"face_done": 1}, dont_write=True)      # a files colum
 host.update_file(where=("comic_folder=?", (f,)), db={"comic_folder": ""}, dont_write=True)
 ```
 
-File fields: `description`, `regions`, `analysis`, `flag`, `pose`,
+File fields: `regions`, `analysis`, `flag`, `pose`,
 `page_count`, `albums`, `anim_delays`. `set` replaces, `add` merges, `remove`
 drops (names, indices or a predicate; `True` clears a scalar). Anything else is
-a DB column (`db=`). Tags are not a file field: see "Keywords and tags".
+a DB column (`db=`). Tags are not a file field: see "Keywords and tags"; the
+description is the metadata module's, `set=` only (see "Descriptions").
 
 **`dont_write=True` is the "don't write to the file" flag**: the change stays in
 the DB. Use it for anything that must not live in the file: embeddings, caches,
@@ -531,7 +544,10 @@ A module that owns a media kind's metadata (`music_metadata` for "audio",
 `fn(rel, abs_path, fields, dont_write)`. `fields` names the fields it owns
 (`set=` keys among them go to `fn`; everything else takes the core path) and
 `claims(rel) -> bool` picks up files the extension alone doesn't place (a
-`.txt` shelved as a book). Every other module edits those files with the same
+`.txt` shelved as a book). The kind `"*"` takes every file no other writer takes
+(the metadata module's description writer). `fn` may return `{"success": False,
+"error"}` to fail the update, or `{"unchanged": [field, ...]}` for fields that already
+held the value (left out of `changed` and the change event). Every other module edits those files with the same
 `update_file(rel, set={...})` call it uses for a photo, and the writer puts the
 fields into the file's own metadata home: the audio format's own tags (ID3 /
 Vorbis / MP4); for books the EPUB OPF,
@@ -552,6 +568,22 @@ it is with `add_table(ddl, kind=...)`:
 A table holding both mirrored and DB-only rows is `"state"` (the stricter kind
 wins). Omitting `kind` logs a warning and counts as `"state"`.
 `host.table_kinds()` lists them all; `thumbs.db` is a separate cache file.
+
+Legacy metadata is adopted into the sidecar whenever a file enters the library (core
+indexing: an upload, an import, a sync pull; the music and books modules call the
+`metadata_adopt` service from their own indexing): the embedded XMP packet, every IPTC
+dataset exiv2 maps to XMP (the MWG digest deciding against the packet), the MWG EXIF
+text fields (Artist, Copyright, ImageDescription), the Windows XP fields and a format's
+native homes (register_native). The media file is never written. The first time only
+what the sidecar lacks is filled; later only what changed in the file since (another
+program's edit), so an edit or a clear made in the app stays. Reading the
+file's legacy blocks is then only for a file without a sidecar, and `metadata.read`
+does it for you. The metadata reindex (`POST /api/metadata/reindex`) adopts for files indexed before this.
+
+To hand a file's metadata to another library, take the sidecar whole:
+`metadata.export_sidecar(rel, drop=["Xmp.cim.*", ...])` and on the other side
+`metadata.import_sidecar(rel, xml, keep=[...])` (the properties in `keep` stay as this
+library has them). Family share does, so what it sends needs no field of its own.
 
 Per-file data a module wants to survive a DB rebuild goes into the file itself,
 in the app's XMP namespace (`cim`, `https://github.com/yggdrasil75/customimagemanager/ns/1.0/`):

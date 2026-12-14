@@ -1,9 +1,6 @@
 {
   "module": {
     "name": "Comic metadata",
-    "description": "Comic metadata: ComicInfo.xml in comic archives, a folder comic's comic.json, and the keywords of folder comics."
-  },
-  "errors": {
-    "no_keyword_home": "The metadata module cannot write the cover page's keywords."
+    "description": "Comic metadata: ComicInfo.xml in comic archives and a folder comic's comic.json."
   }
 }

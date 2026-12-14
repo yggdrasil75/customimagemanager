@@ -12,8 +12,8 @@ write(abs_path, fmt, patch) -> {"written": [...], "skipped": [...]}
 Part of the comic_metadata module (format only). Folder comics keep their
 metadata in comic.json (comic_json.py); the comics module maps the common fields
 (Title / Writer / Summary / Characters) both ways so one editor serves both
-kinds. An archive's ComicInfo Tags is the flat keyword copy book_metadata's
-keyword contract keeps in step; nothing else writes it.
+kinds. An archive's ComicInfo Tags is the native home of dc:subject book_metadata
+keeps in step; nothing else writes it.
 """
 import io
 import os

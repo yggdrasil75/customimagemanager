@@ -255,6 +255,12 @@ def register(host):
                               "composer": m["composer"], "comment": m["comment"],
                               "has_cover": has_cover})
         db().commit()
+        adopt = host.get_service("metadata_adopt")
+        if adopt is not None:          # the metadata module pulls the song's fields into its sidecar
+            try:
+                adopt(rel_path, abs_path)
+            except Exception as e:
+                host.logger.warning(f"music: adopting the metadata of {rel_path}: {e}")
         return True
 
     # -- song pictures -----------------------------------------------------
@@ -1456,8 +1462,8 @@ def register(host):
     def _mirror_written(rp, ap, fields, written):
         """! @brief music_metadata wrote (or, DB-only, accepted) format fields for a file:
         mirror them into the index row of a track, with the file's new stamp so no
-        re-index follows, and audit the edit. A keyword-slot write (the tagging module's,
-        through the keyword contract) only moves the stamp: keywords are not indexed here."""
+        re-index follows, and audit the edit. A keyword-slot write (dc:subject followed into
+        the song by the metadata module) only moves the stamp: keywords are not indexed here."""
         row = {k: v for k, v in fields.items() if k != "keywords"}
         if isinstance(row.get("genre"), (list, tuple)):     # several genres: one text in the row
             row["genre"] = gnr.join_genres(row["genre"])

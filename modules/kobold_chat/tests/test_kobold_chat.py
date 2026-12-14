@@ -185,7 +185,7 @@ def test_viewers_get_read_tools_only(app, client, kobold, accounts):
                         json={"messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 200, r.get_data(as_text=True)
     names = {t["function"]["name"] for t in kobold.requests[0]["tools"]}
-    assert {"search_library", "view_image", "read_text"} <= names
+    assert {"search", "search_fields", "view_image", "read_text"} <= names
     assert not {n for n in names if n.startswith("propose_")}
     assert "upload_link" not in names
     assert kobold.requests[0]["messages"][0]["role"] == "system"
@@ -197,7 +197,7 @@ def test_tool_loop_runs_tools_as_the_user(app, client, kobold, accounts, upload)
     # private: stored where it was sent, but only its owner passes the ACL
     assert mine == "kcmine_secret.jxl"
     # bob asks; the search must not find alice's personal file
-    kobold.replies = [{"tool_calls": [tool_call("search_library", {"text": "kcmine_secret"})]},
+    kobold.replies = [{"tool_calls": [tool_call("search", {"text": "kcmine_secret"})]},
                       {"content": "nothing"}]
     with as_(app, accounts["kc_bob"]):
         j = client.post("/chat/v1/chat/completions",
@@ -205,10 +205,10 @@ def test_tool_loop_runs_tools_as_the_user(app, client, kobold, accounts, upload)
     assert j["choices"][0]["message"]["content"] == "nothing"
     tool_msg = [m for m in kobold.requests[1]["messages"] if m["role"] == "tool"][0]
     assert json.loads(tool_msg["content"])["results"] == []
-    assert "[tool] search_library" in j["choices"][0]["message"]["reasoning_content"]
+    assert "[tool] search" in j["choices"][0]["message"]["reasoning_content"]
     # alice asks the same and finds it, and can look at it
     kobold.requests.clear()
-    kobold.replies = [{"tool_calls": [tool_call("search_library", {"text": "kcmine_secret"}),
+    kobold.replies = [{"tool_calls": [tool_call("search", {"text": "kcmine_secret"}),
                                       tool_call("view_image", {"path": mine}, "c2")]},
                       {"content": "found"}]
     with as_(app, accounts["kc_alice"]):
@@ -266,7 +266,7 @@ def test_foreign_tool_calls_go_back_to_the_ui(client, kobold):
     assert j["choices"][0]["finish_reason"] == "tool_calls"
     assert j["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "ui_calculator"
     sent = {t["function"]["name"] for t in kobold.requests[0]["tools"]}
-    assert "ui_calculator" in sent and "search_library" in sent
+    assert "ui_calculator" in sent and "search_fields" in sent
 
 
 def test_edits_wait_for_approval(app, client, kobold, accounts, upload):
@@ -404,7 +404,7 @@ def test_private_attachment_outside_the_personal_tree(app, client, kobold, accou
     out = json.loads([m for m in kobold.requests[1]["messages"] if m["role"] == "tool"][0]["content"])
     assert out["scope"] == "private" and out["stored"].startswith("kcshared/kcprivpic"), out
     kobold.requests.clear()
-    kobold.replies = [{"tool_calls": [tool_call("search_library", {"text": "kcprivpic"})]}, {"content": "x"}]
+    kobold.replies = [{"tool_calls": [tool_call("search", {"text": "kcprivpic"})]}, {"content": "x"}]
     with as_(app, bob):
         client.post("/chat/v1/chat/completions", json=_chat_with([{"type": "text", "text": "find"}]))
     found = json.loads([m for m in kobold.requests[1]["messages"] if m["role"] == "tool"][0]["content"])
@@ -458,12 +458,16 @@ def test_tag_tools_go_through_tagging(app, client, accounts, kc_jpeg, monkeypatc
                 out = [json.loads(tools.call(name, args)["text"]) for name, args in calls]
                 return out, {d["function"]["name"] for d in tools.definitions()}
 
-    (info, hit, word), names = run(("file_info", {"path": rel}), ("search_library", {"tag": "kcbeach"}),
-                                   ("search_library", {"text": "kcana"}), tagging="read")
+    (info, hit, word, fields), names = run(
+        ("file_info", {"path": rel}), ("search", {"filters": [{"field": "tag:", "value": "kcbeach"}]}),
+        ("search", {"text": "kcana"}), ("search_fields", {}), tagging="read")
     assert info["tags"] == ["kcbeach", "character:kcana (suggested)"]
     assert [e["path"] for e in hit["results"]] == [rel]
     assert rel in [e["path"] for e in word["results"]], "free text matches tag names"
     assert "propose_tags" not in names
+    # the fields come from what is registered now: tagging's tag:, the metadata module's meta:
+    tokens = {f["token"] for f in fields["tokens"]}
+    assert {"tag:...", "meta:..."} <= tokens
     # without the tagging feature: no tags shown
     (info,), _names = run(("file_info", {"path": rel}), tagging="block")
     assert info["tags"] == []

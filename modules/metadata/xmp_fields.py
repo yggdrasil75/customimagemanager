@@ -558,7 +558,7 @@ DC_FIELDS = [
     XMPField("rights",      TYPE_LANGALT),
     XMPField("source",      TYPE_STRING),
     XMPField("subject",     TYPE_BAG, is_list=True, feeds="keywords",
-             note="The flat keyword list (MWG Keywords), read / written by the keyword contract."),
+             note="The flat keyword list (MWG Keywords), read / written by the tagging module."),
     XMPField("title",       TYPE_LANGALT),
     XMPField("type",        TYPE_STRING, is_list=True),
 ]
@@ -1030,10 +1030,22 @@ PHOTOSHOP_FIELDS = [
     XMPField("Country", TYPE_STRING, writable=True, note="Country name."),
     XMPField("DateCreated", TYPE_DATE, writable=True,
              note="When the photo was taken (ISO 8601, with offset); written by the date editor."),
+    # the IPTC Core properties that mirror IPTC-IIM datasets (adopted from a file's IPTC)
+    XMPField("Headline",               TYPE_STRING, writable=True, note="IPTC Headline: a short synopsis."),
+    XMPField("Credit",                 TYPE_STRING, writable=True, note="IPTC Credit Line: who to credit."),
+    XMPField("Source",                 TYPE_STRING, writable=True, note="IPTC Source: the original owner of the copyright."),
+    XMPField("Instructions",           TYPE_STRING, writable=True, note="IPTC Special Instructions."),
+    XMPField("TransmissionReference",  TYPE_STRING, writable=True, note="IPTC Job Identifier (Original Transmission Reference)."),
+    XMPField("AuthorsPosition",        TYPE_STRING, writable=True, note="IPTC Creator's Job Title (By-line Title)."),
+    XMPField("CaptionWriter",          TYPE_STRING, writable=True, note="IPTC Description Writer (Writer/Editor)."),
+    XMPField("Category",               TYPE_STRING, writable=True, note="IPTC Category (deprecated by IPTC; kept as read)."),
+    XMPField("SupplementalCategories", TYPE_BAG, is_list=True, writable=True,
+             note="IPTC Supplemental Categories (deprecated by IPTC; kept as read)."),
+    XMPField("Urgency",                TYPE_INTEGER, writable=True, note="IPTC Urgency, 1 (high) .. 8 (low)."),
 ]
 
 ## @brief Lightroom: hierarchicalSubject holds keyword paths "A|B|C", read and written
-# with the keywords (keywords.py hierarchies).
+# with the keywords (the tagging module's hierarchies).
 LR_FIELDS = [
     XMPField("hierarchicalSubject", TYPE_BAG, writable=True, is_list=True, feeds="keywords",
              note="Keyword paths A|B|C, read / written with the keywords."),

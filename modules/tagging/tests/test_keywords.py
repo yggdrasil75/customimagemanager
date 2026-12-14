@@ -1,14 +1,14 @@
 """! @file
-@brief The keyword contract of the metadata module: the mwg-kw tree built and parsed
-(nested nodes, Applied flags, "/" kept inside a segment), written into the sidecar
-through update_file (replaced whole, created when missing), dc:subject and the
+@brief The tagging module's keyword stores: the mwg-kw tree built and parsed (nested
+nodes, Applied flags, "/" kept inside a segment), written as XMP properties through the
+metadata service (replaced whole, the sidecar created when missing), dc:subject and the
 Lightroom / digiKam paths, and None leaving a part untouched."""
 import os
 
 import pytest
 from PIL import Image
 
-from modules.metadata import keywords as kwmod
+from modules.tagging import keywords as kwmod
 
 pyexiv2 = pytest.importorskip("pyexiv2")
 
@@ -71,13 +71,15 @@ def jpeg(app):
 
 
 def _kw(host):
-    return host.get_service("metadata").keywords
+    tg = host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    return tg.kw
 
 
 def test_write_read_replace(host, jpeg):
     name, fp = jpeg("kw_a.jpg")
     kw = _kw(host)
-    assert kw.applies(name)
     first = kw.read(name)
     assert first["tree"] == [] and first["has_tree"] is False
     res = kw.write(name, tree=_tree(["general", "cat"], ["location", "usa", "nc"]),
@@ -118,12 +120,14 @@ def test_tree_survives_a_core_sidecar_rewrite(host, jpeg):
         assert got["keywords"][:2] == ["kept", "nc"]
 
 
-def test_read_sidecar_only(host, jpeg):
-    name, _fp = jpeg("kw_c.jpg")
-    kw = _kw(host)
-    assert kw.write_sidecar(name, tree=_tree(["a", "b"]), keywords=["b"])["success"]
-    got = kw.read_sidecar(name)
-    assert [e["path"] for e in got["tree"]] == [["a", "b"]] and got["keywords"] == ["b"]
+def test_a_file_without_a_sidecar_reads_its_legacy_keywords(host, jpeg):
+    """No sidecar yet (not indexed): the metadata module answers with what the file's
+    own blocks say (IPTC Keywords, XPKeywords)."""
+    name, fp = jpeg("kw_c.jpg")
+    with pyexiv2.Image(fp) as img:
+        img.modify_iptc({"Iptc.Application2.Keywords": ["harbour", "boat"]})
+        img.modify_exif({"Exif.Image.XPKeywords": "sea"})
+    assert _kw(host).read(name)["keywords"] == ["harbour", "boat", "sea"]
 
 
 def test_flat_lists_are_written_as_bags(host, jpeg):

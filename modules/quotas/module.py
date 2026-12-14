@@ -305,6 +305,8 @@ def register(host):
 
     host.on("upload.check", _on_check)
     host.on("upload.stored", _on_stored)
+    # a copy (core copy_file) is a new file for its owner: the same count as an upload
+    host.on("file.copied", lambda old_rel, new_rel, **_kw: _on_stored(new_rel, None))
     host.on("file.deleted", _on_deleted)
     host.on("file.renamed", _on_renamed)
 

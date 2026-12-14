@@ -1,15 +1,16 @@
 """! @file
 @brief Video metadata module - format-level helpers for video files, shared by the
-movies and tv modules through the `video_metadata` service, and the keyword
-contract for videos.
+movies and tv modules through the `video_metadata` service, and the description
+home of videos.
 ======================================================================
 This module owns, layout-agnostic (which folder an .nfo or poster belongs to
 stays in movies / tv):
   - Kodi / Plex .nfo reading and writing (nfo.py);
   - artwork download beside a video (images.py);
   - subtitle sidecar names, finding a video's subtitles, SRT to WebVTT (subtitles.py);
-  - `keywords`: the keyword home of every video (host.media.is_video), kept in the
-    XMP sidecar through the core metadata module (keywords.py).
+  - `description`: the description home of every video: the XMP sidecar's
+    dc:description, read from the container's own tag while the sidecar has none
+    (description.py).
 
 Service `host.get_service("video_metadata")` (a SimpleNamespace):
     parse_nfo(text, roots=("movie", "tvshow", "episodedetails")) -> dict
@@ -21,17 +22,17 @@ Service `host.get_service("video_metadata")` (a SimpleNamespace):
     find_subtitles(names, stem) -> [parse_subtitle record, ...]
     srt_to_vtt(text) -> str
     SUBTITLE_EXTS  set of subtitle extensions
-    keywords.applies(rel) / .read(rel) / .write(rel, tree=, keywords=, hierarchies=)
+    description.applies(rel) / .read(rel) / .write(rel, text)
 """
 from types import SimpleNamespace
 
-from . import images, keywords, nfo, subtitles
+from . import description, images, nfo, subtitles
 
 MANIFEST = {
     "id":          "video_metadata",
     "name":        "Video metadata",
     "version":     "1.0.0",
-    "description": "Video metadata: .nfo files (read and write), artwork downloads, subtitles and keywords of video files.",
+    "description": "Video metadata: .nfo files (read and write), artwork downloads, subtitles and descriptions of video files.",
     "core":        False,
     "requires":    [],
     "pip":         [],
@@ -41,7 +42,7 @@ MANIFEST = {
 
 def make_service(host):
     """! @brief The `video_metadata` service object.
-    @param host  the module host (the keyword part looks services and media up on it)."""
+    @param host  the module host (the description part looks services and media up on it)."""
     return SimpleNamespace(
         parse_nfo=nfo.parse_nfo,
         build_nfo=nfo.build_nfo,
@@ -52,7 +53,7 @@ def make_service(host):
         find_subtitles=subtitles.find_subtitles,
         srt_to_vtt=subtitles.srt_to_vtt,
         SUBTITLE_EXTS=frozenset(subtitles.SUBTITLE_EXTS),
-        keywords=keywords.make(host),
+        description=description.make(host),
     )
 
 

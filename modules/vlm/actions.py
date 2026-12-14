@@ -119,7 +119,10 @@ def apply(fp, action):
         return False
     text = (client.call(prompt, bgr, "text") or "").strip()     # description
     if text:
-        c.update_file(fp, add={"description": text}, meta=meta)
+        # the description is the metadata module's: a new paragraph, once
+        ds = getattr(HOST.get_service("metadata"), "description", None)
+        if ds is not None:
+            ds.append(fp, text)
     return text
 
 

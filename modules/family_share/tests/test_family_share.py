@@ -134,8 +134,10 @@ def test_received_not_reshared():
     assert ("family/q/pic.jxl", p) in sc.desired(db, {"reshare_received": True}, tags=_Tags(db))
 
 
-def test_plan_transitions():
+def test_plan_transitions(monkeypatch):
     db = _mem_db()
+    stamps = {}
+    monkeypatch.setattr(sc, "META_STAMP", lambda rel: stamps.get(rel, ""))
     p = _peer(db, "p")
     _file(db, "a/1.jxl", tags=["t"])
     r = _rule(db, "share", "tag", "t", [p])
@@ -147,7 +149,7 @@ def test_plan_transitions():
     db.execute("UPDATE fs_outbox SET status='sent', sig=?, sha=?",
                (sc.desired(db, {}, tags=tg)[("a/1.jxl", p)][0], "sa/1.jxl"))
     assert sc.plan(db, {}, tags=tg) == {"new": 0, "changed": 0, "revoke": 0, "dropped": 0, "desired": 1}
-    db.execute("UPDATE files SET description='hello'")             # metadata changed -> resend
+    stamps["a/1.jxl"] = "edited"                                   # its sidecar changed -> resend
     assert sc.plan(db, {}, tags=tg)["changed"] == 1
     db.execute("UPDATE fs_outbox SET status='sent', sig=?", (sc.desired(db, {}, tags=tg)[("a/1.jxl", p)][0],))
     db.execute("INSERT INTO t_tags VALUES ('a/1.jxl', 'general:u', 0, 'general:u')")   # a new suggestion -> resend
@@ -450,6 +452,9 @@ def test_outbound_wire_is_ciphertext(client, app, peer, upload, monkeypatch, tmp
     opener = fc.Opener(peer["priv"], peer["my_pub"], json.loads(captured["data"]["env"]))
     inner = opener.open_meta(captured["data"]["meta"])
     assert inner["metadata"]["description"] == "SECRETCAPTION" and inner["folder"] == "trips/secret"
+    # the whole sidecar travels (sealed too), but for what stays this library's own
+    side = inner["metadata"]["sidecar"]
+    assert "SECRETCAPTION" in side and "mwg-coll" not in side and "cim:Data" not in side
     opener.open_file(io.BytesIO(captured["body"]), str(tmp_path / "plain"))
     with open(os.path.join(app.MEDIA_DIR, fn), "rb") as f:
         assert (tmp_path / "plain").read_bytes() == f.read()
@@ -877,3 +882,27 @@ def test_device_reupload_replaces_redacted_copy(client, app, phone, tmp_path):
         assert app._db().execute("SELECT COUNT(*) FROM fs_received WHERE origin_sha=?", (old_sha,)).fetchone()[0] == 0
     finally:
         client.post("/api/delete", json={"filename": new_fn})
+
+def test_received_sidecar_is_taken_exactly_but_local_parts_stay(client, app, peer, tmp_path):
+    """A sidecar from a peer becomes the copy's: an XMP property nothing in the app reads
+    arrives as it was; the copy keeps its own albums and module data, and the from: tag."""
+    side = ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" xmp:Label="Violet">'
+            '<dc:description><rdf:Alt><rdf:li xml:lang="x-default">from the sidecar</rdf:li></rdf:Alt>'
+            '</dc:description></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+    meta = {"tags": ["sea"], "description": "old field", "albums": ["Trip"], "sidecar": side}
+    inner = {"origin_sha": "side1", "origin_id": "other-instance", "folder": "sc",
+             "orig_name": "sc.png", "metadata": meta}
+    r = client.post("/api/family_share/inbound/push", headers=peer["headers"], content_type="multipart/form-data",
+                    data=_sealed(peer, inner, png_bytes(seed=931), tmp_path))
+    fn = r.get_json()["filename"]
+    try:
+        raw = app.xmp_import.resolve_xmp(os.path.join(app.MEDIA_DIR, fn))[0]
+        assert raw.get("Xmp.xmp.Label") == "Violet"
+        assert app.module_host.get_service("metadata").description.read(fn) == "from the sidecar"
+        assert "Trip" in app._file_albums(fn)
+        assert "general:from:sister" in _tag_texts(app, fn)
+    finally:
+        client.post("/api/delete", json={"filename": fn})

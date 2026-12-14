@@ -182,11 +182,28 @@ def _backoff(attempts):
     return min(3600.0, 60.0 * (2 ** max(0, attempts - 1)))
 
 
+## @property KEEP_LOCAL
+# Sidecar properties that are each library's own, never sent nor overwritten: the album
+# store (albums travel as names the share rules allow), modules' per-file data, and the
+# file's identity (xmpMM DocumentID).
+KEEP_LOCAL = ("Xmp.mwg-coll.*", "Xmp.cim.*", "Xmp.xmpMM.*")
+
+
 def register(host):
     global _loaded_check
     core = host.core
     log = host.logger
     _loaded_check = getattr(core, "module_loaded", None)
+
+    def _meta_stamp(rel_path):
+        """! @brief The sidecar's size and mtime: any metadata edit changes it."""
+        fp = host.safe_path(host.media_dir, rel_path)
+        try:
+            st = os.stat(os.path.splitext(fp)[0] + ".xmp") if fp else None
+        except OSError:
+            st = None
+        return f"{st.st_mtime_ns}:{st.st_size}" if st else ""
+    sc.META_STAMP = _meta_stamp
 
     def tr(key, **params):
         """! @brief This module's text `key` ("family_share.<key>" in locales/) in the request's
@@ -231,6 +248,9 @@ def register(host):
         rcols = {r["name"] for r in db.execute("PRAGMA table_info(fs_received)").fetchall()}
         if "replaces" not in rcols:
             db.execute("ALTER TABLE fs_received ADD COLUMN replaces TEXT DEFAULT '[]'")
+        # the sender's sidecar of a file whose ingest is still queued (applied when it lands)
+        if "sidecar" not in rcols:
+            db.execute("ALTER TABLE fs_received ADD COLUMN sidecar TEXT DEFAULT ''")
         db.commit()
         n = _assign_unowned(db)
         if n:
@@ -640,8 +660,24 @@ def register(host):
         log.warning(f"family_share {job['kind']} {job['rel_path']} -> peer {job['peer_id']} failed: {err}")
 
     def _metadata_for(facts, fp, albums):
-        meta = {"tags": list(facts.tags), "description": facts.description, "albums": albums}
-        if _cfg().get("share_regions", True):
+        """! @brief What a peer receives about a file: `sidecar`, the whole XMP sidecar but
+        what the share settings keep back (the album store, the boxes while
+        share_regions is off, this library's module data and the file's identity), which
+        the receiving server takes exactly; the albums the rules name; and, for the phone
+        app and servers from before sidecars travelled, the old fields (tags,
+        description, regions) read through their modules."""
+        drop = list(KEEP_LOCAL)
+        share_regions = _cfg().get("share_regions", True)
+        if not share_regions:
+            drop.append("Xmp.mwg-rs.*")
+        md = host.get_service("metadata")
+        meta = {"tags": list(facts.tags), "albums": albums}
+        if md is not None and getattr(md, "export_sidecar", None):
+            meta["sidecar"] = md.export_sidecar(fp, drop)
+        ds = getattr(md, "description", None)
+        if ds is not None:
+            meta["description"] = ds.get(facts.rel_path)
+        if share_regions:
             try:
                 meta["regions"] = core.read_metadata(fp).get("regions") or []
             except Exception as e:
@@ -766,7 +802,7 @@ def register(host):
     # -- inbound: deferred ingests finishing later --------------------------
     def _reconcile_deferred():
         db = host.db()
-        rows = db.execute("SELECT origin_sha, peer_id, queue_id, albums, replaces FROM fs_received "
+        rows = db.execute("SELECT origin_sha, peer_id, queue_id, albums, replaces, sidecar FROM fs_received "
                           "WHERE queue_id>0 AND rel_path=''").fetchall()
         for r in rows:
             q = db.execute("SELECT status, rel_path FROM upload_queue WHERE id=?", (r["queue_id"],)).fetchone()
@@ -779,15 +815,35 @@ def register(host):
                 _write(_drop)
             elif q["status"] == "done" and q["rel_path"]:
                 _finish_received(r["origin_sha"], r["peer_id"], q["rel_path"], sc._loads(r["albums"], []),
-                                 replaces=sc._loads(r["replaces"], []))
+                                 replaces=sc._loads(r["replaces"], []), sidecar=r["sidecar"] or "",
+                                 rtag=_received_tag(_peer(r["peer_id"], db) or {}))
 
-    def _finish_received(origin_sha, pid, rel_path, albums, duplicate=False, replaces=()):
+    def _apply_sidecar(rel_path, sidecar, rtag=""):
+        """! @brief The sender's sidecar becomes this copy's, exactly, but for what stays
+        this library's own (KEEP_LOCAL: its albums, module data, the file's identity);
+        the received-from tag is added back after."""
+        md = host.get_service("metadata")
+        if not sidecar or md is None or not getattr(md, "import_sidecar", None):
+            return
+        res = md.import_sidecar(rel_path, sidecar, keep=KEEP_LOCAL)
+        if not res.get("success"):
+            log.warning(f"family_share: sidecar of {rel_path}: {res.get('error')}")
+            return
+        tg = _tags()
+        if rtag and tg is not None:
+            tg.add(rel_path, [{"tag": rtag, "confirmed": True}])
+
+    def _finish_received(origin_sha, pid, rel_path, albums, duplicate=False, replaces=(),
+                         sidecar="", rtag=""):
         def _do():
             d = host.db()
-            d.execute("UPDATE fs_received SET rel_path=?, queue_id=0, duplicate=?, replaces='[]' "
-                      "WHERE origin_sha=? AND peer_id=?", (rel_path, 1 if duplicate else 0, origin_sha, pid))
+            d.execute("UPDATE fs_received SET rel_path=?, queue_id=0, duplicate=?, replaces='[]', "
+                      "sidecar='' WHERE origin_sha=? AND peer_id=?",
+                      (rel_path, 1 if duplicate else 0, origin_sha, pid))
             d.commit()
         _write(_do)
+        if not duplicate:
+            _apply_sidecar(rel_path, sidecar, rtag)
         for old_sha in replaces or ():
             try:
                 _retire_copy(pid, str(old_sha), rel_path)
@@ -998,11 +1054,13 @@ def register(host):
         if not ofp or not nfp or not os.path.exists(ofp) or not os.path.exists(nfp):
             return
         old = core.read_metadata(ofp); new = core.read_metadata(nfp)
-        desc = new.get("description") or old.get("description") or ""
         albums = core.file_albums(new_rel)
         albums += [a for a in core.file_albums(old_rel) if a not in albums]
-        merged = {"description": desc, "albums": albums,
+        merged = {"albums": albums,
                   "regions": new.get("regions") or old.get("regions") or []}
+        ds = getattr(host.get_service("metadata"), "description", None)
+        if ds is not None:                    # the new copy's caption, else the old one's
+            merged["description"] = ds.read(new_rel) or ds.read(old_rel)
         if new.get("flag") or old.get("flag"):
             merged["flag"] = new.get("flag") or old.get("flag")
         core.update_file(nfp, set=merged, meta=new)
@@ -1072,6 +1130,7 @@ def register(host):
             tags.append({"tag": rtag, "confirmed": True})
         ingest_meta = {"tags": tags, "description": str(meta.get("description") or ""),
                        "regions": meta.get("regions") or []}
+        sidecar = str(meta.get("sidecar") or "")
 
         db = host.db()
         row = db.execute("SELECT * FROM fs_received WHERE origin_sha=? AND peer_id=?",
@@ -1094,6 +1153,7 @@ def register(host):
                         if not res.get("success"):
                             raise RuntimeError(res.get("error") or "tags not written")
                     core.index_file(row["rel_path"], force=True)
+                    _apply_sidecar(row["rel_path"], sidecar, rtag)
                 except Exception as e:
                     log.error(f"family_share: metadata update on {row['rel_path']}: {e}")
                     return {"ok": False, "error": "metadata update failed"}, 500
@@ -1149,9 +1209,10 @@ def register(host):
             def _do():
                 d = host.db()
                 d.execute("INSERT OR REPLACE INTO fs_received(origin_sha, peer_id, origin_id, rel_path, "
-                          "queue_id, albums, received, duplicate, replaces) VALUES (?,?,?,?,?,?,?,?,?)",
+                          "queue_id, albums, received, duplicate, replaces, sidecar) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?)",
                           (origin_sha, peer["id"], origin_id, rel, qid, json.dumps(albums), now,
-                           1 if dup else 0, json.dumps(replaces)))
+                           1 if dup else 0, json.dumps(replaces), sidecar if qid else ""))
                 d.commit()
             _write(_do)
 
@@ -1160,7 +1221,8 @@ def register(host):
             dup = bool(payload.get("duplicate"))
             _insert(rel, 0, dup)
             if rel:
-                _finish_received(origin_sha, peer["id"], rel, albums, dup, replaces=replaces)
+                _finish_received(origin_sha, peer["id"], rel, albums, dup, replaces=replaces,
+                                 sidecar=sidecar, rtag=rtag)
             core.audit("family_share_receive", f"peer={peer['name']!r} file={rel!r} duplicate={dup}")
             return {"ok": True, "stored": not dup, "duplicate": dup, "filename": rel}, 200
         if outcome == "failed":

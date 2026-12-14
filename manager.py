@@ -65,7 +65,6 @@ import exif_import, exif_export
 import xmp_import, xmp_export
 import iptc_import
 import mwg_fields
-import mwg_sync
 try:
     import rawpy
 except Exception:
@@ -943,41 +942,32 @@ except Exception as _e:
     access_logger.error(f"restore: {_e}")
 _init_db()
 
-def _upsert_file(rel_path, mtime, width, height, sha256, phash8, phash32, description):
-    """! @brief Insert or update a file's core row (tags live in the tagging module's table)."""
+def _upsert_file(rel_path, mtime, width, height, sha256, phash8, phash32):
+    """! @brief Insert or update a file's core row (tags live in the tagging module's
+    table; the description column is the metadata module's mirror, filled on file.indexed)."""
     _db().execute("""
-        INSERT INTO files(rel_path,mtime,width,height,sha256,phash8,phash32,description)
-        VALUES(?,?,?,?,?,?,?,?)
+        INSERT INTO files(rel_path,mtime,width,height,sha256,phash8,phash32)
+        VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(rel_path) DO UPDATE SET
             mtime=excluded.mtime, width=excluded.width, height=excluded.height,
-            sha256=excluded.sha256, phash8=excluded.phash8, phash32=excluded.phash32,
-            description=excluded.description
-    """, (rel_path, mtime, width, height, sha256, phash8, phash32, description))
+            sha256=excluded.sha256, phash8=excluded.phash8, phash32=excluded.phash32
+    """, (rel_path, mtime, width, height, sha256, phash8, phash32))
     _db().commit()
 
 _norm_date_literal, _clamp_box, _iou_center = common.norm_date_literal, common.clamp_box, common.iou_center
 _coerce_bgr3, _table_exists, _getmtime_loose = common.coerce_bgr, common.table_exists, common.getmtime_loose
 
 def _merge_meta(cur, inc):
-    """! @brief Fold an incoming metadata packet into a file's current metadata
-    (the same image fetched from several sites). No I/O. Tags are not merged here:
-    the caller hands the packet's tags to the tagging service.
-    @param cur  current metadata (description / regions).
+    """! @brief Fold an incoming packet's regions into a file's current metadata (the
+    same image fetched from several sites). No I/O. Tags and the description are not
+    merged here: the caller hands them to the tagging and metadata services.
+    @param cur  current metadata (regions).
     @param inc  incoming packet.
-    @return (description, regions, changed).
+    @return (regions, changed).
     """
-    desc = (cur.get("description") or "").strip()
-    add  = (inc.get("description") or "").strip()
-    # A blurb already contained is not added again; a longer one is appended.
-    if add and add not in desc:
-        desc = (desc + "\n\n" + add) if desc else add
-
     # Regions only fill an empty slot: same bytes, same geometry.
     regions = cur.get("regions") or list(inc.get("regions") or [])
-
-    changed = (desc != (cur.get("description") or "").strip()
-               or regions != (cur.get("regions") or []))
-    return desc, regions, changed
+    return regions, regions != (cur.get("regions") or [])
 
 def _free_store_path(store_path: str) -> str:
     """! @brief The first free '<base>_<n><ext>' beside an occupied path (sidecars count)."""
@@ -1015,11 +1005,20 @@ def _merge_into_existing(rel_path, meta):
 
     changed = False
     try:
-        desc, regions, changed = _merge_meta(cur, meta)
+        regions, changed = _merge_meta(cur, meta)
         if changed:
-            update_file(fp, set={"description": desc, "regions": regions}, meta=cur)
+            update_file(fp, set={"regions": regions}, meta=cur)
     except Exception as e:
         access_logger.error(f"dup merge: write failed for {rel_path}: {e}")
+    # a blurb the file already holds is not added again; a new one becomes a paragraph
+    ds = getattr(module_host.get_service("metadata"), "description", None) \
+        if str(meta.get("description") or "").strip() else None
+    if ds is not None:
+        try:
+            if ds.append(rel_path, meta["description"]).get("changed"):
+                changed = True
+        except Exception as e:
+            access_logger.error(f"dup merge: description failed for {rel_path}: {e}")
     tg = module_host.get_service("tagging") if meta.get("tags") else None
     if tg is not None:
         try:
@@ -1486,10 +1485,11 @@ def _files_where(search: str, folder: str = '', album: str = '', recursive: bool
     p += fp
     if text:
         like = f"%{text}%"
-        # modules match the free text in fields of their own (register_text_match)
+        # modules match the free text in fields of their own (register_text_match): the
+        # description is the metadata module's
         msql, mp = module_host.text_match_clauses(text)
-        clauses.append("(" + " OR ".join(["rel_path LIKE ?", "description LIKE ?"] + msql) + ")")
-        p += [like, like] + mp
+        clauses.append("(" + " OR ".join(["rel_path LIKE ?"] + msql) + ")")
+        p += [like] + mp
     where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where_sql, p, text, structured
 
@@ -1770,13 +1770,12 @@ def _query_files(search: str, offset: int, limit: int,
 
     vcols = "".join(f", {v} AS _sk{i}" for i, (_k, v, *_r) in enumerate(spec))
     rows = _db().execute(
-        f"SELECT rel_path, description, width, height{vcols} "
+        f"SELECT rel_path, width, height{vcols} "
         f"FROM files{where_sql} "
         f"ORDER BY {order_sql} LIMIT ? OFFSET ?", (*p, *order_p, limit, file_offset)).fetchall()
     batch = []
     for r in rows:
         batch.append({"kind": "image", "filename": r["rel_path"],
-                      "description": r["description"] or "",
                       "width": r["width"] or 0, "height": r["height"] or 0})
     # module fields from the registered file enrichers
     module_host.enrich_file_rows(_db(), batch)
@@ -2178,7 +2177,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
         img = read_jxl(abs_path)
 
         if img is None:
-            # Undecodable: a stub row; its sidecar (description, albums) still counts.
+            # Undecodable: a stub row; its sidecar (albums) still counts.
             try:
                 _smeta = read_metadata(abs_path) or {}
             except Exception:
@@ -2186,8 +2185,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
             dates, kind = _dates(" (stub)"), _kind()
 
             def apply_stub():
-                _upsert_file(rel_path, mtime, 0, 0, sha, None, None,
-                             _smeta.get('description') or '')
+                _upsert_file(rel_path, mtime, 0, 0, sha, None, None)
                 try:
                     _sync_album_cache(rel_path, _smeta.get('albums') or [])
                     _db().commit()
@@ -2244,7 +2242,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
             row["page_count"] = int(meta['page_count'])
 
         def apply():
-            _upsert_file(rel_path, mtime, w, h, sha, ph8, ph32, meta['description'])
+            _upsert_file(rel_path, mtime, w, h, sha, ph8, ph32)
             if dates is not None:
                 try:
                     _store_dates(rel_path, dates)
@@ -2426,19 +2424,6 @@ def _read_mm_tag(xmp_path, tag):
         access_logger.warning(f"_read_mm_tag({tag}) {xmp_path}: {e}")
         return None
 
-## @brief xmp:MetadataDate - XMP Basic's "when this resource's metadata last changed".
-# write_metadata stamps it; a sidecar carrying it was written by a metadata-aware
-# program (this app, Lightroom, Bridge...) that already folded the file's EXIF / IPTC /
-# XP copies into dc:description, so those copies are not read over it.
-# A bare sidecar (exiv2 seeding one for an EXIF edit of a JXL) has none.
-_METADATA_DATE = "Xmp.xmp.MetadataDate"
-_XMP_BASIC_NS = "http://ns.adobe.com/xap/1.0/"
-
-def _mwg_sync_on():
-    """! @brief Keep EXIF / IPTC / XP / embedded-XMP copies of description and keywords
-    in step with the sidecar (setting metadata_mwg_sync, default on)."""
-    v = state.get("metadata_mwg_sync", True)
-    return str(v).strip().lower() not in ("0", "false", "no", "off", "")
 
 def _document_id(path):
     """! @brief A file's xmpMM:DocumentID (media file or sidecar path), or None."""
@@ -2925,58 +2910,6 @@ def _set_compressed_bpp(filepath: str, width: int | None = None,
     except Exception as e:
         access_logger.warning(f"_set_compressed_bpp {filepath}: {e}")
 
-def _exif_description(filepath: str) -> str:
-    """! @brief EXIF ImageDescription, or ''."""
-    try:
-        edata = exif_import.read_exif(filepath)
-        for grp in edata.get("groups", []):
-            for f in grp.get("fields", []):
-                if f.get("name") == "ImageDescription" and f.get("present"):
-                    ev = f.get("raw")
-                    return str(ev).strip() if ev else ""
-    except Exception as e:
-        access_logger.warning(f"EXIF ImageDescription read {filepath}: {e}")
-    return ""
-
-def _read_xp_fields(filepath: str) -> dict:
-    """! @brief The Windows XP EXIF tags present: title, comment, author, keywords, subject."""
-    out = {}
-    names = {"XPTitle": "title", "XPComment": "comment", "XPAuthor": "author",
-             "XPKeywords": "keywords", "XPSubject": "subject"}
-    try:
-        edata = exif_import.read_exif(filepath)
-        for grp in edata.get("groups", []):
-            for f in grp.get("fields", []):
-                key = names.get(f.get("name"))
-                if key and f.get("present"):
-                    v = f.get("raw")
-                    if v not in (None, ""):
-                        out[key] = str(v).strip()
-    except Exception as e:
-        access_logger.warning(f"XP fields read {filepath}: {e}")
-    return out
-
-def _ingest_xp(filepath: str, desc: str) -> tuple[str, dict | None]:
-    """! @brief Fold the Windows XP EXIF comment into the description (XPKeywords are
-    keywords: the metadata module's keyword contract reads them).
-    @return (description, provenance or None).
-    """
-    xp = _read_xp_fields(filepath)
-    if not xp:
-        return desc, None
-
-    if not desc and xp.get("comment"):
-        desc = xp["comment"]
-
-    prov = {}
-    if xp.get("comment"):
-        prov["XPComment"] = xp["comment"]
-    if xp.get("subject"):
-        prov["XPSubject"] = xp["subject"]
-    xp_prov = {"xp": prov} if prov else None
-
-    return desc, xp_prov
-
 def _regions_overlap(a: dict, b: dict, iou_thresh: float = 0.5,
                      center_thresh: float = 0.04) -> bool:
     """! @brief True when two centre-form boxes are the same region (close centres or IoU)."""
@@ -3098,34 +3031,23 @@ def set_file_data(rel_path: str, key: str, value) -> dict:
             obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)})
 
 def read_metadata(filepath: str) -> dict:
-    """! @brief Everything known about a file: description, regions and folded XMP /
-    EXIF fields (EXIF only when there is no XMP); `file_data` is the decoded Xmp.cim.Data
-    object (per-file module data). Fields a module owns (keywords and so tags, ...) are
-    not read here: that module reads its own.
+    """! @brief Everything known about a file: regions and folded XMP fields;
+    `file_data` is the decoded Xmp.cim.Data object (per-file module data). Fields a
+    module owns are not read here: that module reads its own (keywords and so tags:
+    the tagging module; the description: the metadata module's `description` service).
     """
     try:
-        desc, regions = "", []
+        regions = []
         xmp_path = os.path.splitext(filepath)[0] + '.xmp'
-        xmp, xmp_source, xmp_xml = xmp_import.resolve_xmp(filepath)
+        xmp, _xmp_source, _xmp_xml = xmp_import.resolve_xmp(filepath)
 
         if not xmp:
-            xdesc = _exif_description(filepath)
-            emb = mwg_sync.embedded_values(filepath)
-            if not xdesc:
-                xdesc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
-            xdesc, xprov = _ingest_xp(filepath, xdesc)
-            return {"description": xdesc,
-                    "artist": "", "language": "",
+            return {"artist": "", "language": "",
                     "event": "", "catalog_sets": "",
                     "ai_generated": False, "model_age": None, "persons": "",
                     "genre": "", "alt_of": "", "page_count": None,
                     "albums": [], "file_data": {},
-                    "regions": [], "analysis": xprov, "flag": None, "pose": None}
-
-        # A reconciled sidecar (xmp:MetadataDate) already holds what the file's own
-        # EXIF / IPTC / XP copies said; they are only read for files without one.
-        reconciled = bool(xmp_source and _METADATA_DATE in xmp
-                          and os.path.abspath(xmp_source) == os.path.abspath(xmp_path))
+                    "regions": [], "analysis": None, "flag": None, "pose": None}
 
         try:
             acd_regions = xmp_import.read_acdsee_regions(filepath)
@@ -3144,41 +3066,11 @@ def read_metadata(filepath: str) -> dict:
             dos_regions,
         )
 
-        try:
-            xml = xmp_xml
-            if not xml and os.path.exists(xmp_path):
-                xml = _read_text_loose(xmp_path) or ""
-            if xml:
-                m = re.search(r'<dc:description>\s*<rdf:Alt>\s*<rdf:li[^>]*>(.*?)</rdf:li>',
-                              xml, re.DOTALL)
-                if m:
-                    extracted = saxutils.unescape(m.group(1).strip())
-                    if extracted:
-                        desc = extracted
-        except Exception:
-            pass
-
-        xprov = None
-        if not reconciled:
-            if not desc:
-                desc = _exif_description(filepath)
-            emb = mwg_sync.embedded_values(filepath)
-            if not desc:
-                desc = str(emb["sources"].get(mwg_sync.IPTC_CAPTION) or "").strip()
-            desc, xprov = _ingest_xp(filepath, desc)
         analysis = _read_analysis_from_xmp(xmp_path)
-        if xprov:
-            analysis = {**(analysis or {}), **xprov}
 
         acd_event, acd_catsets = "", ""
         try:
             acd = xmp_import.folded_values(filepath)
-            if acd.get("description"):
-                fold_desc = acd["description"]
-                if not desc:
-                    desc = fold_desc
-                elif fold_desc not in desc:
-                    desc = f"{desc}\n{fold_desc}".strip()
             acd_event = acd.get("event") or ""
             acd_catsets = ", ".join(acd.get("catalog_sets") or [])
         except Exception as e:
@@ -3247,7 +3139,7 @@ def read_metadata(filepath: str) -> dict:
             access_logger.warning(f"album fold {filepath}: {e}")
             albums = []
 
-        return {"description": desc, "regions": regions,
+        return {"regions": regions,
                 "artist": artist, "language": language,
                 "event": acd_event, "catalog_sets": acd_catsets,
                 "ai_generated": ai_generated, "model_age": model_age,
@@ -3260,7 +3152,7 @@ def read_metadata(filepath: str) -> dict:
                 "pose": _read_pose_from_xmp(xmp_path)}
     except Exception as e:
         access_logger.error(f"read_metadata {filepath}: {e}")
-        return {"description": "", "regions": [],
+        return {"regions": [],
                 "artist": "", "language": "",
                 "event": "", "catalog_sets": "",
                 "ai_generated": False, "model_age": None, "persons": "",
@@ -3538,14 +3430,13 @@ def _album_list() -> list:
     return out
 
 # Properties write_metadata rebuilds on each write; everything else in a
-# sidecar (dc:subject and mwg-kw keywords included) is carried over verbatim.
+# sidecar (dc:description, dc:subject and mwg-kw keywords, xmp:MetadataDate: the
+# metadata module's) is carried over verbatim.
 _XMP_DC_NS = "http://purl.org/dc/elements/1.1/"
 _XMP_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 def _xmp_owned(ns: str, local: str) -> bool:
     """! @brief True for a sidecar property write_metadata rebuilds (not carried over)."""
     return (ns in (_MWG_RS_NS, _MWG_COLL_NS) or ns == _MM_NS
-            or (ns == _XMP_DC_NS and local == "description")
-            or (ns == _XMP_BASIC_NS and local == "MetadataDate")
             or (ns == _PRISM_NS and local == "PageCount"))
 
 def _foreign_xmp_xml(xmp_path: str) -> str:
@@ -3622,14 +3513,15 @@ def _settle_obb(filepath, regions):
         b.pop("angle", None)
     return regions
 
-def write_metadata(filepath: str, description: str, regions: list,
+def write_metadata(filepath: str, regions: list,
                    analysis: dict | None = None, flag: dict | None = None,
                    pose: dict | None = None, page_count: int | None = None,
                    albums: list | None = None, anim_delays: dict | None = None) -> bool:
     """! @brief Write a file's whole metadata packet to its sidecar and DB row.
     Low-level: everything else goes through update_file(). Keywords (dc:subject, mwg-kw)
-    are not written here: the sidecar rewrite carries them (the keyword contract of the
-    metadata modules writes them).
+    and the description (dc:description) are not written here: the sidecar rewrite
+    carries them (the keyword and description contracts of the metadata modules write
+    them).
     @param pose    {"clear": True} deletes the skeleton; None keeps it.
     @param albums  None keeps membership; a list (even []) replaces it.
     @return True on success; failures are recorded for the UI.
@@ -3657,14 +3549,8 @@ def write_metadata(filepath: str, description: str, regions: list,
             pose = _read_pose_from_xmp(xmp_path)
         if anim_delays is None:
             anim_delays = _read_anim_delays_from_xmp(xmp_path)
-        esc = saxutils.escape
-        desc_x = (f'<dc:description><rdf:Alt>'
-                  f'<rdf:li xml:lang="x-default">{esc(description)}</rdf:li>'
-                  f'</rdf:Alt></dc:description>') if description else ""
         reg_x, reg_ns = _build_mwg_regions_xml(regions)
         mm_x = ""
-        stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-        meta_date = f'<xmp:MetadataDate>{stamp}</xmp:MetadataDate>'
         if analysis:
             mm_x += f'<mm:analysis>{_b64dump(analysis)}</mm:analysis>'
         flag_on = bool(flag and (flag.get("delete") or flag.get("reason")))
@@ -3688,9 +3574,9 @@ def write_metadata(filepath: str, description: str, regions: list,
                f'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
                f'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
                f'<rdf:Description rdf:about="" '
-               f'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="{_XMP_BASIC_NS}"'
+               f'xmlns:dc="http://purl.org/dc/elements/1.1/"'
                f'{reg_ns}{mm_ns}{prism_ns}{coll_ns}>'
-               f'{desc_x}{meta_date}{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
+               f'{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
                f'</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
         _xmp_dir = os.path.dirname(xmp_path) or "."
         _fd, _tmp_xmp = tempfile.mkstemp(suffix=".xmp.tmp", dir=_xmp_dir)
@@ -3707,19 +3593,6 @@ def write_metadata(filepath: str, description: str, regions: list,
                     os.remove(_tmp_xmp)
                 except OSError:
                     pass
-        # Every other copy of the description is kept in step, so none brings back a
-        # value cleared here: the sidecar's own (ACDSee, Camera Raw, ...) always, the
-        # ones inside the media file (EXIF / IPTC / XP / embedded XMP) per setting.
-        # Keyword copies are left alone (None): the keyword contract syncs them.
-        res = mwg_sync.sync_sidecar_copies(filepath, None, description)
-        if res["written"] or res["deleted"]:
-            access_logger.info(f"sidecar copies {filepath}: wrote {res['written']} "
-                               f"deleted {res['deleted']}")
-        if _mwg_sync_on():
-            res = mwg_sync.sync_embedded(filepath, None, description)
-            if res["written"] or res["deleted"]:
-                access_logger.info(f"MWG sync {filepath}: wrote {res['written']} "
-                                   f"deleted {res['deleted']}")
         rel = _rel(filepath)
         unconf = sum(1 for r in regions if not r.get('confirmed', True))
         analysis_txt = json.dumps(analysis) if analysis else ''
@@ -3728,9 +3601,9 @@ def write_metadata(filepath: str, description: str, regions: list,
         def _write_row():
             db = _db()
             db.execute(
-                "UPDATE files SET description=?, unconfirmed_count=?, "
+                "UPDATE files SET unconfirmed_count=?, "
                 "autotag_done=1, analysis=?, flagged_delete=?, flag_reason=? WHERE rel_path=?",
-                (description, unconf, analysis_txt, fd, fr, rel))
+                (unconf, analysis_txt, fd, fr, rel))
             if page_count is not None:
                 try:
                     db.execute("UPDATE files SET page_count=? WHERE rel_path=?",
@@ -3807,7 +3680,9 @@ def metadata_failures() -> list:
 # It knows how a change reaches the file (sidecar, EXIF, XMP, a kind's own
 # writer), mirrors it into the DB, logs it, and fires the caches / events.
 # dont_write=True keeps data in the DB only (embeddings, caches, flags). --
-FILE_FIELDS = ("description", "regions", "analysis", "flag", "pose",
+# (a description is no core field: update_file(set={"description": ...}) reaches the
+# writer the metadata module registers for it, see register_metadata_writer)
+FILE_FIELDS = ("regions", "analysis", "flag", "pose",
                "page_count", "albums", "anim_delays")
 _FILE_LIST_FIELDS = ("regions", "albums")
 _metadata_writers = {}  # media kind -> (writer, owned field names, claims)
@@ -3818,8 +3693,12 @@ _IDENT_OK = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 def register_metadata_writer(kind: str, fn, fields=(), claims=None) -> None:
     """! @brief Route update_file(set=...) for a media kind to a module's writer.
+    @param kind    a media kind, or "*": the writer of every file no other writer
+                   takes (by kind or claim).
     @param fn      fn(rel, abs_path, fields, dont_write) -> falsy when the file is
-                   unknown, else True or a dict of extra result keys.
+                   unknown, else True or a dict of extra result keys ("success": False
+                   fails the update; "unchanged": [field, ...] the fields that already
+                   held the value, left out of "changed" and the change event).
     @param fields  the fields the writer owns; everything else takes the normal path.
     @param claims  fn(rel) -> bool for files the extension can't place (a .txt book).
     """
@@ -3849,6 +3728,9 @@ def _metadata_writer_for(rel):
                 return fn, owned
         except Exception:
             pass
+    w = _metadata_writers.get("*")
+    if w:
+        return w[0], w[1]
     return None, frozenset()
 
 
@@ -3886,10 +3768,6 @@ def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
             val = list(val or []) + list(add)
         elif name == "albums":
             val = list(val or []) + [a for a in add if a not in (val or [])]
-        elif name == "description":
-            cur_d, add_d = (val or "").strip(), str(add or "").strip()
-            if add_d and add_d not in cur_d:
-                val = f"{cur_d}\n\n{add_d}" if cur_d else add_d
         else:
             raise ValueError(f"update_file: cannot add to {name}")
     if remove is not None and remove is not False:
@@ -3901,23 +3779,11 @@ def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
                 val = [r for i, r in enumerate(val or []) if i not in gone]
         elif name == "albums":
             val = [a for a in (val or []) if a not in set(remove)]
-        elif name == "description":
-            val = ""
         elif name == "pose":
             val = {"clear": True}
         else:  # analysis / flag / page_count / anim_delays
             val = {} if name in ("analysis", "flag", "anim_delays") else None
     return val
-
-
-def _mirror_exif_db(rel, db_cols):
-    """! @brief Mirror the files columns an EXIF write reports (description)."""
-    db = _db()
-    for col, val in (db_cols or {}).items():
-        if col not in _EXIF_DB_COLUMNS:
-            continue
-        db.execute(f"UPDATE files SET {_ident(col)}=? WHERE rel_path=?",
-                   ("" if val is None else str(val), rel))
 
 
 def _describe_rows(target, key, where) -> str:
@@ -3993,11 +3859,12 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
     @param target      rel or abs path, or a list of them.
     @param set         {field: value} replacing file fields; the columns to upsert
                        for a module table.
-    @param add         regions (appended), albums (union), description (new paragraph).
-                       Tags are not a file field: the tagging service / feature writes them.
+    @param add         regions (appended), albums (union). Tags and the description
+                       are no core fields: the tagging service and the metadata
+                       service's `description` (append / clear) write them.
     @param remove      albums (names), regions (indices or fn(region) -> True),
-                       description / pose / flag / analysis / page_count /
-                       anim_delays (True clears); True deletes a module-table row.
+                       pose / flag / analysis / page_count / anim_delays (True
+                       clears); True deletes a module-table row.
     @param exif        {Tag: value}; None deletes the tag.
     @param xmp         {"ns.Prop": value}.
     @param patch       {container: {key: value}} for any registered container: "exif" and
@@ -4088,16 +3955,26 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
         result = {"success": True, "changed": changed}
 
         # a kind's writer takes the set= fields it owns
-        kind_writer, owned = _metadata_writer_for(rel) if set else (None, frozenset())
+        kind_writer, owned = _metadata_writer_for(rel) if (set or add or remove) else (None, frozenset())
+        theirs = [k for k in list(add) + list(remove) if k in owned]
+        if theirs:
+            raise ValueError(f"update_file: {theirs} belong to a module's writer: set= them, or "
+                             f"use that module's service (a description: metadata.description)")
         mine = {k: v for k, v in set.items() if k in owned} if kind_writer else {}
         if mine:
             out = kind_writer(rel, fp, mine, dont_write)
             if not out:
                 return {"success": False, "changed": [], "error": _tr("errors.file_not_found")}
             if isinstance(out, dict):
-                result.update({k: v for k, v in out.items() if k not in ("success", "changed")})
-            changed += list(mine)
+                if out.get("success") is False:
+                    return {"success": False, "changed": changed,
+                            "error": out.get("error") or _tr("errors.metadata_write_failed")}
+                result.update({k: v for k, v in out.items()
+                               if k not in ("success", "changed", "unchanged")})
+            same = (out.get("unchanged") or ()) if isinstance(out, dict) else ()
+            changed += [k for k in mine if k not in same]
             set = {k: v for k, v in set.items() if k not in mine}
+            mine = {k: v for k, v in mine.items() if k not in same}
 
         fields = [f for f in FILE_FIELDS if f in set or f in add or f in remove]
         unknown = [f for f in list(set) + list(add) + list(remove) if f not in FILE_FIELDS]
@@ -4131,11 +4008,9 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
             if force and not dont_write and "sidecar" not in changed:
                 changed.append("sidecar")
             if any(f in changed for f in fields) or (force and not dont_write):
-                desc = new.get("description", cur.get("description") or "")
                 regions = new.get("regions", cur.get("regions") or [])
                 if dont_write:
-                    sets = {"description": desc,
-                            "unconfirmed_count": sum(1 for r in regions if not r.get("confirmed", True))}
+                    sets = {"unconfirmed_count": sum(1 for r in regions if not r.get("confirmed", True))}
                     if "analysis" in new:
                         sets["analysis"] = json.dumps(new["analysis"]) if new["analysis"] else ""
                     if "flag" in new:
@@ -4150,7 +4025,7 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
                         _sync_album_cache(rel, new["albums"])
                 else:
                     ok = write_metadata(
-                        fp, desc, regions,
+                        fp, regions,
                         analysis=new.get("analysis"), flag=new.get("flag"),
                         pose=new.get("pose"), page_count=new.get("page_count"),
                         albums=new.get("albums"), anim_delays=new.get("anim_delays"))
@@ -4175,7 +4050,6 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
             if not res.get("success"):
                 result.update(success=False, error=res.get("error") or "exif write failed")
                 return result
-            _mirror_exif_db(rel, res.get("db"))
             touched = [w["tag"].split(".")[-1] for w in res.get("written", [])] + \
                       [d.split(".")[-1] for d in res.get("deleted", [])]
             touched = [t for t in touched if t != "ImageHistory"]
@@ -4234,7 +4108,7 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
             _db().commit()
         if changed:
             _meta_cache_drop(rel)
-            if (exif or xmp or patch or fields) and not dont_write and 'module_host' in globals():
+            if (exif or xmp or patch or fields or mine) and not dont_write and 'module_host' in globals():
                 module_host.emit("file.metadata_changed", rel_path=rel, abs_path=fp,
                                  fields=list(changed))
         return result
@@ -4840,9 +4714,6 @@ def static_asset(filename):
     mime = "text/css" if filename.endswith(".css") else "application/javascript"
     return send_file(fp, mimetype=mime)
 
-# Columns an EXIF field may mirror into. Interpolated into SQL: keep this a fixed allowlist.
-_EXIF_DB_COLUMNS = {"description"}
-
 def _resolve_media(filename):
     """! @brief A rel path under MEDIA_DIR. @return (abs_path, None) or (None, (json, status))."""
     if not filename:
@@ -5116,11 +4987,20 @@ _CORE_SEARCH_HELP = [
     ("sem:<text>", "semantic search by image embedding (embedding module)"),
 ]
 
-@app.route("/api/info")
-def api_info():
+def _search_catalog() -> list:
+    """! @brief Every search token the gallery understands right now: the core's and each
+    registered module's ({token, help, source}), the help in the user's language."""
     filters = [{"token": t, "help": h, "source": "core"} for t, h in _CORE_SEARCH_HELP]
     for prefix, meta in sorted(module_host.search_help.items()):
-        filters.append({"token": prefix + "...", "help": meta["help"], "source": meta["module_id"] or "module"})
+        # a module's help in the user's language: "<module>.search_types.<prefix>"
+        hlp = _tr(f"{_module_ns(meta['module_id'])}search_types.{_kid(prefix.rstrip(':'))}", meta["help"]) \
+            if meta["module_id"] and has_request_context() else meta["help"]
+        filters.append({"token": prefix + "...", "help": hlp, "source": meta["module_id"] or "module"})
+    return filters
+
+@app.route("/api/info")
+def api_info():
+    filters = _search_catalog()
     sections = [
         {"id": "search", "title": "Search filters",
          "description": "Type these in the gallery search box; combine freely.",
@@ -6477,7 +6357,10 @@ def _run_upload():
 
             meta = _form_metadata(rel_path)
             try:
-                up = {"description": meta.get("description", ""), "regions": meta.get("regions", [])}
+                up = {"regions": meta.get("regions", [])}
+                if str(meta.get("description") or "").strip():
+                    # only one the uploader sent: the file's own caption is kept otherwise
+                    up["description"] = str(meta["description"])
                 if anim_delays:
                     up["anim_delays"] = anim_delays
                 albums = [str(a) for a in (meta.get("albums") or []) if str(a).strip()]
@@ -6490,7 +6373,7 @@ def _run_upload():
                     f"upload: metadata write failed for {rel_path}: {e}; "
                     f"ingesting file without sidecar metadata")
                 try:
-                    update_file(store_path, set={"description": "", "regions": [],
+                    update_file(store_path, set={"regions": [],
                                                  **({"anim_delays": anim_delays} if anim_delays else {})},
                                 force=True)
                 except Exception as e2:
@@ -7548,6 +7431,89 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None,
     module_host.emit("file.renamed", old_rel=rel_path, new_rel=new_rel)
     return True, ""
 
+def _copy_file(rel_path: str, new_rel: str, content: str | None = None) -> tuple[bool, str]:
+    """! @brief Copy a library file to a new rel_path with everything it carries: the
+    media file (or `content` in its place: a re-encode, an upscale), and its sidecars and
+    same-stem relatives copied as they are, so all its metadata comes along whatever it
+    is. The copy is a new file: its sidecar loses the source's xmpMM:DocumentID (it gets
+    its own). Then it is indexed, and modules with per-file rows of their own (owner,
+    quota) hear file.copied(old_rel, new_rel).
+    @param content  a file that becomes the copy's media file (moved in); new_rel takes
+                    its extension. Its embedded metadata is the caller's to fill.
+    @return (ok, error)."""
+    old_path = get_safe_path(MEDIA_DIR, rel_path)
+    if not old_path or not os.path.exists(old_path):
+        return False, "not found"
+    new_rel = str(new_rel or "").replace("\\", "/").strip("/")
+    new_path = get_safe_path(MEDIA_DIR, new_rel) if new_rel else None
+    if not new_path:
+        return False, "rejected target"
+    if content is not None:
+        if not os.path.isfile(content):
+            return False, "replacement missing"
+        if os.path.splitext(content)[1].lower() != os.path.splitext(new_path)[1].lower():
+            return False, "replacement extension differs from the target"
+    elif os.path.splitext(old_path)[1].lower() != os.path.splitext(new_path)[1].lower():
+        return False, "extension must not change"
+    if os.path.exists(new_path) or os.path.exists(os.path.splitext(new_path)[0] + ".xmp"):
+        return False, "target exists"
+    os.makedirs(os.path.dirname(new_path), exist_ok=True)
+    ob, nb = os.path.splitext(old_path)[0], os.path.splitext(new_path)[0]
+    try:
+        for ext in mt.related_exts(old_path):
+            src, dst = ob + ext, nb + ext
+            if src == old_path or not os.path.exists(src) or os.path.exists(dst):
+                continue
+            shutil.copy2(os.path.realpath(src), dst)    # a tier link: its object's bytes
+        if content is not None:
+            shutil.move(content, new_path)
+        else:
+            shutil.copy2(os.path.realpath(old_path), new_path)
+    except OSError as e:
+        return False, str(e)
+    new_rel = _rel(new_path)
+    _purge_file_everywhere(new_rel)                     # rows left by a file deleted earlier
+    if os.path.exists(nb + ".xmp") and _document_id(nb + ".xmp"):
+        update_file(new_rel, xmp={"Xmp.xmpMM.DocumentID": None}, history=False)
+    if mt.is_library_file(new_path) and not _index_file(new_rel, force=True):
+        access_logger.warning(f"_copy_file: indexing {new_rel} failed")
+    module_host.emit("file.copied", old_rel=rel_path, new_rel=new_rel)
+    return True, ""
+
+def _rebuild_sidecar(rel_path: str) -> dict:
+    """! @brief Replace a file's sidecar with a fresh one rebuilt from what the library
+    still holds about it (a sidecar that can't be read or repaired). Modules that mirror
+    data kept in the sidecar answer sidecar.rebuild(rel_path) - before it is removed -
+    with fn() restoring their own part afterwards (the tagging module its tags, the
+    metadata module the description and what the file itself carries); the core
+    restores the album membership. The caller keeps a backup of the old one.
+    @return the update_file result of the rewrite, plus "restore_errors"."""
+    fp = get_safe_path(MEDIA_DIR, rel_path)
+    if not fp or not os.path.exists(fp):
+        return {"success": False, "changed": [], "error": _tr("errors.file_not_found")}
+    rel = _rel(fp)
+    restores = [r for r in module_host.emit("sidecar.rebuild", rel_path=rel) if callable(r)]
+    albums = _file_albums(rel)
+    side = os.path.splitext(fp)[0] + ".xmp"
+    try:
+        if os.path.exists(side):
+            os.remove(side)
+    except OSError as e:
+        return {"success": False, "changed": [], "error": str(e)}
+    res = update_file(rel, set={"albums": albums}, force=True)
+    if not res.get("success"):
+        return res
+    errors = []
+    for fn in restores:
+        try:
+            out = fn()
+            if isinstance(out, dict) and not out.get("success", True):
+                errors.append(str(out.get("error") or "?"))
+        except Exception as e:
+            access_logger.error(f"rebuild_sidecar {rel}: a restore failed: {e}")
+            errors.append(f"{type(e).__name__}: {e}")
+    return {**res, "restore_errors": errors}
+
 def _move_folder(src_rel: str, dst_rel: str) -> dict:
     """! @brief Move (or rename) a whole folder: every file in it lands at the same place
     under dst_rel. Library files and module kinds (books, music, ...) go through
@@ -8152,14 +8118,14 @@ def _fast_metadata(fn, fp):
     """
     db = _db()
     row = db.execute(
-        "SELECT description, artist, language, event, catalog_sets, "
+        "SELECT artist, language, event, catalog_sets, "
         "flagged_delete, flag_reason "
         "FROM files WHERE rel_path=?", (fn,)).fetchone()
     if row is None:
         # not indexed: read the XMP
         if os.path.exists(fp):
             return read_metadata(fp)
-        return {"description": "", "regions": []}
+        return {"regions": []}
 
     # the deletion flag is cached on the row; module fields come from enrichers
     flag = ({"delete": True, "reason": row["flag_reason"] or ""}
@@ -8192,9 +8158,8 @@ def _fast_metadata(fn, fp):
     except Exception:
         pass
 
-    # tags come from the tagging module's file enricher
+    # tags come from the tagging module's file enricher, the description from metadata's
     return {
-        "description": row["description"] or "",
         "artist": row["artist"] or "",
         "language": row["language"] or "",
         "event": row["event"] or "",
@@ -8234,16 +8199,14 @@ def api_metadata():
                 u.get("features") or {}, key, "write")
         if all(_denied(k) for k in ("annot.description", "annot.boxes")):
             return jsonify({"error": _tr("errors.feature_not_permitted")}), 403
-        # tags are not written here: the tagging module's tag box saves its own
-        desc = d.get("description", "")
-        regions = d.get("regions", [])
-        if _denied("annot.description") or _denied("annot.boxes"):
-            cur = _fast_metadata(fn, fp) or {}
-            if _denied("annot.description"):
-                desc = cur.get("description", "")
-            if _denied("annot.boxes"):
-                regions = cur.get("regions", [])
-        ok = update_file(fp, set={"description": desc, "regions": regions})
+        # tags are not written here: the tagging module's tag box saves its own; the
+        # description goes to the metadata module's writer (update_file routes it)
+        up = {}
+        if not _denied("annot.description") and "description" in d:
+            up["description"] = d.get("description") or ""
+        if not _denied("annot.boxes"):
+            up["regions"] = d.get("regions", [])
+        ok = update_file(fp, set=up) if up else {"success": True}
         return jsonify({"success": ok.get("success", False)})
 
 def _recover_lost_tier_objects(apply=False):
@@ -8585,12 +8548,12 @@ def _sync_progress(phase=None, done=None, total=None):
     module_host.set_status(f"Sync ({st['mode']}): {label}...{count}")
 
 def _sync_push() -> dict:
-    """! @brief Rewrite the DB-held fields (description, albums) of every file whose
-    last metadata write failed (tags live only in the files: the tagging module mirrors
+    """! @brief Rewrite the DB-held fields (albums) of every file whose last metadata
+    write failed (tags and the description live only in the files: their modules mirror
     them). @return {"pushed", "failed"}.
     """
     rows = _db().execute(
-        "SELECT rel_path, description, albums FROM files "
+        "SELECT rel_path, albums FROM files "
         "WHERE metadata_error IS NOT NULL AND metadata_error != ''").fetchall()
     _sync_progress("push", 0, len(rows))
     pushed = failed = 0
@@ -8599,8 +8562,7 @@ def _sync_push() -> dict:
             albums = json.loads(r["albums"] or "[]")
         except ValueError:
             albums = []
-        res = update_file(r["rel_path"], set={"description": r["description"] or "",
-                                              "albums": albums}, force=True)
+        res = update_file(r["rel_path"], set={"albums": albums}, force=True)
         if res.get("success"):
             pushed += 1
         else:
@@ -9148,11 +9110,17 @@ def api_ai_run():
     def work(item, job):
         fn, fp = item
         meta, res = _run_one(fp)
-        add = {k: res[k] for k in ("regions", "description") if res.get(k)}
+        add = {k: res[k] for k in ("regions",) if res.get(k)}
         upd = update_file(fp, add=add, set={"flag": res["flag"]} if res.get("flag") else None,
                           meta=meta)
         if not upd.get("success"):
             raise RuntimeError(upd.get("error") or "write failed")
+        if str(res.get("description") or "").strip():
+            ds = getattr(module_host.get_service("metadata"), "description", None)
+            dres = ds.append(_rel(fp), res["description"]) if ds is not None else \
+                {"success": False, "error": "the metadata module is off"}
+            if not dres.get("success"):
+                raise RuntimeError(dres.get("error") or "description write failed")
         if res.get("tags") and tagging is not None:
             tres = tagging.add(_rel(fp), res["tags"], confirmed=False)
             if not tres.get("success"):
@@ -9241,7 +9209,7 @@ _core_api = SimpleNamespace(
     update_file=update_file, register_metadata_writer=register_metadata_writer,
     register_container_writer=register_container_writer,
     FILE_FIELDS=FILE_FIELDS,
-    parse_mwg_regions=_parse_mwg_regions, EXIF_DB_COLUMNS=_EXIF_DB_COLUMNS,
+    parse_mwg_regions=_parse_mwg_regions,
     history_record=_history_record, history_as_imagehistory=_history_as_imagehistory,
     index_file=_index_file, enumerate_library=_enumerate_library,
     thumb_drop=_thumb_drop, delete_file_row=_delete_file_row,
@@ -9261,7 +9229,7 @@ _core_api = SimpleNamespace(
     album_create=_album_create, album_add=_album_add, album_remove=_album_remove,
     album_set_description=_album_set_description, album_set_cover=_album_set_cover,
     album_list=lambda: _album_list(),
-    move_file=_move_file, upload_file=_upload_file,
+    search_catalog=_search_catalog, move_file=_move_file, copy_file=_copy_file, rebuild_sidecar=_rebuild_sidecar, upload_file=_upload_file,
     get_file_row=_get_file_row, thumb_bytes=thumb_bytes, thumb_reset=_thumb_reset,
     files_where=_files_where,
     user_setting=lambda key, username=None: _user_setting(key, username),
@@ -9292,7 +9260,7 @@ module_host = modules.host.Host(
     media=mt,
 )
 # cached gallery provider results (_provider_results) are dropped on any library change
-for _evt in ("file.index", "file.indexed", "file.deleted", "file.renamed", "file.metadata_changed",
+for _evt in ("file.index", "file.indexed", "file.deleted", "file.renamed", "file.copied", "file.metadata_changed",
              "folder.renamed", "upload.stored", "library.sync", "library.reconcile", "file.trash"):
     module_host.on(_evt, _provider_results_stale)
 

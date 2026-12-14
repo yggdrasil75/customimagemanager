@@ -401,9 +401,11 @@ class Runner:
         n = {"done": 0, "skipped": 0, "errors": 0, "started": 0}
         lock = threading.Lock()
         todo = []
+        ds = getattr(self.host.get_service("metadata"), "description", None)
+        described = ds.get_many(e["files"]) if ds is not None and e.get("only_undescribed") else {}
         for rel in e["files"]:
-            row = db.execute("SELECT description, media_kind FROM files WHERE rel_path=?", (rel,)).fetchone()
-            if not row or (row["media_kind"] or "image") != "image" or (e.get("only_undescribed") and (row["description"] or "").strip()):
+            row = db.execute("SELECT media_kind FROM files WHERE rel_path=?", (rel,)).fetchone()
+            if not row or (row["media_kind"] or "image") != "image" or described.get(rel, "").strip():
                 n["skipped"] += 1
                 continue
             todo.append((rel, lib.item(rel) or {}))

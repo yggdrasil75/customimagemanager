@@ -182,18 +182,25 @@ def load_peers(db, enabled_only=True):
 
 # -- matching ----------------------------------------------------------------
 
+## @property META_STAMP
+# fn(rel_path) -> a text that changes whenever the file's metadata (its sidecar) does;
+# the module sets it. Part of the signature, so any metadata edit re-sends the file,
+# with nothing here knowing what the metadata holds.
+META_STAMP = lambda rel_path: ""  # noqa: E731
+
+
 class FileFacts:
     """! @brief What the rules look at for one file; `tags` is the tagging service's
-    [{"tag", "confirmed"}] of the file."""
-    __slots__ = ("rel_path", "folder", "tags", "albums", "sha", "description", "received")
+    [{"tag", "confirmed"}] of the file; `stamp` changes with its metadata (META_STAMP)."""
+    __slots__ = ("rel_path", "folder", "tags", "albums", "sha", "stamp", "received")
 
-    def __init__(self, rel_path, tags, albums, sha="", description="", received=False):
+    def __init__(self, rel_path, tags, albums, sha="", stamp="", received=False):
         self.rel_path = rel_path
         self.folder = os.path.dirname(rel_path).replace("\\", "/")
         self.tags = list(tags or [])
         self.albums = list(albums or [])
         self.sha = sha or ""
-        self.description = description or ""
+        self.stamp = stamp or ""
         self.received = bool(received)
 
     @classmethod
@@ -201,7 +208,7 @@ class FileFacts:
         """! @brief The facts of a files row; tags read through the tagging service
         (`tags`, None while it is off: no tags)."""
         return cls(row["rel_path"], file_tags(tags, row["rel_path"]), _loads(row["albums"], []),
-                   row["sha256"] or "", row["description"] or "", received)
+                   row["sha256"] or "", META_STAMP(row["rel_path"]), received)
 
 
 def file_tags(tags, rel_path):
@@ -285,7 +292,7 @@ def signature(facts, albums_sent):
     h = hashlib.sha1()
     h.update(facts.sha.encode()); h.update(b"\0")
     h.update(json.dumps(sorted([t["tag"], t["confirmed"]] for t in facts.tags)).encode()); h.update(b"\0")
-    h.update(facts.description.encode("utf-8", "replace")); h.update(b"\0")
+    h.update(facts.stamp.encode("utf-8", "replace")); h.update(b"\0")
     h.update(json.dumps(sorted(albums_sent)).encode()); h.update(b"\0")
     h.update(os.path.dirname(facts.rel_path).encode("utf-8", "replace"))
     return h.hexdigest()
@@ -355,7 +362,7 @@ def iter_candidates(db, rules, tags=None):
     if clause == "0":
         return
     got = received_paths(db)
-    q = ("SELECT rel_path, albums, sha256, description FROM files "
+    q = ("SELECT rel_path, albums, sha256 FROM files "
          f"WHERE {clause} AND sha256 IS NOT NULL AND sha256<>'' ORDER BY rel_path")
     for row in db.execute(q, params):
         yield FileFacts.from_row(row, received=row["rel_path"] in got, tags=tags)
@@ -363,7 +370,7 @@ def iter_candidates(db, rules, tags=None):
 
 def facts_for(db, rel_path, tags=None):
     """! @brief The FileFacts of one file, or None. @param tags  the tagging service, or None."""
-    row = db.execute("SELECT rel_path, albums, sha256, description FROM files "
+    row = db.execute("SELECT rel_path, albums, sha256 FROM files "
                      "WHERE rel_path=?", (rel_path,)).fetchone()
     if row is None:
         return None

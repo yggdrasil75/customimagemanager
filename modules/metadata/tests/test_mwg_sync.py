@@ -3,9 +3,10 @@
 dc:description / dc:subject, and every copy the media file already carries (EXIF
 ImageDescription, IPTC Caption-Abstract / Keywords, Windows XPComment / XPKeywords,
 embedded XMP) and every other copy inside the sidecar kept in step on write. A
-cleared field stays cleared. The description goes through core update_file, the
-keywords through the metadata module's keyword contract (metadata.keywords), each
-syncing only its own copies."""
+cleared field stays cleared. The description goes through core update_file (routed to
+the metadata module's writer) and is read through metadata.description; keywords are
+written as XMP properties by the tagging module and their copies follow (the metadata
+module); each syncs only its own copies."""
 import os
 import shutil
 import subprocess
@@ -53,7 +54,17 @@ def jpeg(app):
 
 @pytest.fixture
 def kw(host):
-    return host.get_service("metadata").keywords
+    """! @brief The keyword writer (the tagging module's): it writes plain XMP properties,
+    and the metadata module keeps their copies in step."""
+    tg = host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    return tg.kw
+
+
+@pytest.fixture
+def desc(host):
+    return host.get_service("metadata").description
 
 
 @pytest.fixture
@@ -63,14 +74,14 @@ def mwg_sync_setting(app):
     app.state["metadata_mwg_sync"] = saved
 
 
-def test_legacy_iptc_is_read_when_there_is_no_xmp(app, jpeg, kw):
+def test_legacy_iptc_is_read_when_there_is_no_xmp(app, jpeg, kw, desc):
     p = jpeg("mwg_iptc.jpg", iptc={"Iptc.Application2.Keywords": ["harbour", "boat"],
                                    "Iptc.Application2.Caption": "From the pier"})
     assert kw.read("mwg_iptc.jpg")["keywords"] == ["harbour", "boat"]
-    assert app.read_metadata(p)["description"] == "From the pier"
+    assert desc.read(p) == "From the pier"
 
 
-def test_edit_updates_every_embedded_copy(app, jpeg, kw):
+def test_edit_updates_every_embedded_copy(app, jpeg, kw, desc):
     p = jpeg("mwg_sync.jpg",
              exif={"Exif.Image.ImageDescription": "old", "Exif.Image.XPComment": "old",
                    "Exif.Image.XPKeywords": "k1;k2"},
@@ -94,9 +105,9 @@ def test_edit_updates_every_embedded_copy(app, jpeg, kw):
     with pyexiv2.Image(side) as img:
         sx = img.read_xmp()
     assert sx["Xmp.dc.subject"] == ["sea", "gull"]
-    assert "Xmp.xmp.MetadataDate" in sx
+    assert sx["Xmp.dc.description"] == {'lang="x-default"': "Nöw"}
     assert kw.read("mwg_sync.jpg")["keywords"] == ["sea", "gull"]
-    assert app.read_metadata(p)["description"] == "Nöw"
+    assert desc.read(p) == "Nöw"
     # a description edit leaves the keyword copies alone, and the reverse
     assert app.update_file("mwg_sync.jpg", set={"description": "again"})["success"]
     exif, iptc, _ = _embedded(p)
@@ -106,21 +117,21 @@ def test_edit_updates_every_embedded_copy(app, jpeg, kw):
     assert exif["Exif.Image.ImageDescription"] == "again" and iptc["Iptc.Application2.Keywords"] == ["sea"]
 
 
-def test_cleared_description_and_removed_keyword_stay_gone(app, jpeg, kw):
+def test_cleared_description_and_removed_keyword_stay_gone(app, jpeg, kw, desc):
     p = jpeg("mwg_clear.jpg",
              exif={"Exif.Image.ImageDescription": "keep?", "Exif.Image.XPKeywords": "a;b"},
              iptc={"Iptc.Application2.Keywords": ["a", "b"]})
     assert kw.read("mwg_clear.jpg")["keywords"] == ["a", "b"]
     assert app.update_file("mwg_clear.jpg", set={"description": ""})["success"]
     assert kw.write("mwg_clear.jpg", keywords=["a"])["success"]
-    assert app.read_metadata(p)["description"] == ""
+    assert desc.read(p) == ""
     assert kw.read("mwg_clear.jpg")["keywords"] == ["a"]
     exif, iptc, _ = _embedded(p)
     assert "Exif.Image.ImageDescription" not in exif
     assert iptc["Iptc.Application2.Keywords"] == ["a"]
 
 
-def test_sidecar_wins_even_when_the_file_cannot_be_synced(app, jpeg, kw, mwg_sync_setting):
+def test_sidecar_wins_even_when_the_file_cannot_be_synced(app, jpeg, kw, desc, mwg_sync_setting):
     """With the embedded sync off (or a format exiv2 can't write), the stale copies
     stay in the file but never come back over the sidecar."""
     mwg_sync_setting(False)
@@ -131,7 +142,7 @@ def test_sidecar_wins_even_when_the_file_cannot_be_synced(app, jpeg, kw, mwg_syn
     exif, _, _ = _embedded(p)
     assert exif["Exif.Image.ImageDescription"] == "stale", "sync off: the file is not touched"
     assert exif["Exif.Image.XPKeywords"] == "x;y"
-    assert app.read_metadata(p)["description"] == ""
+    assert desc.read(p) == ""
     assert kw.read("mwg_off.jpg")["keywords"] == []
 
 
@@ -143,7 +154,7 @@ def test_nothing_is_added_to_a_file_without_those_fields(app, jpeg, kw):
     assert open(p, "rb").read() == before
 
 
-def test_jxl_camera_description_can_be_cleared(app):
+def test_jxl_camera_description_can_be_cleared(app, desc):
     """A JPEG converted to JXL keeps its camera EXIF (exiv2 can't write into the JXL):
     the reconciled sidecar wins over it once the app has written one."""
     if not shutil.which("cjxl"):
@@ -153,9 +164,9 @@ def test_jxl_camera_description_can_be_cleared(app):
     p = os.path.join(app.MEDIA_DIR, "mwg_cam.jxl")
     try:
         subprocess.run(["cjxl", "--quiet", src, p], check=True)
-        assert app.read_metadata(p)["description"] == "OLYMPUS DIGITAL CAMERA"
+        assert desc.read(p) == "OLYMPUS DIGITAL CAMERA"
         assert app.update_file("mwg_cam.jxl", set={"description": ""})["success"]
-        assert app.read_metadata(p)["description"] == ""
+        assert desc.read(p) == ""
     finally:
         app._purge_file_everywhere("mwg_cam.jxl")
         for f in (src, p, os.path.splitext(p)[0] + ".xmp"):
@@ -165,18 +176,18 @@ def test_jxl_camera_description_can_be_cleared(app):
                 pass
 
 
-def test_sidecar_copies_follow_and_other_programs_still_import(app, jpeg, kw):
+def test_sidecar_copies_follow_and_other_programs_still_import(app, jpeg, kw, desc):
     p = jpeg("mwg_acd.jpg")
     assert app.update_file("mwg_acd.jpg", force=True)["success"]
     app.update_file("mwg_acd.jpg", xmp={"Xmp.acdsee.Caption": "acd cap",
                                         "Xmp.acdsee.Keywords": ["acdkw"],
                                         "Xmp.lr.hierarchicalSubject": ["Places|Paris"]})
     got = kw.read("mwg_acd.jpg")
-    assert app.read_metadata(p)["description"] == "acd cap"
+    assert desc.read(p) == "acd cap"
     assert "acdkw" in got["keywords"] and got["hierarchies"] == [["Places", "Paris"]], \
         "properties another program adds to the sidecar are still read"
     assert app.update_file("mwg_acd.jpg", set={"description": ""})["success"]
     assert kw.write("mwg_acd.jpg", keywords=[], hierarchies=[])["success"]
     got = kw.read("mwg_acd.jpg")
-    assert app.read_metadata(p)["description"] == ""
+    assert desc.read(p) == ""
     assert got["keywords"] == [] and got["hierarchies"] == []

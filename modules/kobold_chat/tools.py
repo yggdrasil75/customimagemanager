@@ -250,16 +250,36 @@ class ChatTools:
                 out.append(text if t.get("confirmed", True) else text + " (suggested)")
         return out
 
-    def _entry(self, row, score=None):
-        """! @brief A files row as a search result."""
-        tags = self._file_tags(row["rel_path"])
-        e = {"path": row["rel_path"], "kind": self.host.media.kind(row["rel_path"]),
-             "tags": tags[:20], "description": (row["description"] or "")[:240]}
-        if row["width"]:
-            e["size"] = f"{row['width']}x{row['height']}"
-        if score is not None:
-            e["score"] = score
-        return e
+    def _module_fields(self, rels):
+        """! @brief {rel: {field: value}} every module adds to a file's listing row (the
+        description, ratings, ...: the gallery's file enrichers), so a module's new
+        field reaches the chat without a change here. Tags are left to _file_tags, which
+        honours the requester's tagging permission."""
+        rows = [{"filename": r} for r in rels]
+        try:
+            self.host.enrich_file_rows(self.host.db(), rows)
+        except Exception:
+            return {}
+        return {r["filename"]: {k: v for k, v in r.items() if k not in ("filename", "tags")}
+                for r in rows}
+
+    def _entries(self, rows, short=True):
+        """! @brief Files rows as search results: path, kind, size, tags and every module
+        field that is a value (long text cut when `short`)."""
+        rows = list(rows)
+        extra = self._module_fields([r["rel_path"] for r in rows])
+        out = []
+        for row in rows:
+            rel = row["rel_path"]
+            e = {"path": rel, "kind": self.host.media.kind(rel), "tags": self._file_tags(rel)[:20]}
+            if row["width"]:
+                e["size"] = f"{row['width']}x{row['height']}"
+            for k, v in (extra.get(rel) or {}).items():
+                if v in (None, "", [], {}) or isinstance(v, (dict, list)) and short:
+                    continue
+                e[k] = v[:240] if short and isinstance(v, str) else v
+            out.append(e)
+        return out
 
     def _personal_root(self):
         """! @brief users/<me> when the ownership module is on and the requester has an account."""
@@ -269,58 +289,54 @@ class ChatTools:
         return f"{_PERSONAL_ROOT}/{u['username']}"
 
     # -- read tools ----------------------------------------------------------
-    def search_library(self, text="", folder="", kind="", tag="", limit=20, offset=0):
-        """! @brief Files whose path, tags or description contain every word of `text`."""
+    def search_fields(self, prefix=""):
+        """! @brief What can be searched, as the server knows it now: every search token (the
+        core's and each module's, with its syntax) and the metadata fields files in the
+        library actually carry (search them with meta:<field>:<value>)."""
+        tokens = [f for f in self.core.search_catalog()
+                  if not prefix or str(f["token"]).lower().startswith(str(prefix).lower())]
+        out = {"tokens": tokens,
+               "free_text": "words match the file name and every field modules register "
+                            "(the description, tag names, ...)"}
+        idx = self.host.get_service("metadata_index")
+        if idx and idx.get("fields"):
+            out["metadata_fields"] = [{"field": f["tag"], "standard": f["ns"], "files": f["files"]}
+                                      for f in idx["fields"](prefix if prefix and ":" not in prefix else "", 200)]
+        return out
+
+    def search(self, text="", filters=None, folder="", kind="", limit=20, offset=0):
+        """! @brief The gallery's search: free text plus {field, value} filters, where a
+        field is any token search_fields lists ("tag:", "rating:", "date:",
+        "meta:dc:creator:" ...)."""
         limit = max(1, min(int(limit or 20), 100))
         offset = max(0, int(offset or 0))
         folder = clean_rel(folder, allow_empty=True)
         kind = str(kind or "").strip().lower()
-        clauses, params = self._policy()
-        if folder:
-            fc, fp = self.core.folder_scope_clause("rel_path", folder, True)
-            clauses += fc
-            params += fp
-        for word in str(text or "").split()[:8]:
-            like = f"%{word}%"
-            # modules match the word in fields of their own (tag names: the tagging module)
-            msql, mp = self.host.text_match_clauses(word)
-            clauses.append("(" + " OR ".join(["rel_path LIKE ?", "description LIKE ?"] + msql) + ")")
-            params += [like, like] + mp
-        if str(tag or "").strip():
-            tg = self.host.get_service("tagging")
-            if tg is None or not self.has(TAG_FEATURE, "read"):
-                raise ToolError("tags are not available (the tagging module is off or not permitted)")
-            sub, sp = tg.files_with(str(tag).strip())
-            clauses.append(f"rel_path IN ({sub})")
-            params += sp
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        cur = self.host.db().execute(
-            f"SELECT rel_path, description, width, height FROM files{where} ORDER BY rel_path",
-            params)
-        out, skipped, more = [], 0, False
+        parts = []
+        for f in filters or ():
+            field = str((f or {}).get("field") or "").strip().rstrip(".")
+            value = str((f or {}).get("value") or "").strip()
+            if not field:
+                continue
+            if value and any(c.isspace() for c in value):
+                value = '"' + value.replace('"', "") + '"'
+            parts.append(field + value if field.endswith((":", "<", ">", "=")) else f"{field}:{value}")
+        query = " ".join(parts + [str(text or "").strip()]).strip()
+        where, params, _text, _structured = self.core.files_where(query, folder, "", True)
+        cur = self.host.db().execute(f"SELECT rel_path, width, height FROM files{where} ORDER BY rel_path",
+                                     params)
+        rows, skipped, more = [], 0, False
         for row in cur:
             if kind and self.host.media.kind(row["rel_path"]) != kind:
                 continue
             if skipped < offset:
                 skipped += 1
                 continue
-            if len(out) >= limit:
+            if len(rows) >= limit:
                 more = True
                 break
-            out.append(self._entry(row))
-        return {"results": out, "offset": offset, "more": more}
-
-    def gallery_search(self, query, folder="", limit=20, offset=0):
-        """! @brief The gallery search box's syntax (tag:, date:, width>, ...)."""
-        limit = max(1, min(int(limit or 20), 100))
-        offset = max(0, int(offset or 0))
-        folder = clean_rel(folder, allow_empty=True)
-        where, params, _text, _structured = self.core.files_where(str(query or ""), folder, "", True)
-        rows = self.host.db().execute(
-            f"SELECT rel_path, description, width, height FROM files{where} "
-            "ORDER BY rel_path LIMIT ? OFFSET ?", [*params, limit + 1, offset]).fetchall()
-        return {"results": [self._entry(r) for r in rows[:limit]], "offset": offset,
-                "more": len(rows) > limit}
+            rows.append(row)
+        return {"query": query, "results": self._entries(rows), "offset": offset, "more": more}
 
     def semantic_search(self, text, limit=20):
         """! @brief Pictures that look like `text` (the embedding module's text search)."""
@@ -330,17 +346,18 @@ class ChatTools:
         entries, total, err = svc["semantic_list"](str(text or ""), 0, max(1, min(int(limit or 20), 60)))
         if err and not entries:
             raise ToolError(err)
-        return {"total": total, "results": [
-            {"path": e["filename"], "score": e.get("score"), "tags": self._file_tags(e["filename"])[:20],
-             "description": (e.get("description") or "")[:240]} for e in entries]}
+        results = self._entries([{"rel_path": e["filename"], "width": e.get("width"),
+                                  "height": e.get("height")} for e in entries])
+        for r, e in zip(results, entries):
+            r["score"] = e.get("score")
+        return {"total": total, "results": results}
 
     def file_info(self, path):
         """! @brief Everything indexed about one file."""
         row = self._row(path)
         keys = row.keys()
         rel = row["rel_path"]
-        info = self._entry(row)
-        info["description"] = row["description"] or ""
+        info = self._entries([row], short=False)[0]          # every module's fields of it
         info["tags"] = self._file_tags(rel)
         for k in ("artist", "event", "language"):
             if k in keys and row[k]:
@@ -406,10 +423,10 @@ class ChatTools:
         where = " AND ".join(["m.album=?"] + clauses)
         limit = max(1, min(int(limit or 50), 200))
         rows = self.host.db().execute(
-            "SELECT f.rel_path, f.description, f.width, f.height FROM album_members m "
+            "SELECT f.rel_path, f.width, f.height FROM album_members m "
             f"JOIN files f ON f.rel_path=m.rel_path WHERE {where} ORDER BY f.rel_path LIMIT ? OFFSET ?",
             [album, *params, limit + 1, max(0, int(offset or 0))]).fetchall()
-        return {"album": album, "results": [self._entry(r) for r in rows[:limit]],
+        return {"album": album, "results": self._entries(rows[:limit]),
                 "more": len(rows) > limit}
 
     @staticmethod
@@ -751,7 +768,12 @@ class ChatTools:
                         raise ToolError(f"{rel}: {res.get('error') or 'tag write failed'}")
             return f"tags updated on {len(a['paths'])} file(s)"
         if tool == "propose_description":
-            self.host.update_file(a["path"], set={"description": a["description"]})
+            ds = getattr(self.host.get_service("metadata"), "description", None)
+            if ds is None:
+                raise ToolError("descriptions are not available (the metadata module is off)")
+            res = ds.write(a["path"], a["description"])
+            if not res.get("success"):
+                raise ToolError(f"{a['path']}: {res.get('error') or 'description write failed'}")
             return "description saved"
         if tool == "propose_move":
             ok, err = self.core.move_file(a["path"], a["new_path"])
@@ -768,21 +790,29 @@ class ChatTools:
     def _declare(self):
         """! @brief The tool list the model is offered (filtered per user by definitions())."""
         t = self._tool
-        t("search_library", "Find files in the library the user can see: every word of `text` must appear "
-          "in the path, tags or description. Filter by folder, kind (image, video, audio, book) or exact tag.",
-          _schema({"text": _s("words to look for"), "folder": _s("limit to this folder (with subfolders)"),
-                   "kind": _s("image | video | audio | book"),
-                   "tag": _s("an exact tag (cat, character:ana, location:usa|ohio)"),
-                   "limit": _i("results per page (max 100)", 20), "offset": _i("skip this many", 0)}),
-          self.search_library)
-        t("gallery_search", "Search with the gallery's search syntax, e.g. 'tag:cat date:2023 width>1000'.",
-          _schema({"query": _s("gallery search query"), "folder": _s("limit to this folder"),
-                   "limit": _i("results per page (max 100)", 20), "offset": _i("skip this many", 0)},
-                  ["query"]), self.gallery_search)
+        t("search_fields", "What can be searched: every search field the server knows now (tags, ratings, "
+          "dates, sizes, any EXIF / IPTC / XMP field, whatever modules add) with its syntax, and the "
+          "metadata fields files in this library actually have. Ask this before searching by a field.",
+          _schema({"prefix": _s("only fields starting with this (optional)")}), self.search_fields)
+        t("search", "Find files the user can see. Free `text` matches file names and every text field "
+          "modules register (description, tag names...); `filters` narrow by any field search_fields "
+          "lists, e.g. [{field: 'tag:', value: 'cat'}, {field: 'rating:', value: '>=4'}, "
+          "{field: 'meta:dc:creator:', value: 'ann'}].",
+          {"type": "object", "properties": {
+              "text": _s("words to look for"),
+              "filters": {"type": "array", "description": "field / value pairs (fields from search_fields)",
+                          "items": {"type": "object", "properties": {
+                              "field": _s("a search field, e.g. tag: or meta:dc:creator:"),
+                              "value": _s("what it must match")}, "required": ["field"]}},
+              "folder": _s("limit to this folder (with subfolders)"),
+              "kind": _s("image | video | audio | book"),
+              "limit": _i("results per page (max 100)", 20), "offset": _i("skip this many", 0)}},
+          self.search)
         t("semantic_search", "Find pictures by what they show, described in plain words (embedding search).",
           _schema({"text": _s("what the picture shows"), "limit": _i("how many (max 60)", 20)}, ["text"]),
           self.semantic_search)
-        t("file_info", "Everything indexed about one file: tags, description, dates, albums, section, size.",
+        t("file_info", "Everything indexed about one file: every field modules keep for it (tags, "
+          "description, rating, ...), dates, albums, section, size.",
           _schema({"path": _s("library path from a search result")}, ["path"]), self.file_info)
         t("view_image", "Look at a picture, a video's poster frame or a comic's first page.",
           _schema({"path": _s("library path")}, ["path"]), self.view_image)

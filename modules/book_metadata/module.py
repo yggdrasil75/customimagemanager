@@ -10,7 +10,11 @@ Moved out of the books module so the format plumbing stands apart from the libra
   - book_meta_write.py  writes the same homes (and a format's cover slot);
   - service.py          the `book_metadata` service and the "book" kind's writer for
                         core update_file(set=...);
-  - keywords.py         the keyword contract (service `.keywords`).
+  - the format's subject / keyword slot (OPF dc:subject, PDF Keywords, FB2 / DOCX
+    keywords, HTML meta keywords, ComicInfo Tags) as the native home of XMP
+    dc:subject (metadata register_native);
+  - the description contract (service `.description`): the book's own description
+    field, read and written through the format (the sidecar for formats without one).
 
 It knows nothing about a books library: the books module plugs its shelf in through
 the service's field_source / on_written / claim hooks.
@@ -19,7 +23,6 @@ from types import SimpleNamespace
 
 from . import book_meta_read as bmr
 from . import book_meta_write as bmw
-from . import keywords as kw
 from . import service as svc
 
 MANIFEST = {
@@ -27,7 +30,7 @@ MANIFEST = {
     "name":        "Book metadata",
     "version":     "1.0.0",
     "description": "Reads and writes a book file's own metadata (EPUB, PDF, FB2, DOCX, "
-                   "HTML, ComicInfo, XMP sidecar) and its keywords.",
+                   "HTML, ComicInfo, XMP sidecar), its keywords and its description.",
     "core":        False,
     "requires":    [],
     "pip":         [],
@@ -47,12 +50,48 @@ def _xmp_reader(host):
     return read
 
 
+def description_home(books):
+    """! @brief The description contract for books: the format's own description field.
+    @param books  the service.BookMetadata object.
+    @return SimpleNamespace(applies, read, write)."""
+
+    def read(rel):
+        """! @brief The book's description ('' when none or unreadable)."""
+        try:
+            return str((books.read(rel, covers=False) or {}).get("description") or "").strip()
+        except Exception:
+            return ""
+
+    def write(rel, text):
+        """! @brief Set ('' clears) the description in the book (else its sidecar).
+        @return update_file's result."""
+        return books.write(rel, {"description": str(text or "").strip()})
+
+    return SimpleNamespace(applies=books.applies, read=read, write=write)
+
+
 def register(host):
     """! @brief Publish the `book_metadata` service and the "book" kind's metadata writer."""
     bmr.bind_comicinfo(lambda: host.get_service("comicinfo"))
     bmr.bind_xmp_reader(_xmp_reader(host))
     books = svc.BookMetadata(host)
-    keywords = kw.BookKeywords(host, books)
+
+    def slot_read(rel):
+        """! @brief The book's own subject / keyword list (None for a format without one)."""
+        key = svc.slot(books.fmt(rel))
+        return list((books.read(rel, covers=False) or {}).get(key) or []) if key else None
+
+    def slot_write(rel, value):
+        """! @brief The book's subject / keyword list set to `value` (through the book writer)."""
+        fmt = books.fmt(rel)
+        names = svc.dedupe(value or [])
+        if svc.slot(fmt) is None or slot_read(rel) == names:
+            return {"success": True, "changed": []}
+        return host.update_file(rel, set=svc.slot_patch(fmt, names))
+
+    md = host.get_service("metadata")
+    if md is not None and hasattr(md, "register_native"):
+        md.register_native("Xmp.dc.subject", applies=books.applies, read=slot_read, write=slot_write)
     host.provide_service("book_metadata", SimpleNamespace(
         # reading / writing the file's own metadata
         read=books.read, embedded=books.embedded, write=books.write, fmt=books.fmt,
@@ -63,8 +102,10 @@ def register(host):
         cover_fmts=bmw.COVER_FMTS, cover_name=bmw.COVER_NAME,
         # hooks for a module that keeps its own copy (the books shelf)
         field_source=books.field_source, on_written=books.on_written, claim=books.claim,
-        # the keyword contract
-        keywords=keywords,
+        # the format's subject slot (the native home of dc:subject)
+        keyword_slot=SimpleNamespace(read=slot_read, write=slot_write),
+        # the description contract
+        description=description_home(books),
     ))
     host.register_metadata_writer("book", books.writer, fields=svc.META_KEYS, claims=books.claims)
     host.logger.info("book_metadata module: service + book writer registered")

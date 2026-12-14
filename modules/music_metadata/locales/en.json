@@ -1,6 +1,12 @@
 {
   "module": {
     "name": "Music metadata",
-    "description": "Audio-format metadata: ID3, Vorbis, MP4 and ASF tags, cover art and keywords of audio files."
+    "description": "Audio-format metadata: ID3, Vorbis, MP4 and ASF tags, cover art, keywords and descriptions of audio files."
+  },
+  "containers": {
+    "audio": {
+      "label": "Audio tags",
+      "description": "ID3 frames (TIT2, TXXX:<desc>), Vorbis comments, MP4 atoms (----:com.apple.iTunes:<name>)"
+    }
   }
 }

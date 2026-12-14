@@ -106,11 +106,59 @@
     "no_write_access": "no write access to this file",
     "fields_list": "fields must be a list of keys",
     "values_object": "values must be an object of key: value",
-    "fields_denied": "not permitted to write some of these keys"
+    "fields_denied": "not permitted to write some of these keys",
+    "no_sidecar": "The XMP sidecar could not be created.",
+    "skip": {
+      "unknown": "unknown field or container",
+      "malformed": "malformed key",
+      "wildcard": "a wildcard cannot be written",
+      "not_writable": "not writable (declare it first)",
+      "no_container": "this file has no {container} metadata",
+      "no_home": "no home of this field fits this file",
+      "encode": "{home}: cannot encode ({error})",
+      "nothing": "nothing writable"
+    },
+    "date": {
+      "format": "The date must be YYYY-MM-DDTHH:MM:SS.",
+      "invalid": "Invalid date: {error}",
+      "year": "The year must be between 1826 and 2100.",
+      "offset_format": "The time zone must be +HH:MM or -HH:MM.",
+      "offset_range": "The time zone is out of range (-14:00 .. +14:00).",
+      "tz_mode": "The time zone mode must be one of {modes}.",
+      "no_zone": "Keeping the instant needs the file's current time zone, and it has none: keep the local time instead.",
+      "no_offset": "Keeping the instant needs a new time zone.",
+      "fields_list": "The date fields must be a list.",
+      "fields_unknown": "Unknown date field(s) {fields}; choose from {choices}.",
+      "path": "Invalid path."
+    }
   },
   "controls_tabs": {
     "exif": "EXIF",
     "iptc": "IPTC",
     "xmp": "XMP"
+  },
+  "search_types": {
+    "meta": "meta:<tag>:<value> - any EXIF/IPTC/XMP field containing value; meta:<tag> = tag present. e.g. meta:Make:canon, meta:dc:creator:ann",
+    "exif": "exif:<tag>:<value> - EXIF only, e.g. exif:Model:R5",
+    "iptc": "iptc:<tag>:<value> - IPTC only, e.g. iptc:Keywords:beach",
+    "xmp": "xmp:<ns:tag>:<value> - XMP only, e.g. xmp:dc:creator:ann"
+  },
+  "containers": {
+    "xmp": {
+      "label": "XMP",
+      "description": "XMP sidecar (else the embedded packet): any namespace for reading; schema and declared properties for writing"
+    },
+    "exif": {
+      "label": "EXIF",
+      "description": "EXIF tags by schema name (or exiv2 key to read any tag)"
+    },
+    "iptc": {
+      "label": "IPTC",
+      "description": "IPTC-IIM datasets; writable once a module declares them"
+    },
+    "png": {
+      "label": "PNG text",
+      "description": "PNG tEXt / zTXt / iTXt chunks by keyword (character cards, generation parameters)"
+    }
   }
 }

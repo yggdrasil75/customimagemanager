@@ -978,7 +978,7 @@ async function selectFile(fn, opts){
   if(_mySeq!==_selectSeq) return;
   if(d.success){
     currentRegionsFile=fn;
-    document.getElementById('meta_desc').value=d.metadata.description;
+    document.getElementById('meta_desc').value=d.metadata.description||'';
     currentRegions=d.metadata.regions||[];
     currentFlag=d.metadata.flag||null;
     activeRegionIdx=-1;

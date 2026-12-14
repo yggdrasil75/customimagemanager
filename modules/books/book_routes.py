@@ -424,6 +424,12 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
         authors = meta["authors"]
     _set_authors(rel_path, authors)
     db.commit()
+    adopt = CTX.get("adopt") and CTX["adopt"]()
+    if adopt is not None:              # the metadata module pulls its fields into the sidecar
+        try:
+            adopt(rel_path, abs_path)
+        except Exception as e:
+            CTX["logger"].warning(f"books: adopting the metadata of {rel_path}: {e}")
     return True
 
 

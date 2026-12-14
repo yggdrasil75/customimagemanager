@@ -445,7 +445,7 @@ def folded_values(filepath):
     """! @brief XMP values that fold into the app's own fields, by fixed precedence:
     description: acdsee:Caption > dc:description > crd/crs:Description;
     rating: acdsee:Rating > dex:Rating. Keyword sources (feeds "keywords") are not
-    folded here: the keyword contract (keywords.py) reads them.
+    folded here: the tagging module reads them.
     @return {"description": str or None, "rating": float or None, "event": str or None,
             "catalog_sets": [...]}.
     """

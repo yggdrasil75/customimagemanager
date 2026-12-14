@@ -3,8 +3,8 @@
 
 A tag is "<namespace>:<seg>[|<seg>...]" (tags.py). In files it is a node of the mwg-kw
 keyword tree ([namespace] + segments, Applied = confirmed; a suggestion is Applied
-False), read and written only through the keyword contract of the file's metadata
-home (music_metadata, video_metadata, book_metadata, else metadata). See README.md.
+False), read and written as XMP properties through the metadata service (keywords.py);
+the metadata modules keep every copy of them in step. See README.md.
 
 Owns: the `tagging` service and feature (service.py), the file_tags mirror and
 tag_defs tables, the search tokens tag: -tag: tagpath: -tagpath: and
@@ -124,6 +124,13 @@ def register(host):
             svc.refresh(rel_path, abs_path))
     host.on("file.deleted", lambda rel_path: svc.drop(rel_path))
     host.on("file.renamed", lambda old_rel, new_rel: svc.repoint(old_rel, new_rel))
+
+    def on_sidecar_rebuild(rel_path):
+        """! @brief A broken sidecar is rebuilt (core rebuild_sidecar): the tags the index
+        last read from it are written back once the new one exists."""
+        held = svc.get_many([rel_path]).get(rel_path) or []
+        return (lambda: svc.set(rel_path, held)) if held else None
+    host.on("sidecar.rebuild", on_sidecar_rebuild)
     host.on("library.sync", lambda direction, rel_paths=None:
             svc.rebuild(rel_paths) if direction == "pull" else None)
 

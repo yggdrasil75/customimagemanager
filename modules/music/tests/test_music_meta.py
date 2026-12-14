@@ -9,7 +9,6 @@ music_metadata's tests (test_audio_tags.py)."""
 import os
 import shutil
 import subprocess
-from types import SimpleNamespace
 
 import pytest
 
@@ -102,24 +101,21 @@ def test_editor_tags_are_skipped_while_tagging_is_off(client, host, song, monkey
     assert at.read_audio_metadata(ap)["keywords"] == [], "no fallback write of tags"
 
 
-def test_keyword_writes_only_move_the_index_stamp(app, host, song, monkeypatch):
-    """music_metadata's keyword contract writes the file's keyword slot; the music index
-    hears it (on_written) and only takes the file's new stamp, so no re-index follows."""
+def test_keyword_writes_only_move_the_index_stamp(app, host, song):
+    """A tag write reaches the song's keyword slot (dc:subject followed into the file by
+    the metadata module); the music index hears it (on_written) and only takes the file's
+    new stamp, so no re-index follows."""
     rel, ap = song
-    calls = []
-    monkeypatch.setattr(host.get_service("metadata"), "keywords", SimpleNamespace(
-        read_sidecar=lambda r: {}, write_sidecar=lambda r, **kw: calls.append(kw) or
-        {"success": True, "changed": []}), raising=False)
-    kw = host.get_service("music_metadata").keywords
-    assert kw.applies(rel)
-    res = kw.write(rel, keywords=["chill", "night"])
+    tg = host.get_service("tagging")
+    if tg is None:
+        pytest.skip("tagging module off")
+    res = tg.set(rel, ["chill", "night"])
     assert res["success"], res
     assert at.read_audio_metadata(ap)["keywords"] == ["chill", "night"]
     db = app.module_host.db()
     row = db.execute("SELECT mtime FROM music WHERE rel_path=?", (rel,)).fetchone()
     assert abs(row["mtime"] - os.path.getmtime(ap)) < 1e-6
     assert host.get_service("music")["upsert"](rel, ap) is False, "nothing to re-index"
-    assert calls and calls[-1]["keywords"] == ["chill", "night"]
 
 
 def test_radio_seasons_match_the_tagging_tags(client, host, song, tagging):

@@ -761,15 +761,15 @@ IMAGE_FIELDS = [
     EXIFField(0xa481, "GDALNoData",   TYPE_STRING, writable=False,
               note="GDAL nodata value (geospatial); read-only"),
 
-    # -- Windows XP tags (UCS-2 bytes): XPTitle editable; XPComment / XPSubject fold
-    # into the description (manager._ingest_xp); XPKeywords is a copy of the flat
-    # keyword list (keywords.py) --
+    # -- Windows XP tags (UCS-2 bytes): XPTitle editable; XPComment is the description
+    # of a file with no MWG copy and is kept in step where present (mwg_sync.py);
+    # XPKeywords is a copy of dc:subject, kept in step by mwg_sync --
     EXIFField(0x9c9b, "XPTitle", TYPE_STRING, multiline=False,
               note="Windows Explorer title (ignored by Explorer when "
                    "ImageDescription exists); editable"),
     EXIFField(0x9c9c, "XPComment", TYPE_STRING, writable=False, multiline=True,
-              note="Windows Explorer comment; folded into the description at "
-                   "scan time (provenance-tracked), read-only here"),
+              note="Windows Explorer comment; read as the description when no "
+                   "MWG copy has one and kept in step with it; read-only here"),
     EXIFField(0x9c9d, "XPAuthor", TYPE_STRING, writable=False, multiline=True,
               note="Windows Explorer author (ignored by Explorer when Artist "
                    "exists); read-only here"),

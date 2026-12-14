@@ -212,6 +212,19 @@ def _barcodes_fn():
     return (lambda bgr: svc(bgr, deep=False)) if callable(svc) else None
 
 
+def _descriptions():
+    """! @brief The metadata service's description dispatcher, or None (the metadata
+    module owns descriptions: read and write them through it)."""
+    svc = HOST.get_service("metadata") if HOST is not None else None
+    return getattr(svc, "description", None) if svc is not None else None
+
+
+def _description_of(fp):
+    """! @brief A file's description, through the metadata service ('' when it is off)."""
+    ds = _descriptions()
+    return ds.read(fp) if ds is not None else ""
+
+
 def _similar_fn(rel):
     """! @brief fn(bgr, n) -> the n most alike library photos that have a description (not rel
     itself): [{rel_path, score, description, tags, albums}], or None without embeddings."""
@@ -227,19 +240,22 @@ def _similar_fn(rel):
     def run(bgr, n):
         db = _db()
         hits = [(r, sc) for r, sc in (svc["search_by_image"](db, bgr, top_k=n * 4 + 1) or []) if r != rel]
+        ds = _descriptions()
+        descs = ds.get_many([r for r, _sc in hits]) if ds is not None else {}
         out = []
         for r, sc in hits:
-            row = db.execute("SELECT description, albums FROM files WHERE rel_path=?", (r,)).fetchone()
+            row = db.execute("SELECT albums FROM files WHERE rel_path=?", (r,)).fetchone()
             if not row:
                 continue
             tags = _tag_names(r)
-            if not ((row["description"] or "").strip() or tags):
+            desc = descs.get(r, "")
+            if not (desc.strip() or tags):
                 continue
             try:
                 albums = json.loads(row["albums"] or "[]")
             except ValueError:
                 albums = []
-            out.append({"rel_path": r, "score": float(sc), "description": row["description"] or "",
+            out.append({"rel_path": r, "score": float(sc), "description": desc,
                         "tags": tags, "albums": albums})
             if len(out) >= n:
                 break
@@ -331,11 +347,13 @@ def _stars(rel):
 
 def _metadata_context(fp):
     """! @brief What the graph's Start.metadata port carries: the sidecar dict
-    (description, regions, analysis, ...), `tags` (bare names, from the tagging module;
-    [] while it is off), `rating` (the user's stars, from the rating module; None while
-    unrated or off) plus a flat `exif` map {TagName: raw} from the metadata module, so
-    meta_get can read DateTimeOriginal / Artist / ... and the editor can list the names."""
+    (regions, analysis, ...), `description` (from the metadata module), `tags` (bare
+    names, from the tagging module; [] while it is off), `rating` (the user's stars, from
+    the rating module; None while unrated or off) plus a flat `exif` map {TagName: raw}
+    from the metadata module, so meta_get can read DateTimeOriginal / Artist / ... and
+    the editor can list the names."""
     meta = dict(read_metadata(fp) or {})
+    meta["description"] = _description_of(fp)
     meta["tags"] = _tag_names(_rel(fp))
     meta["rating"] = _stars(_rel(fp))
     exif = {}
@@ -470,7 +488,7 @@ def _known_context(fp, meta=None):
     candidates = [c for c in (tag_names + frags) if c and len(c) > 1]
     out = {"names": list(dict.fromkeys(candidates)),
            "tags": tag_names,
-           "description": meta.get("description", ""),
+           "description": _description_of(fp),
            "filename": stem,
            "folder": folder}
     out.update(_library_context(rel))
@@ -624,7 +642,7 @@ def _apply_pipeline_result(fp, analysis, tagger="service"):
                 if ln.get("conf") is not None:
                     treg["conf"] = ln["conf"]
                 _merge_region(regions, treg, taken)
-    desc = _compose_description(analysis, meta["description"])
+    desc = _compose_description(analysis, _description_of(fp))
     if ocr and ocr.get("text"):
         desc = (desc + "\n\nDetected text: " + ocr["text"]).strip()
     # Pose to store at the image level: prefer the global skeleton; if the graph

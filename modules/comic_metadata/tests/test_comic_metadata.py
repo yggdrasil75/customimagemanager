@@ -50,19 +50,21 @@ def test_page_order_and_cover(host, comic):
     assert cj.comic_folder_of("elsewhere/x.jpg") == (None, None)
 
 
-def test_keyword_home_is_the_cover_only(host, comic):
-    comic(["p1.jpg", "p2.jpg"], {"cover": "p1.jpg"})
-    kw = _svc(host).keywords
-    assert kw.applies(f"{FOLDER}/p1.jpg")
-    assert not kw.applies(f"{FOLDER}/p2.jpg")
-    assert not kw.applies("")
+def test_legacy_tags_are_a_home_of_the_cover_only(host, comic):
+    from modules.comic_metadata import module as cm
+    comic(["p1.jpg", "p2.jpg"], {"cover": "p1.jpg", "tags": ["x"]})
+    assert cm.has_legacy_tags(f"{FOLDER}/p1.jpg")
+    assert not cm.has_legacy_tags(f"{FOLDER}/p2.jpg")
+    assert not cm.has_legacy_tags("")
+    assert not hasattr(_svc(host), "keywords"), "keywords are the tagging module's"
 
 
 def test_old_comic_json_tags_import_then_drop(app, host, comic):
     base = comic(["p1.jpg", "p2.jpg"], {"title": "T", "tags": ["cat", "?dog", "character:reimu"]})
     cover = f"{FOLDER}/p1.jpg"
-    got = _svc(host).keywords.read(cover)
-    assert got["has_tree"] is False and got["keywords"] == ["cat", "?dog", "character:reimu"]
+    # the legacy list is the cover's dc:subject until something writes one
+    got = host.get_service("metadata").read(cover, ["xmp:dc:subject"])["xmp:dc:subject"]
+    assert got == ["cat", "?dog", "character:reimu"]
 
     tg = host.get_service("tagging")
     if tg is None:

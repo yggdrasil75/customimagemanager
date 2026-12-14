@@ -21,15 +21,18 @@ feature) and never writes tags itself.
   dc:subject / files.tags data) is read as a suggestion and dropped; it is never written.
 
 In files a tag is the mwg-kw node path `[namespace] + segments` with `mwg-kw:Applied` =
-confirmed (namespace nodes are interior, Applied False), written through the keyword
-contract (`keywords.write`) of the file's metadata home: `music_metadata`,
-`video_metadata`, `comic_metadata` (a folder comic's cover page), `book_metadata`, else
-`metadata`. While `tagging_flat_keywords` is on
+confirmed (namespace nodes are interior, Applied False). This module owns keywords
+(`keywords.py`: the tree build / parse, the flat list, the lr / digiKam paths) and
+writes them as plain XMP properties through the metadata service (`metadata.write`),
+whatever the file's kind: the metadata modules keep every copy in step (IPTC Keywords,
+XPKeywords and the embedded packet of a picture; a song's keyword slot; a book's
+subjects; a folder comic's old comic.json "tags", retired on the first write). Reading
+is `metadata.read(rel, ["xmp:*"])`: a file without a sidecar answers with what its own
+blocks and native slots say. While `tagging_flat_keywords` is on
 (default) the confirmed leaves are also written as the flat keyword list (dc:subject
 and the copies MWG keeps in step). An empty tag list clears the tree, the flat keywords
 and lr / digiKam paths. Reading: the tree is the truth when the file has one; else the
-lr / digiKam paths, the flat keywords (a folder comic's old comic.json "tags" among them)
-and the IPTC PersonInImage names (as people: tags) are imported (nothing is written on
+lr / digiKam paths, the flat keywords and the IPTC PersonInImage names (as people: tags) are imported (nothing is written on
 read).
 Tags come back in the tree's order (grouped by namespace, then by level).
 

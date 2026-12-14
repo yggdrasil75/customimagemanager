@@ -59,10 +59,10 @@ def test_write_read_metadata_roundtrip(app):
     try:
         regions = [_box(), _box(class_name="face", cx=.3, cy=.3, w=.1, h=.1,
                                 region_name="jill", region_tags=["smile"])]
-        assert app.write_metadata(p, "a desc", regions)
+        assert app.write_metadata(p, regions)
         assert os.path.exists(os.path.splitext(p)[0] + ".xmp")
         m = app.read_metadata(p)
-        assert "tags" not in m and m["description"] == "a desc"
+        assert "tags" not in m and "description" not in m, "both are their modules'"
         assert len(m["regions"]) == 2
         person, face = sorted(m["regions"], key=lambda r: r["class_name"], reverse=True)
         assert person["region_type"] == "person" and person["region_name"] == ""
@@ -71,7 +71,7 @@ def test_write_read_metadata_roundtrip(app):
         assert face["region_tags"] and all(isinstance(r["uuid"], str) for r in m["regions"])
         # uuids survive a rewrite
         ids = {r["uuid"] for r in m["regions"]}
-        app.write_metadata(p, m["description"], m["regions"])
+        app.write_metadata(p, m["regions"])
         assert {r["uuid"] for r in app.read_metadata(p)["regions"]} == ids
     finally:
         app._purge_file_everywhere("core_rt.jxl")
@@ -84,17 +84,19 @@ def test_write_flag_pose_albums_persist(app):
     p = _make_jxl(app, "core_flag.jxl", seed=1)
     try:
         pose = {"people": [{"keypoints": [{"x": .5, "y": .5, "v": .9}] * 3}]}
-        app.write_metadata(p, "", [], flag={"delete": True, "reason": "blurry"},
+        app.write_metadata(p, [], flag={"delete": True, "reason": "blurry"},
                            pose=pose, albums=["Trip"])
         m = app.read_metadata(p)
         assert m["flag"] and m["flag"].get("delete") is True
         assert m["pose"] and len(m["pose"]["people"]) == 1
         assert m["albums"] == ["Trip"]
-        # None keeps the existing flag/pose/albums; only the description changes
-        app.write_metadata(p, "x", [])
+        # None keeps the existing flag/pose/albums (and the description, carried over)
+        assert app.update_file(p, set={"description": "x"})["success"]
+        app.write_metadata(p, [])
         m = app.read_metadata(p)
-        assert m["description"] == "x" and m["flag"]["delete"] is True and m["albums"] == ["Trip"]
-        app.write_metadata(p, "", [], pose={"clear": True}, flag={"delete": False, "reason": ""})
+        assert m["flag"]["delete"] is True and m["albums"] == ["Trip"]
+        assert app.module_host.get_service("metadata").description.read(p) == "x"
+        app.write_metadata(p, [], pose={"clear": True}, flag={"delete": False, "reason": ""})
         m = app.read_metadata(p)
         assert not m["pose"] and not (m["flag"] or {}).get("delete")
     finally:
@@ -113,7 +115,8 @@ def test_index_file_and_query(app):
         row = app._get_file_row(rel)
         assert row and row["width"] == 32 and row["height"] == 24
         assert app._index_file(rel) is False
-        app.write_metadata(p, "striped zebra", [_box()])
+        # the description is found through the metadata module's text match
+        assert app.update_file(rel, set={"description": "striped zebra", "regions": [_box()]})["success"]
         entries, total = app._query_files("zebra", 0, 50)
         assert total == 1 and entries[0]["filename"] == rel
         assert app._query_files("is:unconfirmed", 0, 50)[1] == 1
@@ -142,24 +145,28 @@ _KEYWORD_SIDECAR = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 
 
 def test_write_metadata_carries_keywords(app):
-    """! @brief The core owns no keywords: a sidecar rewrite (description, regions) keeps
-    dc:subject and the mwg-kw tree as they were, and the core read has no tags."""
+    """! @brief The core owns no keywords: a sidecar rewrite (regions) keeps dc:subject and
+    the mwg-kw tree as they were, and the core read has no tags."""
     p = _make_jxl(app, "core_kw.jxl", seed=3)
     side = os.path.splitext(p)[0] + ".xmp"
     try:
         with open(side, "w", encoding="utf-8") as f:
             f.write(_KEYWORD_SIDECAR)
-        assert app.write_metadata(p, "new desc", [_box()])
+        assert app.write_metadata(p, [_box()])
         m = app.read_metadata(p)
-        assert "tags" not in m and m["description"] == "new desc" and len(m["regions"]) == 1
+        assert "tags" not in m and len(m["regions"]) == 1
         xmp = app.xmp_import.resolve_xmp(p)[0]
         assert xmp.get("Xmp.dc.subject") == ["cat", "dog"]
-        kw = app.module_host.get_service("metadata").keywords.read("core_kw.jxl")
-        assert kw["has_tree"] and kw["tree"] == [{"path": ["general", "cat"], "applied": True}]
-        assert kw["keywords"][:2] == ["cat", "dog"]
-        # an update_file description edit is the same rewrite
+        tg = app.module_host.get_service("tagging")
+        if tg is not None:                     # the tree reads back whole through tagging
+            kw = tg.kw.read("core_kw.jxl")
+            assert kw["has_tree"] and kw["tree"] == [{"path": ["general", "cat"], "applied": True}]
+            assert kw["keywords"][:2] == ["cat", "dog"]
+        # a description edit (the metadata module's sidecar write) keeps them too
         assert app.update_file(p, set={"description": "again"})["success"]
         assert app.xmp_import.resolve_xmp(p)[0].get("Xmp.dc.subject") == ["cat", "dog"]
+        assert app.update_file(p, set={"regions": []}, force=True)["success"]
+        assert app.module_host.get_service("metadata").description.read(p) == "again"
     finally:
         app._purge_file_everywhere("core_kw.jxl")
         for e in (".jxl", ".xmp"):

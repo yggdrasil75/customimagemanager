@@ -308,6 +308,19 @@ def register_acl(host, policy, mod):
         return None
     host.on("upload.stored", on_stored)
 
+    def on_copied(old_rel, new_rel, **_kw):
+        """! @brief A copy of a file (core copy_file: an upscale) has the source's owner
+        and the source's own ACL, so a private picture stays private as a copy."""
+        uid = policy.owner_id(old_rel)
+        if uid is not None:
+            policy.set_owner(new_rel, uid)
+        own = policy.file_acl(old_rel)
+        if own is not None:
+            protected, aces = own
+            policy.set_acl(new_rel, False, protected, aces, by="copy")
+        return None
+    host.on("file.copied", on_copied)
+
     def on_check(folder="", filename="", size=0, **_kw):
         u = policy.user()
         if u is None or policy.personal_only():

@@ -32,7 +32,7 @@ import threading
 
 from optional_deps import optional_import
 
-from . import (exif_fields, exif_import, exiv2_keys, iptc_import, png_text,
+from . import (exif_fields, exif_import, exiv2_keys, iptc_import, mwg_sync, png_text,
                xmp_export, xmp_fields, xmp_import)
 
 # xmp_import already reports a missing pyexiv2; this probe stays quiet.
@@ -188,9 +188,17 @@ def _xmp_display(token):
 
 
 def _xmp_read(path, ckeys):
-    """! @brief Read XMP keys of a file."""
+    """! @brief Read XMP keys of a file: its sidecar, which the metadata module fills from
+    the file's legacy blocks when the file is indexed. A file without one (not indexed
+    yet, a sidecar removed) reads as what its own blocks say: the embedded packet with
+    the IPTC / EXIF / Windows values adopted over it (mwg_sync.legacy_values)."""
     raw, _src = xmp_import._read_raw_xmp(path)
     raw = raw or {}
+    if not os.path.exists(mwg_sync.sidecar_path(path)) and os.path.isfile(path):
+        try:
+            raw = {**mwg_sync.tokens(raw), **mwg_sync.legacy_values(path)}
+        except Exception:
+            pass
     if ckeys is None:
         return dict(raw)
     return {k: raw[k] for k in ckeys if k in raw}
@@ -291,6 +299,25 @@ def _swap_write(path, apply, verify):
                 os.remove(tmp)
             except OSError:
                 pass
+
+
+## @brief Why a key was not read / written: code -> the English reason. The HTTP API
+# shows them in the user's language ("metadata.msg.skip.<code>"); the code rides along.
+SKIP_REASONS = {
+    "unknown": "unknown field or container",
+    "malformed": "malformed key",
+    "wildcard": "a wildcard cannot be written",
+    "not_writable": "not writable (declare it first)",
+    "no_container": "this file has no {container} metadata",
+    "no_home": "no home of this field fits this file",
+    "encode": "{home}: cannot encode ({error})",
+    "nothing": "nothing writable",
+}
+
+
+def _skip(key, code, **params):
+    """! @brief A skipped-key entry: {key, reason (English), code, params}."""
+    return {"key": key, "reason": SKIP_REASONS[code].format(**params), "code": code, "params": params}
 
 
 class Registry:
@@ -447,12 +474,12 @@ class Registry:
         c, k = split_key(ref)
         cont = self.containers.get(c)
         if cont is None:
-            return None, None, "unknown field or container"
+            return None, None, SKIP_REASONS["unknown"]
         if k == "*":
             return "all", cont, None
         ck = cont.canon(k)
         if ck is None:
-            return None, None, "malformed key"
+            return None, None, SKIP_REASONS["malformed"]
         return "key", cont, ck
 
     def features_for(self, ref):
@@ -538,13 +565,14 @@ class Registry:
         for ref, value in (values or {}).items():
             kind, obj, ck = self.resolve(ref)
             if kind is None or kind == "all":
-                skipped.append({"key": ref, "reason": ck or "a wildcard cannot be written"})
+                code = next((c for c, r in SKIP_REASONS.items() if r == ck), "wildcard")
+                skipped.append(_skip(ref, code))
                 continue
             if kind == "key":
                 if obj.write is None or not obj.writable(ck):
-                    skipped.append({"key": ref, "reason": "not writable (declare it first)"})
+                    skipped.append(_skip(ref, "not_writable"))
                 elif not obj.applies(path):
-                    skipped.append({"key": ref, "reason": f"this file has no {obj.name} metadata"})
+                    skipped.append(_skip(ref, "no_container", container=obj.name))
                 else:
                     patch.setdefault(obj.name, {})[ck] = value
                 continue
@@ -553,13 +581,13 @@ class Registry:
             if obj.write_to == "first":
                 homes = homes[:1]
             if not homes:
-                skipped.append({"key": ref, "reason": "no home of this field fits this file"})
+                skipped.append(_skip(ref, "no_home"))
                 continue
             for h in homes:
                 try:
                     raw = None if value is None else h.encode(value)
                 except Exception as e:
-                    skipped.append({"key": ref, "reason": f"{h.ref}: cannot encode ({e})"})
+                    skipped.append(_skip(ref, "encode", home=h.ref, error=str(e)))
                     continue
                 patch.setdefault(h.container, {})[h.key] = raw
         return patch, skipped
@@ -572,7 +600,7 @@ class Registry:
         patch, skipped = self.plan_write(path, values)
         if not patch:
             return {"success": not skipped, "changed": [], "skipped": skipped,
-                    **({"error": "nothing writable"} if skipped else {})}
+                    **({"error": SKIP_REASONS["nothing"], "error_code": "nothing"} if skipped else {})}
         if "xmp" in patch and not os.path.exists(os.path.splitext(path)[0] + ".xmp"):
             # the sidecar is where the app keeps XMP: a property written into the media
             # file's own packet would be shadowed by the sidecar the next edit creates

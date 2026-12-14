@@ -1,29 +1,23 @@
 """! @file
-@brief Keywords: the mwg-kw keyword tree, the flat keyword list (MWG "Keywords":
-dc:subject and the copies MWG names) and the other hierarchical keyword stores
-(Lightroom lr:hierarchicalSubject, digiKam:TagsList), read and written for any file.
+@brief Keywords as the tagging module keeps them in a file's metadata: the mwg-kw
+keyword tree (each node's Applied flag: confirmed or suggested), the flat keyword list
+(dc:subject, read with the copies other programs keep: ACDSee, PRISM) and the other
+hierarchical stores (Lightroom lr:hierarchicalSubject, digiKam:TagsList).
 
-This is format plumbing only. A keyword is a string, a tree node is a path of
-strings with an Applied flag; what they mean (namespaces, suggestions, tags) is the
-caller's business. Every write goes through core update_file.
-
-The contract every metadata module offers as `service.keywords`:
-
-    applies(rel) -> bool
-    read(rel) -> {"tree": [{"path": [...], "applied": bool}], "has_tree": bool,
-                  "keywords": [str], "hierarchies": [[str]]}
-    write(rel, tree=None, keywords=None, hierarchies=None) -> {"success", "changed", "error"?}
-
-This module's object is the fallback home (images and anything no media module
-claims) and also offers read_sidecar / write_sidecar: the same shapes, always the
-XMP sidecar, for media modules whose own container has no slot for a tree.
+Only plain XMP properties pass between this module and the metadata module: read with
+`metadata.read(rel, ["xmp:*"])` and written with `metadata.write(rel, {...})`. The
+metadata module knows nothing of keywords; it keeps every write sound: the MWG copies
+of dc:subject inside the file (IPTC Keywords, XPKeywords, the embedded packet) and a
+format's own keyword slot (a song's, a book's) follow dc:subject, and a file without a
+sidecar reads as what its legacy blocks say.
 """
 
-import os
 import re
 
-from . import mwg_sync, xmp_export, xmp_import
-from .mwg_fields import MWG_KW_NS, MWG_KW_URI
+## @property MWG_KW_NS
+# The MWG keywords namespace (its prefix and URI).
+MWG_KW_NS = "mwg-kw"
+MWG_KW_URI = "http://www.metadataworkinggroup.com/schemas/keywords/"
 
 ## @property KW_ROOT
 # The struct root of the keyword tree as exiv2 names it.
@@ -44,7 +38,7 @@ LR_KEY = "Xmp.lr.hierarchicalSubject"
 DIGIKAM_KEY = "Xmp.digiKam.TagsList"
 ## @property FLAT_COPIES
 # Other flat keyword lists a sidecar may carry (read with dc:subject, kept in step on write).
-FLAT_COPIES = mwg_sync.SIDECAR_KEYWORD_COPIES
+FLAT_COPIES = ("Xmp.acdsee.Keywords", "Xmp.prism.Keyword")
 _BAG = 'type="Bag"'
 
 
@@ -216,125 +210,61 @@ def _paths(entries):
     return [e["path"] for e in _norm_entries(entries)]
 
 
-class Keywords:
-    """! @brief The keyword contract for any file, homed in XMP (the sidecar first).
-    @param host  the module host (update_file, config, media paths).
-    """
+def _token(ref):
+    """! @brief A metadata.read key ("xmp:dc:subject", "xmp:mwg-kw:Keywords/...") as the
+    XMP token ("Xmp.dc.subject", "Xmp.mwg-kw.Keywords/...")."""
+    k = ref[4:] if ref.startswith("xmp:") else ref
+    head, _sep, path = k.partition(":")
+    return f"Xmp.{head}.{path}"
+
+
+class KeywordFields:
+    """! @brief A file's keyword stores, read and written as XMP properties through the
+    metadata service. @param host  the module host."""
 
     def __init__(self, host):
-        """! @brief Bind to the host; make the mwg-kw namespace writable (struct paths)."""
         self.host = host
-        xmp_export.declare_namespace(MWG_KW_NS, MWG_KW_URI, open=True)
 
-    # -- paths ----------------------------------------------------------------------
-    def _paths(self, target):
-        """! @brief (rel, abs) for a rel or absolute path; abs None outside the library."""
-        if os.path.isabs(str(target)):
-            return self.host.core.rel(target), target
-        return target, self.host.safe_path(self.host.media_dir, target)
+    def _md(self):
+        """! @brief The metadata service (looked up per call), or None while it is off."""
+        return self.host.get_service("metadata")
+
+    def raw(self, rel):
+        """! @brief {XMP token: value} of a file (its sidecar, else what its own blocks say)."""
+        md = self._md()
+        if md is None:
+            return {}
+        vals = md.read(rel, ["xmp:*"]) or {}
+        return {_token(k): v for k, v in vals.items()}
 
     @staticmethod
-    def _sidecar(fp):
-        """! @brief The XMP sidecar path of a media file."""
-        return mwg_sync.sidecar_path(fp)
-
-    def _raw_sidecar(self, fp):
-        """! @brief The raw XMP dict of the file's sidecar ({} when it has none)."""
-        side = self._sidecar(fp)
-        if not os.path.isfile(side):
-            return {}
-        try:
-            with xmp_import.open_image(side) as img:
-                return img.read_xmp() or {}
-        except Exception as e:
-            self.host.logger.warning(f"keywords: cannot read {side}: {e}")
-            return {}
-
-    def _raw_any(self, fp):
-        """! @brief The raw XMP dict: the sidecar, else the media file's own packet."""
-        try:
-            raw, _src = xmp_import._read_raw_xmp(fp)
-            return raw or {}
-        except Exception as e:
-            self.host.logger.warning(f"keywords: cannot read XMP of {fp}: {e}")
-            return {}
-
-    @staticmethod
-    def _shape(raw, extra_keywords=()):
-        """! @brief The read() dict of a raw XMP dict plus more flat keywords."""
+    def shape(raw):
+        """! @brief {"tree", "has_tree", "keywords", "hierarchies"} of raw XMP."""
         tree, has_tree = parse_tree(raw)
-        return {"tree": tree, "has_tree": has_tree,
-                "keywords": _dedupe(flat_from_xmp(raw) + list(extra_keywords)),
+        return {"tree": tree, "has_tree": has_tree, "keywords": flat_from_xmp(raw),
                 "hierarchies": hierarchies_from_xmp(raw)}
 
-    # -- the contract -----------------------------------------------------------------
-    def applies(self, target):
-        """! @brief The fallback home: every file in the library."""
-        _rel, fp = self._paths(target)
-        return bool(fp)
+    def read(self, rel):
+        """! @brief The file's keyword stores (see shape)."""
+        try:
+            return self.shape(self.raw(rel))
+        except FileNotFoundError:
+            return self.shape({})
 
-    def read(self, target):
-        """! @brief The keyword tree, flat keywords and other hierarchies of a file: XMP
-        (sidecar first, else embedded) plus the IPTC Keywords / XPKeywords inside it."""
-        _rel, fp = self._paths(target)
-        if not fp or not (os.path.exists(fp) or os.path.exists(self._sidecar(fp))):
-            return self._shape({})
-        raw = self._raw_any(fp)
-        # a sidecar the app has reconciled (xmp:MetadataDate) or one holding dc:subject is
-        # the truth: stale copies left inside the media file (MWG sync off, a format exiv2
-        # cannot write) never bring a cleared keyword back
-        side = self._raw_sidecar(fp) if os.path.isfile(self._sidecar(fp)) else {}
-        settled = "Xmp.xmp.MetadataDate" in side or DC_SUBJECT in side
-        embedded = mwg_sync.embedded_values(fp)["keywords"] if os.path.isfile(fp) and not settled else []
-        return self._shape(raw, embedded)
-
-    def write(self, target, tree=None, keywords=None, hierarchies=None):
-        """! @brief Replace the tree / flat keywords / other hierarchies (None = leave).
-        Flat keywords also go to the copies the file already holds: the sidecar's
-        (ACDSee, PRISM) always, the ones inside the media file (IPTC, XP, embedded XMP)
-        while the `metadata_mwg_sync` setting is on."""
-        rel, fp = self._paths(target)
-        if not fp:
-            return {"success": False, "changed": [], "error": "file not found"}
-        changed = []
-        if keywords is not None:
-            names = _dedupe(keywords)
-            res = mwg_sync.sync_sidecar_copies(fp, names, None)
-            changed += [f"xmp:{k}" for k in res["written"] + res["deleted"]]
-            if self._mwg_sync_on():
-                res = mwg_sync.sync_embedded(fp, names, None)
-                changed += res["written"] + res["deleted"]
-        out = self.write_sidecar(rel, tree=tree, keywords=keywords, hierarchies=hierarchies)
-        out["changed"] = changed + list(out.get("changed") or [])
-        return out
-
-    # -- the sidecar, for media modules -------------------------------------------------
-    def read_sidecar(self, target):
-        """! @brief read(), from the XMP sidecar only (a song's or a book's tree)."""
-        _rel, fp = self._paths(target)
-        if not fp:
-            return self._shape({})
-        return self._shape(self._raw_sidecar(fp))
-
-    def write_sidecar(self, target, tree=None, keywords=None, hierarchies=None):
-        """! @brief Write the tree / dc:subject / other hierarchies into the XMP sidecar
-        (created first), through update_file. None leaves a part untouched.
+    def write(self, rel, tree=None, keywords=None, hierarchies=None):
+        """! @brief Replace the stores given (None leaves one untouched) as XMP properties.
         @return {"success", "changed", "error"?}."""
-        rel, fp = self._paths(target)
-        if not fp:
-            return {"success": False, "changed": [], "error": "file not found"}
+        md = self._md()
+        if md is None:
+            return {"success": False, "changed": [],
+                    "error": self.host.core.t("tagging.msg.no_metadata", None)}
         if tree is None and keywords is None and hierarchies is None:
             return {"success": True, "changed": []}
-        uf = self.host.update_file
-        if not os.path.isfile(self._sidecar(fp)):
-            made = uf(rel, force=True)
-            if not made.get("success"):
-                return {"success": False, "changed": [], "error": made.get("error") or "no sidecar"}
-        raw = self._raw_sidecar(fp)
+        raw = self.raw(rel)
         changed = []
         if tree is not None and any(k == KW_ROOT or k.startswith(KW_ROOT + "/") for k in raw):
             # the struct is replaced whole: cut the old one first (a write only adds)
-            res = uf(rel, xmp={KW_ROOT: None})
+            res = md.write(rel, {"xmp:" + KW_ROOT: None})
             if not res.get("success"):
                 return {"success": False, "changed": changed, "error": res.get("error")}
             changed += list(res.get("changed") or [])
@@ -346,18 +276,14 @@ class Keywords:
             patch[LR_KEY] = ["|".join(s) for s in segs] or None
             if DIGIKAM_KEY in raw:
                 patch[DIGIKAM_KEY] = ["/".join(s) for s in segs] or None
-        # a None for a property the sidecar lacks is nothing to do
-        patch = {k: v for k, v in patch.items() if v is not None or k in raw}
+        # a None for a property the file lacks is nothing to do, but for dc:subject: written
+        # (even empty) its copies elsewhere follow (other programs' keyword and person lists)
+        patch = {k: v for k, v in patch.items() if v is not None or k in raw or k == DC_SUBJECT}
         if not patch:
             return {"success": True, "changed": changed}
-        res = uf(rel, xmp=patch)
+        res = md.write(rel, {"xmp:" + k: v for k, v in patch.items()})
         changed += list(res.get("changed") or [])
         out = {"success": bool(res.get("success")), "changed": changed}
         if not res.get("success"):
-            out["error"] = res.get("error") or "xmp write failed"
+            out["error"] = res.get("error") or self.host.core.t("errors.save_failed", None)
         return out
-
-    def _mwg_sync_on(self):
-        """! @brief The `metadata_mwg_sync` setting (copies inside the media file kept in step)."""
-        v = self.host.config.get("metadata_mwg_sync", True)
-        return str(v).strip().lower() not in ("0", "false", "no", "off", "")

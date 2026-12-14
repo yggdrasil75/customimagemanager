@@ -6,10 +6,15 @@ applied here. Run after write_metadata, which rewrites the whole sidecar.
 repair_sidecar() makes a sidecar exiv2 can't parse writable first (core
 update_file calls it before any write), keeping the original.
 """
+import contextlib
+import copy
+import io
 import os
+import re
 import shutil
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 from . import xmp_fields as xfields
 from . import xmp_import
@@ -22,6 +27,20 @@ except Exception:  # pragma: no cover
 
 # token -> (dtype, is_list), e.g. "Xmp.dc.creator": ("seq", True)
 _SCHEMA = None
+
+
+class _Empty:
+    """! @brief The type of EMPTY."""
+
+    def __repr__(self):
+        return "xmp_export.EMPTY"
+
+
+## @property EMPTY
+# A patch value that writes the property with an empty value (a lang-alt's x-default
+# ""), where "" alone is skipped: "this field is deliberately blank", as opposed to
+# None, which removes it.
+EMPTY = _Empty()
 
 def _register_namespaces(namespaces):
     """! @brief Register every schema namespace with exiv2 (prism, mwg-coll, ... have no built-in table)."""
@@ -194,7 +213,7 @@ def _as_declared_bags(sidecar, to_set):
 
 def write_xmp(filepath, patch):
     """! @brief Apply a {token: value} patch, to the sidecar when there is one, else the file.
-    A None value deletes the property; "" / [] are skipped.
+    A None value deletes the property; "" / [] are skipped; EMPTY writes it blank.
     @return {"success", "written", "deleted", "skipped": [{token, reason}], "target"}.
     """
     result = {"success": False, "written": [], "skipped": [], "target": None}
@@ -212,6 +231,9 @@ def write_xmp(filepath, patch):
         if value is None:
             # None deletes the property
             to_del.append(full)
+            continue
+        if value is EMPTY:
+            to_set[full] = ""
             continue
         if value == "" or value == []:
             result["skipped"].append({"token": tok, "reason": "empty value"})
@@ -264,3 +286,85 @@ if __name__ == "__main__":
     assert _coerce("solo", "string", False) == "solo"
     assert isinstance(known_tokens(), list) and len(known_tokens()) > 100
     print("xmp_export self-check OK")
+
+
+# -- a sidecar as a whole: handed to another library, property by property -----------
+_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+_XPACKET_HEAD = '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+_XPACKET_TAIL = '<?xpacket end="w"?>'
+
+
+def _ns_uris():
+    """! @brief {prefix: namespace URI} of every namespace the schema knows."""
+    return {n["ns"]: n["uri"] for n in xfields.schema_dict().get("namespaces", []) if n.get("uri")}
+
+
+def _name_set(names):
+    """! @brief Property names ("Xmp.ns.Prop", "Xmp.ns.*") as {(uri, local or "*")}."""
+    uris, out = _ns_uris(), set()
+    for n in names or ():
+        parts = str(n).split(".", 2)
+        if len(parts) == 3 and parts[0] == "Xmp" and parts[1] in uris:
+            out.add((uris[parts[1]], parts[2]))
+    return out
+
+
+def _split_tag(tag):
+    """! @brief "{uri}local" -> (uri, local)."""
+    return (tag[1:].split("}", 1) + [""])[:2] if tag.startswith("{") else ("", tag)
+
+
+def _hits(tag, names):
+    """! @brief True when a property ("{uri}local") is one of `names` (_name_set)."""
+    uri, local = _split_tag(tag)
+    return (uri, local) in names or (uri, "*") in names
+
+
+def _parse(text):
+    """! @brief An XMP packet as an ElementTree root, its prefixes kept for writing back."""
+    for _ev, (pfx, uri) in ET.iterparse(io.StringIO(text), events=("start-ns",)):
+        if pfx:
+            with contextlib.suppress(ValueError):
+                ET.register_namespace(pfx, uri)
+    return ET.fromstring(re.sub(r"<\?xpacket[^>]*\?>", "", text))
+
+
+def _descriptions(root):
+    rdf = root if root.tag == f"{{{_RDF_NS}}}RDF" else root.find(f"{{{_RDF_NS}}}RDF")
+    return [] if rdf is None else rdf.findall(f"{{{_RDF_NS}}}Description")
+
+
+def _text(root):
+    return _XPACKET_HEAD + ET.tostring(root, encoding="unicode") + _XPACKET_TAIL
+
+
+def strip_properties(xml, names):
+    """! @brief An XMP packet without the top-level properties `names` ("Xmp.ns.Prop" or
+    "Xmp.ns.*"), whatever they hold; the rest as it was. @throws ET.ParseError."""
+    want = _name_set(names)
+    root = _parse(xml)
+    for d in _descriptions(root):
+        for k in [k for k in d.attrib if _hits(k, want)]:
+            del d.attrib[k]
+        for c in [c for c in d if _hits(c.tag, want)]:
+            d.remove(c)
+    return _text(root)
+
+
+def overlay_properties(base_xml, other_xml, names):
+    """! @brief `base_xml` with the top-level properties `names` taken from `other_xml`
+    instead (its own of those dropped; the other's added, when it has them).
+    @throws ET.ParseError."""
+    want = _name_set(names)
+    root = _parse(strip_properties(base_xml, names))
+    targets = _descriptions(root)
+    if not targets:
+        return _text(root)
+    for d in _descriptions(_parse(other_xml)):
+        for k, v in d.attrib.items():
+            if _hits(k, want):
+                targets[0].set(k, v)
+        for c in d:
+            if _hits(c.tag, want):
+                targets[0].append(copy.deepcopy(c))
+    return _text(root)

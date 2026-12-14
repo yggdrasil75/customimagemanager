@@ -97,3 +97,32 @@ def comic_folder_of(rel: str):
     if data is None or cover(folder, data) != rel:
         return None, None
     return folder, data
+
+
+# -- the legacy "tags" list: older comic.json files kept the comic's keywords here ------------
+## @property LEGACY_KEY
+# The comic.json key older versions kept a comic's keywords under. It is the native home
+# of the cover page's XMP dc:subject (metadata register_native): adopted into the cover's
+# sidecar when it is indexed, and dropped the first time dc:subject is written, so the
+# old copy can neither drift nor bring back a keyword removed later.
+LEGACY_KEY = "tags"
+
+
+def legacy_tags(data):
+    """! @brief comic.json's legacy keywords as a list of non-empty strings."""
+    v = (data or {}).get(LEGACY_KEY)
+    if isinstance(v, str):
+        v = v.split(",")
+    if not isinstance(v, (list, tuple)):
+        return []
+    return [str(x).strip() for x in v if str(x).strip()]
+
+
+def retire_legacy_tags(rel):
+    """! @brief Drop comic.json's legacy "tags" of the comic `rel` is the cover of.
+    @return {"success", "changed"}."""
+    folder, data = comic_folder_of(rel)
+    if data is None or LEGACY_KEY not in data:
+        return {"success": True, "changed": []}
+    ok = write(folder, {k: v for k, v in data.items() if k != LEGACY_KEY})
+    return {"success": bool(ok), "changed": [f"comic.json:{LEGACY_KEY}"] if ok else []}

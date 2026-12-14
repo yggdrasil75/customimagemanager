@@ -1,7 +1,5 @@
 # Changelog
 
-Major changes and new features. Small fixes are left out; `git log` has everything.
-
 ## 0.9.1: changes since 0.9.0
 
 ### Installing and running
@@ -124,3 +122,46 @@ Major changes and new features. Small fixes are left out; `git log` has everythi
 - New `host.core.module_loaded(id)` and `host.core.capability_denials()`; the metadata
   module publishes `metadata_readers`, and its `exif` / `xmp` services gained the JXL
   and sidecar helpers other modules used to import directly.
+
+
+## 0.9.2:
+
+### Bug fixes
+
+- Fixed tagging in its own module, should resolve #5
+- Fixed descriptions in its own module, also resolves #5
+- When root disk is full, no longer loses files in the subdisks. All files write their hashes to the table and try to recover should their sidecar be destroyed.
+- Fixed a bug in transport related to trusted endpoints
+- Gallery-dl bug with cookies.txt not saving properly.
+- Improved media type checking for books. Should find .epub named as .pdf now.
+- Fixed the i18n for search module.
+- Fix a bug with ORT by pinning a version.
+
+### UI Changes
+
+- Moved most of the UI features of modules into core and desktop to allow better dynamic generation of the UI from new modules. This should allow more modules to look the same on both the desktop app and the web app.
+- Fixed some issues with the user badge.
+- Set wider min sizes for some features to lessen bad widths.
+
+### New modules
+
+- Video metadata: a module to handle metadata unique to videos, such as .nfo files, movie posters, actor lists, and subtitle files.
+- Music metadata: a module to handle music files better. This module handles ID3 and similar metadata, as well as lyric files, as well as album art, artist art, and song art.
+- Book metadata: a module to handle books. This handles mostly epub because some formats dont really work (plaintext) this does work with EXTH, docx core, and pdf info via xmp.
+- Comic metadata: a module handling comics books. This works through comicinfo for comics.
+- Lost and Found: a module that searches the tiered storage locations for unregistered files. This may happen if the database is lost/corrupted and the sidecar with the documentid is missing. This moves it to a lost and found and tries to restore from the file any metadata it can.
+- Public Figures: a module to automatically download from wikidata notable public figures for use with tagging them as they appear (ie: movie posters, conventions, band photos, etc.)
+- AccousticID: lookup by the song instead of the known metadata. Vastly better, but requires an api key.
+- Some minor metasrc modules for extra lookup.
+- Tagging module: properly handle tags, tag hierarchy, tag grouping, aliases, descriptions, etc.
+
+### Desktop client changes
+
+- 
+
+### Other changes
+
+- Ratings: Ratings module was not fully handling ratings, ratings despite having a module was still throughout the core. Moved most of it to ratings module and used proper references.
+- Some code hygeine.
+- Bypassed native WAL for sqlite on shared disks. This is a best effort fix, shares disks (nfs/smb) are not recommended places to store your media. Please use a host disk and set the tiering to put files on the shared disks instead.
+- Improved VLM tags (thanks @jabberjabberjabber) 

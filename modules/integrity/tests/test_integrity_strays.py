@@ -352,6 +352,7 @@ def test_broken_sidecar_fixed(host, client, stray_dir):
     pic = _put(stray_dir, "tagged.jpg", _jpeg(10))
     _svc(host)["scan"](stray_dir)
     assert host.get_service("tagging").set(pic, ["kept", "people:ann"])["success"]
+    assert host.get_service("metadata").description.write(pic, "kept caption")["success"]
     side = media_path(os.path.splitext(pic)[0] + ".xmp")
     with open(side, "w") as f:
         f.write("")                                     # "no element found: line 1, column 0"
@@ -364,6 +365,8 @@ def test_broken_sidecar_fixed(host, client, stray_dir):
     assert "kept" in open(side).read()                  # rebuilt with the library's tags
     assert host.get_service("tagging").get(pic) == [{"tag": "general:kept", "confirmed": True},
                                                    {"tag": "people:ann", "confirmed": True}]
+    # every module put its own part back (core rebuild_sidecar): the description too
+    assert host.get_service("metadata").description.read(pic) == "kept caption"
 
 def test_categories_separate_empty_from_damaged_and_unreadable():
     c = checks.category

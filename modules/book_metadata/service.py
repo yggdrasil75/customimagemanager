@@ -15,14 +15,15 @@ through three hooks:
                       (a .txt or .pdf shelved as a book)
 """
 import os
+from datetime import datetime
 
 from . import book_meta_read as bmr
 from . import book_meta_write as bmw
 
 ## @property META_KEYS
 # The fields the book writer owns in update_file(set=...). `keywords` is the format's
-# own keyword list (ComicInfo Tags, FB2 keywords, DOCX cp:keywords); only the keyword
-# contract (keywords.py) sets it.
+# own keyword list (ComicInfo Tags, FB2 keywords, DOCX cp:keywords); only the dc:subject
+# native home (module.py) sets it.
 META_KEYS = ("title", "series", "publisher", "published", "language", "isbn",
              "description", "source", "series_index", "rating", "subjects",
              "identifiers", "authors", "keywords")
@@ -33,6 +34,44 @@ META_KEYS = ("title", "series", "publisher", "published", "language", "isbn",
 FILE_KEYS = ("title", "authors", "series", "series_index", "publisher", "published",
              "language", "isbn", "identifiers", "description", "subjects",
              "source", "rating")
+
+
+# -- the format's subject / keyword slot: the native home of XMP dc:subject ----------------
+## @property LIST_FMTS
+# Formats with ONE subject list: the writer puts `subjects` and `keywords` together into it.
+LIST_FMTS = ("epub", "opf-folder", "pdf", "html")
+## @property TAG_FMTS
+# Formats with a keyword list of their own beside the subject / genre field: `keywords`.
+TAG_FMTS = ("fb2", "docx") + bmw.COMIC_FMTS
+
+
+def dedupe(items):
+    """! @brief Strings stripped, empties dropped, de-duplicated case-insensitively, order kept."""
+    seen, out = set(), []
+    for s in items or []:
+        s = str(s).strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out
+
+
+def slot(fmt):
+    """! @brief The read_metadata / writer key holding a format's keyword list: "subjects"
+    for one-list formats, "keywords" for formats with a keyword list of their own, None
+    for a format without one (its keywords live in the XMP sidecar only)."""
+    if fmt in LIST_FMTS:
+        return "subjects"
+    if fmt in TAG_FMTS:
+        return "keywords"
+    return None
+
+
+def slot_patch(fmt, keywords):
+    """! @brief The update_file(set=...) fields that replace a format's keyword slot
+    ({} for a format without one)."""
+    key = slot(fmt)
+    return {key: list(keywords)} if key else {}
 
 
 def file_fields(meta):
@@ -197,7 +236,10 @@ class BookMetadata:
                 side = os.path.splitext(abs_path)[0] + ".xmp"
                 if not os.path.exists(side):
                     self.host.update_file(rel, force=True)
-                sres = self.host.update_file(rel, xmp=bmw.sidecar_patch(fields))
+                # stamped reconciled: book_meta_read takes a property it lacks as empty
+                patch = {**bmw.sidecar_patch(fields), "Xmp.xmp.MetadataDate":
+                         datetime.now().astimezone().isoformat(timespec="seconds")}
+                sres = self.host.update_file(rel, xmp=patch)
                 out.update(file_written=bool(sres.get("success")), target="sidecar")
         for fn in self._written:
             try:

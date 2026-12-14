@@ -939,15 +939,15 @@ def register(host):
         if not names:
             return []
         rows = {r["rel_path"]: r for r in db.execute(
-            "SELECT rel_path, description, width, height FROM files WHERE rel_path IN ("
+            "SELECT rel_path, width, height FROM files WHERE rel_path IN ("
             + ",".join("?" * len(names)) + ")", names).fetchall()}
         entries = []
         for n, sc in hits:
             r = rows.get(n)
             if r is None:
                 continue                          # vector for a file no longer indexed
-            entries.append({"kind": "image", "filename": n,       # tags: the tagging enricher
-                            "description": r["description"] or "",
+            # tags: the tagging enricher; the description: the metadata enricher
+            entries.append({"kind": "image", "filename": n,
                             "width": r["width"] or 0, "height": r["height"] or 0,
                             "score": round(sc, 4)})
         host.enrich_file_rows(db, entries)

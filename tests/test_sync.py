@@ -58,9 +58,13 @@ def test_file_data_round_trip(app, host, upload):
     assert host.core.file_data(rel) == {"mod_b": [1, 2]}
     assert host.core.file_data(rel, "mod_b") == [1, 2]
     assert app.read_metadata(os.path.join("media", rel))["file_data"] == {"mod_b": [1, 2]}
-    # a full sidecar rewrite (write_metadata) carries it, and the row still indexes
-    assert host.update_file(rel, add={"description": "fd_desc"})["success"]
+    # a description write (the metadata module's), then a full sidecar rewrite
+    # (write_metadata) carry it, and the row still indexes
+    assert host.update_file(rel, set={"description": "fd_desc"})["success"]
+    assert host.update_file(rel, force=True)["success"]
     assert app.file_data(rel) == {"mod_b": [1, 2]}
+    assert host.get_service("metadata").description.read(rel) == "fd_desc", \
+        "the rewrite carries dc:description"
     assert app._index_file(rel, force=True)
     row = app._get_file_row(rel)
     assert row is not None and "fd_desc" in row["description"]
@@ -114,23 +118,26 @@ def test_sync_rejects_bad_mode_and_second_job(client, app):
         _wait_idle(client)
 
 
-def test_push_rewrites_failed_metadata_write(client, app, upload):
+def test_push_rewrites_failed_metadata_write(client, app, upload, host):
     rel = upload("sync_push.png", seed=33, folder="syncpush")
     assert app.update_file(rel, set={"description": "before"})["success"]
     db = app._db()
-    # the DB holds an edit whose sidecar write "failed"
-    db.execute("UPDATE files SET description=?, metadata_error=? WHERE rel_path=?",
-               ("pushed_desc", "OSError: disk full", rel))
+    # the DB holds an album edit whose sidecar write "failed"; the description column
+    # is only the metadata module's mirror of the file
+    db.execute("UPDATE files SET albums=?, description=?, metadata_error=? WHERE rel_path=?",
+               ('["pushed_album"]', "stale mirror", "OSError: disk full", rel))
     db.commit()
     with open(_sidecar(rel), encoding="utf-8") as f:
-        assert "pushed_desc" not in f.read()
+        assert "pushed_album" not in f.read()
     st = _sync(client, "quick")
     assert st["result"]["pushed"] >= 1
     with open(_sidecar(rel), encoding="utf-8") as f:
-        assert "pushed_desc" in f.read()
+        side = f.read()
+    assert "pushed_album" in side
+    assert "stale mirror" not in side, "a description is never pushed from the mirror"
     row = app._get_file_row(rel)
     assert not row["metadata_error"]
-    assert row["description"] == "pushed_desc"
+    assert host.get_service("metadata").description.read(rel) == "before"
 
 
 def test_reconcile_is_a_quick_sync_alias(client):

@@ -151,20 +151,9 @@ def custom(host, tiny_model):
 
 
 @pytest.fixture
-def runner(app, host, monkeypatch):
-    """! @brief The module's Jobs with the ingest wait done inline."""
-    jobs = host.get_service("upscale")["run_job"].__self__
-
-    def wait(job, qid, timeout=0):
-        row = host.db().execute("SELECT * FROM upload_queue WHERE id=?", (qid,)).fetchone()
-        outcome, detail, rel = app._process_upload_job(dict(row))
-        db = host.db()
-        db.execute("DELETE FROM upload_queue WHERE id=?", (qid,))
-        db.commit()
-        assert outcome == "done", detail
-        return rel
-    monkeypatch.setattr(jobs, "wait_ingest", wait)
-    return jobs
+def runner(host):
+    """! @brief The module's Jobs (a copy is stored inline through core copy_file)."""
+    return host.get_service("upscale")["run_job"].__self__
 
 
 def _job(jobs, rel, factor=0.0, mode="copy"):
@@ -186,12 +175,18 @@ def test_info_route(client, custom):
 def test_copy_keeps_metadata(client, host, custom, runner, upload):
     rel = upload("ups_src.png", seed=31, metadata=json.dumps({"tags": ["harbour"], "description": "boats"}))
     w, h = _dims(host, rel)
+    assert host.update_file(rel, xmp={"Xmp.xmp.Label": "Green"})["success"]
     new = _job(runner, rel)
     upload.made.append(new)
+    assert host.core.read_raw_xmp(media_path(new)).get("Xmp.xmp.Label") == "Green"
+    src_doc = host.core.read_raw_xmp(media_path(rel)).get("Xmp.xmpMM.DocumentID")
+    new_doc = host.core.read_raw_xmp(media_path(new)).get("Xmp.xmpMM.DocumentID")
+    assert not src_doc or new_doc != src_doc, "the copy has its own identity"
     assert new != rel and os.path.basename(new).startswith("ups_src_x2.")
     assert _dims(host, new) == (2 * w, 2 * h)
-    meta = host.core.read_metadata(media_path(new))
-    assert meta["description"] == "boats"
+    # everything the source carries comes along: the description, the tags, a module's
+    # own data in the sidecar, an XMP property nothing in the app reads
+    assert host.get_service("metadata").description.read(new) == "boats"
     assert {"tag": "general:harbour", "confirmed": True} in host.get_service("tagging").get(new)
     assert host.core.file_data(new, "upscale")["source"] == rel
     # a second run picks a free name; x3 runs the x2 model twice and resizes

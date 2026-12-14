@@ -382,7 +382,8 @@ def register(host):
             return cur
         fp = host.safe_path(host.media_dir, rel)
         m = core.read_metadata(fp)
-        return {"description": m.get("description") or "",
+        ds = getattr(host.get_service("metadata"), "description", None)
+        return {"description": ds.read(rel) if ds is not None else "",
                 "artist": m.get("artist") or "", **file_places(fp)}
 
     def _query(kind, rel, q):

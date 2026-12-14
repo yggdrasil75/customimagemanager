@@ -171,7 +171,8 @@ def test_cleared_field_in_file_clears_the_db(client, upload, app):
     db = app._db()
     old = db.execute("SELECT * FROM files WHERE rel_path=?", (fn,)).fetchone()
     assert old is not None
-    assert app.write_metadata(_abs(app, fn), "", [])
+    # (the description is the metadata module's sidecar dc:description: cut it there)
+    assert app.xmp_export.write_xmp(_abs(app, fn), {"Xmp.dc.description": None})["success"]
     cols = old.keys()
     db.execute(f"INSERT OR REPLACE INTO files({','.join(cols)}) VALUES({','.join('?'*len(cols))})",
                tuple(old))

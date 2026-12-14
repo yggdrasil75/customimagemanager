@@ -141,6 +141,8 @@ def register(host):
         "embed_tag":     lambda: _emb("text_space", lambda: "")(),
         "comic_pages":   lambda: host.get_service("comic_pages"),   # comics module, or None
         "tagging":       lambda: host.get_service("tagging"),       # a book's tags, or None
+        # a book entering the library: its own metadata (subjects, ...) into its sidecar
+        "adopt":         lambda: host.get_service("metadata_adopt"),
         "current_user":  host.current_user,
         "files_clause":  host.files_clause,     # access policies (ownership): listings
         "check_path":    host.check_path,       # and per-book routes see only what's allowed

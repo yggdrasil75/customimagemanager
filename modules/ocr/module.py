@@ -77,10 +77,13 @@ def register(host):
     def _action(fp, bgr, meta, action):
         res = run(bgr)
         new = [_line_region(l) for l in res.get("lines", []) if l.get("w")]
-        if new or res.get("text"):
-            core.update_file(fp, set={"regions": core.merge_regions(meta["regions"], new)},
-                             add={"description": "Detected text: " + res["text"]} if res.get("text") else None,
-                             meta=meta)
+        if new:
+            core.update_file(fp, set={"regions": core.merge_regions(meta["regions"], new)}, meta=meta)
+        if res.get("text"):
+            # the description is the metadata module's: a new paragraph, once
+            ds = getattr(host.get_service("metadata"), "description", None)
+            if ds is not None:
+                ds.append(fp, "Detected text: " + res["text"])
         return new
     host.register_action_target("ocr", _action)
 

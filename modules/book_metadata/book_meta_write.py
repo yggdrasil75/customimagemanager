@@ -19,12 +19,13 @@ file stays the source of truth and carries its metadata to any other reader:
     docx            docProps/core.xml
     html            <title> and <meta> in <head>
     anything else   the app's XMP sidecar (<stem>.xmp): dc:* + prism:*
-                    (description -> dc:description; dc:subject is the keyword
-                    contract's, keywords.py, and is never written here)
+                    (description -> dc:description; dc:subject is written by
+                    whoever writes keywords, through the metadata service, and
+                    never here)
 
 Fields: title, authors, series, series_index, publisher, published, language,
 isbn, identifiers, description, subjects, source, rating (0..5), and `keywords`
-(only when given: the format's own keyword list, written by the keyword contract).
+(only when given: the format's own keyword list, the native home of dc:subject).
 Where a format has a keyword field of its own, `keywords` go there and `subjects`
 to its genre / subject field (ComicInfo Tags / Genre, FB2 keywords / genre, DOCX
 cp:keywords / dc:subject); where it has one list only (EPUB dc:subject, PDF
@@ -580,8 +581,8 @@ def sidecar_patch(fields):
     """! @brief XMP sidecar tokens for formats without an embedded home (plain text,
     MOBI, ...). Same homes as everywhere else in the app: description is
     dc:description, the publisher's subjects prism:Genre. dc:subject (the flat
-    keywords) and the keyword trees belong to the keyword contract (keywords.py,
-    through the metadata service's write_sidecar) and are left alone here. A field
+    keywords) and the keyword trees are written through the metadata service by
+    whoever writes keywords, and are left alone here. A field
     given empty maps to None, which deletes the property, so a cleared value
     doesn't come back from the sidecar on re-index."""
     p = {}

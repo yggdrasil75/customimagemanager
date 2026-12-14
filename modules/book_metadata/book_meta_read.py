@@ -271,8 +271,6 @@ def _overlay_sidecar(abs_path: str, fmt: str, meta: dict):
     v = items('prism:Genre')
     if v:
         meta['subjects'] = [s for s in v if s]
-    # the description; the sidecar's keywords (dc:subject, mwg-kw) are the keyword
-    # contract's (keywords.py), not a field of the book
     side_kw = sidecar_values(abs_path)
     if side_kw["description"]:
         meta['description'] = side_kw["description"]

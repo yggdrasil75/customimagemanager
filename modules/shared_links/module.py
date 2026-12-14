@@ -222,12 +222,15 @@ class Links:
         for i in range(0, len(rels), 400):
             chunk = rels[i:i + 400]
             q = ("SELECT rel_path, width, height, COALESCE(media_kind,'image') AS media_kind, "
-                 f"description, {_DATE_EXPR} AS taken FROM files WHERE rel_path IN (%s)"
+                 f"{_DATE_EXPR} AS taken FROM files WHERE rel_path IN (%s)"
                  % ",".join("?" * len(chunk)))
             for r in self.db().execute(q, chunk).fetchall():
                 out[r["rel_path"]] = r
         items = []
         tg = self.host.get_service("tagging") if with_meta else None
+        # descriptions from the metadata module's mirror (none while it is off)
+        ds = getattr(self.host.get_service("metadata"), "description", None) if with_meta else None
+        descs = ds.get_many(list(out)) if ds is not None else {}
         for rel in rels:
             r = out.get(rel)
             if r is None:
@@ -241,7 +244,7 @@ class Links:
                 except Exception as e:
                     self.host.logger.warning(f"shared_links: tags of {rel}: {e}")
                     tags = []
-                item.update({"date": r["taken"] or "", "description": r["description"] or "",
+                item.update({"date": r["taken"] or "", "description": descs.get(rel, ""),
                              "tags": tags})
             items.append(item)
         return items

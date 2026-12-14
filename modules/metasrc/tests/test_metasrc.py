@@ -111,7 +111,7 @@ def test_fake_source_roundtrip(client, host, jpeg, fake_source):
     assert j["success"] and set(j["written"]) == {"tags", "description"}, j
     have = {t["tag"]: t["confirmed"] for t in tg.get(rel)}
     assert have == {"character:hakurei reimu": True, "general:from lookup": True, "general:detail tag": True}
-    assert host.core.read_metadata(os.path.join(host.media_dir, rel)).get("description") == "found"
+    assert host.get_service("metadata").description.read(rel) == "found"
     assert any(s["id"] == "_fake" for s in client.get("/api/metasrc/sources").get_json()["sources"]["photo"])
 
 

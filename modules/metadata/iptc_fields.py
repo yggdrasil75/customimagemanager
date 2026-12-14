@@ -5,6 +5,10 @@ xmp_fields.py builds on. Ranges follow the ExifTool tag reference. Records:
 1 Envelope, 2 Application, 3 NewsPhoto, 7-9 Pre / Object / PostObjectData.
 """
 
+import hashlib
+import os
+import struct
+import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -933,3 +937,159 @@ CONTACTINFO_STRUCT_FIELDS = [m[0] for m in IPTC_STRUCTS["ContactInfo"]]
 def struct_fields(struct_name):
     """! @brief The member tuples of an IPTC struct, or []."""
     return IPTC_STRUCTS.get(struct_name, [])
+
+
+# -- the Photoshop IPTC digest (image resource 0x0425) ---------------------------------
+# Not an IIM dataset, but part of the IPTC block's container: Photoshop (and every MWG
+# writer) stores the MD5 of the IPTC block (resource 0x0404) it last wrote beside it.
+# A stored digest that still matches says IPTC and XMP were written together (XMP wins
+# a disagreement); a stale or missing one says a legacy program changed IPTC alone (IPTC
+# wins). exiv2 rewrites 0x0404 but keeps the old 0x0425, so refresh_digest() puts the
+# right MD5 back after an IPTC write. JPEG and PSD only; other formats report none.
+## @property IPTC_RESOURCE
+# Photoshop image resource holding the IPTC-IIM block.
+IPTC_RESOURCE = 0x0404
+## @property DIGEST_RESOURCE
+# Photoshop image resource holding the MD5 of the IPTC block.
+DIGEST_RESOURCE = 0x0425
+_PS_HEADER = b"Photoshop 3.0\x00"
+
+
+def _ps_blocks(buf, start, end):
+    """! @brief The 8BIM resources in buf[start:end] as {id: (data offset, size)}."""
+    out, i = {}, start
+    while i + 12 <= end and buf[i:i + 4] == b"8BIM":
+        rid = struct.unpack(">H", buf[i + 4:i + 6])[0]
+        nlen = buf[i + 6]
+        j = i + 7 + nlen + ((1 + nlen) % 2)          # the name is padded to an even length
+        if j + 4 > end:
+            break
+        size = struct.unpack(">I", buf[j:j + 4])[0]
+        if j + 4 + size > end:
+            break
+        out.setdefault(rid, (j + 4, size))
+        i = j + 4 + size + (size % 2)
+    return out
+
+
+def _jpeg_resources(f):
+    """! @brief The resources of every APP13 Photoshop segment of a JPEG, merged, read
+    segment by segment up to the image data (the pixels are never read).
+    @return (bytes holding the resources, {id: (offset in the file, size)})."""
+    f.seek(0)
+    if f.read(2) != b"\xff\xd8":
+        return {}, {}
+    chunks, out, at = {}, {}, 2
+    while True:
+        head = f.read(4)
+        if len(head) < 4 or head[0] != 0xFF or head[1] in (0xD9, 0xDA):
+            break                                    # end of image / start of scan
+        seg_len = struct.unpack(">H", head[2:4])[0]
+        body_at = at + 4
+        if head[1] == 0xED:
+            body = f.read(seg_len - 2)
+            if body[:len(_PS_HEADER)] == _PS_HEADER:
+                for rid, (off, size) in _ps_blocks(body, len(_PS_HEADER), len(body)).items():
+                    if rid not in out:
+                        out[rid] = (body_at + off, size)
+                        chunks[rid] = body[off:off + size]
+        else:
+            f.seek(seg_len - 2, os.SEEK_CUR)
+        at += 2 + seg_len
+    return chunks, out
+
+
+def _psd_resources(f):
+    """! @brief The image resources section of a PSD / PSB (the layers are never read).
+    @return (bytes by resource id, {id: (offset in the file, size)})."""
+    f.seek(0)
+    head = f.read(30)
+    if head[:4] != b"8BPS" or len(head) < 30:
+        return {}, {}
+    cm_len = struct.unpack(">I", head[26:30])[0]
+    f.seek(30 + cm_len)
+    raw = f.read(4)
+    if len(raw) < 4:
+        return {}, {}
+    res_at = 30 + cm_len + 4
+    section = f.read(struct.unpack(">I", raw)[0])
+    blocks = _ps_blocks(section, 0, len(section))
+    return ({rid: section[off:off + size] for rid, (off, size) in blocks.items()},
+            {rid: (res_at + off, size) for rid, (off, size) in blocks.items()})
+
+
+def _resources(path):
+    """! @brief ({id: data}, {id: (offset in the file, size)}) for a JPEG or PSD;
+    (None, {}) for any other file."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".jpe", ".psd", ".psb") or not os.path.isfile(path):
+        return None, {}
+    try:
+        with open(path, "rb") as f:
+            return _psd_resources(f) if ext in (".psd", ".psb") else _jpeg_resources(f)
+    except (OSError, struct.error):
+        return None, {}
+
+
+def _md5s(data):
+    """! @brief The digests a writer may have stored for an IPTC block: over the block,
+    and over it with the pad byte an odd-sized block is stored with."""
+    out = {hashlib.md5(data).digest()}
+    if len(data) % 2:
+        out.add(hashlib.md5(data + b"\x00").digest())
+    return out
+
+
+def digest_state(path):
+    """! @brief The IPTC digest state of a file.
+    @return {"stored": the 16-byte digest or None, "current": the MD5 of the IPTC block
+            or None, "match": True / False, or None when no digest is stored}."""
+    data_by_id, res = _resources(path)
+    out = {"stored": None, "current": None, "match": None}
+    if data_by_id is None:
+        return out
+    if DIGEST_RESOURCE in res and res[DIGEST_RESOURCE][1] == 16:
+        out["stored"] = bytes(data_by_id[DIGEST_RESOURCE])
+    if IPTC_RESOURCE in res:
+        data = bytes(data_by_id[IPTC_RESOURCE])
+        out["current"] = hashlib.md5(data).digest()
+        if out["stored"] is not None:
+            out["match"] = out["stored"] in _md5s(data)
+    elif out["stored"] is not None:
+        out["match"] = True                          # nothing to disagree with
+    return out
+
+
+def refresh_digest(path):
+    """! @brief Put the MD5 of the IPTC block into the file's existing digest (after an
+    IPTC write). A file without a stored digest is left alone: readers then prefer IPTC,
+    which holds the same text. The file (a tier link's object, not the link) is
+    replaced atomically.
+    @return True when the digest was rewritten."""
+    path = os.path.realpath(path)
+    data_by_id, res = _resources(path)
+    if data_by_id is None or DIGEST_RESOURCE not in res or IPTC_RESOURCE not in res or res[DIGEST_RESOURCE][1] != 16:
+        return False
+    data = bytes(data_by_id[IPTC_RESOURCE])
+    if bytes(data_by_id[DIGEST_RESOURCE]) in _md5s(data):
+        return False
+    with open(path, "rb") as f:
+        new = bytearray(f.read())
+    d_off = res[DIGEST_RESOURCE][0]
+    new[d_off:d_off + 16] = hashlib.md5(data).digest()
+    fd, tmp = tempfile.mkstemp(suffix=".digest.tmp", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(new)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    return True

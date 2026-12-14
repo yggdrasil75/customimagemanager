@@ -116,7 +116,9 @@ def test_a_move_onto_a_path_with_leftover_rows_succeeds(app, client, upload):
         assert ok, err
         rows = db.execute("SELECT value FROM metadata_index WHERE rel_path=? AND ns='xmp' AND tag='xmp:MetadataDate'",
                           (dst,)).fetchall()
-        assert rows and all(r["value"] != "stale" for r in rows)
+        # the stale row is gone (a sidecar no longer carries xmp:MetadataDate until a
+        # description or keyword edit reconciles it, so the file may give none)
+        assert all(r["value"] != "stale" for r in rows)
         assert not db.execute("SELECT 1 FROM metadata_index WHERE rel_path=?", (src,)).fetchone()
         assert _row(app, dst) and not _row(app, src)
     finally:

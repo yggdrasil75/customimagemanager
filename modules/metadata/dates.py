@@ -64,6 +64,15 @@ _XMP_SOURCES = (("Xmp.exif.DateTimeOriginal", "exif:DateTimeOriginal"),
                 ("Xmp.xmp.CreateDate", "xmp:CreateDate"))
 
 
+class DateError(ValueError):
+    """! @brief Bad date input: str() is the English message, `code` / `params` the
+    catalog key ("metadata.msg.date.<code>") and its values for the user's language."""
+
+    def __init__(self, code, message, **params):
+        super().__init__(message)
+        self.code, self.params = code, params
+
+
 def parse_datetime(value):
     """! @brief "YYYY-MM-DDTHH:MM[:SS]" (or a datetime) as a naive datetime.
     @throws ValueError with a user-facing message.
@@ -72,14 +81,14 @@ def parse_datetime(value):
         return value.replace(tzinfo=None, microsecond=0)
     m = _DT_RE.match(str(value or "").strip())
     if not m:
-        raise ValueError("datetime must be YYYY-MM-DDTHH:MM:SS")
+        raise DateError("format", "datetime must be YYYY-MM-DDTHH:MM:SS")
     y, mo, d, hh, mm = (int(m.group(i)) for i in range(1, 6))
     try:
         dt = datetime(y, mo, d, hh, mm, int(m.group(6) or 0))
     except ValueError as e:
-        raise ValueError(f"invalid date: {e}")
+        raise DateError("invalid", f"invalid date: {e}", error=str(e))
     if not 1826 <= y <= 2100:
-        raise ValueError("year must be between 1826 and 2100")
+        raise DateError("year", "year must be between 1826 and 2100")
     return dt
 
 
@@ -94,10 +103,10 @@ def parse_offset(value):
         return 0
     m = _OFF_RE.match(s)
     if not m:
-        raise ValueError("offset must be +HH:MM or -HH:MM")
+        raise DateError("offset_format", "offset must be +HH:MM or -HH:MM")
     hh, mm = int(m.group(2)), int(m.group(3))
     if mm > 59 or hh * 60 + mm > 14 * 60:
-        raise ValueError("offset out of range (-14:00 .. +14:00)")
+        raise DateError("offset_range", "offset out of range (-14:00 .. +14:00)")
     return (hh * 60 + mm) * (1 if m.group(1) == "+" else -1)
 
 
@@ -175,15 +184,16 @@ def resolve(dt, offset, tz_mode="keep_local", from_offset=None, current_offset=N
     @throws ValueError when keep_instant has no old or no new zone.
     """
     if tz_mode not in TZ_MODES:
-        raise ValueError(f"tz_mode must be one of {', '.join(TZ_MODES)}")
+        raise DateError("tz_mode", f"tz_mode must be one of {', '.join(TZ_MODES)}",
+                        modes=", ".join(TZ_MODES))
     if tz_mode == "keep_local":
         return dt, offset
     old = from_offset if from_offset is not None else current_offset
     if old is None:
-        raise ValueError("keep_instant needs the current time zone (from_offset); "
-                         "the file has none - use keep_local")
+        raise DateError("no_zone", "keep_instant needs the current time zone (from_offset); "
+                                   "the file has none - use keep_local")
     if offset is None:
-        raise ValueError("keep_instant needs a new offset")
+        raise DateError("no_offset", "keep_instant needs a new offset")
     return dt + timedelta(minutes=offset - old), offset
 
 
@@ -211,10 +221,11 @@ def check_fields(fields):
     if fields is None or fields == []:
         return list(DEFAULT_FIELDS)
     if not isinstance(fields, (list, tuple)):
-        raise ValueError("fields must be a list")
+        raise DateError("fields_list", "fields must be a list")
     bad = [f for f in fields if f not in ALL_FIELDS]
     if bad:
-        raise ValueError(f"unknown date field(s) {bad}; choose from {list(ALL_FIELDS)}")
+        raise DateError("fields_unknown", f"unknown date field(s) {bad}; choose from {list(ALL_FIELDS)}",
+                        fields=", ".join(bad), choices=", ".join(ALL_FIELDS))
     out = []
     for f in fields:
         if f not in out:
@@ -245,7 +256,7 @@ def register(host):
         """
         fp = host.safe_path(host.media_dir, rel)
         if not fp:
-            raise ValueError("invalid path")
+            raise DateError("path", "invalid path")
         rel = core.rel(fp)
         local = parse_datetime(dt)
         off = offset if isinstance(offset, int) and not isinstance(offset, bool) else parse_offset(offset)
@@ -258,7 +269,7 @@ def register(host):
         rejected = (res.get("exif") or {}).get("rejected") or []
         if not res.get("success") or rejected:
             err = res.get("error") or "; ".join(f"{r['tag']}: {r['reason']}" for r in rejected)
-            return {"success": False, "error": err or "write failed"}
+            return {"success": False, "error": err or core.t("errors.save_failed", None)}
         core.index_file(rel, force=True)
         return {"success": True, "datetime": local.isoformat(), "offset": fmt_offset(off),
                 "fields": fields, "buckets": buckets(rel)}
@@ -286,6 +297,9 @@ def register(host):
                            fields=data.get("fields"),
                            tz_mode=data.get("tz_mode") or "keep_local",
                            from_offset=data.get("from_offset"))
+        except DateError as e:
+            return jsonify({"success": False, "error": host.core.t(f"metadata.msg.date.{e.code}", str(e),
+                                                                   **e.params)}), 400
         except ValueError as e:
             return jsonify({"success": False, "error": str(e)}), 400
         return jsonify(out), (200 if out.get("success") else 500)

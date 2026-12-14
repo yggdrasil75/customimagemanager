@@ -1320,52 +1320,10 @@ def register(host):
         svc = host.get_service("xmp")
         return SimpleNamespace(repair_sidecar=svc["repair_sidecar"]) if svc and "repair_sidecar" in svc else None
 
-    def _db_fields(rel):
-        """! @brief The DB-held description / albums of a file (what a rebuilt sidecar
-        carries), or None when it has no row. Tags are the tagging module's: _held_tags."""
-        r = host.db().execute("SELECT description, albums FROM files WHERE rel_path=?",
-                              (rel,)).fetchone()
-        if r is None:
-            return None
-
-        def lst(v):
-            try:
-                out = json.loads(v or "[]")
-            except ValueError:
-                return []
-            return out if isinstance(out, list) else []
-        return {"description": r["description"] or "", "albums": lst(r["albums"])}
-
-    def _held_tags(rel):
-        """! @brief The tags the library last read from a file ([{tag, confirmed}]), for a
-        rebuilt sidecar; [] while the tagging module is off.
-        @note get_many answers from the tagging index, not the file (here the broken
-        sidecar), so it is the last good copy."""
-        tg = host.get_service("tagging")
-        if tg is None:
-            return []
-        try:
-            return tg.get_many([rel]).get(rel) or []
-        except Exception as e:
-            log.warning(f"integrity: tags of {rel}: {e}")
-            return []
-
-    def _restore_tags(rel, tags):
-        """! @brief Write a rebuilt sidecar's tags back as the requester (tagging feature);
-        skipped while the module is off. @return an error text, "" when fine."""
-        api = host.feature_api("tagging")
-        if not tags or api is None:
-            return ""
-        try:
-            res = api.set(rel, tags)
-        except PermissionError as e:
-            return str(e)
-        return "" if res.get("success") else (res.get("error") or "?")
-
     def fix_sidecar(rel):
         """! @brief Make a file's broken .xmp sidecar parse again: cleaned in place when the
-        cleaner can fix it, else rebuilt from what the library holds (tags, description,
-        albums; indexed when the sidecar was last good). The original is kept under
+        cleaner can fix it, else rebuilt by the core from what the library still holds
+        (core rebuild_sidecar: every module restores its own part). The original is kept under
         .cim/xmp-backup/ either way. @return (how, error)."""
         fp = host.safe_path(host.media_dir, rel)
         if not fp or not os.path.isfile(fp):
@@ -1382,21 +1340,15 @@ def register(host):
         if checks.sidecar_error(side):
             if not bak:
                 return None, tr("msg.no_backup")
-            fields = _db_fields(rel)
-            if fields is None:
+            if not host.db().execute("SELECT 1 FROM files WHERE rel_path=?", (rel,)).fetchone():
                 return None, tr("msg.nothing_to_rebuild")
-            tags = _held_tags(rel)
-            try:
-                os.remove(side)
-            except OSError as e:
-                return None, tr("msg.replace_failed", error=e)
-            res = core.update_file(rel, set=fields, force=True)
+            # the core rebuilds it; each module writes back its own part from its own copy
+            res = core.rebuild_sidecar(rel)
             if not res.get("success"):
                 return None, tr("msg.rebuild_failed", error=res.get("error") or "?")
             how = tr("msg.rebuilt")
-            terr = _restore_tags(rel, tags)
-            if terr:
-                how = tr("msg.rebuilt_no_tags", error=terr)
+            if res.get("restore_errors"):
+                how = tr("msg.rebuilt_partly", error="; ".join(res["restore_errors"]))
         err = checks.sidecar_error(side)
         if err:
             return None, tr("msg.still_broken", error=err)

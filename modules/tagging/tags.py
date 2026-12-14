@@ -16,8 +16,8 @@ A tag record is {"ns", "path": [seg, ...], "text": canonical, "confirmed": bool}
 Suggestions are the confirmed=False flag (the mwg-kw Applied flag in files), never a
 "?" prefix; a leading "?" is read only as the legacy suggestion marker and dropped.
 
-The keyword contract (modules/metadata/keywords.py and the media modules) stores a tag
-as the mwg-kw path [namespace] + segments, Applied = confirmed.
+keywords.py stores a tag as the mwg-kw path [namespace] + segments, Applied =
+confirmed, through the metadata service.
 """
 
 ## @property DEFAULT_NAMESPACES

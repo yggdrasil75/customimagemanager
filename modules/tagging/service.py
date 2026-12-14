@@ -4,24 +4,22 @@ contract of its metadata home, the file_tags mirror, tag definitions, the SQL he
 other modules and the search tokens use, and the library-wide jobs (rename / move a
 node in every file, rewrite every file as mwg-kw).
 
-The home of a file is the first metadata service whose `keywords.applies(rel)` is
-true, in the order music_metadata, video_metadata, book_metadata, metadata (the
-fallback). Writes go through that object's keywords.write only.
+Tags live in the file as keyword XMP properties (keywords.py), read and written through
+the metadata service like any other field: whatever the file's format, the metadata
+modules keep the copies (IPTC, a song's keyword slot, a book's subjects) in step.
 """
 
 import os
 import threading
 import time
 
+from . import keywords as K
 from . import tags as T
 
 ## @property PERSON_KEY
 # The metadata key of the IPTC Extension "persons shown" list.
 PERSON_KEY = "xmp:iptcExt:PersonInImage"
 
-## @property HOMES
-# Metadata services asked for a file's keyword home, most specific first.
-HOMES = ("music_metadata", "video_metadata", "comic_metadata", "book_metadata", "metadata")
 ## @property INLINE_MAX
 # A library-wide rename touching more files than this runs in the background.
 INLINE_MAX = 25
@@ -75,6 +73,7 @@ class Tagging:
     def __init__(self, host):
         """! @brief Bind to the host; jobs start idle."""
         self.host = host
+        self.kw = K.KeywordFields(host)
         self._lock = threading.Lock()
         self.rename_job = {"running": False, "done": 0, "total": 0, "changed": 0, "error": None,
                            "from": "", "to": ""}
@@ -107,25 +106,10 @@ class Tagging:
         """! @brief Caller input as records."""
         return T.coerce(tags, self.namespaces(), ns, confirmed)
 
-    # -- the keyword home -------------------------------------------------------------------
-    def home(self, rel):
-        """! @brief The keyword contract object of a file's metadata home, or None."""
-        for name in HOMES:
-            svc = self.host.get_service(name)
-            kw = getattr(svc, "keywords", None) if svc is not None else None
-            try:
-                if kw is not None and kw.applies(rel):
-                    return kw
-            except Exception as e:
-                self.host.logger.warning(f"tagging: {name}.keywords.applies({rel}): {e}")
-        return None
-
+    # -- the file ----------------------------------------------------------------------------
     def read(self, rel):
-        """! @brief A file's tag records, read through its home (nothing is written)."""
-        kw = self.home(rel)
-        if kw is None:
-            return []
-        data = kw.read(rel)
+        """! @brief A file's tag records, read from its keyword properties (nothing is written)."""
+        data = self.kw.read(rel)
         persons = () if data.get("has_tree") else self._persons(rel)
         return T.from_read(data, self.namespaces(), persons)
 
@@ -143,12 +127,9 @@ class Tagging:
         return [str(x) for x in (v if isinstance(v, (list, tuple)) else [v])]
 
     def write(self, rel, records):
-        """! @brief Replace a file's whole tag list through its home, then mirror it.
-        @return {"success", "changed", "error"?} of the home's write."""
-        kw = self.home(rel)
-        if kw is None:
-            return {"success": False, "changed": [], "error": "no metadata home for this file"}
-        res = kw.write(rel, **T.write_args(records, self.flat_keywords()))
+        """! @brief Replace a file's whole tag list in its keyword properties, then mirror it.
+        @return {"success", "changed", "error"?} of the write."""
+        res = self.kw.write(rel, **T.write_args(records, self.flat_keywords()))
         if res.get("success"):
             self.mirror(rel, records)
         return res

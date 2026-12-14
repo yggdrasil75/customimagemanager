@@ -29,34 +29,58 @@
     "tagging_tags": {
       "title": "Tags in the library",
       "blocks": {
-        "intro": { "text": "Every tag of the library, with the number of files that carry it." },
-        "define": { "title": "Tag definition" }
+        "intro": {
+          "text": "Every tag of the library, with the number of files that carry it."
+        },
+        "define": {
+          "title": "Tag definition"
+        }
       },
       "fields": {
-        "q": { "label": "Filter", "placeholder": "location:" },
-        "tag": { "label": "Tag", "placeholder": "character:hakurei reimu" },
-        "description": { "label": "Description" }
+        "q": {
+          "label": "Filter",
+          "placeholder": "location:"
+        },
+        "tag": {
+          "label": "Tag",
+          "placeholder": "character:hakurei reimu"
+        },
+        "description": {
+          "label": "Description"
+        }
       },
       "actions": {
-        "save": { "label": "Save definition" }
+        "save": {
+          "label": "Save definition"
+        }
       }
     },
     "tagging_rewrite": {
       "title": "Rewrite all files as mwg-kw",
       "blocks": {
-        "intro": { "text": "Reads every file's tags and writes them back as an mwg-kw keyword tree (plus the flat keywords while that setting is on)." }
+        "intro": {
+          "text": "Reads every file's tags and writes them back as an mwg-kw keyword tree (plus the flat keywords while that setting is on)."
+        }
       },
       "actions": {
-        "rewrite": { "label": "Rewrite all files", "confirm": "Rewrite the tags of every file in the library?" }
+        "rewrite": {
+          "label": "Rewrite all files",
+          "confirm": "Rewrite the tags of every file in the library?"
+        }
       }
     },
     "tagging_editor": {
       "title": "Tags",
       "fields": {
-        "tags": { "label": "Add tags", "placeholder": "cat, character:reimu, location:usa|nc" }
+        "tags": {
+          "label": "Add tags",
+          "placeholder": "cat, character:reimu, location:usa|nc"
+        }
       },
       "actions": {
-        "add": { "label": "Add" }
+        "add": {
+          "label": "Add"
+        }
       }
     }
   },
@@ -68,7 +92,8 @@
     "no_tag_write": "You may not change tags.",
     "tag_required": "Give a tag.",
     "rewrite_running": "The rewrite is already running.",
-    "need_files_and_tags": "Give files and tags."
+    "need_files_and_tags": "Give files and tags.",
+    "no_metadata": "The metadata module is off: tags can't be read or written."
   },
   "settings": {
     "rename_to": "New name (ns:a|b)",
@@ -106,16 +131,28 @@
     "reject": "Reject this suggestion",
     "confirm_all": "Confirm all",
     "reject_all": "Reject all",
-    "n_tags": { "one": "{n} tag", "other": "{n} tags" },
-    "n_suggestions": { "one": "{n} suggestion", "other": "{n} suggestions" },
+    "n_tags": {
+      "one": "{n} tag",
+      "other": "{n} tags"
+    },
+    "n_suggestions": {
+      "one": "{n} suggestion",
+      "other": "{n} suggestions"
+    },
     "save_failed": "Saving the tags failed: {error}",
     "bulk_progress": "Tagging {done}/{total}...",
     "bulk_add": "Tag",
     "bulk_remove": "Untag",
     "bulk_add_placeholder": "Tags to add",
     "bulk_remove_placeholder": "Tags to remove",
-    "bulk_tagged": { "one": "Tagged {n} file: {tags}", "other": "Tagged {n} files: {tags}" },
-    "bulk_untagged": { "one": "Untagged {n} file: {tags}", "other": "Untagged {n} files: {tags}" },
+    "bulk_tagged": {
+      "one": "Tagged {n} file: {tags}",
+      "other": "Tagged {n} files: {tags}"
+    },
+    "bulk_untagged": {
+      "one": "Untagged {n} file: {tags}",
+      "other": "Untagged {n} files: {tags}"
+    },
     "review_title": "Tag suggestions",
     "review_hint": "files with suggested tags to confirm or reject",
     "review_open": "Review every file with tag suggestions",
@@ -127,7 +164,10 @@
       "no_match": "No tag matches the filter.",
       "none": "No tags in this scope.",
       "loading": "Loading tags...",
-      "tagged_files": { "one": "{n} tagged file", "other": "{n} tagged files" },
+      "tagged_files": {
+        "one": "{n} tagged file",
+        "other": "{n} tagged files"
+      },
       "renaming": "Renaming {done}/{total}...",
       "renamed": "Renamed in {n} file(s)",
       "last_error": " (last error: {error})",

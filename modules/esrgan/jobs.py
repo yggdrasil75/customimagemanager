@@ -16,16 +16,13 @@ the model's own, then a Lanczos resize to the exact size) and writes it back:
 Either way the result carries Xmp.cim.Data["upscale"] = {source, model, factor}.
 """
 import contextlib
-import json
 import math
 import os
 import shutil
-import tempfile
 import threading
 import time
 import uuid
 
-import pyexiv2
 from PIL import Image
 
 from . import upscaler
@@ -33,9 +30,6 @@ from . import upscaler
 REPLACE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp", ".jxl"}
 _PIL_FORMAT = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP",
                ".tif": "TIFF", ".tiff": "TIFF", ".bmp": "BMP"}
-_DIM_TAGS = ("Exif.Photo.PixelXDimension", "Exif.Photo.PixelYDimension",
-             "Exif.Image.ImageWidth", "Exif.Image.ImageLength")
-INGEST_TIMEOUT = 3600
 
 
 class Canceled(Exception):
@@ -52,34 +46,6 @@ def plan_passes(native, target):
     if native <= 1.0001 or target <= native + 1e-6:
         return 1
     return int(math.ceil(math.log(target) / math.log(native) - 1e-9))
-
-
-def copy_metadata(src, dst, width, height, xmp=False, log=None, opener=None):
-    """! @brief Carry EXIF (+ IPTC, ICC, comment; XMP when asked) from src into dst,
-    Orientation 1 and the new pixel size. Best effort: a format exiv2 can't
-    write keeps the pixels and loses nothing else."""
-    try:
-        ctx = opener(src) if opener else contextlib.closing(pyexiv2.Image(src))
-        with ctx as s, contextlib.closing(pyexiv2.Image(dst)) as d:
-            try:
-                s.copy_to_another_image(d, exif=True, iptc=True, xmp=xmp, comment=True,
-                                        icc=True, thumbnail=False)
-            except Exception as e:
-                if log:
-                    log.warning(f"upscale: metadata copy {src} -> {dst}: {e}")
-            patch = {"Exif.Image.Orientation": 1}
-            have = d.read_exif()
-            for k, v in zip(_DIM_TAGS, (width, height, width, height)):
-                if k in have:
-                    patch[k] = v
-            d.modify_exif(patch)
-            if xmp and "Xmp.tiff.Orientation" in (d.read_xmp() or {}):
-                d.modify_xmp({"Xmp.tiff.Orientation": "1"})
-            with contextlib.suppress(Exception):
-                d.clear_thumbnail()
-    except Exception as e:
-        if log:
-            log.warning(f"upscale: could not write metadata into {dst}: {e}")
 
 
 class Jobs:
@@ -213,10 +179,6 @@ class Jobs:
         os.makedirs(d, exist_ok=True)
         return d
 
-    def _opener(self):
-        svc = self.host.get_service("exiv2")
-        return svc["open"] if svc else None
-
     def unique_stem(self, folder, stem):
         """! @brief stem, or stem_2, stem_3... so no file of any extension shares it."""
         base = os.path.join(self.host.media_dir, folder) if folder else self.host.media_dir
@@ -228,69 +190,83 @@ class Jobs:
             cand, n = "%s_%d" % (stem, n), n + 1
         return cand
 
+    def _copy_embedded(self, src, dst, w, h):
+        """! @brief Every embedded metadata block of src into dst (the metadata service);
+        set right for the new pixels."""
+        md = self.host.get_service("metadata")
+        if md is not None and getattr(md, "copy_embedded", None):
+            md.copy_embedded(src, dst, w, h)
+
+    def _encode(self, rel, fp, pixels, target):
+        """! @brief The pixels as a file in `target`'s format (the encoding module: the
+        library's format and quality), with the source's embedded metadata.
+        @return (temp path, temp png to remove)."""
+        host, enc = self.host, self.host.get_service("encoding")
+        if not enc:
+            raise RuntimeError("the encoding module is off: the result can't be stored")
+        tmp = self._tmp_dir()
+        out = os.path.join(tmp, uuid.uuid4().hex + target)
+        png = os.path.join(tmp, uuid.uuid4().hex + ".png")
+        Image.fromarray(pixels).save(png, "PNG", compress_level=1)
+        if target == ".jxl":
+            err = enc.encode_jxl(png, out, False, int(host.config.get("cjxl_threads") or 1))
+        elif target == ".png":
+            shutil.copy2(png, out)
+            err = ""
+        else:
+            err = enc.convert_image(png, out)
+        if err:
+            raise RuntimeError(err)
+        self._copy_embedded(fp, out, pixels.shape[1], pixels.shape[0])
+        return out, png
+
+    def _target_ext(self, rel, fp):
+        """! @brief The extension a stored result gets: Settings -> Media's image format
+        (a JPEG source stays JPEG when that is what the library keeps)."""
+        enc = self.host.get_service("encoding")
+        ext = os.path.splitext(rel)[1].lower()
+        target = (enc.target_ext(rel, fp) if enc else None) or ext
+        if target in (".jpg", ".jpeg") and ext in (".jpg", ".jpeg"):
+            target = ext
+        return target
+
     def _copy(self, job, fp, rel, pixels, info):
-        """! @brief Store the upscaled pixels as a new file beside the source, through the
-        upload queue, with the source's description, regions, albums and tags (tags from
-        the tagging service). @return the new file's rel path."""
+        """! @brief Store the upscaled pixels as a new file beside the source: a copy of the
+        source with all its metadata (every embedded block and the sidecar, whatever they
+        hold: description, keywords, boxes, albums, a module's data), through core
+        copy_file. @return the new file's rel path."""
         host, core = self.host, self.host.core
         folder = os.path.dirname(rel)
         stem = self.unique_stem(folder, "%s_x%s" % (os.path.splitext(os.path.basename(rel))[0],
                                                      factor_label(info["factor"]).replace(".", "_")))
-        name = stem + ".png"
-        os.makedirs(core.upload_spool_dir, exist_ok=True)
-        fd, spool = tempfile.mkstemp(dir=core.upload_spool_dir, prefix="up-upscale-", suffix="-" + name)
-        os.close(fd)
+        target = self._target_ext(rel, fp)
+        new_rel = "/".join(p for p in (folder, stem + target) if p)
+        out, png = self._encode(rel, fp, pixels, target)
         try:
-            Image.fromarray(pixels).save(spool, "PNG", compress_level=1)
-            copy_metadata(fp, spool, pixels.shape[1], pixels.shape[0], xmp=False,
-                          log=host.logger, opener=self._opener())
-            meta = core.read_metadata(fp) or {}
-            packet = {"description": meta.get("description") or "", "regions": list(meta.get("regions") or [])}
-            tg = host.get_service("tagging")        # the copy keeps the tags (none while tagging is off)
-            if tg is not None:
-                packet["tags"] = tg.get(rel)
-            with contextlib.suppress(Exception):
-                albums = core.file_albums(rel)
-                if albums:
-                    packet["albums"] = list(albums)
-            now = time.time()
-
-            def _enq():
-                db = host.db()
-                cur = db.execute("INSERT INTO upload_queue(spool_path, orig_name, folder, metadata, status, "
-                                 "created, updated) VALUES(?,?,?,?,'pending',?,?)",
-                                 (spool, name, folder, json.dumps(packet, default=str), now, now))
-                db.commit()
-                return cur.lastrowid
-            qid = core.db_retry(_enq)
-        except Exception:
-            with contextlib.suppress(OSError):
-                os.remove(spool)
-            raise
-        core.upload_workers_wake()
-        self._set(job, message="storing", progress=0.98)
-        new_rel = self.wait_ingest(job, qid)
+            for reason in host.emit("upload.check", folder=folder, filename=stem + target,
+                                    size=os.path.getsize(out)):
+                if reason:                      # the folder owner's quota
+                    raise RuntimeError(str(reason))
+            self._set(job, message="storing", progress=0.98)
+            ok, err = core.copy_file(rel, new_rel, content=out)
+            if not ok:
+                raise RuntimeError(err or "storing the copy failed")
+        finally:
+            for p in (out, png):
+                with contextlib.suppress(OSError):
+                    os.remove(p)
+        self._upright(new_rel)
         with contextlib.suppress(Exception):
             core.set_file_data(new_rel, "upscale", info)
         host.core.audit("upscale", f"file={rel!r} -> {new_rel!r} factor={info['factor']} model={info['model']!r}")
         return new_rel
 
-    def wait_ingest(self, job, qid, timeout=INGEST_TIMEOUT):
-        """! @brief Wait for the upload queue row to finish; the stored rel_path."""
-        end = time.time() + timeout
-        while time.time() < end:
-            r = self.host.db().execute("SELECT status, rel_path, error FROM upload_queue WHERE id=?",
-                                       (qid,)).fetchone()
-            if r is None:
-                raise RuntimeError("the upload queue lost the result")
-            if r["status"] == "done":
-                if not r["rel_path"]:
-                    raise RuntimeError("stored, but the queue did not say where")
-                return r["rel_path"]
-            if r["status"] == "error":
-                raise RuntimeError("storing the result failed: %s" % (r["error"] or "unknown error"))
-            time.sleep(0.5)
-        raise RuntimeError("storing the result timed out")
+    def _upright(self, rel):
+        """! @brief A JXL keeps its orientation in the sidecar: the pixels are already upright."""
+        with contextlib.suppress(Exception):
+            fp = self.host.safe_path(self.host.media_dir, rel)
+            if (self.host.core.image_adjust(fp) or {}).get("orientation") not in (None, 1):
+                self.host.update_file(rel, exif={"Orientation": 1})
 
     def _replace(self, job, fp, rel, pixels, info):
         """! @brief The upscaled pixels replace the original, stored like any picture: in
@@ -300,28 +276,13 @@ class Jobs:
         ext = os.path.splitext(rel)[1].lower()
         if ext not in REPLACE_EXTS:
             raise RuntimeError("replacing %s files is not supported; make a copy instead" % ext)
-        enc = host.get_service("encoding")
-        if not enc:
-            raise RuntimeError("the encoding module is off: the result can't be stored")
-        target = enc.target_ext(rel, fp) or ext
-        if target in (".jpg", ".jpeg") and ext in (".jpg", ".jpeg"):
-            target = ext
+        target = self._target_ext(rel, fp)
         new_rel = os.path.splitext(rel)[0] + target
-        tmp = self._tmp_dir()
-        out = os.path.join(tmp, uuid.uuid4().hex + target)
-        png = os.path.join(tmp, uuid.uuid4().hex + ".png")
-        w, h = pixels.shape[1], pixels.shape[0]
+        out, png = None, None
         try:
-            Image.fromarray(pixels).save(png, "PNG", compress_level=1)
-            if target == ".jxl":
-                err = enc.encode_jxl(png, out, False, int(host.config.get("cjxl_threads") or 1))
-            else:
-                err = enc.convert_image(png, out)
-            if err:
-                raise RuntimeError(err)
+            out, png = self._encode(rel, fp, pixels, target)
             if new_rel != rel and os.path.exists(host.safe_path(host.media_dir, new_rel) or ""):
                 raise RuntimeError(f"{new_rel} already exists")
-            copy_metadata(fp, out, w, h, xmp=True, log=host.logger, opener=self._opener())
             if cfg["upscale_keep_originals"]:
                 bak = os.path.join(host.media_dir, ".cim", "upscale_originals", rel)
                 if os.path.exists(bak):
@@ -335,12 +296,10 @@ class Jobs:
             rel, fp = new_rel, host.safe_path(host.media_dir, new_rel)
         finally:
             for p in (out, png):
-                with contextlib.suppress(OSError):
-                    os.remove(p)
-        # a JXL keeps its orientation in the sidecar: the pixels are already upright
-        with contextlib.suppress(Exception):
-            if (core.image_adjust(fp) or {}).get("orientation") not in (None, 1):
-                host.update_file(rel, exif={"Orientation": 1})
+                if p:
+                    with contextlib.suppress(OSError):
+                        os.remove(p)
+        self._upright(rel)
         with contextlib.suppress(Exception):
             core.set_file_data(rel, "upscale", info)
         host.core.audit("upscale_replace", f"file={rel!r} factor={info['factor']} model={info['model']!r}")

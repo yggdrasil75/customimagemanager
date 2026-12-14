@@ -733,6 +733,21 @@ def _meta_str(v, limit=300):
     return v if len(v) <= limit else v[:limit] + f"... (+{len(v) - limit} chars)"
 
 
+def _descriptions():
+    """! @brief The metadata service's description dispatcher, or None while it is off."""
+    svc = _HOST.get_service("metadata") if _HOST else None
+    return getattr(svc, "description", None) if svc is not None else None
+
+
+def _merge_desc(d1, d2):
+    """! @brief Two duplicates' descriptions as one: the second as a new paragraph unless
+    the first already holds it."""
+    d1, d2 = str(d1 or "").strip(), str(d2 or "").strip()
+    if d1 and d2 and d1 != d2 and d2 not in d1:
+        return f"{d1}\n\n{d2}"
+    return d1 or d2
+
+
 def _tags_api():
     """! @brief The `tagging` feature as the requester, or None while tagging is off."""
     return _HOST.feature_api("tagging") if _HOST else None
@@ -1570,6 +1585,8 @@ def dedup_merge():
         return _dedup_merge_audio(target, tp, others, db_id)
     try:
         bm = read_metadata(tp)
+        ds = _descriptions()
+        desc = ds.read(tp) if ds is not None else ""
         api = _tags_api()
         merged_tags = []                # the others' tags, added to the target (flags kept)
         _target_img = read_jxl(tp)   # capture before any file is deleted
@@ -1589,16 +1606,17 @@ def dedup_merge():
                 pass
             om = read_metadata(op)
             merged_tags += _file_tags(other)
-            d1,d2 = bm["description"].strip(), om["description"].strip()
-            if d1 and d2 and d1!=d2 and d2 not in d1: bm["description"]=f"{d1}\n\n{d2}"
-            elif d2 and not d1: bm["description"]=d2
+            if ds is not None:          # a caption the target lacks becomes a paragraph
+                desc = _merge_desc(desc, ds.read(op))
             for r2 in om["regions"]:
                 if not any(r1["class_name"]==r2["class_name"] and
                            abs(r1["cx"]-r2["cx"])<0.05 and abs(r1["cy"]-r2["cy"])<0.05
                            for r1 in bm["regions"]):
                     bm["regions"].append(r2)
-        ok = update_file(tp, set={"description": bm["description"],
-                                  "regions": bm["regions"]}).get("success")
+        up = {"regions": bm["regions"]}
+        if ds is not None:
+            up["description"] = desc
+        ok = update_file(tp, set=up).get("success")
         if ok and api is not None and merged_tags:
             try:
                 ok = api.add(target, merged_tags).get("success")

@@ -417,8 +417,10 @@ def register(host):
                 md = core.read_metadata(fp)
                 pose = md.get("pose")
                 proc["pose"] = pose is not None            # a pose dict with no people is still "ran"
-                if md.get("description"):
-                    names.append(str(md["description"])[:500])
+                ds = getattr(host.get_service("metadata"), "description", None)
+                text = ds.get(rel_path) if ds is not None else ""
+                if text:
+                    names.append(text[:500])
             except Exception:
                 pass
         need = not proc["face"] or not proc["pose"]
