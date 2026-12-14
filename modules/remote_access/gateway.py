@@ -35,6 +35,7 @@ systemd unit (/etc/systemd/system/cim-gateway.service):
 import argparse
 import asyncio
 import ipaddress
+import os
 import socket
 import struct
 import time
@@ -180,6 +181,32 @@ class Gateway(asyncio.DatagramProtocol):
                 self.buckets.pop(ip, None)
 
 
+def no_udp_connreset(sock):
+    """! @brief Windows: keep a UDP socket receiving after it sent to a port nobody listens on.
+    Windows turns the ICMP "port unreachable" into WSAECONNRESET on the socket's next
+    receive or send, and asyncio's proactor stops reading the socket when that error comes
+    as a receive is issued: one datagram to a peer that went away and every later
+    registration and query is lost.
+    SIO_UDP_CONNRESET / SIO_UDP_NETRESET off makes Windows drop those errors, as Linux
+    does on an unconnected UDP socket. No-op elsewhere."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ioctl = ctypes.windll.ws2_32.WSAIoctl
+        ioctl.argtypes = [ctypes.c_size_t, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                          ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                          ctypes.c_void_p, ctypes.c_void_p]
+        ioctl.restype = ctypes.c_int
+        for code in (0x9800000C, 0x9800000F):        # SIO_UDP_CONNRESET, SIO_UDP_NETRESET
+            off, n = wintypes.BOOL(False), wintypes.DWORD(0)
+            ioctl(sock.fileno(), code, ctypes.byref(off), ctypes.sizeof(off), None, 0,
+                  ctypes.byref(n), None, None)
+    except Exception:
+        pass
+
+
 async def serve(port, host="::", log=print, ready=None):
     """! @brief Run a gateway on UDP port; returns (protocol, transport) via ready, runs until cancelled."""
     loop = asyncio.get_running_loop()
@@ -193,6 +220,7 @@ async def serve(port, host="::", log=print, ready=None):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("0.0.0.0" if host == "::" else host, port))
     sock.setblocking(False)
+    no_udp_connreset(sock)
     transport, _ = await loop.create_datagram_endpoint(lambda: proto, sock=sock)
     if ready is not None:
         ready.set_result((proto, transport, sock.getsockname()[1]))

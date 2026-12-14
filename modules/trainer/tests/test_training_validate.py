@@ -64,9 +64,12 @@ def test_validate_debug_runs_and_snap(app, client, upload, monkeypatch, ungated,
     import numpy as np
     from cimtest import write_meta, read_meta
     from modules.trainer import trainer_core as tc
-    fn = upload(f"tv_{image_storage}.png", seed=77)
+    # a folder of its own: "recent" over the whole library can pick another test's file
+    # (mtimes are coarse on Windows, and the pool is shuffled)
+    folder = f"tv_validate_{image_storage}"
+    fn = upload(f"tv_{image_storage}.png", seed=77, folder=folder)
     assert fn.endswith("." + image_storage), fn
-    j = client.post("/api/trainer/select", json={"strategy": "recent", "n": 1}).get_json()
+    j = client.post("/api/trainer/select", json={"strategy": "recent", "n": 1, "folder": folder}).get_json()
     assert j["success"], j
     s = j["set"]; wp = j["files"][0]["rel_path"]
     assert wp.startswith(".training_sets")

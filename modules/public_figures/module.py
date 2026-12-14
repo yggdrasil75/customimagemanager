@@ -12,6 +12,7 @@ What it adds:
     (gallery.py: built from Wikidata, or a prebuilt one downloaded from a URL), its build
     job, its export.
 """
+import io
 import os
 
 from flask import jsonify, request, send_file
@@ -226,7 +227,10 @@ def register(host):
         p = path()
         if not os.path.exists(p):
             return jsonify({"success": False, "error": tr("msg.none")}), 404
-        return send_file(p, as_attachment=True, download_name="public_figures-" + os.path.basename(p),
+        with open(p, "rb") as fh:       # read whole: send_file(p) holds the file open
+            data = fh.read()               # until the response closes, and Windows can't
+        return send_file(io.BytesIO(data), as_attachment=True,   # replace or delete it meanwhile
+                         download_name="public_figures-" + os.path.basename(p),
                          mimetype="application/octet-stream")
 
     def api_import():

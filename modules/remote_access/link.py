@@ -231,6 +231,32 @@ def usable(a):
     return a[1] > 0 and not (ip.is_unspecified or ip.is_multicast or (ip.version == 6 and ip.is_link_local))
 
 
+def no_udp_connreset(sock):
+    """! @brief Windows: keep a UDP socket receiving after it sent to a port nobody listens on.
+    Windows turns the ICMP "port unreachable" into WSAECONNRESET on the socket's next
+    receive or send, and asyncio's proactor stops reading the socket when that error comes
+    as a receive is issued: one datagram to a stale address (an old port from a pairing
+    code) and every later answer (the gateway's, the peer's welcome) is lost.
+    SIO_UDP_CONNRESET / SIO_UDP_NETRESET off makes Windows drop those errors, as Linux
+    does on an unconnected UDP socket. No-op elsewhere."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ioctl = ctypes.windll.ws2_32.WSAIoctl
+        ioctl.argtypes = [ctypes.c_size_t, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                          ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                          ctypes.c_void_p, ctypes.c_void_p]
+        ioctl.restype = ctypes.c_int
+        for code in (0x9800000C, 0x9800000F):        # SIO_UDP_CONNRESET, SIO_UDP_NETRESET
+            off, n = wintypes.BOOL(False), wintypes.DWORD(0)
+            ioctl(sock.fileno(), code, ctypes.byref(off), ctypes.sizeof(off), None, 0,
+                  ctypes.byref(n), None, None)
+    except Exception:
+        pass
+
+
 def host_candidates(port, v6=True):
     """! @brief This machine's own addresses: the IPv4 it routes out with and a global IPv6."""
     out = []
@@ -1104,6 +1130,7 @@ class Node(asyncio.DatagramProtocol):
         except OSError:
             pass
         sock.setblocking(False)
+        no_udp_connreset(sock)
         await self.loop.create_datagram_endpoint(lambda: self, sock=sock)
         self.port = sock.getsockname()[1]
         self.tasks.append(self.loop.create_task(self._ticker()))
