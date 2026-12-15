@@ -171,3 +171,25 @@ def test_a_repeated_document_id_is_not_used_to_place_a_file(lib, monkeypatch):
         ids["pic.xmp"] = "shared-id"
     homes = tiering._homeless_sidecars(str(media))
     assert homes == {"sharedid": None}
+
+def test_a_stuck_manifest_lock_does_not_stall_moves(lib, tmp_path):
+    """A manifest whose lock never comes (a share whose byte-range locks don't work)
+    used to cost sqlite's 60 s busy wait on every move: about a minute per file."""
+    import subprocess, sys
+    media, _db, add, tier_it, _age = lib
+    root = tiering._object_root(tiering._state["cfg"]["tiers"][0]["path"])
+    path = os.path.join(root, tiering.MANIFEST)
+    sqlite3.connect(path).close()
+    holder = subprocess.Popen([sys.executable, "-c",
+        f"import sqlite3,time;c=sqlite3.connect({path!r});c.execute('BEGIN EXCLUSIVE');"
+        "print('held',flush=True);time.sleep(120)"], stdout=subprocess.PIPE)
+    try:
+        assert holder.stdout.readline().strip() == b"held"
+        for i in range(5):
+            add(f"pics/{i}.jpg")
+        t0 = time.time()
+        for i in range(5):
+            tier_it(f"pics/{i}.jpg")
+        assert time.time() - t0 < 20
+    finally:
+        holder.kill()

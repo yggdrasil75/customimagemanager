@@ -91,6 +91,15 @@ OTHER_FEATURE = {
 }
 
 
+
+def _loaded(app, module_id):
+    """! @brief Is the module registered on this server? Enabled is not enough: a plugin
+    whose packages are missing (map without its Leaflet extras, say) is enabled but never
+    registers its features or routes."""
+    reg = app.module_registry
+    plugin = reg._plugins.get(module_id)
+    return reg.is_core(module_id) if plugin is None else bool(plugin.registered)
+
 def _ui_items(app, host):
     """! @brief (kind, id, module, feature, level, [(url, method)]) of every declared UI element."""
     ui, out = host.ui, []
@@ -142,7 +151,7 @@ def _ui_items(app, host):
         tab = app._settings_tab_for_key(f["key"])
         out.append(("settings_field", f["key"], f["module_id"],
                     features.settings_tab_feature(tab) if tab else None, "write", []))
-    return [i for i in out if not i[2] or app.module_registry.is_enabled(i[2])]
+    return [i for i in out if not i[2] or _loaded(app, i[2])]
 
 
 def _view_for(app, url, method):
@@ -233,7 +242,7 @@ def _export_buttons(ui):
 def test_denied_user_gets_no_ui_and_403(app, client, host):
     """! @brief Without the export feature neither front end is sent the Export buttons and
     the routes refuse; with read (export only downloads) both work."""
-    if not app.module_registry.is_enabled("export"):
+    if not _loaded(app, "export"):
         pytest.skip("export module off")
     run = next(b["url"] for b in host.ui["buttons"] if b["id"] == "export_selection")
     with signed_in_as(app, _user({"export": "block"})):
@@ -250,7 +259,7 @@ def test_denied_user_gets_no_ui_and_403(app, client, host):
 def test_panel_actions_follow_their_level(app, client):
     """! @brief A panel shown at read leaves out the actions that need write (API keys: the
     list shows, Create does not)."""
-    if not app.module_registry.is_enabled("api_keys"):
+    if not _loaded(app, "api_keys"):
         pytest.skip("api_keys module off")
 
     def actions(perms):
@@ -278,7 +287,7 @@ def test_ai_actions_follow_their_feature(app, client, host):
     """! @brief An AI action gated on a feature is neither listed nor run for a requester
     without it, whatever their ai_tooling level."""
     grp = next((g_ for g_ in host.ai_action_groups if g_["feature"] and g_["feature"] != "ai_tooling"
-                and (not g_["module_id"] or app.module_registry.is_enabled(g_["module_id"]))), None)
+                and (not g_["module_id"] or _loaded(app, g_["module_id"]))), None)
     if grp is None:
         pytest.skip("no feature-gated AI action loaded")
     acts = list(grp["list"]())
@@ -435,7 +444,7 @@ def test_module_scripts_gate_their_write_controls(app):
     for path in sorted(glob.glob(os.path.join(ROOT, "modules", "*", "static", "*.js"))):
         rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
         mod = rel.split("/")[1]
-        if not app.module_registry.is_enabled(mod):
+        if not _loaded(app, mod):
             continue
         src = open(path, encoding="utf-8").read()
         gates = _script_write_gates(src)
@@ -462,7 +471,7 @@ def test_module_script_gates_name_registered_features(app):
         glob.glob(os.path.join(ROOT, "modules", "*", "templates", "**", "*.html"), recursive=True)
     for path in sorted(files):
         rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
-        if not app.module_registry.is_enabled(rel.split("/")[1]):
+        if not _loaded(app, rel.split("/")[1]):
             continue
         src = open(path, encoding="utf-8").read()
         keys = _script_write_gates(src) | set(re.findall(r"""data-feature=\\?["']([\w.]+)["']""", src))

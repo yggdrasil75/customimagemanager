@@ -32,7 +32,7 @@ tombstone in the manifest): an object nothing points at is otherwise a lost file
 kept until it is relinked.
 """
 
-import os, json, time, uuid, shutil, sqlite3, hashlib, threading, logging
+import os, json, time, uuid, shutil, sqlite3, hashlib, threading, logging, tempfile, urllib.parse
 
 try:
     import media_types as mt          # what kind each unindexed file is
@@ -760,10 +760,123 @@ def _tier_root_of(obj, cfg=None):
             return root, os.path.relpath(real, root).replace("\\", "/")
     return None, None
 
+## @brief How long one manifest statement waits for a lock held by another connection.
+# Only this app writes a manifest, in short transactions: a longer wait is a lock
+# that never comes (a share whose byte-range locks don't work), and the old 60 s wait
+# was paid on every move - about a minute per file whatever its size.
+MANIFEST_BUSY_SEC = 5.0
+## @brief Seconds before a manifest that could not be opened at all is tried again.
+MANIFEST_RETRY_SEC = 600
+_manifest_modes = {}        # root -> (uri | None, why, at)
+_manifest_modes_lock = threading.Lock()
+
+
+def _fcntl_locks_ok(dirpath, timeout=5.0):
+    """! @brief Whether byte-range (fcntl) locks work promptly in `dirpath`, tried on a
+    scratch file nobody else holds, in a thread with a time limit (on some NFS mounts
+    a lock call hangs instead of failing). Always True where SQLite doesn't use fcntl."""
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    res = {}
+    def probe():
+        fd, tmp = None, None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".tier-lockprobe-", dir=dirpath)
+            os.write(fd, b"\0" * 16)
+            fcntl.lockf(fd, fcntl.LOCK_SH | fcntl.LOCK_NB, 1, 0)
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0)
+            fcntl.lockf(fd, fcntl.LOCK_UN, 1, 0)
+            res["ok"] = True
+        except Exception as e:
+            res["err"] = e
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if tmp:
+                try: os.remove(tmp)
+                except OSError: pass
+    th = threading.Thread(target=probe, daemon=True, name="tier-lock-probe")
+    th.start()
+    th.join(timeout)
+    return bool(res.get("ok"))
+
+
+def _manifest_probe(uri, timeout):
+    """! @brief Can `uri` take a write lock within `timeout`? (in a thread: a lock call
+    may hang). @return None when it can, else why not."""
+    res = {}
+    def probe():
+        try:
+            c = sqlite3.connect(uri, uri=True, timeout=timeout)
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                c.execute("ROLLBACK")
+                res["ok"] = True
+            finally:
+                c.close()
+        except Exception as e:
+            res["err"] = f"{type(e).__name__}: {e}"
+    th = threading.Thread(target=probe, daemon=True, name="tier-manifest-probe")
+    th.start()
+    th.join(timeout + 5)
+    if res.get("ok"):
+        return None
+    return res.get("err") or f"a lock call didn't return within {timeout + 5:.0f}s"
+
+
+def _manifest_uri(root):
+    """! @brief The URI to open `root`'s manifest with, chosen once per root: plain
+    SQLite locking where it works, dot-file locking on a share whose byte-range locks
+    don't (as the library DB does). None when neither works (retried after
+    MANIFEST_RETRY_SEC): the manifest is skipped instead of every call waiting."""
+    with _manifest_modes_lock:
+        got = _manifest_modes.get(root)
+        if got and (got[0] or time.time() - got[2] < MANIFEST_RETRY_SEC):
+            return got[0]
+        path = os.path.join(root, MANIFEST)
+        plain = "file:" + urllib.parse.quote(path)
+        ways = [plain]
+        if os.name != "nt":
+            ways.append(plain + "?vfs=unix-dotfile")
+            if not _fcntl_locks_ok(root):
+                ways = ways[1:]
+        tried = []
+        for uri in ways:
+            if uri.endswith("unix-dotfile"):
+                stale = path + ".lock"       # left behind by a crash: blocks every write
+                try:
+                    if time.time() - os.lstat(stale).st_mtime > 60:
+                        if os.path.isdir(stale):
+                            shutil.rmtree(stale, ignore_errors=True)
+                        else:
+                            os.remove(stale)
+                except OSError:
+                    pass
+            why = _manifest_probe(uri, 3.0)
+            if why is None:
+                if tried or uri != plain:
+                    log.warning(f"manifest {path}: file locks don't work on this disk "
+                                f"({'; '.join(tried) or 'lock probe failed'}): using dot-file locking")
+                _manifest_modes[root] = (uri, "", time.time())
+                return uri
+            tried.append(why)
+        log.error(f"manifest {path}: can't be written ({'; '.join(tried)}); moves go on "
+                  f"without it, tried again in {MANIFEST_RETRY_SEC // 60} min")
+        _manifest_modes[root] = (None, "; ".join(tried), time.time())
+        return None
+
+
 def _manifest_db(root):
-    """! @brief The manifest of one object root (created on first use)."""
+    """! @brief The manifest of one object root (created on first use).
+    @throws sqlite3.OperationalError when it can't be written (see _manifest_uri)."""
     os.makedirs(root, exist_ok=True)
-    c = sqlite3.connect(os.path.join(root, MANIFEST), timeout=60)
+    uri = _manifest_uri(root)
+    if uri is None:
+        raise sqlite3.OperationalError(
+            f"manifest unavailable: {_manifest_modes.get(root, (None, '?'))[1]}")
+    c = sqlite3.connect(uri, uri=True, timeout=MANIFEST_BUSY_SEC)
     c.execute("""CREATE TABLE IF NOT EXISTS objects(
                      name     TEXT PRIMARY KEY,   -- path under the object root
                      rel_path TEXT NOT NULL,      -- its library path when last linked
@@ -779,8 +892,8 @@ def _manifest_do(obj, fn, cfg=None):
     """! @brief Run fn(conn, name) on the manifest holding `obj`; errors are logged, never
     raised (a manifest that can't be written must not stop a move)."""
     root, name = _tier_root_of(obj, cfg)
-    if root is None:
-        return None
+    if root is None or _manifest_uri(root) is None:
+        return None                     # unavailable: logged once by _manifest_uri
     try:
         c = _manifest_db(root)
         try:
