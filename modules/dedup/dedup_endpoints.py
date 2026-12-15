@@ -733,12 +733,6 @@ def _meta_str(v, limit=300):
     return v if len(v) <= limit else v[:limit] + f"... (+{len(v) - limit} chars)"
 
 
-def _descriptions():
-    """! @brief The metadata service's description dispatcher, or None while it is off."""
-    svc = _HOST.get_service("metadata") if _HOST else None
-    return getattr(svc, "description", None) if svc is not None else None
-
-
 def _merge_desc(d1, d2):
     """! @brief Two duplicates' descriptions as one: the second as a new paragraph unless
     the first already holds it."""
@@ -851,12 +845,12 @@ def dedup_compare_meta():
     fa, fb = d.get("a", ""), d.get("b", "")
     pa, pb = get_safe_path(MEDIA_DIR, fa), get_safe_path(MEDIA_DIR, fb)
     if not pa or not pb:
-        return jsonify({"success": False, "error": "path rejected"}), 400
+        return jsonify({"success": False, "error": _HOST.core.t("errors.invalid_path", None)}), 400
     known = {r[0] for r in _db().execute(
         "SELECT rel_path FROM files WHERE rel_path IN (?,?)", (fa, fb)).fetchall()}
     for rel, p in ((fa, pa), (fb, pb)):
         if not os.path.exists(p) and rel not in known:
-            return jsonify({"success": False, "error": f"not found: {rel}"}), 404
+            return jsonify({"success": False, "error": tr("msg.not_found", name=rel)}), 404
     rows, errors = [], []
     tags = {"common": [], "only_a": [], "only_b": []}
 
@@ -927,14 +921,14 @@ def dedup_change_map():
     fa, fb = d.get("a", ""), d.get("b", "")
     pa, pb = get_safe_path(MEDIA_DIR, fa), get_safe_path(MEDIA_DIR, fb)
     if not pa or not pb or not os.path.exists(pa) or not os.path.exists(pb):
-        return jsonify({"success": False, "error": "not found"}), 404
+        return jsonify({"success": False, "error": _HOST.core.t("errors.not_found", None)}), 404
     svc = _HOST.get_service("dedup_cnn") if _HOST else None
     fn = svc.get("change_map") if svc else None
     if not fn:
-        return jsonify({"success": False, "error": "no change model"}), 503
+        return jsonify({"success": False, "error": tr("msg.no_change_model")}), 503
     a, b = read_jxl(pa), read_jxl(pb)
     if a is None or b is None:
-        return jsonify({"success": False, "error": "decode failed"}), 500
+        return jsonify({"success": False, "error": _HOST.core.t("errors.decode_failed", None)}), 500
     r = fn(_to_bgr(a), _to_bgr(b))
     if r is None:
         return jsonify({"success": True, "aligned": False, "score": 0.0})
@@ -977,11 +971,11 @@ def dedup_compare_video():
     pb = get_safe_path(MEDIA_DIR, fb)
     if not pa or not pb:
         access_logger.error("dedup_compare_video: rejected path %r / %r", fa, fb)
-        return jsonify({"success": False, "error": "rejected path"}), 400
+        return jsonify({"success": False, "error": _HOST.core.t("errors.invalid_path", None)}), 400
     for p, name in ((pa, fa), (pb, fb)):
         if not os.path.exists(p):
             access_logger.error("dedup_compare_video: not found %r", name)
-            return jsonify({"success": False, "error": f"not found: {name}"}), 404
+            return jsonify({"success": False, "error": tr("msg.not_found", name=name)}), 404
 
     ma = mt.video_probe(pa)
     mb = mt.video_probe(pb)
@@ -1585,8 +1579,8 @@ def dedup_merge():
         return _dedup_merge_audio(target, tp, others, db_id)
     try:
         bm = read_metadata(tp)
-        ds = _descriptions()
-        desc = ds.read(tp) if ds is not None else ""
+        ds = _HOST.get_service("metadata").description
+        desc = ds.read(tp)
         api = _tags_api()
         merged_tags = []                # the others' tags, added to the target (flags kept)
         _target_img = read_jxl(tp)   # capture before any file is deleted
@@ -1606,17 +1600,13 @@ def dedup_merge():
                 pass
             om = read_metadata(op)
             merged_tags += _file_tags(other)
-            if ds is not None:          # a caption the target lacks becomes a paragraph
-                desc = _merge_desc(desc, ds.read(op))
+            desc = _merge_desc(desc, ds.read(op))      # a caption the target lacks becomes a paragraph
             for r2 in om["regions"]:
                 if not any(r1["class_name"]==r2["class_name"] and
                            abs(r1["cx"]-r2["cx"])<0.05 and abs(r1["cy"]-r2["cy"])<0.05
                            for r1 in bm["regions"]):
                     bm["regions"].append(r2)
-        up = {"regions": bm["regions"]}
-        if ds is not None:
-            up["description"] = desc
-        ok = update_file(tp, set=up).get("success")
+        ok = update_file(tp, set={"regions": bm["regions"], "description": desc}).get("success")
         if ok and api is not None and merged_tags:
             try:
                 ok = api.add(target, merged_tags).get("success")
@@ -1676,7 +1666,7 @@ def dedup_compare_audio():
     fa, fb = d.get("a", ""), d.get("b", "")
     pa, pb = get_safe_path(MEDIA_DIR, fa), get_safe_path(MEDIA_DIR, fb)
     if not pa or not pb or not os.path.exists(pa) or not os.path.exists(pb):
-        return jsonify({"success": False, "error": "not found"}), 404
+        return jsonify({"success": False, "error": _HOST.core.t("errors.not_found", None)}), 404
     sa, sb = media_sig.compute_audio_sig(pa), media_sig.compute_audio_sig(pb)
     if sa is None or sb is None:
         return jsonify({"success": False, "error": tr("msg.decode_tracks")}), 500

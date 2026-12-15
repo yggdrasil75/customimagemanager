@@ -34,13 +34,9 @@ sync_sidecar_copies() does the same for the other homes inside the sidecar that 
 reader folds into the two fields (ACDSee, Camera Raw, Expression Media, PRISM,
 IPTC Extension persons), so none of them brings a cleared value back.
 """
-import contextlib
 import copy
-import io
 import logging
 import os
-import re
-import tempfile
 import xml.etree.ElementTree as ET
 
 try:
@@ -48,7 +44,7 @@ try:
 except Exception:  # pragma: no cover
     pyexiv2 = None
 
-from . import exif_import, iptc_fields, xmp_import, xmp_export
+from . import exif_import, iptc_fields, mwg_fields, sidecar, xmp_export, xmp_fields, xmp_import
 
 log = logging.getLogger("mwg_sync")
 
@@ -82,6 +78,7 @@ def _langalt_text(v):
 
 
 def _as_list(v):
+    """! @brief A value as a list of strings ([] for None)."""
     if v is None:
         return []
     if isinstance(v, (list, tuple)):
@@ -124,9 +121,8 @@ def _read_file(filepath):
     return exif, iptc, xmp
 
 
-def sidecar_path(media_path):
-    """! @brief The app's sidecar for a media file: <stem>.xmp beside it."""
-    return os.path.splitext(media_path)[0] + ".xmp"
+# The app's sidecar for a media file: <stem>.xmp beside it (sidecar.sidecar_path).
+sidecar_path = sidecar.sidecar_path
 
 
 def _read_sidecar(media_path):
@@ -239,7 +235,6 @@ XP_TO_XMP = {"Exif.Image.XPTitle": "Xmp.dc.title", "Exif.Image.XPAuthor": "Xmp.d
 ## @brief Namespaces never copied from the embedded packet into an existing sidecar
 # (xmpMM identity: the sidecar's DocumentID is the file's id in the library).
 _PACKET_SKIP_NS = ("http://ns.adobe.com/xap/1.0/mm/",)
-_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 _LIST_TOKENS = ("Xmp.dc.creator", "Xmp.dc.subject")
 
 
@@ -348,83 +343,62 @@ def embedded_packet(media_path):
         return ""
 
 
-def _descriptions_of(root):
-    """! @brief The top-level rdf:Description elements of an XMP tree."""
-    rdf = root if root.tag == f"{{{_RDF}}}RDF" else root.find(f"{{{_RDF}}}RDF")
-    return [] if rdf is None else rdf.findall(f"{{{_RDF}}}Description")
+# The legacy region homes (xmp_import.LEGACY_REGION_PROPS) as a part's ownership test.
+_LEGACY_REGIONS = sidecar.Part("legacy_regions", xmp_import.LEGACY_REGION_PROPS, None, None)
 
 
-def _prop_ns(tag):
-    """! @brief The namespace URI of a "{uri}local" name."""
-    return tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
-
-
-def _write_atomic(path, text):
-    """! @brief Replace `path` with `text` (UTF-8), atomically."""
-    fd, tmp = tempfile.mkstemp(suffix=".xmp.tmp", dir=os.path.dirname(os.path.abspath(path)) or ".")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-        tmp = None
-    finally:
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+def _legacy_region(tag):
+    """! @brief True for a "{uri}local" property holding regions in a legacy form."""
+    return _LEGACY_REGIONS.owns_prop(*xmp_export.split_qname(tag))
 
 
 def merge_packet(media_path, packet):
     """! @brief The embedded packet into the sidecar: it becomes the sidecar when there
     is none (verbatim), else the top-level properties the sidecar lacks are added
-    (xmpMM identity excepted). @return "created", "merged", or "" (nothing done)."""
+    (xmpMM identity excepted; legacy region forms not into a sidecar that already holds
+    mwg-rs:Regions, which they were converted into). @return "created", "merged", or ""
+    (nothing done)."""
     if not packet or not packet.strip():
         return ""
     side = sidecar_path(media_path)
     if not os.path.exists(side):
         body = packet.strip()
         if not body.startswith("<?xpacket"):
-            body = ('<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>' + body
-                    + '<?xpacket end="w"?>')
-        _write_atomic(side, body)
+            body = xmp_import.XPACKET_HEAD + body + xmp_import.XPACKET_TAIL
+        sidecar.write_atomic(side, body)
         return "created"
     try:
-        for text in (packet, open(side, encoding="utf-8", errors="replace").read()):
-            for _ev, (pfx, uri) in ET.iterparse(io.StringIO(text), events=("start-ns",)):
-                if pfx:
-                    with contextlib.suppress(ValueError):
-                        ET.register_namespace(pfx, uri)
-        src = ET.fromstring(re.sub(r"<\?xpacket[^>]*\?>", "", packet))
-        dst_text = open(side, encoding="utf-8").read()
-        dst = ET.fromstring(re.sub(r"<\?xpacket[^>]*\?>", "", dst_text))
+        src = xmp_export.parse_packet(packet)
+        with open(side, encoding="utf-8") as f:
+            dst = xmp_export.parse_packet(f.read())
     except (ET.ParseError, OSError, ValueError) as e:
         log.debug(f"packet merge {media_path}: {e}")
         return ""
-    targets = _descriptions_of(dst)
+    targets = xmp_export.packet_descriptions(dst)
     if not targets:
         return ""
     have = set()
     for d in targets:
-        have |= {k for k in d.attrib if _prop_ns(k) != _RDF}
+        have |= {k for k in d.attrib if xmp_export.split_qname(k)[0] != xmp_fields.RDF_URI}
         have |= {c.tag for c in d}
+    converted = f"{{{mwg_fields.MWG_RS_URI}}}Regions" in have
     added = 0
-    for d in _descriptions_of(src):
+    for d in xmp_export.packet_descriptions(src):
         for k, v in d.attrib.items():
-            if _prop_ns(k) in (_RDF,) + _PACKET_SKIP_NS or k in have:
+            if xmp_export.split_qname(k)[0] in (xmp_fields.RDF_URI,) + _PACKET_SKIP_NS or k in have or (converted and _legacy_region(k)):
                 continue
             targets[0].set(k, v)
             have.add(k)
             added += 1
         for c in d:
-            if _prop_ns(c.tag) in _PACKET_SKIP_NS or c.tag in have:
+            if xmp_export.split_qname(c.tag)[0] in _PACKET_SKIP_NS or c.tag in have or (converted and _legacy_region(c.tag)):
                 continue
             targets[0].append(copy.deepcopy(c))
             have.add(c.tag)
             added += 1
     if not added:
         return ""
-    _write_atomic(side, '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
-                  + ET.tostring(dst, encoding="unicode") + '<?xpacket end="w"?>')
+    sidecar.write_atomic(side, xmp_export.packet_text(dst))
     return "merged"
 
 

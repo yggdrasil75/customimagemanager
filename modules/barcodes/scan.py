@@ -1,9 +1,15 @@
+"""! @file
+@brief Barcode / QR scanning: YOLO finds the codes, zxing-cpp (else OpenCV) decodes
+each crop, with upscaled and rotated retries.
+"""
 from __future__ import annotations
 
 import base64
 import logging
 
 import numpy as np
+
+import common
 from optional_deps import optional_import
 zx, _HAVE_ZXING = optional_import("zxingcpp")
 cv2, _HAVE_CV2 = optional_import("cv2")
@@ -376,18 +382,7 @@ def detect_cv(bgr: np.ndarray) -> list[dict]:
             merged.append(c)
     return merged
 
-def _iou(a: dict, b: dict) -> float:
-    ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-    ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-    bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-    bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    iw = max(0.0, min(ax2, bx2) - max(ax1, bx1))
-    ih = max(0.0, min(ay2, by2) - max(ay1, by1))
-    inter = iw * ih
-    if inter <= 0:
-        return 0.0
-    union = a["w"] * a["h"] + b["w"] * b["h"] - inter
-    return inter / union if union > 0 else 0.0
+_iou = common.iou_center
 
 def scan(bgr: np.ndarray, detect_fn=None, *, deep: bool = True,
          min_conf: float = 0.25) -> dict:
@@ -605,4 +600,4 @@ def summary_text(result: dict) -> str:
         if c.get("binary"):
             val = f"<binary, base64: {val[:40]}{'...' if len(val) > 40 else ''}>"
         lines.append(f"{normalize_format(c.get('format'))}: {val}")
-    return "\n".join(lines)
+    return "\n".join(lines)

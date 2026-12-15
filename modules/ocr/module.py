@@ -17,11 +17,12 @@ import common
 MANIFEST = {
     "id":          "ocr",
     "name":        "OCR (text in images)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Detect text lines as regions and append them to the description, "
                    "with whichever OCR model is picked (RapidOCR, EasyOCR, vision LLM).",
     "core":        False,
     "requires":    [],
+    "after":       ["boxes"],
     "pip":         [],
 }
 
@@ -35,6 +36,11 @@ def line(text, score, x1, y1, x2, y2, W, H):
     return {"text": str(text).strip(), "conf": round(float(score), 3),
             "cx": round(((x1 + x2) / 2) / W, 4), "cy": round(((y1 + y2) / 2) / H, 4),
             "w": round((x2 - x1) / W, 4), "h": round((y2 - y1) / H, 4)}
+
+
+# The file tag (a suggestion) that says a picture holds text, while the boxes module is off
+# and the lines can't be regions ("text: ..." boxes).
+TEXT_TAG = "text"
 
 
 def _line_region(line):
@@ -51,6 +57,9 @@ def _line_region(line):
 
 def register(host):
     core = host.core
+
+    def tr(key, **params):
+        return core.t("ocr." + key, None, **params)
     host.register_feature("ai.ocr", "OCR", section="ai_tooling", section_label="AI Tooling",
                           default="write")
     host.provide_service("ocr", {"line": line})
@@ -61,12 +70,12 @@ def register(host):
             fn = host.request_model("ocr")
         except NoProviderError as e:
             return {"engine": None, "text": "", "lines": [],
-                    "note": f"No OCR model available: {e.reason}"}
+                    "note": tr("msg.no_model", reason=e.reason)}
         try:
             res = fn(common.coerce_bgr(img_bgr)) or {}
         except Exception as e:
             host.logger.error(f"ocr: {e}")
-            return {"engine": None, "text": "", "lines": [], "note": f"OCR failed: {e}"}
+            return {"engine": None, "text": "", "lines": [], "note": tr("msg.failed", error=e)}
         lines = res.get("lines") or []
         return {"engine": host.broker.selected_id("ocr"),
                 "text": res.get("text") or " ".join(l["text"] for l in lines), "lines": lines}
@@ -74,16 +83,24 @@ def register(host):
     host.provide_service("ocr", {"line": line, "run": run})
     host.register_pipeline_stage("ocr", run, label="OCR (read text)")
 
+    # the "ocr" AI-action target: the lines become regions through the boxes service (a
+    # re-run folds into them), the text a paragraph of the description; while the boxes
+    # module is off the lines are not stored and the file gets the TEXT_TAG suggestion
     def _action(fp, bgr, meta, action):
         res = run(bgr)
         new = [_line_region(l) for l in res.get("lines", []) if l.get("w")]
+        bx = host.get_service("boxes")
+        if new and bx is None:
+            host.logger.info(f"ocr: {fp}: the boxes module is off, text lines not stored as regions")
+            new = []
+            tg = host.get_service("tagging")
+            if tg is not None:
+                tg.add(core.rel(fp), [TEXT_TAG], confirmed=False)
         if new:
-            core.update_file(fp, set={"regions": core.merge_regions(meta["regions"], new)}, meta=meta)
+            bx.add(fp, new)
         if res.get("text"):
             # the description is the metadata module's: a new paragraph, once
-            ds = getattr(host.get_service("metadata"), "description", None)
-            if ds is not None:
-                ds.append(fp, "Detected text: " + res["text"])
+            host.get_service("metadata").description.append(fp, "Detected text: " + res["text"])
         return new
     host.register_action_target("ocr", _action)
 
@@ -91,12 +108,15 @@ def register(host):
         """! @brief A run's result as editor fields: regions, description, note."""
         lines = [_line_region(l) for l in res.get("lines", []) if l.get("w")]
         out = {"regions": lines}
+        # boxes off: the editor would save the lines as regions; it hands `tags` to tagging
+        if lines and host.get_service("boxes") is None:
+            out = {"regions": [], "tags": [TEXT_TAG]}
         if res.get("text"):
             out["description"] = "Detected text: " + res["text"]
         if not lines and not res.get("text"):
-            out["note"] = res.get("note") or ("No text found." if res.get("engine") else "No OCR model picked.")
+            out["note"] = res.get("note") or tr("msg.no_text" if res.get("engine") else "msg.none_picked")
         elif res.get("engine"):
-            out["note"] = f"OCR ({res['engine']}): {len(lines)} line(s)."
+            out["note"] = tr("msg.lines." + ("one" if len(lines) == 1 else "other"), engine=res["engine"], n=len(lines))
         return out
 
     def _picker_run(action_id, fp, bgr, meta):
@@ -107,10 +127,10 @@ def register(host):
     def api_ocr():
         fp = host.safe_path(host.media_dir, request.json.get("filename", ""))
         if not fp or not os.path.exists(fp):
-            return jsonify({"success": False, "error": "File not found."})
+            return jsonify({"success": False, "error": core.t("errors.file_not_found", None)})
         img = core.read_image(fp)
         if img is None:
-            return jsonify({"success": False, "error": "Decode failed."})
+            return jsonify({"success": False, "error": core.t("errors.decode_failed", None)})
         host.set_status("Reading text...")
         res = run(core.to_bgr(img))
         host.set_status("Ready.")

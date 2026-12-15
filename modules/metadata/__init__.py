@@ -13,6 +13,11 @@ Descriptions (description.py): the description contract and its dispatcher
 (`metadata.description`): each file's description read and written in its home (the
 MWG copies of a picture, a song's comment, a book's own field, a video's sidecar),
 mirrored into files.description for search and listings.
+The sidecar packet (sidecar.py): the one writer that rewrites a file's sidecar as a
+whole (core update_file calls it), its registry of parts (regions, analysis, flag,
+pose, anim_delays, page_count; a module may add its own, as the albums module does) and
+the hooks modules plug into; also
+read_metadata (core read_metadata is it). Published as `metadata.sidecar`.
 """
 
 import os
@@ -24,7 +29,7 @@ from flask import g, request, jsonify
 
 from . import (exif_fields, iptc_fields, xmp_fields,
                exif_import, iptc_import, xmp_import, exif_export, xmp_export, mwg_sync)
-from . import custom_fields, dates, description, mwg_fields, png_text
+from . import custom_fields, dates, description, mwg_fields, png_text, sidecar
 
 
 def _kid(x):
@@ -62,7 +67,27 @@ def register(host):
     host.register_controls_pane("xmp",  "xmp_editor.html",  feature="meta.xmp",  label="XMP",  loader="xmpEditor")
 
     m = host.core
+
+    def _display_dims(filepath):
+        try:
+            row = host.db().execute("SELECT width, height FROM files WHERE rel_path=?",
+                                    (m.rel(filepath),)).fetchone()
+            if row and row["width"] and row["height"]:
+                return int(row["width"]), int(row["height"])
+        except Exception:
+            pass
+        if not filepath or not os.path.isfile(filepath) or str(filepath).lower().endswith(".xmp"):
+            return 0, 0
+        img = m.read_image(filepath)
+        return (int(img.shape[1]), int(img.shape[0])) if img is not None else (0, 0)
+    # what legacy pixel regions are divided by (the boxes module settles oriented boxes in it)
+    sidecar.set_dims_provider(_display_dims)
+
     registry = custom_fields.Registry(update_file=m.update_file, logger=host.logger)
+    # masks with no region to hold them (segmentation while the boxes module is off); the
+    # boxes module adopts them into regions. Serialized only: no box logic here.
+    registry.declare_field("masks", ["xmp:cim:Masks"], codec="json", module_id=None,
+                           description="Masks kept outside the regions while the boxes module is off.")
     for _cname in ("png", "iptc"):
         m.register_container_writer(_cname, registry.containers[_cname].write)
 
@@ -124,9 +149,9 @@ def register(host):
                 return jsonify({"success": False, "error": str(e)}), 500
         return view
 
-    host.add_route("/api/exif/schema", _schema(exif_fields, "exif"), endpoint="meta_exif_schema")
-    host.add_route("/api/iptc/schema", _schema(iptc_fields, "iptc"), endpoint="meta_iptc_schema")
-    host.add_route("/api/xmp/schema",  _schema(xmp_fields, "xmp"),  endpoint="meta_xmp_schema")
+    host.add_route("/api/exif/schema", _schema(exif_fields, "exif"), endpoint="meta_exif_schema", feature="meta.exif")
+    host.add_route("/api/iptc/schema", _schema(iptc_fields, "iptc"), endpoint="meta_iptc_schema", feature="meta.iptc")
+    host.add_route("/api/xmp/schema",  _schema(xmp_fields, "xmp"),  endpoint="meta_xmp_schema", feature="meta.xmp")
     host.add_route("/api/exif/read", _reader(exif_import.read_exif, "exif"),
                    methods=["POST"], endpoint="meta_exif_read", feature="meta.exif")
     host.add_route("/api/iptc/read", _reader(iptc_import.read_iptc, "iptc"),
@@ -282,6 +307,7 @@ def register(host):
             _reidx["running"] = False
 
     def api_meta_reindex():
+        """! @brief Start the metadata re-index unless it runs already. @return {success, running, done, total}."""
         if not _reidx["running"]:
             threading.Thread(target=_reindex_all, daemon=True).start()
         return jsonify({"success": True, **_reidx})
@@ -308,11 +334,11 @@ def register(host):
                 clause += " AND value LIKE ? COLLATE NOCASE"; params.append(f"%{val}%")
             return clause + ")", params
         return handler
-    host.register_search_type("meta:", _meta_search(None),
+    host.register_search_type("meta:", _meta_search(None), feature="metadata_tabs",
         help="meta:<tag>:<value> - any EXIF/IPTC/XMP field containing value; meta:<tag> = tag present. e.g. meta:Make:canon, meta:dc:creator:ann")
-    host.register_search_type("exif:", _meta_search("exif"), help="exif:<tag>:<value> - EXIF only, e.g. exif:Model:R5")
-    host.register_search_type("iptc:", _meta_search("iptc"), help="iptc:<tag>:<value> - IPTC only, e.g. iptc:Keywords:beach")
-    host.register_search_type("xmp:", _meta_search("xmp"), help="xmp:<ns:tag>:<value> - XMP only, e.g. xmp:dc:creator:ann")
+    host.register_search_type("exif:", _meta_search("exif"), feature="meta.exif", help="exif:<tag>:<value> - EXIF only, e.g. exif:Model:R5")
+    host.register_search_type("iptc:", _meta_search("iptc"), feature="meta.iptc", help="iptc:<tag>:<value> - IPTC only, e.g. iptc:Keywords:beach")
+    host.register_search_type("xmp:", _meta_search("xmp"), feature="meta.xmp", help="xmp:<ns:tag>:<value> - XMP only, e.g. xmp:dc:creator:ann")
     def index_fields(prefix="", limit=200):
         """! @brief The metadata fields files in the library carry (from the search index),
         most common first: [{"ns", "tag", "files"}]; `prefix` filters by tag name."""
@@ -411,12 +437,17 @@ def _custom_fields(host, registry, dates_api, tr):
         register_native=lambda prop, **kw: natives.append(_native(prop, **kw)),
         # every embedded block of a picture into a derived one (an upscale, a re-encode)
         copy_embedded=exif_export.copy_embedded,
+        # the XMP packet text a file resolves to (its sidecar's, else the embedded one;
+        # '' when none): what an exported copy embeds
+        xmp_packet=lambda target: xmp_import.resolve_xmp(_paths(target)[1] or "")[2] or "",
         # a file's whole sidecar handed to another library, and taken in from one
         export_sidecar=lambda target, drop=(): _export_sidecar(host, target, drop),
         import_sidecar=lambda target, xml, keep=(): _import_sidecar(host, target, xml, keep),
         # the description dispatcher: read / write / append / clear through each file's
         # home, get / get_many from the mirror, read_sidecar / write_sidecar for media modules
         description=description.Descriptions(host, description.ImageDescription(host)),
+        # the sidecar packet: its part registry and the regions / after-write hooks
+        sidecar=sidecar.api(),
     )
     host.provide_service("metadata", api)
     _descriptions(host, api.description, natives)
@@ -526,6 +557,8 @@ def _descriptions(host, desc, natives=()):
     files.description mirror, the free-text search and the description of listing rows.
     @param host  the module host.
     @param desc  the description.Descriptions dispatcher."""
+    def tr(key, **params):
+        return host.core.t("metadata." + key, None, **params)
 
     def writer(rel, abs_path, fields, dont_write=False):
         """! @brief update_file(set={"description": ...}) for every kind without a writer
@@ -628,12 +661,24 @@ def _descriptions(host, desc, natives=()):
         desc.refresh(rel_path, adopt=True)
     host.on("file.indexed", on_indexed)
 
+    # a rebuilt sidecar gets the description the mirror last held, then what the file
+    # carries is adopted again; album names no module owns (albums off) are salvaged from
+    # the old sidecar's text and carried over
     def on_sidecar_rebuild(rel_path):
-        """! @brief A broken sidecar is rebuilt (core rebuild_sidecar): the description the
-        mirror last held goes back in, then what the file itself carries is adopted again."""
         held = desc.get(rel_path)
+        fp = host.safe_path(host.media_dir, rel_path)
+        names = []
+        if fp and sidecar.part("albums") is None:
+            try:
+                with open(sidecar.sidecar_path(fp), encoding="utf-8", errors="replace") as f:
+                    names = mwg_fields.salvage_collection_names(f.read())
+            except OSError:
+                names = []
 
         def restore():
+            if names and sidecar.part("albums") is None and \
+                    sidecar.write(fp, {}, carry=sidecar.collections_xml(names)) is None:
+                return {"success": False, "error": tr("errors.albums_write_failed")}
             out = desc.write(rel_path, held) if held else {"success": True}
             adopt(rel_path)
             return out
@@ -654,6 +699,35 @@ def _descriptions(host, desc, natives=()):
                 got[r] = desc.read(r)
         return {r: {description.FIELD: t} for r, t in got.items()}
     host.register_file_enricher(enricher)
+
+    # the core's annot.description permission: the dispatcher's operations, run as the requester
+    def _check(rel, write):
+        if not host.check_path(desc._rel(rel), write=write):
+            raise PermissionError(tr("errors.no_write_access" if write else "errors.no_read_access", rel=rel))
+
+    def _action(fn, write):
+        def act(rel, *a, **kw):
+            _check(rel, write)
+            return fn(rel, *a, **kw)
+        act.__name__ = fn.__name__
+        return act
+
+    file_param = {"type": "string", "description": "the file's rel path"}
+    text_param = {"type": "string", "description": "the text ('' clears)"}
+    host.add_feature_actions("annot.description", {
+        "get": {"fn": _action(desc.read, False), "level": "read",
+                "description": "A file's description, read from the file.",
+                "params": {"type": "object", "properties": {"rel": file_param}, "required": ["rel"]}},
+        "write": {"fn": _action(desc.write, True), "description": "Set a file's description ('' clears).",
+                  "params": {"type": "object", "properties": {"rel": file_param, "text": text_param},
+                             "required": ["rel", "text"]}},
+        "append": {"fn": _action(desc.append, True),
+                   "description": "Add a paragraph to a file's description (skipped when already there).",
+                   "params": {"type": "object", "properties": {"rel": file_param, "text": text_param},
+                              "required": ["rel", "text"]}},
+        "clear": {"fn": _action(desc.clear, True), "description": "Remove a file's description.",
+                  "params": {"type": "object", "properties": {"rel": file_param}, "required": ["rel"]}},
+    })
 
 
 ## @property LEGACY_KEY
@@ -754,7 +828,7 @@ def _import_sidecar(host, target, xml, keep=()):
             text = xmp_export.strip_properties(text, keep)
         if os.path.isfile(side):
             xmp_export.repair_sidecar(side, backup_unrepairable=True)
-        mwg_sync._write_atomic(side, text)
+        sidecar.write_atomic(side, text)
     except (OSError, ValueError, xmp_export.ET.ParseError) as e:
         return {"success": False, "error": host.core.t("errors.failed_with", None, error=str(e))}
     host.core.index_file(host.core.rel(fp), force=True)

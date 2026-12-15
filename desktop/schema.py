@@ -9,6 +9,7 @@ only has to know a handful of widget kinds.
 """
 
 import json
+import re
 import urllib.parse
 
 ## @brief Widget kinds a renderer must draw; anything else the server sends is shown read-only.
@@ -18,11 +19,42 @@ KINDS = ("text", "textarea", "number", "int", "toggle", "select", "combo", "rows
 TONES = {"ok": (74, 222, 128), "warn": (252, 211, 77), "danger": (248, 113, 113),
          "muted": (107, 114, 128), None: (209, 213, 219), "": (209, 213, 219)}
 
+## @brief Image overlay tones (modules/overlay_kit.py TONES; the web page's --cim-overlay-<tone>
+# CSS variables) as RGB: the desktop theme's colors for whatever a module draws over a picture.
+OVERLAY_TONES = {"accent": (59, 130, 246), "accent2": (99, 102, 241), "accent3": (14, 165, 233),
+                 "ok": (34, 197, 94), "warn": (245, 158, 11), "danger": (239, 68, 68),
+                 "muted": (156, 163, 175), "selected": (16, 185, 129), "ink": (255, 255, 255),
+                 "ink_dark": (0, 0, 0)}
+
+## @brief The server's strings in the signed-in user's language (GET /api/i18n: the core's
+# locales and every module's under "<module id>."); empty until read.
+STRINGS = {}
+
 ## @brief Labels of core settings panes (their web page panes carry no label in the API).
 CORE_PANES = {"general": "General", "storage": "Storage", "media": "Media", "models": "Models"}
 
 ## @brief Rail groups in display order (tiers.js organizeSettingsRail).
 GROUP_ORDER = ("you", "general", "server", "modules", "module settings", "admin")
+
+
+def set_strings(table):
+    """! @brief Use `table` ({key: text}, GET /api/i18n's strings) for t()."""
+    STRINGS.clear()
+    STRINGS.update(table or {})
+
+
+def t(key, default, **params):
+    """! @brief The text for `key` in the server's strings (static/i18n.js _t), `default`
+    (the English) while none were read or the key is missing; {name} filled from params."""
+    s = STRINGS.get(key)
+    s = s if isinstance(s, str) else default
+    return re.sub(r"\{(\w+)\}", lambda m: str(params[m.group(1)]) if m.group(1) in params else m.group(0), s)
+
+
+def tn(key, n, one, other, **params):
+    """! @brief A count (static/i18n.js _tn): `key + ".one"` when n is 1, else `key + ".other"`,
+    {n} filled; `one` / `other` are the English."""
+    return t(key + (".one" if n == 1 else ".other"), one if n == 1 else other, n=n, **params)
 
 
 def plain(text):
@@ -234,7 +266,8 @@ def status_blocks(view):
 
 def buttons_for(module_ui, areas, needs=None, view=None):
     """! @brief Declared buttons of the given control areas (host.add_button).
-    @param needs  keep only buttons needing this ("file", "selection", "album", None = any).
+    @param needs  keep only buttons needing this ("file", "selection", a listing scope's
+                  argument, None = any).
     @param view   the gallery view showing ("grid", an add_gallery_view id): a button
                   declared for some views only (views=) is left out of the others.
     """
@@ -251,24 +284,46 @@ def gallery_view(module_ui, vid):
     return next((v for v in (module_ui or {}).get("gallery_views", []) if v["id"] == vid), None)
 
 
-def button_body(button, current=None, selection=(), album="", option=None):
-    """! @brief The POST body a declared button sends (module_ui.js runButton).
-    @return (body, error): error is the reason the button cannot run now.
+def scope_args(module_ui):
+    """! @brief The listing scopes' arguments, from the panels placed "scope:<arg>" (an
+    argument's tool area is "<arg>_tools"), in panel order."""
+    out = []
+    for p in panels_at(module_ui, "scope"):
+        arg = (p.get("where") or {}).get("arg")
+        if arg and arg not in out:
+            out.append(arg)
+    return out
+
+
+def scope_title(module_ui, arg):
+    """! @brief What the user calls listing scope `arg`: its first banner panel's title."""
+    p = next((p for p in panels_at(module_ui, "scope") if (p.get("where") or {}).get("arg") == arg), None)
+    return plain((p or {}).get("title") or arg)
+
+
+def button_body(button, current=None, selection=(), scopes=None, option=None, module_ui=None):
+    """! @brief The POST body a declared button sends (module_ui.js needsBody / runButton).
+    @param scopes     {arg: value} of the listing scopes set now; a button whose `needs`
+                      names one gets its value under that argument.
+    @param module_ui  names the missing scope in the error (its banner's title).
+    @return (body, error): error is the reason the button cannot run now (translated).
     """
     body = {}
     needs = button.get("needs")
     if needs == "file":
         if not current:
-            return None, "open a file first"
+            return None, t("module_ui.select_image", "Select a file first.")
         body["filename"] = current
     elif needs == "selection":
         if not selection:
-            return None, "select files first"
+            return None, t("module_ui.select_files", "Select some files first.")
         body["filenames"] = list(selection)
-    elif needs == "album":
-        if not album:
-            return None, "open an album first"
-        body["album"] = album
+    elif needs:
+        value = (scopes or {}).get(needs)
+        if not value:
+            return None, t("module_ui.open_scope_first", "Open one first ({scope}).",
+                           scope=scope_title(module_ui, needs))
+        body[needs] = value
     if button.get("options") and option is not None:
         body["option"] = option
     return body, None
@@ -347,7 +402,8 @@ def where_on_desktop(spec):
 
 
 def panels_at(module_ui, kind):
-    """! @brief The panels placed at `kind` (left | controls | settings | dialog), in order."""
+    """! @brief The panels placed at `kind` (left | controls | settings | dialog | area | view |
+    scope | drawer), in order."""
     out = [p for p in (module_ui or {}).get("panels", []) if where_on_desktop(p)["kind"] == kind]
     return sorted(out, key=lambda p: (p.get("order", 100), p["id"]))
 
@@ -466,10 +522,11 @@ def view_blocks(view):
     [row actions], image src|None), ("chart", series, x_label), ("tabs", [(id, label, blocks)]),
     ("section", title, note, open, blocks),
     and table rows with their actions as ("table", head, [[cells], tone], [[row actions]]).
-    @return status_blocks' dict plus "options", "forms", "disabled"."""
+    @return status_blocks' dict plus "options", "forms", "disabled", "actions", "hidden" and
+            "reorder" (a scope banner's route for a dragged order, or None)."""
     base = status_blocks(view)
     if not isinstance(view, dict) or view.get("success") is False:
-        return dict(base, options={}, forms={}, disabled=[], actions=[], hidden=False)
+        return dict(base, options={}, forms={}, disabled=[], actions=[], hidden=False, reorder=None)
     v = view["view"] if isinstance(view.get("view"), dict) else view
     blocks = []
     for b in base["blocks"]:
@@ -509,17 +566,30 @@ def view_blocks(view):
     opts = {k: _options(o) for k, o in (v.get("options") or {}).items()}
     return dict(base, blocks=blocks, options=opts, forms=dict(v.get("forms") or {}),
                 disabled=list(v.get("disabled") or []), actions=list(v.get("actions") or []),
-                hidden=bool(v.get("hidden")))
+                hidden=bool(v.get("hidden")), reorder=str(v["reorder"]) if v.get("reorder") else None)
 
 
-def panel_context(extra=None, filename=None, album=None):
+def moved_order(order, src, dst):
+    """! @brief `order` after moving `src` onto `dst`: before it when moving up, after it when
+    moving down (a tile dragged onto another, module_panels.js movedOrder)."""
+    out = list(order)
+    if src not in out or dst not in out or src == dst:
+        return out
+    to = out.index(dst)
+    out.remove(src)
+    out.insert(to, src)
+    return out
+
+
+def panel_context(extra=None, filename=None, scopes=None):
     """! @brief What a panel's requests carry (ui_kit: Context): an opener's context, the
-    open file (controls / area panels) and the open album."""
+    open file (controls / area panels) and every listing scope set ({arg: value})."""
     c = dict(extra or {})
     if filename and "filename" not in c:
         c["filename"] = filename
-    if album and "album" not in c:
-        c["album"] = album
+    for arg, value in (scopes or {}).items():
+        if value and arg not in c:
+            c[arg] = value
     return c
 
 

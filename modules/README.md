@@ -127,7 +127,7 @@ module registers: `read_image`,
 sidecar first), `update_file` (below),
 `parse_mwg_regions`, `history_record`, `index_file`, `enumerate_library`,
 `thumb_drop`, `delete_file_row`, `purge_file_everywhere`, `audit`, `tiering`,
-`detect_boxes`, `merge_regions`, `folder_scope_clause`, `save_classes`,
+`detect_boxes`, `folder_scope_clause`, `save_classes`,
 `upload_spool_dir`, `upload_workers_wake`, `api_upload`, `auth`, `features`,
 `object_grouping`, `files_where` (the gallery's WHERE for a `q` / folder /
 album: `(where_sql, params, text, structured)`, so a view lists what the grid would),
@@ -155,7 +155,7 @@ DocumentID), indexes it and raises `file.copied(old_rel, new_rel)` for rows of y
 and `metadata.copy_embedded(src, dst, w, h)` fills its embedded blocks first.
 `rebuild_sidecar(rel)` replaces an unreadable sidecar: `sidecar.rebuild(rel_path)` asks
 every module that mirrors sidecar data for fn() writing its part back (tags, the
-description; the core restores albums). `search_catalog()` lists every search token
+description, the albums module its albums). `search_catalog()` lists every search token
 the gallery understands now (the core's and each module's). `thumb_bytes(rel, abs)` / `thumb_drop(rel)` / `thumb_reset()`
 (forget every thumbnail). Thumbnail size, quality and format, and every codec option, are
 Settings -> Media, owned by the core `encoding` module (`modules/encoding/schema.py` holds
@@ -177,28 +177,29 @@ touching `media_types.py`.
 | `host.on_setting_change(key, fn)` | side effect when a setting changes |
 | `host.add_settings_field(key=, label=, kind=, pane=, section=, options=, columns=, help=)` | a settings-UI widget bound to a key |
 | `host.add_settings_tab(id, label, icon, admin_only, group=)` | your own Settings tab (fields with `pane=<id>` render in it; gets the permission `settings.<id>`) |
-| `host.add_button(area, id, label, url=, needs=, feature=, options=, on_done=, opens=, web_call=, desktop=)` | a button every front end draws (the web page and the desktop app) that POSTs to one of your routes, or (`opens=`) opens one of your dialog panels (see "Declared UI") |
-| `host.add_panel(id, title, place=, blocks=, feature=)` / `host.extend_panel(id, blocks)` | a panel every front end draws from the declaration: text, a status view, forms with actions, in a left tab, controls tab, Settings tab / pane, dialog or a host such as the trainer's sub-tabs (`modules/ui_kit.py`, see "Declared UI"); add blocks to another module's panel |
+| `host.add_button(area, id, label, url=, needs=, feature=, level="write", options=, on_done=, opens=, web_call=, desktop=)` | a button every front end draws (the web page and the desktop app) that POSTs to one of your routes, or (`opens=`) opens one of your dialog panels (see "Declared UI"); `level="read"` for one that only looks (a search, a download); a requester without `feature` at `level` is not sent it, and the route it calls must gate on the same feature at least at that level |
+| `host.add_panel(id, title, place=, blocks=, feature=)` / `host.extend_panel(id, blocks)` | a panel every front end draws from the declaration: text, a status view, forms with actions, in a left tab, controls tab, Settings tab / pane, dialog or a host such as the trainer's sub-tabs (`modules/ui_kit.py`, see "Declared UI"); add blocks to another module's panel; `feature` defaults to `settings.<tab>` in a Settings tab when the module owns no feature; an action a requester lacks the feature at its `level` for is left out of what they are sent |
 | `host.add_entry_kind(kind, label=, aspect=, opens=)` | how front ends draw and open gallery entries of a kind your search provider lists (a 2:3 book cover; a comic that opens as a folder) |
-| `host.offer_client_service(name, **urls)` | something a front end may do that your module provides (`device_pairing`); front ends know the name, never the module |
+| `host.register_overlay(name, provider, feature=, layer=0, label=)` | draw over pictures in every front end (the web viewers, the desktop app): `provider(rel, context)` returns draw items (shapes in 0..1 picture coordinates, semantic tones the theme colors, hit ids, layers: `modules/overlay_kit.py`), `context` is the viewer's live state (regions as edited, the active one, ...); served combined at `GET /api/overlay/<file>` / `POST /api/overlay {filename, context}` |
+| `host.offer_client_service(name, feature=, **urls)` | something a front end may do that your module provides (`device_pairing`); front ends know the name, never the module; a requester without read on `feature` is not offered it |
 | `host.add_settings_section(pane, id, status_url=, actions=, text=, mount=)` | a status + action block in a settings pane, drawn by the core from your routes |
-| `host.add_tile_badge(field, text, tone=)` | a badge on gallery tiles from a file enricher's field |
+| `host.add_tile_badge(field, text, tone=, feature=)` | a badge on gallery tiles from a file enricher's field |
 | `host.add_user_setting(key, label=, kind=, default=, validate=, options=, feature=)` / `host.user_setting(key)` | a per-user setting in Settings -> User settings / its value for the current user |
 | `host.add_account_field(key, label, options=, scopes=)` | a field an admin sets per account / group in Settings -> Users (`g.user["account"][key]`) |
-| `host.register_feature(key, label, section=, default=, role_defaults=, available=, reason=, actions=)` | a feature: an auth permission (see "Features and services"), its machine availability and the actions other modules may call; gate routes with `add_route(feature=)` |
+| `host.register_feature(key, label, section=, default=, role_defaults=, available=, reason=, actions=)` | a feature: an auth permission (see "Features and services"), its machine availability and the actions other modules may call; gate routes with `add_route(feature=)`. A module's UI declared after it (`add_button`, `add_panel`, `add_gallery_view`, `add_tile_badge`, `register_overlay`, `register_search_provider` / `register_search_type`, `register_controls_pane`, `register_left_pane` without a tab, `add_user_setting`, `offer_client_service`) with no `feature=` is gated on it when it is the only feature the module registered (its `settings.*` tabs aside); with several, name one. `tests/test_ui_security.py` fails for UI or a route left ungated outside its documented allowlist |
 | `host.can(key, level="read")` | the one permission check: may the requester use a feature at `level` (False when it can't run here; True for admins and outside a request) - never read `g.user["features"]` yourself |
 | `host.feature_api(key)` / `host.call_feature(key, action, ...)` / `host.feature_actions_for(key=None)` | run another module's feature action as the requester (`FeatureDenied` when they may not); list the actions they may run |
 | `host.add_table(ddl, kind=, check=)` | own DB tables (created after all modules load; `check(db)` runs once); `kind` is `"cache"`, `"mirrored"` or `"state"` (see "Where data lives") |
 | `host.table_kinds()` | `{table: {"kind", "module_id"}}` for the core tables and every `add_table` table |
 | `host.register_file_enricher(fn)` | attach per-file fields to gallery/list/detail rows |
-| `host.register_search_provider(fn, feature=)` / `register_search_type(prefix, handler, help=)` | add results / token handlers to gallery search (`fn(text, folder, filters)` -> entries, on every listing including an empty search; a user without read on `feature` gets none, and every entry whose path (`rel_path` / `filename` / `folder`, and `cover`) the access policies hide is dropped by the core; the core interleaves them with the files in the listing's order: by `rel_path` / `filename` / `folder`, or for a `sort:` key by `entry["sort"][key]`, a missing value sorting like a file without one) (`help` shows in Settings -> Info); a token may quote a value with spaces (`location:"north carolina"`), the handler gets it quotes and all |
+| `host.register_search_provider(fn, feature=)` / `register_search_type(prefix, handler, help=, feature=)` | add results / token handlers to gallery search (a requester without read on a token's `feature` has it go to the handler registered for the prefix before, else match nothing, and does not see its help) (`fn(text, folder, filters)` -> entries, on every listing including an empty search; a user without read on `feature` gets none, and every entry whose path (`rel_path` / `filename` / `folder`, and `cover`) the access policies hide is dropped by the core; the core interleaves them with the files in the listing's order: by `rel_path` / `filename` / `folder`, or for a `sort:` key by `entry["sort"][key]`, a missing value sorting like a file without one) (`help` shows in Settings -> Info); a token may quote a value with spaces (`location:"north carolina"`), the handler gets it quotes and all |
 | `host.register_pipeline_stage(name, fn, label=)` | an AI-pipeline node type |
 | `host.register_action_target(name, fn)` | an AI-action target (`fn(fp, bgr, meta, action)`) |
 | `host.register_gallery_filter(clause)` | hide container members (comic pages) from the flat gallery |
 | `host.register_library_section(id, label=, kinds=, per_user=True)` | own a top-level library folder with a fixed meaning (music, movies, tv); see "Library sections" |
 | `host.extend_media_type(kind, exts=, mime_map=)` | add extensions to a kind another module owns (comics -> book) |
 | `host.add_worker_source(name, claim, handle, ...)` | a background worker source |
-| `host.register_controls_pane(tab_id, template, feature=, label=, mode_tab=, loader=, desktop=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=, desktop=)` / `register_centre_pane(desktop=)` / `register_app_modal(desktop=)` | server-rendered UI partials from your `templates/` (web page only); with a label / tab_id the tab that shows the pane is declared too. `desktop=` names the panel (`add_panel(..., web=False)`) the desktop app draws instead - see "Declared UI" for when a template is still right |
+| `host.register_controls_pane(tab_id, template, feature=, label=, mode_tab=, loader=, desktop=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=, desktop=)` / `register_centre_pane(desktop=)` / `register_app_modal(desktop=)` | server-rendered UI partials from your `templates/` (web page only); with a label / tab_id the tab that shows the pane is declared too (a left tab's `feature` defaults to `tab.<tab_id>`). `desktop=` names the panel (`add_panel(..., web=False)`) the desktop app draws instead - see "Declared UI" for when a template is still right |
 | `host.provide_service(name, obj, priority=0)` / `get_service(name)` | publish / consume module-to-module APIs |
 | `host.register_login_check(fn)` | a step between a correct password and the session: `fn(user_row, login_data)` -> None, or `(json, status)` to answer the login instead (2FA) |
 | `host.register_password_backend(name, fn)` | another place passwords are checked (`ldap`): `fn(username, password)` -> user row or None; the auth `mode` setting picks it by name, `both` runs every backend then the local accounts. Create the account with `core.authmgr.upsert_external_user(...)` |
@@ -271,7 +272,7 @@ The core emits, modules react; the core never names a module.
 | `labels.pool` | - -> class names | extend the trainer's label pool |
 | `llm.image` | `image` (BGR) -> transformed image | preprocess every image bound for the vision LLM |
 | `regions.masks` | `instances, width, height` | fill `mask_svg` from each instance's `polygon` (segmentation) |
-| `info.sections` | - -> `{id, title, description?, rows:[{label, value} or {token, help}]}` or a list | add a section to Settings -> Info |
+| `info.sections` | - -> `{id, title, description?, rows:[{label, value} or {token, help}], feature?}` or a list | add a section to Settings -> Info (left out for a requester without read on `feature`) |
 | `file.indexed` | `rel_path, abs_path` | after the core indexed an image (metadata module refreshes `metadata_index`) |
 
 `emit()` returns every non-None handler result; the books module answers
@@ -505,8 +506,6 @@ follows it). Never call the format writers or `UPDATE files` yourself: a fix in
 the core then reaches your module without a change.
 
 ```python
-host.update_file(rel, add={"albums": ["Trip"]})                  # union by name
-host.update_file(rel, remove={"albums": ["Old"]})
 host.update_file(rel, set={"regions": regions}, meta=meta)       # meta= : the packet you just read, skips a re-read
 host.update_file(rel, add={"regions": new})
 host.update_file(rel, set={"description": "A pier at dusk"})    # routed to the metadata module
@@ -519,10 +518,11 @@ host.update_file(where=("comic_folder=?", (f,)), db={"comic_folder": ""}, dont_w
 ```
 
 File fields: `regions`, `analysis`, `flag`, `pose`,
-`page_count`, `albums`, `anim_delays`. `set` replaces, `add` merges, `remove`
+`page_count`, `anim_delays` (and, `set=` only, a sidecar part a module registered: see
+modules/metadata/README.md). `set` replaces, `add` merges, `remove`
 drops (names, indices or a predicate; `True` clears a scalar). Anything else is
 a DB column (`db=`). Tags are not a file field: see "Keywords and tags"; the
-description is the metadata module's, `set=` only (see "Descriptions").
+description is the metadata module's, `set=` only (see modules/metadata/README.md, "Descriptions").
 
 **`dont_write=True` is the "don't write to the file" flag**: the change stays in
 the DB. Use it for anything that must not live in the file: embeddings, caches,
@@ -601,12 +601,7 @@ behave as for any XMP write; `read_metadata` returns the decoded object as
 `file_data`. A mirrored table rebuilds itself from it on the `library.sync`
 event (`direction="pull"`).
 
-The core uses two keys itself: `album` on an album's cover file (`{name,
-description, sort, cover}`, a list when the file covers several albums) and
-`album_positions` (`{album: n}`) on each manually ordered member; a pull fills
-what the `albums` / `album_members` rows lack from them. An album's `sort`
-(`/api/albums/sort`) is a `sort:` key, `added` or `manual`, and orders `/api/list?album=`
-unless the query has its own `sort:`.
+Albums are the albums module's (modules/albums/README.md).
 
 
 **What the library indexes.** `media_types.is_library_file` /
@@ -800,8 +795,8 @@ More places and keys a module's own page used to need:
   one (the new API key, the 2FA QR code and backup codes).
 - `ui.field(..., context=True)`: a filter; its value goes with the views' requests
   (sessions' account picker narrowing the list).
-- `host.register_album_enricher(fn(names) -> {name: text})`: a line under albums in the
-  album list; `host.add_user_column(key, label, fn(users))`: a read-only column in
+- the albums service's `register_enricher(fn(names) -> {name: text})`: a line under albums
+  in the album list; `host.add_user_column(key, label, fn(users))`: a read-only column in
   Settings > Users (quotas' Storage).
 
 **No module styling.** Panels are drawn in the app's own look in both front ends, so a
@@ -969,10 +964,13 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
 - **Folder scope**: `galleryQuery().recursive` is true when "include subfolders"
   is on; forward it as `recursive=1` (`/api/list`, `/api/folders?tree=1` for the
   nested tree) - `core.files_where` reads it from the request when not passed.
-- **Canvas overlays**: `registerCanvasOverlay(fn)`.
+- **Drawing over pictures**: `host.register_overlay` (see "What the host gives you");
+  the core draws the items in every viewer and the desktop app (pose's skeletons,
+  the trainer's validation boxes). `registerCanvasOverlay(fn)` is legacy, web-only and
+  used by meta_editor alone.
 - **Per-file state**: `registerFileMetaHook((meta, filename) => ...)` runs
   every time the viewer loads a file - keep your state in your own module
-  (the pose overlay does this) rather than in core globals.
+  (pose keeps the open file's skeleton this way) rather than in core globals.
 - **AI / module results**: the editor applies a result's regions, description and
   flag itself; for every other field (tagging's `tags`) it fires `cim:ai-result`
   on `window` with `{result, applied}`: apply your fields from `result` (saving

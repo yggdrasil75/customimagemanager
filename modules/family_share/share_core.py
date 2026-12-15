@@ -204,10 +204,12 @@ class FileFacts:
         self.received = bool(received)
 
     @classmethod
-    def from_row(cls, row, received=False, tags=None):
+    def from_row(cls, row, received=False, tags=None, albums=None):
         """! @brief The facts of a files row; tags read through the tagging service
-        (`tags`, None while it is off: no tags)."""
-        return cls(row["rel_path"], file_tags(tags, row["rel_path"]), _loads(row["albums"], []),
+        (`tags`, None while it is off: no tags), albums through the albums service
+        (`albums`, None while it is off: in no album)."""
+        return cls(row["rel_path"], file_tags(tags, row["rel_path"]),
+                   albums.names(row["rel_path"]) if albums is not None else [],
                    row["sha256"] or "", META_STAMP(row["rel_path"]), received)
 
 
@@ -311,12 +313,13 @@ def albums_to_send(facts, rules, peer_id, share_all_albums=False):
 
 # -- candidate scan ----------------------------------------------------------
 
-def _coarse_sql(rules, tags=None):
+def _coarse_sql(rules, tags=None, albums=None):
     """! @brief A cheap WHERE that over-approximates every enabled share rule, so the
     planner doesn't walk a 200k-file library in Python on every pass. Block
     rules never widen the scan (they only remove). Returns (clause, params)
     or ("0", []) when no share rule is enabled. A tag rule uses the tagging
-    service's subquery (`tags`; none while it is off)."""
+    service's subquery (`tags`; none while it is off), an album rule the albums
+    service's (`albums`; none while it is off)."""
     ors, params = [], []
     for r in rules:
         if not r.get("enabled", 1) or r["mode"] != "share":
@@ -330,9 +333,10 @@ def _coarse_sql(rules, tags=None):
             else:
                 ors.append("(rel_path LIKE ? ESCAPE '\\' AND rel_path NOT LIKE ? ESCAPE '\\')")
                 params += [_like(r["value"]) + "/%", _like(r["value"]) + "/%/%"]
-        elif r["kind"] == "album":
-            ors.append("(rel_path IN (SELECT rel_path FROM album_members WHERE album=?))")
-            params.append(r["value"])
+        elif r["kind"] == "album" and albums is not None:
+            sub, sub_params = albums.files_in(r["value"])
+            ors.append(f"({sub})")
+            params += list(sub_params)
         elif r["kind"] == "tag" and tags is not None and r.get("tag_key"):
             sub, sub_params = tags.files_with(r["value"])
             ors.append(f"(rel_path IN ({sub}))")
@@ -355,36 +359,39 @@ def received_paths(db):
         "WHERE f.rel_path<>'' AND COALESCE(p.kind,'peer')<>'device'").fetchall()}
 
 
-def iter_candidates(db, rules, tags=None):
+def iter_candidates(db, rules, tags=None, albums=None):
     """! @brief Yield FileFacts for every file some share rule might apply to.
-    @param tags  the tagging service, or None."""
-    clause, params = _coarse_sql(rules, tags)
+    @param tags    the tagging service, or None.
+    @param albums  the albums service, or None."""
+    clause, params = _coarse_sql(rules, tags, albums)
     if clause == "0":
         return
     got = received_paths(db)
-    q = ("SELECT rel_path, albums, sha256 FROM files "
+    q = ("SELECT rel_path, sha256 FROM files "
          f"WHERE {clause} AND sha256 IS NOT NULL AND sha256<>'' ORDER BY rel_path")
     for row in db.execute(q, params):
-        yield FileFacts.from_row(row, received=row["rel_path"] in got, tags=tags)
+        yield FileFacts.from_row(row, received=row["rel_path"] in got, tags=tags, albums=albums)
 
 
-def facts_for(db, rel_path, tags=None):
-    """! @brief The FileFacts of one file, or None. @param tags  the tagging service, or None."""
-    row = db.execute("SELECT rel_path, albums, sha256 FROM files "
+def facts_for(db, rel_path, tags=None, albums=None):
+    """! @brief The FileFacts of one file, or None. @param tags  the tagging service, or None.
+    @param albums  the albums service, or None."""
+    row = db.execute("SELECT rel_path, sha256 FROM files "
                      "WHERE rel_path=?", (rel_path,)).fetchone()
     if row is None:
         return None
     got = db.execute("SELECT 1 FROM fs_received f JOIN fs_peers p ON p.id=f.peer_id "
                      "WHERE f.rel_path=? AND COALESCE(p.kind,'peer')<>'device'", (rel_path,)).fetchone()
-    return FileFacts.from_row(row, received=got is not None, tags=tags)
+    return FileFacts.from_row(row, received=got is not None, tags=tags, albums=albums)
 
 
 # -- planning ----------------------------------------------------------------
 
-def desired(db, cfg, rel_paths=None, tags=None):
+def desired(db, cfg, rel_paths=None, tags=None, albums=None):
     """! @brief -> {(rel_path, peer_id): (sig, sha, albums, reasons)} - the complete
     current answer for either the whole library or a few paths.
-    @param tags  the tagging service, or None (tag rules match nothing)."""
+    @param tags  the tagging service, or None (tag rules match nothing).
+    @param albums  the albums service, or None (album rules match nothing)."""
     rules = load_rules(db, tags=tags)
     peers = {p["id"] for p in load_peers(db)}
     reshare = bool(cfg.get("reshare_received"))
@@ -392,9 +399,9 @@ def desired(db, cfg, rel_paths=None, tags=None):
     share_all = bool(cfg.get("share_all_albums"))
     out = {}
     if rel_paths is None:
-        it = iter_candidates(db, rules, tags)
+        it = iter_candidates(db, rules, tags, albums)
     else:
-        it = (f for f in (facts_for(db, rp, tags) for rp in rel_paths) if f is not None)
+        it = (f for f in (facts_for(db, rp, tags, albums) for rp in rel_paths) if f is not None)
     for facts in it:
         for pid, why in peers_for_file(facts, rules, reshare_received=reshare,
                                        match_unconfirmed=unconf).items():
@@ -405,14 +412,14 @@ def desired(db, cfg, rel_paths=None, tags=None):
     return out
 
 
-def plan(db, cfg, rel_paths=None, tags=None):
+def plan(db, cfg, rel_paths=None, tags=None, albums=None):
     """! @brief Reconcile fs_outbox with desired(). Returns counts.
 
     rel_paths=None does the whole library; a list limits the pass to those
     files (what upload/index events do). A pair that stops being desired
     becomes 'revoke' when revoke_on_unshare is on, else it is just forgotten.
     """
-    want = desired(db, cfg, rel_paths, tags)
+    want = desired(db, cfg, rel_paths, tags, albums)
     now = time.time()
     revoke = bool(cfg.get("revoke_on_unshare", True))
     if rel_paths is None:
@@ -457,15 +464,15 @@ def plan(db, cfg, rel_paths=None, tags=None):
             "desired": len(want)}
 
 
-def preview(db, cfg, peer_id, limit=500, tags=None):
+def preview(db, cfg, peer_id, limit=500, tags=None, albums=None):
     """! @brief What a peer would see right now, with the rule that lets each file
     through - the check the user runs before trusting a rule set.
-    @param tags  the tagging service, or None."""
+    @param tags  the tagging service, or None. @param albums  the albums service, or None."""
     out = []
-    for (rp, pid), (_sig, _sha, albums, why) in sorted(desired(db, cfg, tags=tags).items()):
+    for (rp, pid), (_sig, _sha, names, why) in sorted(desired(db, cfg, tags=tags, albums=albums).items()):
         if pid != peer_id:
             continue
-        out.append({"rel_path": rp, "albums": albums, "reasons": why})
+        out.append({"rel_path": rp, "albums": names, "reasons": why})
         if len(out) >= limit:
             break
     return out

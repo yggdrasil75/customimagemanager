@@ -11,11 +11,12 @@ from . import stars as S
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
     "requires":    ["metadata"],  # soft-needs an 'iqa' provider; degrades if none
+    "after":       ["albums"],    # offers its sort as an album order while albums is on
     "pip":         [],
     "assets":      ["rating.js", "rating.css"],
 }
@@ -191,6 +192,11 @@ def register(host):
     host.on("file.metadata_changed", _metadata_changed)
     host.on("file.deleted", lambda rel_path: svc.drop(rel_path))
     host.on("file.renamed", lambda old_rel, new_rel: svc.repoint(old_rel, new_rel))
+
+    def _on_sidecar_rebuild(rel_path):
+        held = svc.get(rel_path)["stars"]
+        return (lambda: svc.set(rel_path, held)) if held else None
+    host.on("sidecar.rebuild", _on_sidecar_rebuild)
     host.on("library.sync", lambda direction, rel_paths=None:
             svc.rebuild(rel_paths) if direction == "pull" else None)
 
@@ -231,10 +237,10 @@ def register(host):
                 return "", []
             return (f"NOT {sql}" if negate else sql), params
         return handler
-    host.register_search_type("rating:", _rating_token(False),
+    host.register_search_type("rating:", _rating_token(False), feature=FEATURE,
                               help="rating:>=4 | rating:3..5 - stars (yours, else the IQA estimate) "
                                    "(-rating: negates)")
-    host.register_search_type("-rating:", _rating_token(True))
+    host.register_search_type("-rating:", _rating_token(True), feature=FEATURE)
     host.search_help.pop("-rating:", None)
 
     prev_is = host.search_types.get("is:")
@@ -248,10 +254,14 @@ def register(host):
         if sql:
             return sql, []
         return prev_is(tok, value) if prev_is else ("", [])
-    host.register_search_type("is:", _is_token,
+    host.register_search_type("is:", _is_token, feature=FEATURE,
                               help="is:rated / is:unrated - has a star rating you set / has none")
     host.register_sort_key("rating", f"({service.EFFECTIVE_SQL} IS NULL), {service.EFFECTIVE_SQL}",
                            help="rating: stars (yours, else the IQA estimate); unrated last")
+    als = host.get_service("albums")
+    if als is not None:
+        als.register_sort("-rating", "rating.ui.sort_desc")
+        als.register_sort("rating", "rating.ui.sort_asc")
 
     def _enricher(db, rel_paths):
         """! @brief rating (your stars), rating_user, rating_iqa (the estimate) and
@@ -276,7 +286,7 @@ def register(host):
             detect = host.request_model("iqa")
         except NoProviderError as e:
             return {"quality": None, "stars": None,
-                    "note": f"no iqa model: {e.reason}"}
+                    "note": tr("msg.no_model", reason=e.reason)}
         res = detect(img_bgr, rel_path=rel_path) or {}
         q = res.get("quality")
         stars = _to_stars(q)
@@ -489,7 +499,7 @@ def register(host):
         return jsonify({"success": True, "scored": scored, "total": total,
                         "flagged": sorted(bad)[:500], "wrote_flags": write_flags})
 
-    host.add_route("/api/iqa_models", api_iqa_models)
+    host.add_route("/api/iqa_models", api_iqa_models, feature="ai.iqa")
     host.add_route("/api/quality_sweep", quality_sweep, methods=["POST"], feature="ai.iqa", level="write")
     host.add_route("/api/rating/set", iqa_set, methods=["POST"], feature=FEATURE, level="write")
     host.add_route("/api/iqa_set", iqa_set, methods=["POST"], feature=FEATURE, level="write",

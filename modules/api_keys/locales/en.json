@@ -37,6 +37,8 @@
     "level_write": "write",
     "create": "Create key",
     "create_failed": "Could not create key.",
-    "copy_now": "Copy this key now - it is not shown again."
+    "copy_now": "Copy this key now - it is not shown again.",
+    "name_required": "Give the key a name.",
+    "no_such_key": "No such key."
   }
 }

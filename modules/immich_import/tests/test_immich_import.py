@@ -134,7 +134,7 @@ def test_immich_import_and_periodic(client, app, imports, fake):
     assert {"general:favorite", "general:Beach|Sunny"} <= tags and m["description"] == "sunset"
     face = [r for r in m["regions"] if r.get("region_name") == "Ann"]
     assert face and abs(face[0]["cx"] - 0.2) < 1e-3 and abs(face[0]["w"] - 0.2) < 1e-3 and abs(face[0]["h"] - 0.4) < 1e-3
-    assert "Trip" in app._file_albums(a1["rel_path"])
+    assert "Trip" in app.module_host.get_service("albums").names(a1["rel_path"])
     xmp = open(app.MEDIA_DIR + "/" + a1["rel_path"].rsplit(".", 1)[0] + ".xmp").read()
     assert "2024-07-20T09:23:45+02:00" in xmp                         # local time with the photo's offset
     assert "general:archived" in _tags(client, ledger(app, "immich", "archived.png")["rel_path"])
@@ -147,7 +147,7 @@ def test_immich_import_and_periodic(client, app, imports, fake):
     row = run_source(client, app, "immich", sid)
     assert row["downloaded"] == 0
     assert all("updatedAfter" in b for b in fake.search_bodies if not b.get("tagIds"))
-    assert "Trip" in app._file_albums(ledger(app, "immich", "archived.png")["rel_path"])
+    assert "Trip" in app.module_host.get_service("albums").names(ledger(app, "immich", "archived.png")["rel_path"])
 
 
 def test_checksum_mismatch_fails_and_retries(client, app, imports, fake):

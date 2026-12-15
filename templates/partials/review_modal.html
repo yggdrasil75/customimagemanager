@@ -7,7 +7,7 @@
     <span class="text-red-300 font-bold">🚩 {{ t('review.review_ai_suggestions') }}</span>
     <span id="review_progress" class="text-xs text-gray-400"></span>
     <div class="ml-auto flex gap-2">
-      <button onclick="reviewDeleteAllFlagged()"
+      <button onclick="reviewDeleteAllFlagged()" data-write-gate="data.delete"
         class="text-xs bg-red-800 hover:bg-red-700 px-3 py-1 rounded font-bold text-red-200">{{ t('review.delete_all_flagged') }}</button>
       <button onclick="closeReview()" class="text-gray-400 hover:text-white text-lg leading-none">✕</button>
     </div>
@@ -26,12 +26,12 @@
         <div class="font-bold mb-1">{{ t('review.ai_suggests_deletion') }}</div>
         <div id="review_reason" class="text-red-300 mb-2"></div>
         <div class="flex gap-2">
-          <button onclick="reviewDelete()"
+          <button onclick="reviewDelete()" data-write-gate="data.delete"
             class="bg-red-700 hover:bg-red-600 px-3 py-1 rounded font-bold">{{ t('common.delete') }}</button>
-          <button onclick="reviewKeep()" class="bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded">{{ t('review.keep') }}</button>
+          <button onclick="reviewKeep()" data-write-gate="tab.review" class="bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded">{{ t('review.keep') }}</button>
         </div>
       </div>
-      <div id="review_boxpanel" class="bg-gray-900 border border-gray-700 rounded p-2 text-xs">
+      <div id="review_boxpanel" data-write-gate="tab.review" class="bg-gray-900 border border-gray-700 rounded p-2 text-xs">
         <div class="flex items-center justify-between mb-2">
           <span class="font-bold text-amber-300">{{ t('review.boxes') }}</span>
           <div class="flex gap-1">

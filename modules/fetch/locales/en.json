@@ -126,7 +126,7 @@
     "imp": {
       "every_h": "Check for new photos every (hours)",
       "every_h_help": "0 = only when you click Import now. Each run only fetches what's new.",
-      "favorite_tag": "Tag favourites as",
+      "favorite_tag": "Tag favorites as",
       "favorite_tag_help": "empty = don't tag",
       "archived_tag": "Tag archived as",
       "hidden_tag": "Tag hidden as",

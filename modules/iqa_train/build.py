@@ -183,9 +183,11 @@ def score_candidates(host, db):
     sqls, params = host.text_match_clauses("score_up")
     if not sqls:
         return []
+    rs = host.get_service("rating")
+    rated, rp = rs.files_rated() if rs is not None else ("0", [])
     return [r[0] for r in db.execute(
-        "SELECT rel_path FROM files WHERE (" + " OR ".join(sqls) + ") AND rel_path NOT IN "
-        "(SELECT rel_path FROM ratings WHERE user_stars IS NOT NULL)", params).fetchall()]
+        "SELECT rel_path FROM files WHERE (" + " OR ".join(sqls) + ") AND NOT " + rated,
+        params + rp).fetchall()]
 
 
 def scored_from_tags(host, db):
@@ -196,11 +198,7 @@ def scored_from_tags(host, db):
     ers = []
     for rel in score_candidates(host, db):
         try:
-            names = []
-            for t in tg.get(rel):
-                p = tg.parse(t.get("tag") or "")
-                if p and p.get("path"):
-                    names.append(p["path"][-1])
+            names = tg.leaves(rel, suggestions=True)
         except Exception:
             continue
         e = sc.parse_tags(names)
@@ -219,9 +217,9 @@ def collect(host, db, svc, datasets, use_ratings, max_images, summary, use_score
         rows = read_labels(folder, labels)
         summary["datasets"][folder] = len(rows)
         labelled += [("ext:" + p, y) for p, y in rows]
-    if use_ratings:
-        for r in db.execute("SELECT rel_path, user_stars FROM ratings WHERE user_stars IS NOT NULL").fetchall():
-            labelled.append((r["rel_path"], r["user_stars"] / 5.0))
+    rs = host.get_service("rating")
+    if use_ratings and rs is not None:
+        labelled += [(rel, stars / 5.0) for rel, stars in rs.user_stars().items()]
     if use_scores:
         scored = scored_from_tags(host, db)
         summary["datasets"]["library score_up/views tags"] = len(scored)
@@ -274,11 +272,11 @@ def pack(host, datasets, use_ratings=False, max_images=100_000, holdout=VAL_PCT,
     """! @brief Blocking. Feature pass only; writes <ckpt_dir>/packs/<name>.pt for train_pack.py.
     Samples keep every token list and y; dims are inferred so the pack is self-describing."""
     if not _lock.acquire(blocking=False):
-        return {"ok": False, "error": "a build is already running"}
+        return {"ok": False, "error": host.core.t("iqa_train.msg.already_running", None)}
     svc = host.get_service("personal_iqa")
     if not svc:
         _lock.release()
-        return {"ok": False, "error": "personal_iqa module (and torch) required"}
+        return {"ok": False, "error": host.core.t("iqa_train.msg.needs_personal_iqa", None)}
     _stop.clear()
     global VAL_PCT
     VAL_PCT = int(holdout)
@@ -329,11 +327,11 @@ def build(host, datasets, sizes, active=None, use_ratings=False, max_images=100_
           batch=64, lr=1e-3, holdout=VAL_PCT, install=True, on_installed=None, use_scores=False):
     """! @brief Blocking. datasets: [(folder, labels_path)]; sizes: {name: {d, depth}}."""
     if not _lock.acquire(blocking=False):
-        return {"ok": False, "error": "a build is already running"}
+        return {"ok": False, "error": host.core.t("iqa_train.msg.already_running", None)}
     svc = host.get_service("personal_iqa")
     if not svc:
         _lock.release()
-        return {"ok": False, "error": "personal_iqa module (and torch) required"}
+        return {"ok": False, "error": host.core.t("iqa_train.msg.needs_personal_iqa", None)}
     _stop.clear()
     global VAL_PCT
     VAL_PCT = int(holdout)
@@ -347,8 +345,7 @@ def build(host, datasets, sizes, active=None, use_ratings=False, max_images=100_
     off = [r for r in summary["required"] if r in det and not det[r]]
     if off:
         _lock.release()
-        return {"ok": False, "error": f"no provider for required data: {', '.join(off)} "
-                                      "(enable a face / pose / embed / IQA model first)"}
+        return {"ok": False, "error": host.core.t("iqa_train.msg.no_provider", None, data=", ".join(off))}
     db = host.db()
     try:
         train, val = collect(host, db, svc, datasets, use_ratings, max_images, summary, use_scores)

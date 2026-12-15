@@ -10,10 +10,11 @@ All endpoints registered via the host; no core manager.py edits needed.
 MANIFEST = {
     "id":          "embedding",
     "name":        "Image Embeddings",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Whole-image embeddings, clustering, concept maps, and semantic search. Adds the Review tab.",
     "core":        False,
     "requires":    [],
+    "after":       ["tagging"],
     "pip":         [],
     "assets":      ["embedding.js", "embedding.css", "semantic_filter.js", "image_search.js"],
 }
@@ -1402,7 +1403,7 @@ def register(host):
                           "(OAI endpoint if configured, else local)")
     # images rank the image space, other kinds go to the module that owns them
     host.add_button("editor_actions", "similar", "Similar", url="/api/embedding/similar",
-                    needs="file", on_done="show_files",
+                    needs="file", on_done="show_files", feature="tab.review", level="read",
                     title="Find similar images (needs embeddings)")
 
     def _file_deleted(rel_path):

@@ -103,7 +103,7 @@
                                                    body: JSON.stringify(body) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.success) {
-        if (typeof showToast === "function") showToast(d.error || "Could not change theme.");
+        if (typeof showToast === "function") showToast(d.error || _t("theming.ui.change_failed"));
         return { ok: false, error: d.error };
       }
       await load();

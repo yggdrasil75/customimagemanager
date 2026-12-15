@@ -103,6 +103,7 @@ function _meFill(d) {
     box.querySelector('[data-me-file]').value = '';
   });
   _meQ('me_candidates').innerHTML = '';
+  if (window.applyFeatureVisibility) applyFeatureVisibility(_meQ('me_body'));   // read-only at read
 }
 
 /** @brief Show a movie file in the pane. */

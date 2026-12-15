@@ -263,8 +263,10 @@ def _merge_comic_analyses(folder, page_analyses, summarize=True):
 
 
 def api_comic_get():
+    """! @brief A folder comic (title, cover, pages); not found for a folder the access
+    policies hide."""
     folder = request.args.get("folder", "").strip()
-    data = _load_comic_json(folder)
+    data = _load_comic_json(folder) if get_safe_path(MEDIA_DIR, folder) else None
     if data is None:
         return jsonify({"success": False, "error": tr("msg.not_a_comic")})
     pages = _comic_ordered_pages(folder, data)
@@ -429,6 +431,8 @@ def api_comics_open():
     """! @brief Everything the viewer + editor need for one comic: kind, title, page
     image URLs, ComicInfo-shaped values, and whether metadata is writable."""
     target = request.args.get("target", "").strip()
+    if not get_safe_path(MEDIA_DIR, target):
+        return jsonify({"success": False, "error": tr("msg.not_a_comic")})
     row = _archive_row(target)
     if row is not None:
         fmt = row["fmt"]

@@ -22,7 +22,8 @@
     "use": "Use",
     "apply_failed": "Apply failed.",
     "applied": "Applied {fields} from {source}.",
-    "nothing": "Nothing to fill."
+    "nothing": "Nothing to fill.",
+    "read_failed": "Could not read the file: {error}"
   },
   "sources": {
     "danbooru": "Danbooru",

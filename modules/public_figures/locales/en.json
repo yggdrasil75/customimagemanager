@@ -37,6 +37,7 @@
     "no_url": "Set the prebuilt gallery URL first.",
     "fetched": "Downloaded a gallery of {n} people.",
     "other_model": "It was built for {model}: it is used while that face model is picked.",
-    "none": "No gallery for this face model."
+    "none": "No gallery for this face model.",
+    "no_opencv": "opencv is not installed."
   }
 }

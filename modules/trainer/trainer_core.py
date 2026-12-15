@@ -30,6 +30,9 @@ HOST = None
 _db = state = MEDIA_DIR = MODELS_DIR = get_safe_path = read_jxl = read_metadata = None
 update_file = access_logger = training_logger = populate_model_selector = None
 _clamp_box = _detect_obb_or_box = None
+## @brief Each user's last validation run, per image: {username: {rel_path: diff boxes}};
+# the overlay provider draws it over the open image (memory only, like the run's reply).
+_LAST_VALIDATION = {}
 
 
 def _mayaku_training():
@@ -56,6 +59,15 @@ def tr(key, **params):
     """! @brief This module's text `key` ("trainer.<key>" in locales/) in the request's
     language."""
     return HOST.core.t("trainer." + key, None, **params)
+
+
+def validation_overlay(rel, context):
+    """! @brief The core overlay provider: the requester's last validation run's boxes for
+    `rel` (training_validate.overlay_items); [] when that run did not cover the file."""
+    boxes = _LAST_VALIDATION.get(HOST.current_user() or "", {}).get(rel) if rel else None
+    if not boxes:
+        return []
+    return tv.overlay_items(boxes, lambda key, default, **p: HOST.core.t("trainer.ui." + key, default, **p))
 
 
 def _is_still(abs_path):
@@ -338,7 +350,7 @@ def _member_entry_for_record(rec, want=None):
     wabs = get_safe_path(MEDIA_DIR, wp)
     regions = []
     if wabs and os.path.exists(wabs):
-        regions = (read_metadata(wabs) or {}).get("regions", []) or []
+        regions = read_metadata(wabs).get("regions") or []
     scoped = [r for r in regions if not _is_debug(r)
               and (want is None or (r.get("class_name") or "").strip() in want)]
     has_conf = any(r.get("confirmed", True) for r in scoped)
@@ -754,7 +766,7 @@ def trainer_label_summary():
         if not fp or not os.path.exists(fp):
             continue
         seen = set()
-        for r in (read_metadata(fp) or {}).get("regions", []) or []:
+        for r in read_metadata(fp).get("regions") or []:
             nm = (r.get("class_name") or "").strip()
             if not nm or _is_debug(r):
                 continue
@@ -861,7 +873,7 @@ def trainer_labels():
                 wp = rec["work_path"] or rec["rel_path"]
                 wabs = get_safe_path(MEDIA_DIR, wp)
                 if wabs and os.path.exists(wabs):
-                    for r in (read_metadata(wabs) or {}).get("regions", []) or []:
+                    for r in read_metadata(wabs).get("regions") or []:
                         nm = (r.get("class_name") or "").strip()
                         if nm:
                             labels.add(nm)
@@ -890,7 +902,7 @@ def trainer_boxes():
         return jsonify({"success": False, "error": HOST.core.t("errors.file_not_found", None)}), 404
 
     if action == "read":
-        regions = (read_metadata(fp) or {}).get("regions", []) or []
+        regions = read_metadata(fp).get("regions") or []
         return jsonify({"success": True, "regions": regions})
 
     if action == "write":
@@ -979,6 +991,7 @@ def trainer_validate():
             added_new = [work_map.get(rp, rp) for rp in picks]
 
     tag = f"set={set_name}; "
+    bx = HOST.get_service("boxes")      # its duplicate rule; None: no duplicates, no Snap
     per_image = []
     results = []
     new_set = set(added_new)
@@ -1007,7 +1020,7 @@ def trainer_validate():
             gt = [r for r in regions if not _is_debug(r)]
             if want_set:
                 gt = [r for r in gt if (r.get("class_name") or "").strip() in want_set]
-            diff = tv.diff_image(gt, pred, iou_ok=iou_ok, iou_min=iou_min)
+            diff = tv.diff_image(gt, pred, iou_ok=iou_ok, iou_min=iou_min, bx=bx)
             per_image.append(diff)
         if store_debug:
             # Replace this set's previous debug boxes; other sets' debug and all
@@ -1061,6 +1074,7 @@ def trainer_validate():
                                        "mean_iou": r["mean_iou"]} for r in results]}, f)
         except OSError as e:
             training_logger.warning(f"validation.json for {run_name}: {e}")
+    _LAST_VALIDATION[HOST.current_user() or ""] = {r["rel_path"]: r["boxes"] for r in results}
     # Worst images first: most dropped/added, then lowest IoU - that's where the
     # user's confirm/deny attention is best spent. New rows have mean_iou None
     # (unscored); sort them after scored rows by treating None as worst.
@@ -1068,7 +1082,8 @@ def trainer_validate():
                                   + r["counts"]["dup_gt"] + r["counts"]["dup_pred"]),
                                 r["mean_iou"] if r["mean_iou"] is not None else -1.0))
     return jsonify({"success": True, "set": set_name, "run": run_name, "summary": summary,
-                    "added_new": added_new, "images": results})
+                    "added_new": added_new, "images": results, "snap": bx is not None,
+                    "tones": tv.VERDICT_TONES})
 
 
 def trainer_apply_prediction():
@@ -1170,6 +1185,7 @@ def train():
     labelled = []            # (base, jpg_name, [regions])
     skipped_video = 0
     n_dup_skipped = 0
+    bx = HOST.get_service("boxes")      # its duplicate rule; None: every box is trained on
     present_classes = set()
     for rp in ts.work_paths(_db(), set_name):
         abs_path = get_safe_path(MEDIA_DIR, rp)
@@ -1179,7 +1195,7 @@ def train():
         if not os.path.exists(abs_path) or not HOST.media.is_image(abs_path):
             skipped_video += 1                     # stills in any format; video members skipped
             continue
-        regions = (read_metadata(abs_path) or {}).get("regions", []) or []
+        regions = read_metadata(abs_path).get("regions") or []
         keep = []
         for r in regions:
             nm = (r.get("class_name") or "").strip()
@@ -1191,7 +1207,7 @@ def train():
                 continue          # a box we're deliberately NOT training on
             keep.append(r)
             present_classes.add(nm)
-        keep, dups = tv.split_dups(keep)   # double-tagged object -> train on it once
+        keep, dups = bx.duplicates(keep) if bx else (keep, [])   # double-tagged object -> train on it once
         n_dup_skipped += len(dups)
         if keep:
             labelled.append((abs_path, os.path.basename(base), keep))   # (source image, name, boxes)

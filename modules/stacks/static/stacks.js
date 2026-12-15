@@ -312,17 +312,18 @@
 
   function buildButtons() {
     if (!window.registerControlButton) return;
+    const write = { "data-write-gate": FEATURE };
     registerControlButton("gallery_bulk", { label: T("btn.stack_selected"), onclick: "CIMStacks.stackSelected()",
-      feature: FEATURE, variant: "secondary", cls: "stacks-bulk-btn",
+      feature: FEATURE, variant: "secondary", cls: "stacks-bulk-btn", attrs: write,
       title: T("btn.stack_selected_title") });
     registerControlButton("review_actions", { label: T("btn.rescan"), onclick: "CIMStacks.rescan()",
-      feature: FEATURE, variant: "secondary", cls: "stacks-rescan-btn",
+      feature: FEATURE, variant: "secondary", cls: "stacks-rescan-btn", attrs: write,
       title: T("btn.rescan_title") });
     registerControlButton("viewer_toggles", { label: T("btn.stack"), onclick: "CIMStacks.openViewerStack()",
       feature: FEATURE, variant: "secondary", cls: "stacks-open-btn", hidden: true,
       title: T("btn.stack_title") });
     registerControlButton("viewer_toggles", { label: T("btn.split"), onclick: "CIMStacks.splitCurrent()",
-      feature: FEATURE, variant: "tertiary", cls: "stacks-split-btn", hidden: true,
+      feature: FEATURE, variant: "tertiary", cls: "stacks-split-btn", hidden: true, attrs: write,
       title: T("btn.split_title") });
   }
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", buildButtons);

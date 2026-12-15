@@ -3,8 +3,7 @@
 truncated/renamed sidecars, album copies imported once, edited copies, live
 photos, trash, dates/GPS where the file has none; a watched folder imports a
 new Takeout by itself and re-runs import nothing twice."""
-import json, os, shutil, zipfile
-import pytest
+import json, os, zipfile
 from cimtest import png_bytes, read_meta, read_tags
 from modules.fetch.tests.importtest import imports, ledger, run_source  # noqa: F401  (fixture)
 
@@ -85,13 +84,13 @@ def test_takeout_import(client, app, imports):
     m = read_meta(client, beach["rel_path"])
     tags = _tags(client, beach["rel_path"])
     assert "general:favorite" in tags and "people:Mom" in tags and m["description"] == "first day"
-    assert "Beach trip" in app._file_albums(beach["rel_path"])
+    assert "Beach trip" in app.module_host.get_service("albums").names(beach["rel_path"])
     xmp = open(os.path.join(app.MEDIA_DIR, os.path.splitext(beach["rel_path"])[0] + ".xmp")).read()
     assert "37,46.272" in xmp and "122,27.402" in xmp and "W" in xmp
 
     fam = _file(app, "family.png")
     assert "general:archived" in _tags(client, fam["rel_path"])
-    assert "Beach trip" in app._file_albums(fam["rel_path"])           # album copy: one file, album added
+    assert "Beach trip" in app.module_host.get_service("albums").names(fam["rel_path"])           # album copy: one file, album added
     assert app._db().execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE 'google-photos/%family%'").fetchone()[0] == 1
     assert "general:edited" in _tags(client, _file(app, "cake-edited.png")["rel_path"])
     assert _file(app, "cake-edited.png")["d_original"] == "2019-07-22"  # inherits the original's sidecar

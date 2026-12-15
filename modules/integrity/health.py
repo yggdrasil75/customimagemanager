@@ -25,7 +25,8 @@ decoded score at most 1 % (minor).
 Size metadata (setting corrupt_meta_check): each image's EXIF / XMP width and height
 tags (the main image's and the Exif sub-IFD's, not the thumbnail's) are compared
 with the real pixels; disagreeing ones are listed in Review -> Wrong metadata with
-Fix (rewrites only those tags, in the file or, for a JXL, its sidecar) / Ignore. A
+Fix (rewrites only those tags through core update_file: in the file, or the sidecar
+when the app reads them from there) / Ignore. A
 library row whose stored size is wrong (0x0 from a failed decode) is re-indexed on
 the spot. This step keeps its own "seen" record, so it sweeps a library already
 checked for damage without decoding every video again. See meta_check.py.
@@ -109,7 +110,7 @@ def _bool(v):
 
 
 def register(host, tab, deep):
-    meta_check.bind(host.get_service)
+    meta_check.bind(host.get_service, host.update_file)
     """! @brief Tables, settings, events, routes; returns the functions the deep pass calls.
     @param tab   integrity's settings tab (the settings go there).
     @param deep  {"state": fn() -> {in_cycle, started, finished, enabled}, "start": fn()}
@@ -117,6 +118,9 @@ def register(host, tab, deep):
     """
     core = host.core
     log = host.logger
+
+    def tr(key, **params):
+        return core.t("integrity." + key, None, **params)
 
     host.add_table(_DDL_STATE, kind="state")
     host.add_table(_DDL_CACHE, kind="cache")
@@ -802,7 +806,7 @@ def register(host, tab, deep):
         for rel in names:
             res = check_file(rel)
             out[rel] = res if res is not None else {"damage": None, "level": "unknown",
-                                                    "detail": "not an indexed image or video"}
+                                                    "detail": tr("damage.not_media")}
         return jsonify({"success": True, "results": out})
 
     def health_api_ignore():
@@ -814,7 +818,7 @@ def register(host, tab, deep):
         cur = d.execute("UPDATE corrupt_files SET ignored=? WHERE rel_path=?", (ign, rel))
         d.commit()
         if not cur.rowcount:
-            return jsonify({"success": False, "error": "not in the corrupt list"}), 404
+            return jsonify({"success": False, "error": tr("damage.not_listed")}), 404
         return jsonify({"success": True, "filename": rel, "ignored": bool(ign)})
 
     def health_api_scan():
@@ -838,10 +842,10 @@ def register(host, tab, deep):
                         (rel,)).fetchone()
         fp = host.safe_path(host.media_dir, rel)
         if row is None or not fp or not os.path.exists(fp):
-            return {"fixed": False, "error": "not found"}
+            return {"fixed": False, "error": core.t("errors.not_found", None)}
         size = meta_check.pixel_size(fp, read_image=getattr(core, "read_image", None))
         if size is None:
-            return {"fixed": False, "error": "the image does not decode"}
+            return {"fixed": False, "error": tr("meta.does_not_decode")}
         wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), *size)
         if wrong:
             err = meta_check.fix(fp, wrong)
@@ -849,8 +853,8 @@ def register(host, tab, deep):
                 return {"fixed": False, "error": err}
             left = meta_check.find_wrong(meta_check.read_size_tags(fp), *size)
             if left:
-                return {"fixed": False, "error": "the format did not keep: " +
-                        ", ".join(sorted({x["key"] for x in left}))}
+                return {"fixed": False, "error": tr("meta.did_not_keep",
+                                                         keys=", ".join(sorted({x["key"] for x in left})))}
             try:  # the bytes changed: a fresh row (sha, mtime) and metadata cache
                 core.index_file(rel, force=True)
             except Exception as e:
@@ -909,7 +913,7 @@ def register(host, tab, deep):
         if not names:
             return jsonify({"success": True, "results": {}, "fixed": 0, "failed": 0, "remaining": 0})
         if not meta_check.available():
-            return jsonify({"success": False, "error": "pyexiv2 is not installed"}), 503
+            return jsonify({"success": False, "error": tr("meta.no_pyexiv2")}), 503
         results = {rel: fix_meta(rel) for rel in names}
         left = d.execute("SELECT COUNT(*) FROM meta_issues WHERE ignored=0").fetchone()[0]
         return jsonify({"success": True, "results": results,
@@ -926,7 +930,7 @@ def register(host, tab, deep):
                         (1 if body.get("ignored", True) else 0, rel))
         d.commit()
         if not cur.rowcount:
-            return jsonify({"success": False, "error": "not in the wrong-metadata list"}), 404
+            return jsonify({"success": False, "error": tr("meta.not_listed")}), 404
         return jsonify({"success": True})
 
     host.add_route("/api/corrupt/meta", health_api_meta_list, feature=FEATURE)
@@ -940,7 +944,7 @@ def register(host, tab, deep):
         body = request.get_json(silent=True) or {}
         rel = str(body.get("filename") or "")
         if not rel:
-            return jsonify({"success": False, "error": "filename required"}), 400
+            return jsonify({"success": False, "error": core.t("errors.filename_required", None)}), 400
         started = repair_async(rel)
         return jsonify({"success": True, "started": started, "repair": repairs.get(rel)})
 

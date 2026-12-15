@@ -6,14 +6,14 @@ EXIF RatingPercent (0..100), EXIF Rating (0..10 half stars, this app's conventio
 then the folded XMP rating sources (acdsee:Rating > dex:Rating). 0 is "unrated"
 (the XMP convention), so a file reads as None, never 0. Writing sets EXIF Rating
 and RatingPercent together (Windows keeps the pair) or deletes both.
-Plain functions; no host, no DB.
+Plain functions over the metadata service's read / write keys (the service reads and
+writes the file); no host, no DB.
 """
 
-from modules.metadata import exif_import, xmp_import
-
-## @property NAMES
-# The EXIF tags that hold a star rating.
-NAMES = ("Rating", "RatingPercent")
+# The folded XMP rating sources, first wins.
+XMP_KEYS = ("xmp:acdsee:Rating", "xmp:dex:Rating")
+# What metadata.read is asked for a file's rating.
+KEYS = ("exif:RatingPercent", "exif:Rating") + XMP_KEYS
 
 
 def from_halfstar(v):
@@ -43,49 +43,29 @@ def clamp(v):
     return stars or None
 
 
-def _exif_stars(filepath, log=None):
-    """! @brief EXIF RatingPercent (else Rating) as 0..5 stars, or None."""
-    try:
-        raw = {}
-        for grp in exif_import.read_exif(filepath).get("groups", []):
-            for f in grp.get("fields", []):
-                if f.get("present") and f.get("name") in NAMES:
-                    raw[f["name"]] = f.get("raw")
-        for name, conv in (("RatingPercent", from_percent), ("Rating", from_halfstar)):
-            if raw.get(name) is not None:
-                stars = conv(raw[name])
-                if stars is not None:
-                    return int(stars)
-    except Exception as e:
-        if log:
-            log.warning(f"rating: EXIF read {filepath}: {e}")
+def from_values(vals):
+    """! @brief The user rating in a metadata.read answer for KEYS: 1..5 stars, or None
+    (unrated / 0). EXIF RatingPercent, else EXIF Rating, else the folded XMP rating."""
+    vals = vals or {}
+    for key, conv in (("exif:RatingPercent", from_percent), ("exif:Rating", from_halfstar)):
+        if vals.get(key) is not None:
+            stars = conv(vals[key])
+            if stars is not None:
+                return int(stars) or None
+    for key in XMP_KEYS:
+        try:
+            r = float(vals.get(key))
+        except (TypeError, ValueError):
+            continue
+        return int(max(0, min(5, round(r)))) or None
     return None
 
 
-def _xmp_stars(filepath, log=None):
-    """! @brief The folded XMP rating (acdsee:Rating > dex:Rating) as 0..5 stars, or None."""
-    try:
-        r = xmp_import.folded_values(filepath).get("rating")
-        return None if r is None else int(max(0, min(5, round(float(r)))))
-    except Exception as e:
-        if log:
-            log.warning(f"rating: XMP read {filepath}: {e}")
-    return None
-
-
-def read(filepath, log=None):
-    """! @brief The user rating a file carries: 1..5 stars, or None (unrated / 0)."""
-    stars = _exif_stars(filepath, log)
+def patch(stars):
+    """! @brief The metadata.write values that write `stars` (None deletes the rating)."""
     if stars is None:
-        stars = _xmp_stars(filepath, log)
-    return stars or None
-
-
-def exif_patch(stars):
-    """! @brief The EXIF patch that writes `stars` (None deletes the rating)."""
-    if stars is None:
-        return {"Rating": None, "RatingPercent": None}
-    return {"Rating": int(stars) * 2, "RatingPercent": int(stars) * 20}
+        return {"exif:Rating": None, "exif:RatingPercent": None}
+    return {"exif:Rating": int(stars) * 2, "exif:RatingPercent": int(stars) * 20}
 
 
 def touches(fields):

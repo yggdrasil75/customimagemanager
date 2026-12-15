@@ -45,7 +45,8 @@ def test_features_fit_grow(tmp_path, monkeypatch):
     tagging = types.SimpleNamespace(
         get=lambda rel: [{"tag": "general:cat", "confirmed": True}, {"tag": "location:usa|sunset", "confirmed": False}]
         if rel == "a.jpg" else [],
-        parse=lambda t: {"ns": t.split(":", 1)[0], "path": t.split(":", 1)[1].split("|"), "text": t})
+        parse=lambda t: {"ns": t.split(":", 1)[0], "path": t.split(":", 1)[1].split("|"), "text": t},
+        leaves=lambda rel, suggestions=False: (["cat", "sunset"] if suggestions else ["cat"]) if rel == "a.jpg" else [])
     core = types.SimpleNamespace(object_grouping=types.SimpleNamespace(downscale_to_cap=lambda x, **k: x),
                                  read_image=cv2.imread, to_bgr=lambda x: x, db_close=lambda: None,
                                  read_metadata=lambda fp: {"pose": {"people": []}, "description": "a boat at dusk",

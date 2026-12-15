@@ -15,7 +15,7 @@ function themes(layout) {
     themes: { layout: [{ id: "advanced", label: "A" }, { id: "simple", label: "S" }, { id: "intermediate", label: "I" }], palette: [] },
     selected: { layout, palette: "" } };
 }
-const MODS = ["theming", "timeline", "simple_theme", "intermediate_theme", "advanced_theme", "tagging"].filter(hasModule);
+const MODS = ["theming", "timeline", "albums", "simple_theme", "intermediate_theme", "advanced_theme", "tagging"].filter(hasModule);
 // the tags panel asks the tagging module (a suggestion is not shown)
 const TAGS = { success: true, tags: [{ tag: "general:beach", confirmed: true }, { tag: "location:usa", confirmed: true },
   { tag: "general:sunset", confirmed: false }], namespaces: ["general", "location"], can_write: true };
@@ -40,10 +40,11 @@ test("simple: body attribute set, viewer active, timeline forced, albums strip",
   assert.equal(b.run("CIMSimpleViewer.active"), "simple");
   if (hasModule("timeline")) assert.equal(b.run("galleryView"), "timeline");
   const cards = b.document.querySelectorAll("#sv_albums_strip .sv-card");
+  if (!hasModule("albums")) { assert.equal(cards.length, 0); return; }   // the strip needs the albums module
   assert.equal(cards.length, 2);
   cards[0].click();
   await b.tick(10);
-  assert.equal(b.run("currentAlbum"), "Holiday");
+  assert.equal(b.run(`CIMPanels.scope("album")`), "Holiday");
   assert.ok(b.document.querySelector('#sv_albums_strip .sv-card[data-album="Holiday"]').classList.contains("on"));
 });
 
@@ -64,7 +65,9 @@ test("simple: selecting a file opens the viewer with people, position, meta and 
   if (hasModule("tagging"))
     assert.deepEqual([...b.document.querySelectorAll("#sv_tags .sv-tag")].map(e => e.textContent), ["beach", "location:usa"]);
   else assert.ok(b.document.getElementById("sv_tags_section").classList.contains("hidden"));
-  assert.deepEqual([...b.document.querySelectorAll("#sv_albums .sv-tag")].map(e => e.textContent), ["Holiday"]);
+  if (hasModule("albums"))
+    assert.deepEqual([...b.document.querySelectorAll("#sv_albums .sv-tag")].map(e => e.textContent), ["Holiday"]);
+  else assert.ok(b.document.getElementById("sv_albums_section").classList.contains("hidden"));
   b.document.dispatchEvent(new b.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   await b.tick(10);
   assert.equal(b.run("window.currentFile"), "c.jxl");

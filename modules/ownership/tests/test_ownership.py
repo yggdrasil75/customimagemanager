@@ -31,7 +31,8 @@ def accounts(client):
 def as_(app, acct):
     """! @brief Requests run as this real non-admin account."""
     return signed_in_as(app, {**acct, "is_admin": False, "features": features.effective_permissions(
-        "custom", {"tab.albums": "write", "data.delete": "write", "data.upload": "write"})})
+        "custom", {"tab.albums": "write", "data.delete": "write", "data.upload": "write",
+                   "settings.sharing": "write"})})
 
 
 def as_admin(app, acct):
@@ -318,3 +319,38 @@ def test_an_ownerless_album_says_so_and_sharing_claims_it(app, client, accounts)
         db.execute("DELETE FROM album_owners WHERE album='own_legacy'")
         db.execute("DELETE FROM albums WHERE name='own_legacy'")
         db.commit()
+
+
+def test_album_sharing_in_the_albums_tab(app, client, upload, accounts, host):
+    """The albums module's Albums tab gets a privacy badge on every album and, for the
+    owner, a Share button opening the declared share dialog, whose form saves the shares."""
+    if not host.has_service("albums"):
+        pytest.skip("albums module off")
+    alice, bob = accounts["own_alice"], accounts["own_bob"]
+    panels = {p["id"]: p for p in host.ui["panels"]}
+    lst = next(b["url"] for b in panels["albums"]["blocks"] if b["id"] == "list")
+    dlg = panels["ownership_album_share"]
+    assert dlg["where"]["kind"] == "dialog"
+    view = next(b["url"] for b in dlg["blocks"] if b["type"] == "status")
+    save = next(b for b in dlg["blocks"] if b["type"] == "form")["actions"][0]["url"]
+    with as_(app, alice):
+        pic = upload("own_share_ui.png", seed=31, scope="personal")
+        assert client.post("/api/albums/create", json={"name": "ui_share", "files": [pic]}).status_code == 200
+        item = next(i for i in client.get(lst).get_json()["items"] if i["title"] == "ui_share")
+        assert item["badge"] == "private"
+        share = next(a for a in item["actions"] if a.get("open") == "ownership_album_share")
+        assert share["context"] == {"album": "ui_share"}
+        v = client.get(view, query_string={"album": "ui_share"}).get_json()
+        keys = [f["key"] for f in v["forms"]["share"]["fields"]]
+        assert keys[0] == "public" and "user_{}".format(bob["id"]) in keys
+        r = client.post(save, json={"album": "ui_share", "public": False, "user_{}".format(bob["id"]): "read"})
+        assert r.get_json()["success"]
+        item = next(i for i in client.get(lst).get_json()["items"] if i["title"] == "ui_share")
+        assert item["badge"] == "shared with 1"
+    with as_(app, bob):
+        item = next(i for i in client.get(lst).get_json()["items"] if i["title"] == "ui_share")
+        assert item["badge"] == "own_alice | view only"
+        assert [a["label"] for a in item["actions"]] == ["Open"]      # no rename, delete or share
+        assert not client.post(save, json={"album": "ui_share", "public": True}).get_json()["success"]
+    with as_(app, alice):
+        assert client.post("/api/albums/delete", json={"name": "ui_share"}).status_code == 200

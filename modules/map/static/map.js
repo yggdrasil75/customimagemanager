@@ -495,8 +495,8 @@
       '<span class="text-gray-400 font-bold uppercase">' + esc(T("location")) + '</span>' +
       '<span id="map_minimap_place" class="text-gray-300 truncate flex-1 min-w-0"></span></div>' +
       '<div id="map_minimap" class="cim-minimap" title="' + esc(T("open_on_map")) + '"></div>';
-    // after the album chips when they are there, else at the end
-    let anchor = document.getElementById("album_chips");
+    // after the editor's module fields (editor_fields) when they are there, else at the end
+    let anchor = panel.querySelector('[data-ext-area="editor_fields"]');
     while (anchor && anchor.parentElement && anchor.parentElement !== panel) anchor = anchor.parentElement;
     if (anchor && anchor.parentElement === panel) panel.insertBefore(box, anchor.nextSibling);
     else panel.appendChild(box);

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from flask import request, jsonify
 
-from .engine import DEFAULT_PIPELINE, run_pipeline, _iou_boxes
+from .engine import DEFAULT_PIPELINE, run_pipeline
 from . import agent
 from . import graph_engine
 from . import pipelines as pls
@@ -21,8 +21,8 @@ import common
 HOST = None
 _db = state = MEDIA_DIR = get_safe_path = read_jxl = _to_bgr = read_metadata = None
 update_file = access_logger = thread_manager = _llm_call = _detect_obb_or_box = None
-_run_person = _merge_regions = _coerce_bgr3 = None
-_rel = _clamp_box = save_classes = None
+_run_person = _coerce_bgr3 = None
+_rel = _clamp_box = None
 
 
 def tr(key, **params):
@@ -41,9 +41,7 @@ def _bind(host):
         "_llm_call": lambda *a, **k: (host.get_service("llm") or {"call": lambda *x, **y: None})["call"](*a, **k),
         "_detect_obb_or_box": c.detect_boxes,
         "_run_person": lambda bgr: (host.get_service("people") or {"run_person": lambda b: []})["run_person"](bgr),
-        "_merge_regions": c.merge_regions,
         "_coerce_bgr3": common.coerce_bgr, "_rel": c.rel, "_clamp_box": common.clamp_box,
-        "save_classes": c.save_classes,
     })
 
 
@@ -71,16 +69,11 @@ def _tag_names(rel):
     tg = _tagging()
     if tg is None or not rel:
         return []
-    out = []
     try:
-        for t in tg.get(rel) or []:
-            p = tg.parse(t.get("tag"))
-            if p and p.get("path"):
-                out.append(p["path"][-1])
+        return tg.leaves(rel, suggestions=True)
     except Exception as e:
         access_logger.warning(f"pipeline: tags of {rel}: {e}")
         return []
-    return list(dict.fromkeys(out))
 
 
 def _add_suggestions(fp, names, tagger="service"):
@@ -212,17 +205,9 @@ def _barcodes_fn():
     return (lambda bgr: svc(bgr, deep=False)) if callable(svc) else None
 
 
-def _descriptions():
-    """! @brief The metadata service's description dispatcher, or None (the metadata
-    module owns descriptions: read and write them through it)."""
-    svc = HOST.get_service("metadata") if HOST is not None else None
-    return getattr(svc, "description", None) if svc is not None else None
-
-
 def _description_of(fp):
-    """! @brief A file's description, through the metadata service ('' when it is off)."""
-    ds = _descriptions()
-    return ds.read(fp) if ds is not None else ""
+    """! @brief A file's description, read from the file through the metadata service."""
+    return HOST.get_service("metadata").description.read(fp)
 
 
 def _similar_fn(rel):
@@ -240,21 +225,17 @@ def _similar_fn(rel):
     def run(bgr, n):
         db = _db()
         hits = [(r, sc) for r, sc in (svc["search_by_image"](db, bgr, top_k=n * 4 + 1) or []) if r != rel]
-        ds = _descriptions()
-        descs = ds.get_many([r for r, _sc in hits]) if ds is not None else {}
+        descs = HOST.get_service("metadata").description.get_many([r for r, _sc in hits])
+        als = HOST.get_service("albums")         # None while it is off: no album names
         out = []
         for r, sc in hits:
-            row = db.execute("SELECT albums FROM files WHERE rel_path=?", (r,)).fetchone()
-            if not row:
+            if not db.execute("SELECT 1 FROM files WHERE rel_path=?", (r,)).fetchone():
                 continue
             tags = _tag_names(r)
             desc = descs.get(r, "")
             if not (desc.strip() or tags):
                 continue
-            try:
-                albums = json.loads(row["albums"] or "[]")
-            except ValueError:
-                albums = []
+            albums = als.names(r) if als is not None else []
             out.append({"rel_path": r, "score": float(sc), "description": desc,
                         "tags": tags, "albums": albums})
             if len(out) >= n:
@@ -525,61 +506,22 @@ def _library_context(rel):
         pass
     return out
 
-## @brief A detected box this much over an existing box of the same kind IS that box.
-MATCH_IOU = 0.5
-
-
-def _same_kind(a, b):
-    ca, cb = str(a.get("class_name") or "").lower(), str(b.get("class_name") or "").lower()
-    ta, tb = str(a.get("region_type") or "").lower(), str(b.get("region_type") or "").lower()
-    return (ca and ca == cb) or (ta and ta == tb)
-
-
-def _merge_region(regions, reg, taken):
-    """! @brief Add a detected region, or fold it into the existing box it repeats.
-    The existing box (often drawn or confirmed by hand, or from an earlier run) keeps
-    its geometry, name and confirmation; the detection only fills what it lacks and
-    adds its tags as suggestions. `taken` holds indexes already matched this run, so
-    two people standing close never fold into one box."""
-    best, best_iou = None, MATCH_IOU
-    for i, r in enumerate(regions):
-        if i in taken or not _same_kind(r, reg):
-            continue
-        v = _iou_boxes(r, reg)
-        if v >= best_iou:
-            best, best_iou = i, v
-    if best is None:
-        regions.append(reg)
-        taken.add(len(regions) - 1)
-        return
-    taken.add(best)
-    r = dict(regions[best])
-    for k, v in reg.items():
-        if k in ("cx", "cy", "w", "h", "confirmed", "region_tags", "class_name"):
-            continue
-        if v not in (None, "", [], {}) and r.get(k) in (None, "", [], {}):
-            r[k] = v
-    have = {str(t.get("tag", "")).lower() for t in r.get("region_tags") or [] if isinstance(t, dict)}
-    extra = [t for t in reg.get("region_tags") or [] if str(t.get("tag", "")).lower() not in have]
-    if extra:
-        r["region_tags"] = list(r.get("region_tags") or []) + extra
-    regions[best] = r
-
-
 def _apply_pipeline_result(fp, analysis, tagger="service"):
     """! @brief Merge a pipeline analysis into a file's metadata: add detected subjects
     AND their sub-boxes (clothing/face parts) and any OCR text boxes as clamped
-    unconfirmed regions (a box that repeats an existing one of the same kind is merged
-    into it, not added again: _merge_region), compose description (+ detected text),
-    and persist analysis + pose into the sidecar. The run's tags go to the tagging
-    module as suggestions (_add_suggestions; skipped while it is off).
+    unconfirmed regions (merged by the boxes service's rule "same_kind": a box that
+    repeats an existing one of the same kind fills it instead of being added), compose
+    description (+ detected text), and persist analysis + pose into the sidecar. The
+    run's tags go to the tagging module as suggestions (_add_suggestions; skipped while it
+    is off). While the boxes module is off no region is written (logged): the subjects'
+    masks go to the segmentation module's masks field when it is on, and the description,
+    analysis, pose and tags are written as usual.
     @param tagger  "service" (background runs), the requester's tagging feature API
                    (_requester_tagger) or None (no tags).
     @return (the file's tags after the run as [{tag, confirmed}], description, regions)."""
     meta = read_metadata(fp)
     names = list(dict.fromkeys(n for n in (_name(t) for t in analysis.get("tags", [])) if n))
-    regions = list(meta["regions"])
-    taken = set()
+    found = []
     for s in analysis.get("subjects", []):
         cb = _clamp_box(s.get("box", {}))
         if cb:
@@ -614,21 +556,21 @@ def _apply_pipeline_result(fp, analysis, tagger="service"):
                 img_pose = analysis.get("pose") or {}
                 reg["pose"] = {**{k: img_pose[k] for k in ("kind", "model", "provider") if img_pose.get(k)},
                                **s["pose"]}
-            _merge_region(regions, reg, taken)
+            found.append(reg)
         for sb in s.get("sub_boxes", []):       # clothing / face parts, etc.
             cbb = _clamp_box(sb)
             if cbb:
-                _merge_region(regions, {"class_name": sb.get("class_name", "part"),
-                                        "cx": cbb["cx"], "cy": cbb["cy"], "w": cbb["w"], "h": cbb["h"],
-                                        "confirmed": False}, taken)
+                found.append({"class_name": sb.get("class_name", "part"),
+                              "cx": cbb["cx"], "cy": cbb["cy"], "w": cbb["w"], "h": cbb["h"],
+                              "confirmed": False})
     for c in analysis.get("codes") or []:       # barcodes / QR codes the agent read
         cbb = _clamp_box(c)
         val = c.get("value") or c.get("data") or c.get("text")
         if cbb and val:
-            _merge_region(regions, {"class_name": "barcode", "region_type": "BarCode",
-                                    "barcode_value": str(val), "barcode_format": str(c.get("format") or c.get("type") or ""),
-                                    "cx": cbb["cx"], "cy": cbb["cy"], "w": cbb["w"], "h": cbb["h"],
-                                    "confirmed": False}, taken)
+            found.append({"class_name": "barcode", "region_type": "BarCode",
+                          "barcode_value": str(val), "barcode_format": str(c.get("format") or c.get("type") or ""),
+                          "cx": cbb["cx"], "cy": cbb["cy"], "w": cbb["w"], "h": cbb["h"],
+                          "confirmed": False})
     ocr = analysis.get("ocr")
     if ocr and ocr.get("lines"):
         for ln in ocr["lines"]:
@@ -641,7 +583,7 @@ def _apply_pipeline_result(fp, analysis, tagger="service"):
                     treg["region_description"] = ln["text"]     # the class keeps only the start
                 if ln.get("conf") is not None:
                     treg["conf"] = ln["conf"]
-                _merge_region(regions, treg, taken)
+                found.append(treg)
     desc = _compose_description(analysis, _description_of(fp))
     if ocr and ocr.get("text"):
         desc = (desc + "\n\nDetected text: " + ocr["text"]).strip()
@@ -653,7 +595,20 @@ def _apply_pipeline_result(fp, analysis, tagger="service"):
         people = [s["pose"] for s in analysis.get("subjects", []) if s.get("pose")]
         if people:
             pose = {"kind": "body", "people": people}
-    new = {"description": desc, "regions": regions, "analysis": analysis}
+    bx = HOST.get_service("boxes")
+    if bx is not None:
+        regions = bx.merge(meta["regions"], found, rule="same_kind")
+    else:
+        regions = list(meta["regions"])
+        if found:
+            access_logger.info(f"pipeline: {_rel(fp)}: the boxes module is off, "
+                               f"{len(found)} region(s) not written")
+        seg = HOST.get_service("segmentation")
+        if seg is not None:
+            seg["store_masks"](fp, [r for r in found if r.get("mask_svg")])
+    new = {"description": desc, "analysis": analysis}
+    if bx is not None:
+        new["regions"] = regions
     if pose and pose.get("people"):
         new["pose"] = pose
     res = update_file(fp, set=new)
@@ -744,9 +699,12 @@ def autotag_toggle():
     return jsonify({"success": True, "enabled": state["autotag_enabled"]})
 
 def _autotag_process_one(rel: str) -> None:
-    """! @brief Add UNCONFIRMED boxes for one file using the newest trained model."""
+    """! @brief Add UNCONFIRMED boxes for one file using the newest trained model, through
+    the boxes service (an overlapping box fills the existing region). Nothing is claimed
+    while that module is off."""
     pb = HOST.get_service("personal_box")   # the trained model, as a detector
-    if not pb or not pb["weights"]():
+    bx = HOST.get_service("boxes")
+    if not pb or not pb["weights"]() or bx is None:
         return
     abs_p = get_safe_path(MEDIA_DIR, rel)
     if not abs_p or not os.path.exists(abs_p):
@@ -757,15 +715,13 @@ def _autotag_process_one(rel: str) -> None:
     img = read_jxl(abs_p)
     if img is None:
         update_file(rel, db={"autotag_done": 1}, dont_write=True); return
-    new_regions = []                     # added to any existing unconfirmed
-    for b in pb["detect"](_to_bgr(img)) or []:
-        new_regions.append({"class_name": b["class_name"], "cx": b["cx"], "cy": b["cy"],
-                            "w": b["w"], "h": b["h"], "confirmed": False})
-        if b["class_name"] not in state["classes"]:
-            state["classes"].append(b["class_name"])
-    save_classes()
-    # the sidecar write sets autotag_done=1; db= covers a run that found nothing
-    update_file(abs_p, add={"regions": new_regions}, db={"autotag_done": 1}, meta=meta)
+    new_regions = [{"class_name": b["class_name"], "cx": b["cx"], "cy": b["cy"],
+                    "w": b["w"], "h": b["h"], "confirmed": False}
+                   for b in pb["detect"](_to_bgr(img)) or []]
+    if new_regions:
+        bx.add_classes([r["class_name"] for r in new_regions])
+        bx.add(abs_p, new_regions)
+    update_file(rel, db={"autotag_done": 1}, dont_write=True)
 
 def _claim_autotag_job():
     """! @brief One auto-tag unit for the shared background processor, or None.
@@ -774,7 +730,7 @@ def _claim_autotag_job():
     and the app is idle. Returns None when there's nothing to do, letting the
     processor round-robin to other sources instead of owning a thread.
     """
-    if not state.get("autotag_enabled"):
+    if not state.get("autotag_enabled") or HOST.get_service("boxes") is None:
         return None
     if not thread_manager.is_idle():
         return None

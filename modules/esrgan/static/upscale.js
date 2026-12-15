@@ -185,10 +185,11 @@
   // -- buttons --------------------------------------------------------------
   function buildButtons() {
     if (!window.registerControlButton) return;
+    const write = { "data-write-gate": FEATURE };   // both queue upscale jobs
     registerControlButton("ai_tools", { label: T("upscale"), onclick: "CIMUpscale.open()", id: "btn_upscale",
-      feature: FEATURE, variant: "secondary", title: T("btn_title") });
+      feature: FEATURE, variant: "secondary", attrs: write, title: T("btn_title") });
     registerControlButton("gallery_bulk", { label: T("bulk"), onclick: "CIMUpscale.open('selection')",
-      feature: FEATURE, variant: "secondary", cls: "ups-bulk-btn", title: T("bulk_title") });
+      feature: FEATURE, variant: "secondary", cls: "ups-bulk-btn", attrs: write, title: T("bulk_title") });
   }
   window.CIMUpscale = { open, poll };
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", buildButtons);

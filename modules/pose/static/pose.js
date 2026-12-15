@@ -1,17 +1,16 @@
 /* Pose module front-end.
  *
- * Injected by the module loader (host.add_asset("pose.js")). Owns:
- *   - the skeleton overlay, registered into the core canvas-overlay hook so it
- *     draws on top of the image and vanishes when this module is disabled;
+ * Injected by the module loader (host.add_asset("pose.js")). The skeleton itself is
+ * drawn by the core image overlay (the module's "pose" provider, a Skeleton layer
+ * toggle in the viewers). Owns:
  *   - the Pose button (controls panel) + Remove skeleton button;
  *   - the bulk Pose button in the gallery selection bars.
  * All buttons are injected into named mount points in the core templates; if a
  * mount is absent (template changed), injection is a silent no-op.
  *
  * Owns its own state (currentPose, filled from meta.pose via the core
- * registerFileMetaHook) and its Skeleton toggle (injected into the
- * viewer_toggles area). Reads core viewer state (currentFile, selectedFiles)
- * and core helpers (drawCanvas, drawPopout, showToast, selectFile,
+ * registerFileMetaHook: it shows the Remove button). Reads core viewer state
+ * (currentFile, selectedFiles) and core helpers (drawCanvas, drawPopout, showToast, selectFile,
  * loadGallery) that remain in the core. */
 (function () {
   /** @brief This module's UI text (modules/pose/locales, under "pose.ui."). */
@@ -24,36 +23,12 @@
     syncPoseButtons();
   });
 
+  /** @brief Draw the open file again with its stored skeleton as the server now has it
+   *  (the core overlay's "pose" provider draws it; its reply for the file is dropped). */
   function redraw() {
+    if (window.cimOverlay && window.currentFile) cimOverlay.forget(window.currentFile);
     drawCanvas(); if (typeof popoutOpen !== "undefined" && popoutOpen) drawPopout();
   }
-  // -- overlay ----------------------------------------------------------------
-  function drawSkeleton(c, dw, dh, scale) {
-    const t = document.getElementById("toggle_skeleton");
-    const pose = currentPose;
-    if (!t || !t.checked || !pose || !pose.people) return;
-    const edges = pose.edges || [];
-    c.save();
-    c.lineWidth = 2 / (scale || 1);
-    pose.people.forEach((p) => {
-      const kp = p.keypoints || [];
-      c.strokeStyle = "#22d3ee";
-      edges.forEach((e) => {
-        const ka = kp[e[0]], kb = kp[e[1]];
-        if (!ka || !kb) return;
-        if ((ka.v || 0) < 0.2 || (kb.v || 0) < 0.2) return;
-        c.beginPath(); c.moveTo(ka.x * dw, ka.y * dh);
-        c.lineTo(kb.x * dw, kb.y * dh); c.stroke();
-      });
-      c.fillStyle = "#f0abfc";
-      kp.forEach((k) => {
-        if ((k.v || 0) < 0.2) return;
-        c.beginPath(); c.arc(k.x * dw, k.y * dh, 3 / (scale || 1), 0, 7); c.fill();
-      });
-    });
-    c.restore();
-  }
-  if (window.registerCanvasOverlay) registerCanvasOverlay(drawSkeleton);
 
   // -- single-image handlers ---------------------------------------------------
   async function runPose() {
@@ -71,7 +46,7 @@
       catch (e) { alert(T("bad_json", { text: text.slice(0, 200) })); btn.innerText = og; btn.disabled = false; return; }
       if (d.success) {
         currentPose = d.pose || null;
-        const t = document.getElementById("toggle_skeleton"); if (t) t.checked = true;
+        if (window.cimOverlay) cimOverlay.toggle("pose", true);
         syncPoseButtons();
         redraw();
         const n = (d.pose && d.pose.people) ? d.pose.people.length : 0;
@@ -100,7 +75,6 @@
       }).then((r) => r.json());
       if (d.success) {
         currentPose = null;
-        const t = document.getElementById("toggle_skeleton"); if (t) t.checked = false;
         syncPoseButtons();
         redraw();
         showToast(T("removed"));
@@ -135,7 +109,6 @@
   window.runPose = runPose;
   window.removePose = removePose;
   window.bulkPose = bulkPose;
-  window.redrawPose = redraw;
 
   // -- button injection --------------------------------------------------------
   /** @brief Append buttons to the general AI-tools and gallery-bulk extension areas.
@@ -143,17 +116,14 @@
    */
   function buildButtons() {
     if (!window.registerControlButton) return;
-    registerControlButton("viewer_toggles",
-      '<label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer">' +
-      '<input type="checkbox" id="toggle_skeleton" onchange="redrawPose()" class="accent-sky-500">' +
-      esc(T("skeleton")) + '</label>');
+    const write = {"data-write-gate": "ai.pose"};   // running and removing need write
     registerControlButton("ai_tools", {label: T("pose"), onclick: "runPose()", id: "btn_pose", feature: "ai.pose",
-      variant: "tertiary"});
+      variant: "tertiary", attrs: write});
     registerControlButton("ai_tools", {label: "🗑 " + T("remove"), onclick: "removePose()", id: "btn_pose_remove",
-      hidden: true, feature: "ai.pose_remove", variant: "danger",
+      hidden: true, feature: "ai.pose", variant: "danger", attrs: write,
       title: T("remove_tip")});
     registerControlButton("gallery_bulk", {label: T("pose"), onclick: "bulkPose()", feature: "ai.pose",
-      variant: "tertiary", cls: "pose-bulk-btn",
+      variant: "tertiary", cls: "pose-bulk-btn", attrs: write,
       title: T("bulk_tip")});
   }
 

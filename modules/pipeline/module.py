@@ -28,11 +28,13 @@ import model_registry
 MANIFEST = {
     "id":          "pipeline",
     "name":        "Smart Tag pipeline",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "The AI decision tree: tags, description, boxes and flags per image, "
                    "in the editor, in bulk, and as the auto-tag background worker.",
     "core":        False,
     "requires":    [],
+    "after":       ["albums", "boxes", "barcodes", "embedding", "map", "personal_box",
+                    "rating", "tagging", "vlm"],
     "pip":         [],
     "assets":      ["pipeline.js", "pipeline_editor.js", "pipelines.js", "pipelines.css"],
 }

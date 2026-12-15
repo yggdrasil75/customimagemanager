@@ -33,8 +33,9 @@
   }
 
   /** @brief What a declared button sends (and a dialog it opens gets as its context):
-   *  the open file, the selection or the album its `needs` names; null (after telling
-   *  the user) when there is none. */
+   *  the open file, the selection or the listing scope its `needs` names (see
+   *  registerGalleryScope); null (after telling the user) when
+   *  there is none. */
   function needsBody(b) {
     const body = {};
     if (b.needs === "file") {
@@ -42,10 +43,11 @@
       body.filename = window.currentFile;
     } else if (b.needs === "selection") {
       body.filenames = [...(window.selectedFiles || [])];
-      if (!body.filenames.length) { alert(_t("albums.select_first")); return null; }
-    } else if (b.needs === "album") {
-      body.album = (typeof currentAlbum !== "undefined" && currentAlbum) || "";
-      if (!body.album) { alert(_t("module_ui.open_album")); return null; }
+      if (!body.filenames.length) { alert(_t("module_ui.select_files")); return null; }
+    } else if (b.needs) {
+      const sc = (window._galleryScopes || {})[b.needs];
+      body[b.needs] = (typeof galleryScopeArgs === "function" && galleryScopeArgs()[b.needs]) || "";
+      if (!body[b.needs]) { if (sc && sc.missing) alert(sc.missing()); return null; }
     }
     return body;
   }

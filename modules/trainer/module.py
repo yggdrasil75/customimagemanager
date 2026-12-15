@@ -15,11 +15,12 @@ from . import training_select as ts
 MANIFEST = {
     "id":          "trainer",
     "name":        "Trainer",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Build image sets, edit boxes, validate, and train YOLO / Mayaku "
                    "models locally or on a remote worker.",
     "core":        False,
     "requires":    [],
+    "after":       ["boxes", "embedding", "mayaku", "people", "vlm"],
     "pip":         [],
     "assets":      ["trainer.js", "trainer.css"],
     "default_enabled": False,
@@ -83,6 +84,8 @@ def register(host):
     host.add_route("/api/trainer/apply_prediction", tc.trainer_apply_prediction, methods=["POST"], feature="ai.trainer.keep", level="write", action="trainer_apply_pred", fields=("filename",))
     host.add_route("/api/train", tc.train, methods=["POST"], feature="ai.trainer.run", level="write", action="trainer_train", fields=("set",))
     host.add_route("/api/training_log", tc.get_training_log, feature="ai.trainer")
+    host.register_overlay("trainer", tc.validation_overlay, feature="ai.trainer", layer=20,
+                          label="Validation")
     host.add_asset("trainer.js")
     host.add_asset("trainer.css", kind="css")
     host.register_left_pane("trainer_pane.html", tab_id="trainer", label="Trainer", feature="tab.trainer",

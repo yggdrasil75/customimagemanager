@@ -25,7 +25,11 @@
     "not_graph": "not a library/1 graph",
     "files_list": "files must be a list of paths",
     "running": "a run is already going",
-    "no_plan": "no finished plan to apply"
+    "no_plan": "no finished plan to apply",
+    "albums_off": "the albums module is off",
+    "no_files_left": "no files left",
+    "moves_off": "moving files is off",
+    "pipeline_off": "the per-photo pipeline module is off"
   },
   "ui": {
     "op": {

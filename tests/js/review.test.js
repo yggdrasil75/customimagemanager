@@ -1,7 +1,12 @@
 const { page, test, assert } = require("cim");
 const b = page();
+// what a module offering box review (the boxes module) adds to the page's declared UI
+const REVIEW_UI = `window.CIM_MODULE_UI = { client_services: [
+  { name: "region_review", url: "/api/review_boxes", labels: "/api/box_labels" }] };`;
 
 test("rvDecide / rvAll / rvName build the decisions rvSave posts", async () => {
+  const b = page();
+  b.run(REVIEW_UI);
   b.run(`reviewItems=[{filename:"r.jxl",unconfirmed:2,flagged:false}]; reviewIdx=0;
          _rvRegions=[{class_name:"person",cx:.5,cy:.5,w:.4,h:.8},{class_name:"face",cx:.2,cy:.2,w:.1,h:.1},{class_name:"x",cx:.8,cy:.8,w:.1,h:.1}];
          _rvDecisions={}; rvAll("accept"); rvDecide(1,"deny"); rvDecide(2,"keep"); rvName(0,"girl");`);
@@ -62,4 +67,35 @@ test("registerReviewGroup draws a module's queue with its own badge", async () =
 test("the core's own review groups are delete and box only", () => {
   const fresh = page();
   assert.deepEqual(fresh.val(`REVIEW_GROUPS.map(g => g.key)`), ["delete", "box"]);
+});
+
+test("without region review (boxes off) the box review panel is hidden and its routes are not called", async () => {
+  // the core page alone: no module offers the "region_review" client service
+  assert.equal(b.val("clientService('region_review')"), null);
+  b.run(`reviewItems=[{filename:"r.jpg",unconfirmed:1,flagged:false}]; reviewIdx=0;
+         _rvRegions=[{class_name:"person",cx:.5,cy:.5,w:.4,h:.8}]; _rvDecisions={0:"accept"};
+         renderReviewBoxPanel();`);
+  assert.ok(b.document.getElementById("review_boxpanel").classList.contains("hidden"));
+  b.run(`rvSave(true)`);
+  b.run(`if(!document.getElementById("vt_labels")){ const d=document.createElement("datalist");
+           d.id="vt_labels"; document.body.appendChild(d); }
+         fillBoxLabels();`);
+  await b.tick(20);
+  assert.equal(b.api.find("/api/review_boxes").length, 0);
+  assert.equal(b.api.find("/api/box_labels").length, 0);
+});
+
+test("with a module offering region review the panel shows and the labels load", async () => {
+  const on = page();
+  on.run(REVIEW_UI);
+  on.api.on("/api/box_labels", { success: true, labels: ["cat"] });
+  on.run(`_rvRegions=[{class_name:"person",cx:.5,cy:.5,w:.4,h:.8}]; _rvDecisions={0:"pending"};
+          renderReviewBoxPanel();`);
+  assert.ok(!on.document.getElementById("review_boxpanel").classList.contains("hidden"));
+  on.run(`if(!document.getElementById("vt_labels")){ const d=document.createElement("datalist");
+            d.id="vt_labels"; document.body.appendChild(d); }
+          fillBoxLabels();`);
+  await on.tick(20);
+  assert.equal(on.api.find("/api/box_labels").length, 1);
+  assert.ok([...on.document.getElementById("vt_labels").options].some(o => o.value === "cat"));
 });

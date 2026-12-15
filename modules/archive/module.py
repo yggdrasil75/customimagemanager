@@ -40,12 +40,12 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "archive",
     "name":        "Archive",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Archive files out of the library (Immich-style), auto-archive by "
                    "age / rating / tags, and an optional compressed cold store.",
     "core":        False,
     "requires":    [],
-    "after":       ["tagging"],     # the archived tag, the tag policy and the seed from tags
+    "after":       ["tagging", "albums", "rating"],
     "pip":         [],
     "assets":      [],
 }
@@ -378,11 +378,6 @@ def register(host):
         return n
 
     # -- policy ----------------------------------------------------------------
-    def _have_table(name):
-        """! @brief Does a (foreign) table exist, e.g. the rating module's `ratings`?"""
-        return db().execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                            (name,)).fetchone() is not None
-
     def _policy_candidates():
         """! @brief rel_paths the auto-archive policy would archive now."""
         picks, params = [], []
@@ -391,10 +386,11 @@ def register(host):
             picks.append(f"({EPOCH_EXPR}) < ?")
             params.append(time.time() - days * 86400)
         max_rating = int(_cfg("archive_policy_max_rating"))
-        if max_rating >= 0 and _have_table("ratings"):
-            picks.append("files.rel_path IN (SELECT rel_path FROM ratings "
-                         "WHERE user_stars IS NOT NULL AND user_stars <= ?)")
-            params.append(max_rating)
+        rs = host.get_service("rating")         # None while it is off: no rating rule
+        if max_rating >= 0 and rs is not None:
+            c, p = rs.files_rated("files.rel_path", max_stars=max_rating)
+            picks.append(c)
+            params += p
         tg = host.get_service("tagging")
         c, p = _tagged_any(tg, _tag_list(_cfg("archive_policy_tags")))
         if c:
@@ -409,8 +405,9 @@ def register(host):
         if c:
             clauses.append("NOT " + c)
             params += p
-        if not _cfg("archive_policy_in_albums"):
-            clauses.append("files.rel_path NOT IN (SELECT rel_path FROM album_members)")
+        als = host.get_service("albums")          # None while it is off: no file is in an album
+        if not _cfg("archive_policy_in_albums") and als is not None:
+            clauses.append("NOT " + als.files_in_any("files.rel_path"))
         rows = db().execute("SELECT files.rel_path FROM files WHERE " + " AND ".join(clauses),
                             params).fetchall()
         return [r["rel_path"] for r in rows]
@@ -734,9 +731,12 @@ def register(host):
                     f"WHERE EXISTS (SELECT 1 FROM files{scope})")
         live_params = list(params)
         pclauses, pparams = core.folder_scope_clause("m.rel_path", folder)
+        als = host.get_service("albums")
         if album:
-            pclauses.append("m.rel_path IN (SELECT rel_path FROM album_members WHERE album=?)")
-            pparams.append(album)
+            # an album scope the albums module (off) can't resolve lists nothing, as the grid
+            sql, sp = als.files_in(album, "m.rel_path") if als is not None else ("0", [])
+            pclauses.append(sql)
+            pparams += list(sp)
         if text:
             like = f"%{text}%"
             pclauses.append("(m.rel_path LIKE ? OR m.description LIKE ?)")

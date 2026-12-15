@@ -508,17 +508,18 @@
   });
 
   // -- buttons ---------------------------------------------------------------
+  const WRITE = { 'data-write-gate': FEATURE };   // every one of them edits: hidden at read
   if (window.registerControlButton) {
-    registerControlButton('viewer_toggles', { label: '↺', title: T('btn.rotate_left'), variant: 'secondary', feature: FEATURE, onclick: "metaRotate('current','left')" });
-    registerControlButton('viewer_toggles', { label: '↻', title: T('btn.rotate_right'), variant: 'secondary', feature: FEATURE, onclick: "metaRotate('current','right')" });
-    registerControlButton('viewer_toggles', { label: T('btn.crop'), title: T('btn.crop_title'), variant: 'secondary', feature: FEATURE, onclick: 'metaCropStart()' });
+    registerControlButton('viewer_toggles', { label: '↺', title: T('btn.rotate_left'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('current','left')" });
+    registerControlButton('viewer_toggles', { label: '↻', title: T('btn.rotate_right'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('current','right')" });
+    registerControlButton('viewer_toggles', { label: T('btn.crop'), title: T('btn.crop_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: 'metaCropStart()' });
     registerControlButton('viewer_toggles',
       `<label class="me-original-wrap inline-flex items-center gap-1 text-xs text-gray-500" title="${esc(T('btn.original_title'))}">` +
       `<input type="checkbox" class="me-original" disabled onchange="metaShowOriginal(this.checked)"> ${esc(T('btn.original'))}</label>`);
-    registerControlButton('viewer_toggles', { label: T('location'), title: T('btn.location_title'), variant: 'secondary', feature: FEATURE, onclick: "metaLocation('current')" });
-    registerControlButton('gallery_bulk', { label: '↺', title: T('btn.rotate_sel_left'), variant: 'secondary', feature: FEATURE, onclick: "metaRotate('selection','left')" });
-    registerControlButton('gallery_bulk', { label: '↻', title: T('btn.rotate_sel_right'), variant: 'secondary', feature: FEATURE, onclick: "metaRotate('selection','right')" });
-    registerControlButton('gallery_bulk', { label: T('btn.date'), title: T('btn.date_title'), variant: 'secondary', feature: FEATURE, onclick: "metaDates('selection')" });
-    registerControlButton('gallery_bulk', { label: T('btn.location_sel'), title: T('btn.location_sel_title'), variant: 'secondary', feature: FEATURE, onclick: "metaLocation('selection')" });
+    registerControlButton('viewer_toggles', { label: T('location'), title: T('btn.location_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaLocation('current')" });
+    registerControlButton('gallery_bulk', { label: '↺', title: T('btn.rotate_sel_left'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('selection','left')" });
+    registerControlButton('gallery_bulk', { label: '↻', title: T('btn.rotate_sel_right'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('selection','right')" });
+    registerControlButton('gallery_bulk', { label: T('btn.date'), title: T('btn.date_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaDates('selection')" });
+    registerControlButton('gallery_bulk', { label: T('btn.location_sel'), title: T('btn.location_sel_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaLocation('selection')" });
   }
 })();

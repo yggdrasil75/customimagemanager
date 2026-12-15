@@ -28,7 +28,7 @@ from flask import jsonify
 MANIFEST = {
     "id":          "email",
     "name":        "Email (SMTP)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "A generic SMTP account other modules send mail through: storage alerts "
                    "and anything else that needs to reach an admin.",
     "core":        False,
@@ -239,7 +239,7 @@ def register(host):
                          "This is a test message from %s. Mail from the server reaches this address." % brand)
         except Exception as e:
             return jsonify({"success": False, "error": str(e)})
-        return jsonify({"success": True, "recipients": rcpts, "message": "Test mail sent to " + ", ".join(rcpts)})
+        return jsonify({"success": True, "recipients": rcpts, "message": core.t("email.msg.test_sent", None, to=", ".join(rcpts))})
 
     host.add_route("/api/email/status", api_status, feature="settings." + TAB)
     host.add_route("/api/email/test", api_test, methods=["POST"], feature="settings." + TAB, level="write")

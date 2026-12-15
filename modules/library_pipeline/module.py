@@ -48,11 +48,13 @@ from .library import Library
 MANIFEST = {
     "id":          "library_pipeline",
     "name":        "Library pipeline (automatic albums)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Groups trips, events, places and people, names them with the LLM, and creates "
                    "albums, tags and folders from them.",
     "core":        False,
     "requires":    ["pipeline", "task_pipeline"],
+    "after":       ["albums", "embedding", "map", "ownership", "people", "pipeline_graph",
+                    "rating", "tagging", "vlm"],
     "pip":         [],
     "assets":      ["library_pipeline.js", "library_pipeline.css"],
 }
@@ -320,10 +322,12 @@ class Runner:
             self._save(db, rid, applied=applied)
 
     def apply_album(self, e):
-        core, db = self.host.core, self.host.db()
+        db, als = self.host.db(), self.host.get_service("albums")
+        if als is None:
+            return {"ok": False, "error": self.host.core.t("library_pipeline.msg.albums_off", None)}
         files = [f for f in e["files"] if db.execute("SELECT 1 FROM files WHERE rel_path=?", (f,)).fetchone()]
         if not files:
-            return {"ok": False, "error": "no files left"}
+            return {"ok": False, "error": self.host.core.t("library_pipeline.msg.no_files_left", None)}
         auto = {r["album"]: r["group_id"] for r in db.execute("SELECT album, group_id FROM library_pipeline_albums")}
         members = Library(self.host).album_members()
         target = None
@@ -339,15 +343,15 @@ class Runner:
                 name = "%s (%d)" % (e["album"], k)
                 k += 1
             target = name
-            created = core.album_create(target, e.get("description", "") if e.get("set_description") else "",
-                                        owner_hint=files[0])
-        added = core.album_add(files, target)
+            created = als.create(target, e.get("description", "") if e.get("set_description") else "",
+                                 owner_hint=files[0])
+        added = als.add(files, target)
         if e.get("set_description") and e.get("description"):
-            row = db.execute("SELECT description FROM albums WHERE name=?", (target,)).fetchone()
+            row = als.get(target)
             if row is not None and (not row["description"] or target in auto):
-                core.album_set_description(target, e["description"])
+                als.set_description(target, e["description"])
         if created and e.get("cover") in files:
-            core.album_set_cover(target, e["cover"])
+            als.set_cover(target, e["cover"])
         now = time.time()
         db.execute("INSERT INTO library_pipeline_albums(album, group_id, created, updated) VALUES (?,?,?,?) "
                    "ON CONFLICT(album) DO UPDATE SET group_id=excluded.group_id, updated=excluded.updated",
@@ -375,7 +379,7 @@ class Runner:
 
     def apply_move(self, e):
         if not self.host.config.get("library_pipeline_allow_moves"):
-            return {"ok": False, "error": "moving files is off"}
+            return {"ok": False, "error": self.host.core.t("library_pipeline.msg.moves_off", None)}
         own = self.host.get_service("ownership")
         folder = engine.safe_folder(e["folder"])
         moved, errors = 0, []
@@ -395,14 +399,14 @@ class Runner:
     def apply_photo(self, e):
         svc = self.host.get_service("pipeline")
         if not svc:
-            return {"ok": False, "error": "the per-photo pipeline module is off"}
+            return {"ok": False, "error": self.host.core.t("library_pipeline.msg.pipeline_off", None)}
         core, db = self.host.core, self.host.db()
         lib = Library(self.host)
         n = {"done": 0, "skipped": 0, "errors": 0, "started": 0}
         lock = threading.Lock()
         todo = []
-        ds = getattr(self.host.get_service("metadata"), "description", None)
-        described = ds.get_many(e["files"]) if ds is not None and e.get("only_undescribed") else {}
+        ds = self.host.get_service("metadata").description
+        described = ds.get_many(e["files"]) if e.get("only_undescribed") else {}
         for rel in e["files"]:
             row = db.execute("SELECT media_kind FROM files WHERE rel_path=?", (rel,)).fetchone()
             if not row or (row["media_kind"] or "image") != "image" or described.get(rel, "").strip():

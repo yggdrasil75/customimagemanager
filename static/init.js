@@ -1,4 +1,4 @@
-const VALID_PANES=['gallery','albums','review'];   // module tabs validate themselves via registerLeftTab
+const VALID_PANES=['gallery','review'];   // module tabs validate themselves via registerLeftTab
 let _initialPane='gallery';
 
 (function(){
@@ -15,7 +15,6 @@ let _initialPane='gallery';
 })();
 
 loadFolders();
-loadImageAlbums();
 window._pendingPaneHold=true;   // this first setPane must not cancel a pending ?tab=
 setPane(_initialPane);
 loadGallery();

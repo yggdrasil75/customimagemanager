@@ -1,6 +1,8 @@
 // -- State ------------------------------------------------------------------
 window.currentFile=null;
 let currentRegions=[], currentRegionsFile=null, hasSettings=false;
+// currentRegions as read from the file (JSON): the overlay asks for the saved state until they differ
+let currentRegionsSaved='[]';
 let autosaveTO=null, drawing=false, startX=0,startY=0,curX=0,curY=0;
 let pendingBox=null, editingBoxIdx=null;
 let vtTagging=false;   // true while the shared tag modal is tagging a VIDEO box
@@ -15,11 +17,12 @@ let PAGE=200;
 let _brandClearLogo = false;
 
 // -- Canvas overlay hooks -----------------------------------------------------
-// Modules register a draw function here to paint on top of the image canvas
-// (e.g. the pose module's skeleton). The core render loop (viewer.js, editor.js
-// popout) calls runCanvasOverlays after drawing regions. When a module is
-// disabled its draw fn is simply never registered, so the overlay vanishes with
-// no core edit. Each fn is called as fn(ctx, drawW, drawH, scale).
+// Legacy: only meta_editor still uses this; modules draw with host.register_overlay.
+// Modules register a draw function here to paint on top of the image canvas. The
+// core render loop (viewer.js, editor.js popout) calls runCanvasOverlays after
+// drawing regions. When a module is disabled its draw fn is simply never
+// registered, so the overlay vanishes with no core edit. Each fn is called as
+// fn(ctx, drawW, drawH, scale).
 window.canvasOverlays = window.canvasOverlays || [];
 function registerCanvasOverlay(fn){
   if(typeof fn==='function' && !window.canvasOverlays.includes(fn))
@@ -29,6 +32,12 @@ function runCanvasOverlays(ctx,dw,dh,scale){
   for(const fn of window.canvasOverlays){
     try{ fn(ctx,dw,dh,scale); }catch(e){ /* one bad overlay must not break render */ }
   }
+}
+
+/** @brief A client service a module offers front ends (host.offer_client_service), or null:
+ *  the page knows the service's name, never the module. */
+function clientService(name){
+  return ((window.CIM_MODULE_UI||{}).client_services||[]).find(s=>s.name===name)||null;
 }
 
 // -- File-metadata hooks ------------------------------------------------------
@@ -104,8 +113,13 @@ function _extKey(html){
 // that suits the area.
 const _CIM_AREA_SIZE = {ai_tools: 'block', gallery_bulk: 'sm', gallery_tools: 'sm', search_tools: 'xs', comic_tools: 'sm',
                         viewer_toggles: 'sm', editor_actions: 'xs', popout_tools: 'sm', review_actions: 'xs', description_tools: 'xs',
-                        book_tools: 'xs', music_tools: 'xs', ai_tooling_links: 'sm', album_tools: 'xs',
-                        header_tools: 'sm', editor_fields: 'xs', bulk_primary: 'sm', bulk_more_top: 'sm'};
+                        ai_tooling_links: 'sm', header_tools: 'sm', editor_fields: 'xs', bulk_primary: 'sm',
+                        bulk_more_top: 'sm'};
+/** @brief The button size of `area`: its entry above, else "xs" for any other "<x>_tools"
+ *  area (a module's or a listing scope's tool strip), else "sm". */
+function _cimAreaSize(area){
+  return _CIM_AREA_SIZE[area] || (/_tools$/.test(area || '') ? 'xs' : 'sm');
+}
 function cimButton(o){
   o = o || {};
   const a = [`type="button"`, `class="cim-btn cim-btn-${o.variant || 'primary'} cim-btn-${o.size || 'sm'}${o.cls ? ' ' + o.cls : ''}"`];
@@ -118,7 +132,7 @@ function cimButton(o){
   return `<button ${a.join(' ')}>${o.html != null ? o.html : _esc(o.label || '')}</button>`;
 }
 function registerControlButton(area, html){
-  if(html && typeof html === 'object') html = cimButton({size: _CIM_AREA_SIZE[area] || 'sm', ...html});
+  if(html && typeof html === 'object') html = cimButton({size: _cimAreaSize(area), ...html});
   (window._extButtons[area] = window._extButtons[area] || []).push(html);
   document.querySelectorAll(`[data-ext-area="${area}"]`).forEach(_applyExtButtonsTo);
 }

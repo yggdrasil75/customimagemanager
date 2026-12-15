@@ -50,6 +50,8 @@ from __future__ import annotations
 import io
 
 import numpy as np
+
+import common
 from optional_deps import optional_import
 
 # The archive/PDF readers live in the books module; bound by module.register
@@ -166,16 +168,7 @@ def _px(box: dict, W: int, H: int) -> tuple[int, int, int, int]:
     return (int(round(x0)), int(round(y0)),
             int(round(x0 + w)), int(round(y0 + h)))
 
-def _iou(a: dict, b: dict) -> float:
-    ax0, ay0 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-    ax1, ay1 = ax0 + a["w"], ay0 + a["h"]
-    bx0, by0 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-    bx1, by1 = bx0 + b["w"], by0 + b["h"]
-    ix = max(0.0, min(ax1, bx1) - max(ax0, bx0))
-    iy = max(0.0, min(ay1, by1) - max(ay0, by0))
-    inter = ix * iy
-    union = a["w"] * a["h"] + b["w"] * b["h"] - inter
-    return inter / union if union > 0 else 0.0
+_iou = common.iou_center
 
 def _contains(outer: dict, inner: dict, slack: float = 0.02) -> bool:
     ox0, oy0 = outer["cx"] - outer["w"] / 2, outer["cy"] - outer["h"] / 2

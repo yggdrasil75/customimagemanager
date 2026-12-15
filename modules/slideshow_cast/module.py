@@ -35,7 +35,7 @@ qrcode, _HAVE_QR = optional_import("qrcode")
 MANIFEST = {
     "id":          "slideshow_cast",
     "name":        "Slideshow: cast to another screen",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Play the slideshow on another screen: cast, a second window, or a link / QR "
                    "code.",
     "core":        False,

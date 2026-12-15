@@ -8,7 +8,7 @@ test("every core script evaluates without throwing", () => {
 test("startup hits the expected endpoints", async () => {
   await b.tick(20);
   const paths = b.api.calls.map(c => c.path);
-  for (const p of ["/api/state", "/api/folders", "/api/albums", "/api/list", "/api/review_list"])
+  for (const p of ["/api/state", "/api/folders", "/api/list", "/api/review_list"])
     assert.ok(paths.includes(p), p);
 });
 

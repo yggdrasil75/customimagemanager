@@ -7,13 +7,19 @@ metadataworkinggroup.com host, as existing sidecars do.
 """
 import json as _json
 import re as _re
+import urllib.parse as _urlparse
+import uuid as _uuid
+from xml.sax import saxutils as _saxutils
 
 MWG_RS_NS   = "mwg-rs"
 MWG_COLL_NS = "mwg-coll"
 MWG_KW_NS   = "mwg-kw"
 
 MWG_RS_URI   = "http://www.metadataworkinggroup.com/schemas/regions/"
-MWG_ST_URI   = "http://www.metadataworkinggroup.com/schemas/regions/type/"  # stArea / stDim
+# stArea, the Area struct's fields (x, y, w, h, unit), as the MWG guidelines bind it
+ST_AREA_URI  = "http://ns.adobe.com/xmp/sType/Area#"
+# what this app once bound stArea to by mistake; still read, rewritten as ST_AREA_URI
+OLD_ST_AREA_URI = "http://www.metadataworkinggroup.com/schemas/regions/type/"
 MWG_COLL_URI = "http://www.metadataworkinggroup.com/schemas/collections/"
 MWG_KW_URI   = "http://www.metadataworkinggroup.com/schemas/keywords/"
 # the app's own mwg-rs:Extensions leaves (Confirmed, masks, Conf, Obb, Polygon, Pose...)
@@ -153,6 +159,10 @@ _MWG_RS_FIELDS = [
     ("RegionExtObb", "string", True, None, None,
      "Extensions/cim:Obb - an oriented box as its 4 corners 'x,y x,y x,y x,y' "
      "(normalized, display frame); Area holds the axis-aligned bounds around them."),
+    ("RegionExtAngle", "real", True, None, None,
+     "Extensions/cim:Angle - an oriented box not yet turned into corners: its rotation in "
+     "radians (a detector's xywhr) with Area as the unrotated box; the next write that "
+     "can settle it replaces it with cim:Obb."),
     ("RegionExtPolygon", "string", True, None, None,
      "Extensions/cim:Polygon - the segmenter's outline 'x,y x,y ...' (normalized), "
      "the source the mask paths were traced from."),
@@ -215,6 +225,7 @@ for _d in range(6, 0, -1):
 del _d
 
 def _build(fields, XMPField, type_map, force_writable=None):
+    """! @brief XMPField objects from (name, kind, is_list, feeds, values, note) rows."""
     out = []
     for name, kind, is_list, feeds, values, note in fields:
         writable = force_writable if force_writable is not None else False
@@ -296,6 +307,7 @@ def text_to_pose(s):
 
 
 def _region_conf(b):
+    """! @brief A region's confidence clamped to 0..1, or None."""
     v = b.get("conf", b.get("score"))
     try:
         return None if v is None else max(0.0, min(1.0, float(v)))
@@ -304,6 +316,7 @@ def _region_conf(b):
 
 
 def _truthy(v):
+    """! @brief True for an XMP boolean that reads as true ("True", "1", "yes")."""
     return str(v).strip().lower() in ('true', '1', 'yes')
 
 
@@ -365,6 +378,12 @@ def parse_region_list(xmp, desc_from_json):
         obb = text_to_points(xmp.get(f'{p}/mwg-rs:Extensions/cim:Obb', ''))
         if len(obb) == 4:
             extra["obb"] = obb
+        raw = xmp.get(f'{p}/mwg-rs:Extensions/cim:Angle', None)
+        if raw not in (None, '') and "obb" not in extra:
+            try:
+                extra["angle"] = float(raw)
+            except (TypeError, ValueError):
+                pass
         poly = text_to_points(xmp.get(f'{p}/mwg-rs:Extensions/cim:Polygon', ''))
         if len(poly) >= 3:
             extra["polygon"] = poly
@@ -452,6 +471,11 @@ def build_region_list_xml(regions, esc, desc_to_json, see_also_link, new_uuid):
         obb = b.get("obb")
         if isinstance(obb, (list, tuple)) and len(obb) == 4:
             ext_parts.append(f'<cim:Obb>{esc(points_to_text(obb, 6))}</cim:Obb>')
+        elif b.get("angle") is not None:
+            try:
+                ext_parts.append(f'<cim:Angle>{float(b["angle"]):.6f}</cim:Angle>')
+            except (TypeError, ValueError):
+                pass
         poly = b.get("polygon")
         if isinstance(poly, (list, tuple)) and len(poly) >= 3:
             ext_parts.append(f'<cim:Polygon>{esc(points_to_text(poly))}</cim:Polygon>')
@@ -484,9 +508,15 @@ def build_region_list_xml(regions, esc, desc_to_json, see_also_link, new_uuid):
              '</rdf:Bag></mwg-rs:RegionList>'
              '</mwg-rs:Regions>')
     ns = (f' xmlns:mwg-rs="{MWG_RS_URI}"'
-          f' xmlns:stArea="{MWG_ST_URI}"'
+          f' xmlns:stArea="{ST_AREA_URI}"'
           f' xmlns:cim="{CIM_EXT_URI}"')
     return block, ns
+
+def current_area_uri(xml):
+    """! @brief Packet XML with the stArea namespace this app once wrote by mistake
+    (OLD_ST_AREA_URI) replaced by the real one, so a rewrite migrates old sidecars."""
+    return xml.replace(OLD_ST_AREA_URI, ST_AREA_URI) if xml else xml
+
 
 def parse_collections(xmp):
     """! @brief CollectionName values, de-duplicated (fold into catalog_sets)."""
@@ -499,3 +529,110 @@ def parse_collections(xmp):
             if s and s not in seen:
                 seen.add(s); out.append(s)
     return out
+
+
+def build_collections_xml(albums):
+    """! @brief Album names as an mwg-coll:Collections bag (CollectionName only), each
+    name once.
+    @return (xml, namespace attribute), like build_regions_xml; ('', '') without names.
+    """
+    names = [str(a).strip() for a in (albums or []) if str(a).strip()]
+    seen, uniq = set(), []
+    for n in names:
+        if n not in seen:
+            seen.add(n)
+            uniq.append(n)
+    if not uniq:
+        return "", ""
+    esc = _saxutils.escape
+    items = "".join(
+        f'<rdf:li rdf:parseType="Resource">'
+        f'<mwg-coll:CollectionName>{esc(n)}</mwg-coll:CollectionName>'
+        f'</rdf:li>'
+        for n in uniq)
+    xml = (f'<mwg-coll:Collections><rdf:Bag>{items}</rdf:Bag>'
+           f'</mwg-coll:Collections>')
+    return xml, f' xmlns:mwg-coll="{MWG_COLL_URI}"'
+
+
+# A CollectionName as an element or an attribute, under whatever prefix.
+_COLL_NAME_RE = _re.compile(r"<(?:[\w.-]+:)?CollectionName>([^<]*)</|"
+                            r"\b(?:[\w.-]+:)?CollectionName=\"([^\"]*)\"")
+
+
+def salvage_collection_names(text):
+    """! @brief The CollectionName values found in a packet's text, read leniently (a
+    sidecar too broken to parse), each once, in document order."""
+    out = []
+    for m in _COLL_NAME_RE.finditer(text or ""):
+        name = _saxutils.unescape(m.group(1) if m.group(1) is not None else m.group(2),
+                                  {"&quot;": '"', "&apos;": "'"}).strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+# -- the app's mwg-rs callbacks: Description JSON, SeeAlso link --
+# Area (centre x/y, w/h), Name (instance), Type (class), SeeAlso (filter link),
+# BarCodeValue (UUID), Description (JSON: description and per-region tags; generated
+# tags carry a confirmed flag, user tags are confirmed).
+def region_filter_link(name):
+    """! @brief The mwg-rs:SeeAlso link of a region class: the app's region filter."""
+    return f"cim:region?name={_urlparse.quote(str(name or ''))}"
+
+
+def region_desc_to_json(region):
+    """! @brief A region's description and tags as the mwg-rs:Description JSON."""
+    tags = []
+    for t in region.get("region_tags", []) or []:
+        if isinstance(t, str):
+            tags.append({"tag": t, "generated": False})
+            continue
+        entry = {"tag": t.get("tag", ""), "generated": bool(t.get("generated", False))}
+        if entry["generated"]:
+            # only generated tags carry confirmed
+            if "confirmed" in t and t["confirmed"] is not None:
+                entry["confirmed"] = bool(t["confirmed"])
+        tags.append(entry)
+    payload = {"description": region.get("region_description", "") or "", "tags": tags}
+    cls = region.get("class_name", "") or ""
+    if cls and cls != (region.get("region_type", "") or ""):
+        payload["class"] = cls
+    return _json.dumps(payload, ensure_ascii=False)
+
+
+def region_desc_from_json(raw):
+    """! @brief Parse mwg-rs:Description JSON (plain text is taken as the description).
+    @return (description, tags, class name or '').
+    """
+    if not raw:
+        return "", [], ""
+    try:
+        obj = _json.loads(raw)
+    except Exception:
+        return str(raw), [], ""
+    if not isinstance(obj, dict):
+        return "", [], ""
+    tags = []
+    for t in obj.get("tags", []) or []:
+        if isinstance(t, str):
+            tags.append({"tag": t, "generated": False})
+            continue
+        gen = bool(t.get("generated", False))
+        entry = {"tag": t.get("tag", ""), "generated": gen}
+        if gen and "confirmed" in t and t["confirmed"] is not None:
+            entry["confirmed"] = bool(t["confirmed"])
+        tags.append(entry)
+    return str(obj.get("description", "") or ""), tags, str(obj.get("class", "") or "")
+
+
+def parse_regions(xmp):
+    """! @brief Regions from Xmp.mwg-rs.Regions with the app's Description JSON, or []."""
+    return parse_region_list(xmp, region_desc_from_json)
+
+
+def build_regions_xml(regions):
+    """! @brief The app's <mwg-rs:Regions> block (fills in missing uuids and types in place).
+    @return (xml, namespace attributes); xml is '' with no regions."""
+    return build_region_list_xml(regions, _saxutils.escape, region_desc_to_json,
+                                 region_filter_link, lambda: str(_uuid.uuid4()))

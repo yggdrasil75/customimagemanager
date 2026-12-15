@@ -31,7 +31,7 @@ from . import description, images, nfo, subtitles
 MANIFEST = {
     "id":          "video_metadata",
     "name":        "Video metadata",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Video metadata: .nfo files (read and write), artwork downloads, subtitles and descriptions of video files.",
     "core":        False,
     "requires":    [],

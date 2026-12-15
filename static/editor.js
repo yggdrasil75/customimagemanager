@@ -11,8 +11,9 @@ function fillBoxLabels(){
   };
   // labels already on this image (immediate), then the library-wide set (async).
   put((typeof currentRegions!=='undefined'?currentRegions:[]).map(r=>r.class_name).filter(Boolean));
-  if(_boxLabelsLoaded) return;
-  fetch('/api/box_labels').then(r=>r.json()).then(d=>{ if(d.success){ put(d.labels); _boxLabelsLoaded=true; }}).catch(()=>{});
+  const rr=clientService('region_review');   // the library-wide labels come with region review
+  if(_boxLabelsLoaded || !rr || !rr.labels) return;
+  fetch(rr.labels).then(r=>r.json()).then(d=>{ if(d.success){ put(d.labels); _boxLabelsLoaded=true; }}).catch(()=>{});
 }
 
 function saveRegion(){
@@ -72,7 +73,7 @@ function renderRegionsList(){
       onmouseenter="setActiveRegion(${i})" onmouseleave="setActiveRegion(-1)"
       onclick="selectRegion(${i})">
       <span class="w-5 text-right text-gray-500 flex-shrink-0">${i+1}</span>
-      <span class="inline-block w-2 h-2 rounded-full flex-shrink-0" style="background:${b.debug?'#9CA3AF':conf?'#3B82F6':'#F59E0B'}"></span>
+      <span class="cim-ov-dot inline-block w-2 h-2 rounded-full flex-shrink-0"></span>
       <input class="region-edit flex-1 min-w-0 bg-transparent text-white border-b border-transparent focus:border-gray-500 focus:outline-none"
         value="${_esc(b.class_name)}" onclick="event.stopPropagation()" onchange="renameRegion(${i}, this.value)">
       ${rtags?`<span class="text-[9px] text-gray-500 flex-shrink-0" title="${_t('tags.count_region',{n:rtags})}">${rtags}🏷</span>`:''}
@@ -82,7 +83,17 @@ function renderRegionsList(){
       <button class="region-del text-red-400 px-1 flex-shrink-0" title="${_t('common.delete')}" onclick="event.stopPropagation();deleteRegion(${i})">✕</button>
     </div>`;
   }).join('');
+  paintRegionDots();
   if(window.CIMFeatures) window.CIMFeatures.apply(el);
+}
+/** @brief Color the region list's dots with the tone each region is drawn in (the main
+ *  viewer's last overlay list; the theme's .cim-ov-<tone> rules give the color). */
+function paintRegionDots(){
+  const el=document.getElementById('regions_list'); if(!el) return;
+  const items=overlayLast('main');
+  [...el.querySelectorAll('.cim-ov-dot')].forEach((d,i)=>{
+    d.className=d.className.replace(/\bcim-ov-(?!dot\b)[a-z0-9_]+/g,'').trim()+' cim-ov-'+overlayRegionTone(items,i);
+  });
 }
 function renameRegion(i,name){
   if(isVideoFile(window.currentFile)){ vtOverlay.rename(i,name); return; }
@@ -304,25 +315,9 @@ function drawPopout(){
   pctx.drawImage(popoutImg,0,0,iw,ih);
 
   if(document.getElementById('popout_toggle_regions').checked){
-    pctx.font=`${12/pZoom}px sans-serif`;
-    currentRegions.forEach((b,idx)=>{
-      const x=(b.cx-b.w/2)*iw, y=(b.cy-b.h/2)*ih, w=b.w*iw, h=b.h*ih;
-      const conf=(b.confirmed!==false);
-      const active=(idx===activeRegionIdx);
-      const col=conf?'#3B82F6':'#F59E0B';
-      pctx.strokeStyle=col; pctx.lineWidth=(active?3:2)/pZoom;
-      pctx.setLineDash(conf?[]:[6/pZoom,4/pZoom]); pctx.strokeRect(x,y,w,h); pctx.setLineDash([]);
-      const num=String(idx+1)+(conf?'':'?');
-      const nbw=pctx.measureText(num).width+6/pZoom;
-      pctx.fillStyle=col; pctx.fillRect(x,y,nbw,14/pZoom);
-      pctx.fillStyle='#fff'; pctx.fillText(num,x+3/pZoom,y+11/pZoom);
-      if(active){
-        const label=b.class_name+(conf?'':' (?)');
-        const lw=pctx.measureText(label).width+8/pZoom;
-        pctx.fillStyle=col; pctx.fillRect(x,y-18/pZoom,lw,18/pZoom);
-        pctx.fillStyle='#fff'; pctx.fillText(label,x+4/pZoom,y-5/pZoom);
-      }
-    });
+    const mt=document.getElementById('popout_toggle_masks');
+    const items=overlayList('popout',window.currentFile,mainOverlayContext(),drawPopout);
+    drawOverlay(pctx,items,iw,ih,pZoom,{masks:!mt||mt.checked,redraw:drawPopout,highlight:mainOverlayHighlight()});
   }
   runCanvasOverlays(pctx,iw,ih,pZoom);
   if(pDrawing){
@@ -367,26 +362,25 @@ pc.addEventListener('mousedown',e=>{
     // Middle: confirm an unconfirmed box, otherwise rename
     e.preventDefault();
     if(!document.getElementById('popout_toggle_regions').checked) return;
-    const iw=popoutImg.naturalWidth, ih=popoutImg.naturalHeight;
-    const [ix,iy]=pcToImg(e.offsetX,e.offsetY);
-    for(let i=currentRegions.length-1;i>=0;i--){
-      const b=currentRegions[i];
-      const bx=(b.cx-b.w/2)*iw, by=(b.cy-b.h/2)*ih;
-      if(ix>=bx&&ix<=bx+b.w*iw&&iy>=by&&iy<=by+b.h*ih){
-        if(b.confirmed===false){
-          b.confirmed=true; drawPopout(); drawCanvas(); triggerAutosave();
-        } else {
-          _suppressPaste=true; setTimeout(()=>_suppressPaste=false,400);
-          editingBoxIdx=i;
-          document.getElementById('modal_region_name').value=b.class_name;
-          document.getElementById('region_modal').classList.remove('hidden');
-          setTimeout(()=>document.getElementById('modal_region_name').focus(),80);
-        }
-        break;
-      }
+    const i=popoutRegionAt(e), b=currentRegions[i];
+    if(!b) return;
+    if(b.confirmed===false){
+      b.confirmed=true; drawPopout(); drawCanvas(); triggerAutosave();
+    } else {
+      _suppressPaste=true; setTimeout(()=>_suppressPaste=false,400);
+      editingBoxIdx=i;
+      document.getElementById('modal_region_name').value=b.class_name;
+      document.getElementById('region_modal').classList.remove('hidden');
+      setTimeout(()=>document.getElementById('modal_region_name').focus(),80);
     }
   }
 });
+
+/** @brief The region index under a popout mouse event (the overlay's hit test), -1 for none. */
+function popoutRegionAt(e){
+  const [ix,iy]=pcToImg(e.offsetX,e.offsetY);
+  return overlayRegionAt('popout', ix/popoutImg.naturalWidth, iy/popoutImg.naturalHeight);
+}
 
 pc.addEventListener('mousemove',e=>{
   if(pPanning){
@@ -422,13 +416,6 @@ pc.addEventListener('contextmenu',e=>{
   e.preventDefault();
   if(!popoutBoxesEditable()) return;
   if(!document.getElementById('popout_toggle_regions').checked) return;
-  const iw=popoutImg.naturalWidth, ih=popoutImg.naturalHeight;
-  const [ix,iy]=pcToImg(e.offsetX,e.offsetY);
-  for(let i=currentRegions.length-1;i>=0;i--){
-    const b=currentRegions[i];
-    const bx=(b.cx-b.w/2)*iw, by=(b.cy-b.h/2)*ih;
-    if(ix>=bx&&ix<=bx+b.w*iw&&iy>=by&&iy<=by+b.h*ih){
-      currentRegions.splice(i,1); drawPopout(); drawCanvas(); triggerAutosave(); break;
-    }
-  }
+  const i=popoutRegionAt(e);
+  if(i>=0&&currentRegions[i]){ currentRegions.splice(i,1); drawPopout(); drawCanvas(); triggerAutosave(); }
 });

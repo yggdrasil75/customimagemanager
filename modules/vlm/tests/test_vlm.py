@@ -88,3 +88,30 @@ def test_tags_action_without_tagging_writes_nothing(host, jpeg, monkeypatch):
     assert actions.apply(fp, act) is False
     assert actions.run_one(act, fp, None) == {"tags": []}
     assert "cat" not in host.get_service("metadata").description.read(fp)
+
+
+def test_regions_action_goes_through_boxes(host, jpeg, monkeypatch):
+    """! @brief The "regions" target adds the model's boxes through the boxes service (one
+    over an existing region fills it) and its class names with add_classes; with the
+    boxes module off it writes none and the picker gets none, with a note."""
+    bx = host.get_service("boxes")
+    if bx is None:
+        pytest.skip("boxes module off")
+    rel, _ = jpeg
+    fp = host.safe_path(host.media_dir, rel)
+    bx.set(rel, [{"class_name": "cat", "cx": .3, "cy": .3, "w": .2, "h": .2, "confirmed": True}])
+    monkeypatch.setattr(actions.client, "call", lambda *a, **k: [
+        {"class_name": "object", "cx": .31, "cy": .3, "w": .2, "h": .2},
+        {"class_name": "vlm_t_lamp", "cx": .8, "cy": .8, "w": .1, "h": .1}])
+    added = []
+    monkeypatch.setattr(bx, "add_classes", lambda names: added.extend(names))
+    act = {"target": "regions", "prompt": "boxes please"}
+    assert len(actions.apply(fp, act)) == 2
+    got = bx.get(rel)
+    assert [(r["class_name"], r["confirmed"]) for r in got] == [("cat", True), ("vlm_t_lamp", False)]
+    assert "vlm_t_lamp" in added
+    assert [r["class_name"] for r in actions.run_one(act, fp, None)["regions"]] == ["object", "vlm_t_lamp"]
+    monkeypatch.delitem(host.services, "boxes")
+    assert actions.apply(fp, act) == []
+    assert actions.run_one(act, fp, None) == {"regions": [], "note": actions.tr("msg.boxes_off")}
+    assert [r["class_name"] for r in host.core.read_metadata(fp)["regions"]] == ["cat", "vlm_t_lamp"]

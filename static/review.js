@@ -286,8 +286,12 @@ async function loadReviewBoxes(it){
 function drawReviewCanvas(){ reviewViewer.setRegions(_rvRegions, _rvDecisions); }
 
 function renderReviewBoxPanel(){
+  // box review is a module's (the "region_review" client service): without it the panel is hidden
+  const rr=clientService('region_review');
+  const panel=document.getElementById('review_boxpanel');
+  if(panel) panel.classList.toggle('hidden', !rr);
   const el=document.getElementById('review_boxlist');
-  if(!el) return;
+  if(!el || !rr) return;
   if(!_rvRegions.length){ el.innerHTML=`<div class="text-xs text-gray-500">${_t('review.no_boxes')}</div>`; return; }
   el.innerHTML=_rvRegions.map((r,idx)=>{
     const dec=_rvDecisions[idx];
@@ -310,7 +314,7 @@ function rvName(idx,v){ _rvRegions[idx].class_name=v; drawReviewCanvas(); }
 function rvAll(act){ _rvRegions.forEach((_,i)=>_rvDecisions[i]=act); drawReviewCanvas(); renderReviewBoxPanel(); }
 
 async function rvSave(advance){
-  const it=reviewItems[reviewIdx]; if(!it) return;
+  const it=reviewItems[reviewIdx], rr=clientService('region_review'); if(!it || !rr) return;
   const decisions=[];
   _rvRegions.forEach((r,idx)=>{
     const dec=_rvDecisions[idx];
@@ -320,7 +324,7 @@ async function rvSave(advance){
   });
   if(decisions.length){
     try{
-      const res=await fetch('/api/review_boxes',{method:'POST',headers:{'Content-Type':'application/json'},
+      const res=await fetch(rr.url,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({filename:it.filename,decisions})}).then(r=>r.json());
       it.unconfirmed=res.remaining_unconfirmed??0;
       if(window.currentFile===it.filename) selectFile(it.filename);

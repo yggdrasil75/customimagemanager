@@ -1,8 +1,9 @@
 """! @file
 @brief Write EXIF values to an image or its sidecar, validated against exif_fields.py.
-Only schema tags are written; read-only tags are skipped, enumerated values
-must be declared ones, and an empty value deletes the tag. Never raises: the
-result lists what was written, deleted, skipped and rejected.
+Only schema tags are written; read-only tags are skipped (a pixel-size tag set to the
+picture's own size excepted: see size_correction), enumerated values must be declared
+ones, and an empty value deletes the tag. Never raises: the result lists what was
+written, deleted, skipped and rejected.
 """
 
 import contextlib
@@ -17,25 +18,21 @@ except Exception:  # pragma: no cover
     pyexiv2 = None
 
 from . import exif_fields as efields
+from . import xmp_fields as xfields
 from . import exiv2_keys
 from . import exif_import
+from . import png_text
 from . import xmp_import
 import shutil
 import subprocess
 import tempfile
 
+from PIL import Image
+from optional_deps import optional_import
+
+imagecodecs, _HAVE_IMAGECODECS = optional_import("imagecodecs")
+
 log = logging.getLogger("exif_export")
-
-def _write_path(path):
-    """! @brief The file to rewrite for library file `path`: its tier object when it is a
-    tier link. Replacing the link itself would pull the whole file back into media/
-    and strand the object on its tier."""
-    try:
-        import tiering
-        return tiering.write_target(path)
-    except Exception:
-        return path
-
 
 _JXL_REPACKAGE_EXTS = {".jxl"}
 _EXIF_DATE_RE = re.compile(r"^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$")
@@ -90,7 +87,8 @@ def _write_sidecar(target, to_set, to_del, only_present=False):
         _remove_xmp_properties(target, drop)
 
 
-_RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+# The RDF namespace as an ElementTree name prefix.
+_RDF = "{" + xfields.RDF_URI + "}"
 
 
 def _remove_xmp_properties(target, keys):
@@ -132,6 +130,45 @@ def _remove_xmp_properties(target, keys):
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(packet)
     os.replace(tmp, target)
+
+
+# The size tags, read-only because they describe the stored pixels, and the axis each
+# names (0 width, 1 height): EXIF IFD0 and Exif sub-IFD, and their XMP homes.
+PIXEL_SIZE_TAGS = {"Exif.Image.ImageWidth": 0, "Exif.Image.ImageLength": 1,
+                   "Exif.Photo.PixelXDimension": 0, "Exif.Photo.PixelYDimension": 1,
+                   "Xmp.tiff.ImageWidth": 0, "Xmp.tiff.ImageLength": 1,
+                   "Xmp.exif.PixelXDimension": 0, "Xmp.exif.PixelYDimension": 1}
+
+
+def pixel_size(filepath):
+    """! @brief (width, height) of the stored pixels (before an Orientation turn), or None.
+    Pillow reads it from the header; a JXL is decoded (imagecodecs)."""
+    try:
+        with Image.open(filepath) as im:
+            return int(im.size[0]), int(im.size[1])
+    except Exception:
+        pass
+    if not (_HAVE_IMAGECODECS and filepath.lower().endswith(".jxl")):
+        return None
+    try:
+        with open(filepath, "rb") as fh:
+            arr = imagecodecs.jpegxl_decode(fh.read())
+    except Exception:
+        return None
+    shape = arr.shape[1:] if arr.ndim == 4 else arr.shape     # an animation: its frames
+    return int(shape[1]), int(shape[0])
+
+
+def size_correction(filepath, key, value):
+    """! @brief Whether writing `value` into the read-only size tag `key` corrects it: the
+    value is one side of the picture's stored size (either way round, as an Orientation
+    turn may describe it). Any other write of a size tag stays refused.
+    @param key  the exiv2 key ("Exif.Image.ImageWidth", "Xmp.exif.PixelXDimension")."""
+    if key not in PIXEL_SIZE_TAGS:
+        return False
+    v = _to_int(value)
+    size = pixel_size(filepath) if v else None
+    return bool(size) and v in size
 
 
 def _writable_target(filepath):
@@ -235,6 +272,7 @@ def _coerce(field, value):
     return sv, None
 
 def _to_int(value):
+    """! @brief An enum value as an int ("0x1A" as hex), or None when it is not one."""
     try:
         if isinstance(value, str):
             v = value.strip()
@@ -246,6 +284,7 @@ def _to_int(value):
         return None
 
 def _enum_int_keys(field):
+    """! @brief The int keys of a field's enum table."""
     keys = set()
     for k in field.values.keys():
         try:
@@ -297,7 +336,8 @@ def write_exif(filepath, patch, allow_repackage=False):
         if fld is None:
             result["skipped"].append({"tag": tag_name, "reason": "unknown tag"})
             continue
-        if not fld.writable:
+        full = exiv2_keys.exiv2_key(grp_name, fld)
+        if not fld.writable and not size_correction(filepath, full, value):
             result["skipped"].append({"tag": tag_name, "reason": "read-only"})
             continue
 
@@ -312,7 +352,6 @@ def write_exif(filepath, patch, allow_repackage=False):
             if not skip:
                 result["db"][fld.db_field] = db_val
 
-        full = exiv2_keys.exiv2_key(grp_name, fld)
         if coerced is None:
             to_del[full] = (grp_name, fld)
         else:
@@ -401,7 +440,7 @@ def _repackage_jxl_bare(path):
     if shutil.which("cjxl") is None:
         log.warning("cannot repackage JXL: cjxl not found on PATH")
         return False
-    path = _write_path(path)            # a tier link: repackage its object in place
+    path = png_text.write_path(path)            # a tier link: repackage its object in place
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(prefix=".", suffix=".jxl", dir=d)
     os.close(fd)

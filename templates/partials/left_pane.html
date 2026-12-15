@@ -1,4 +1,4 @@
-<!-- Left pane = tab bar + the three panes (gallery / albums / music).
+<!-- Left pane = tab bar + the gallery and review panes, then the modules' panes.
      The gallery pane owns the image grid and all its chrome (folder picker,
      search, upload, bulk bar, pager). These used to be duplicated into a
      gallery modal as well, which put two elements with each id in the DOM
@@ -7,7 +7,6 @@
      one of each, and the grid lives here, beside the editor. -->
 {% include 'partials/left_tabs.html' %}
 {% include 'partials/gallery_pane.html' %}
-{% include 'partials/albums_pane.html' %}
 {% include 'partials/review_pane.html' %}
 {# Module-contributed left-pane content (books shelf, ...), server-rendered. #}
 {% for _p in module_left_panes %}{% include _p.template ignore missing %}{% endfor %}

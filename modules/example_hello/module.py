@@ -25,7 +25,7 @@ from flask import jsonify
 MANIFEST = {
     "id":          "example_hello",
     "name":        "Hello (example)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Reference plugin. Adds /api/hello, a Modules-demo settings "
                    "tab, and a front-end asset. Safe to disable or delete.",
     "core":        False,          # can be toggled off in Settings > Modules
@@ -58,10 +58,11 @@ def register(host):
                               {"label": "Page size", "value": page_size}]},
         })
 
-    host.add_route("/api/hello", hello, methods=["GET", "POST"])
-
-    # 2) A settings tab. The core renders the button and an empty pane.
+    # 2) A settings tab. The core renders the button and an empty pane. It registers
+    #    the permission settings.example_hello, which the route and the block below
+    #    gate on: every route a UI element calls checks the permission that shows it.
     host.add_settings_tab("example_hello", "Hello", admin_only=False)
+    host.add_route("/api/hello", hello, methods=["GET", "POST"], feature="settings.example_hello")
 
     # 3) Declared UI: a block in that pane with a status view and a button, all
     #    described here and rendered by the core (static/module_ui.js), so the
@@ -69,7 +70,8 @@ def register(host):
     #    can: put it in static/ and host.add_asset("mine.js").
     host.add_settings_section("example_hello", "demo", status_url="/api/hello",
                               text="This block is declared in modules/example_hello/module.py.",
-                              actions=[{"id": "ping", "label": "Ping /api/hello", "url": "/api/hello", "variant": "primary"}])
+                              actions=[{"id": "ping", "label": "Ping /api/hello", "url": "/api/hello", "variant": "primary",
+                                        "level": "read"}])
 
     ## @brief 4) A startup hook - runs after the server is set up, not at import time.
     def _greet():

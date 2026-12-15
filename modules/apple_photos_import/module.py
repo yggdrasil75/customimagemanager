@@ -30,7 +30,7 @@ from . import icloud, icloud_sync
 MANIFEST = {
     "id":          "apple_photos_import",
     "name":        "Apple Photos import",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Import from iCloud Photos (live, periodic, optional purge) or from Apple's data"
                    " export.",
     "core":        False,

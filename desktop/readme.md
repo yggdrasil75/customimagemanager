@@ -38,11 +38,11 @@ password entered become the first admin, as on the web login page.
 The same three columns as the web page, resized by dragging the bars between them:
 
 - **Left** (`gallery.py`, templates/partials/left_pane.html): the header, the
-  left tabs (Gallery, Albums) and the gallery.
+  left tabs (Gallery, then the modules' declared tabs) and the gallery.
   - Folder breadcrumb with the folder tree and "Include subfolders". A folder
     with no files of its own shows its subfolders' files.
   - Search, with the quick filters.
-  - The bulk bar for the selection (album, delete, the modules' bulk buttons),
+  - The bulk bar for the selection (delete, the modules' bulk buttons),
     upload, and select all.
   - A masonry grid that keeps each picture's shape. It loads page after page as
     you scroll (no 200-per-page stop) and keeps only what is near the screen in
@@ -52,11 +52,15 @@ The same three columns as the web page, resized by dragging the bars between the
   modules' viewer buttons. Video plays in the system player.
 - **Right** (`controls.py`, controls_pane.html): the controls tabs. The Editor
   tab has, in the page's order:
-  - the file's actions and its albums, and the flag banner;
+  - the file's actions, the modules' strips of the file (`editor_fields`), and the flag banner;
   - regions (rename, confirm, delete, region tags and description);
   - the description, saved a moment after the last edit (tags are the tagging
     module's: its declared Tags panel, with the suggested ones to confirm);
   - the AI picker, the modules' AI tools, and Reconcile.
+
+Texts come from the server's locales (`GET /api/i18n`, read with the declared UI after
+signing in; `schema.t(key, english)`), so the window follows the user's language. The
+sign-in window and most widget labels built at start are still English.
 
 Keys, as on the page: Left / Right / Home / End move through the gallery (past
 the last loaded file the next page loads), Delete deletes the selection or the
@@ -74,16 +78,16 @@ draw each kind of declaration:
 | `host.add_user_setting` | Settings > User settings |
 | `host.add_settings_section` | Settings, on its pane's page (status view, actions, polling) |
 | `host.add_panel` (modules/ui_kit.py) | its place: a left tab, a controls tab (for the open file), a Settings page or a page's end, or a dialog; a panel placed in a web page host (the trainer's sub-tabs) takes its fallback. Text, status views (rows, tables and items with buttons, progress, charts, logs), forms with conditions and server-built fields, actions with asked values and prompts (panels.py) |
-| `host.add_panel(place="area:<area>")` | a strip in that button area (the viewer's toggles, the album bar, the editor's actions): the view's buttons and short lines, re-read when the open file or album changes (`build_strips`) |
+| `host.add_panel(place="area:<area>")` | a strip in that button area (the viewer's toggles, a listing scope's `<arg>_tools`, the editor's actions): the view's buttons and short lines, re-read when the open file or a listing scope changes (`build_strips`) |
 | a view's `image`, an item's `image` | a picture in the panel (a QR code, a thumbnail): a data: URL or a route of the module, loaded in the background as a texture |
 | a strip button's `key` | a one-letter shortcut while the strip shows (`panels.strip_key` from `App.on_key`) |
-| `add_panel(place="view:<id>")`, `place="drawer"` | a strip above the grid while that gallery view shows; a tall window at the right edge that follows the open file and album |
+| `add_panel(place="view:<id>")`, `place="drawer"` | a strip above the grid while that gallery view shows; a tall window at the right edge that follows the open file and listing scope |
+| `add_panel(place="scope:<arg>")` | a banner over the grid while that listing scope is set (a row action's `scope=` sets it): its strips, the buttons and strips of the area `<arg>_tools` and a button that leaves it; buttons with `needs=<arg>` get the scope's value |
 | view `tabs` / `sections`, panel `columns`, form `result`, filter fields | a tab bar in a fixed-height box; collapsing headers; a table of columns; the result under the form's buttons; a field whose value re-reads the views |
-| album `notes`, user columns | a line under the album in the album list (the users table is web only) |
 | `host.add_gallery_view` | an entry of the view switcher beside Select all: the grid lists the view's route (paging, Select all with `all=1`); module buttons declared `views=` show in those views only |
 | an entry's `caption` / `actions` | lines drawn on the tile; its buttons in a menu on a right click |
 | an entry's `thumb_url`, an entry kind `opens="select"` | the tile's thumbnail from the module's route; a click only selects it (a packed archive file) |
-| `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, `album_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
+| `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, a listing scope's `<arg>_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
 | `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |
 | `host.offer_client_service` | what the window can do with the server: `device_pairing` (Server > Pair this app) |
 | `register_controls_pane` (tab) | a controls tab: the panel the module names with `desktop=`, else an offer to open the web app |
@@ -102,6 +106,7 @@ predate that rule still say "no desktop version yet" and offer the web app
 | `schema.py` | API payloads -> widget and status specs, panel form state and view blocks | no |
 | `panels.py` | declared panels drawn: blocks, views, forms, actions, dialogs | yes |
 | `layout.py` | masonry, visible tiles, hit tests, arrow-key order, region boxes | no |
+| `overlay.py` | the core image overlay's draw items (any module's) -> draw operations in the theme's tones (`schema.OVERLAY_TONES`) | no |
 | `imaging.py` | image bytes -> texture buffers | no |
 | `app.py` | the window: columns, keys, sign-in, Settings, Modules | yes |
 | `gallery.py` / `viewer.py` / `controls.py` | the left, centre and right columns | yes |

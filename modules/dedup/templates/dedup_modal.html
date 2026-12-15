@@ -7,7 +7,7 @@
           <p id="dedup_cache_info" class="text-xs text-gray-500 mt-1"></p>
         </div>
         <div class="flex gap-2 ml-4 flex-shrink-0">
-          <button onclick="runDedup(true)"
+          <button onclick="runDedup(true)" data-write-gate="dedup"
             class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-xs font-bold text-amber-400">↺
             {{ t('dedup.ui.modal.rescan') }}</button>
           <button onclick="document.getElementById('dedup_modal').classList.add('hidden')"

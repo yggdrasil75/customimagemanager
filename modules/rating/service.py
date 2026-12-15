@@ -1,8 +1,10 @@
 """! @file
 @brief The `rating` service: star ratings per file.
 
-A user rating lives in the file (EXIF Rating / RatingPercent, see stars.py) and is
-mirrored into the `ratings` table with the IQA estimate (DB only, recomputable).
+A user rating lives in the file (EXIF Rating / RatingPercent, see stars.py), read and
+written through the metadata service (`metadata.read` / `metadata.write`, which end in
+the metadata package's EXIF writer), and is mirrored into the `ratings` table with the
+IQA estimate (DB only, recomputable).
 The user rating always wins over the estimate. Other modules read and write ratings
 through this service (`host.get_service("rating")`, None while the module is off)
 or the `rating` feature, never through the table's columns.
@@ -78,6 +80,15 @@ class Rating:
         want = set(rels)                     # a large list (the whole library): one read, filtered
         return {k: v for k, v in every.items() if k in want}
 
+    @staticmethod
+    def files_rated(column="rel_path", max_stars=None):
+        """! @brief (sql, params): `column` is a file with a user rating (of at most
+        `max_stars` when given), for a module's own query."""
+        sql = f"{column} IN (SELECT rel_path FROM ratings WHERE user_stars IS NOT NULL"
+        if max_stars is None:
+            return sql + ")", []
+        return sql + " AND user_stars <= ?)", [int(max_stars)]
+
     # -- writes ---------------------------------------------------------------------------------
     def set(self, rel, stars):
         """! @brief Set (1..5) or clear (None / 0) a file's user rating: the file first, then
@@ -85,12 +96,12 @@ class Rating:
         try:
             stars = S.clamp(stars)
         except (TypeError, ValueError):
-            return {"success": False, "stars": None, "changed": False, "error": "bad stars value"}
+            return {"success": False, "stars": None, "changed": False, "error": self.host.core.t("rating.msg.bad_stars", None)}
         fp = self.host.safe_path(self.host.media_dir, rel)
         if not fp or not os.path.exists(fp):
-            return {"success": False, "stars": None, "changed": False, "error": "file not found"}
+            return {"success": False, "stars": None, "changed": False, "error": self.host.core.t("errors.file_not_found", None)}
         before = self.get(rel)["stars"]
-        res = self.host.update_file(fp, exif=S.exif_patch(stars)) or {}
+        res = self.host.get_service("metadata").write(fp, S.patch(stars)) or {}
         if not res.get("success"):
             self.host.logger.error(f"rating write {rel}: {res.get('error')}")
             return {"success": False, "stars": before, "changed": False,
@@ -109,12 +120,24 @@ class Rating:
         """! @brief Put a file's user rating into its ratings row."""
         self.host.update_file(rel, table="ratings", set={"user_stars": stars}, dont_write=True)
 
+    def read(self, rel):
+        """! @brief The user rating the file itself carries (1..5, None when unrated), read
+        through the metadata service; the mirror is not consulted."""
+        fp = rel if os.path.isabs(str(rel)) else self.host.safe_path(self.host.media_dir, rel)
+        if not fp or not os.path.exists(fp):
+            return None
+        try:
+            return S.from_values(self.host.get_service("metadata").read(fp, S.KEYS))
+        except Exception as e:
+            self.host.logger.warning(f"rating: read {rel}: {e}")
+            return None
+
     def refresh(self, rel, abs_path=None):
         """! @brief Re-read a file's user rating into the mirror. @return the stars."""
         fp = abs_path or self.host.safe_path(self.host.media_dir, rel)
         if not fp or not os.path.exists(fp):
             return None
-        stars = S.read(fp, self.host.logger)
+        stars = self.read(fp)
         if stars is None and not self.host.db().execute(
                 "SELECT 1 FROM ratings WHERE rel_path=?", (rel,)).fetchone():
             return None                       # unrated and nothing to clear: no empty row

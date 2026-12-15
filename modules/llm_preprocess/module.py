@@ -16,11 +16,11 @@ from . import preprocess as pp
 MANIFEST = {
     "id":          "llm_preprocess",
     "name":        "LLM image preprocessing",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Compress and/or pad images to model-friendly sizes and aspect "
                    "ratios before they go to the vision LLM.",
     "core":        False,
-    "requires":    [],
+    "requires":    ["vlm"],
     "pip":         [],
     "assets":      [],
 }

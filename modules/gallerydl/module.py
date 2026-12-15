@@ -25,11 +25,12 @@ from . import gdl, panels
 MANIFEST = {
     "id":          "gallerydl",
     "name":        "gallery-dl fetcher",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Fetch images/galleries from boorus and many sites via "
                    "gallery-dl. Registers as a fetcher in the download queue.",
     "core":        False,
     "requires":    ["fetch"],       # needs the fetch module's registry service
+    "after":       ["tagging"],
     "pip":         ["gallery-dl"],
     "assets":      [],
 }

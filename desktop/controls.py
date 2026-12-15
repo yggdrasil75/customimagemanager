@@ -1,7 +1,8 @@
 """! @file
 @brief The right pane (templates/partials/controls_pane.html): the controls tabs,
 the first being the editor of the open file, in the web page's order: the file's
-actions (ext area editor_actions + Delete), its albums, the flag banner, the
+actions (ext area editor_actions + Delete), the modules' strips of the open file (ext
+area editor_fields), the flag banner, the
 regions with the region editor, the
 description (ext area description_tools), the AI picker, the modules' AI tools
 (ext area ai_tools), Reconcile and the status line. Edits save by themselves a
@@ -61,11 +62,7 @@ class ControlsPane:
             with dpg.group(tag="editor_actions", horizontal=True):
                 dpg.add_group(tag="editor_actions_ext", horizontal=True)
                 dpg.add_button(label="Delete", tag="btn_delete", callback=self.delete_current)
-            with dpg.group(horizontal=True):
-                dpg.add_text("Albums", color=MUTED)
-                dpg.add_combo(tag="album_pick", items=[], width=140)
-                dpg.add_button(label="Add", tag="btn_add_to_album", callback=self.add_to_album)
-            dpg.add_group(tag="album_chips", horizontal=True)
+            dpg.add_group(tag="editor_fields")
             dpg.add_text("", tag="flag_banner", color=RED, wrap=0, show=False)
             dpg.add_text("Regions", color=MUTED)
             dpg.add_group(tag="regions_list")
@@ -108,6 +105,8 @@ class ControlsPane:
             for b in schema.buttons_for(a.module_ui, (area,), needs="file"):
                 a.declared_button(b, holder)
             self.strips += panels.build_strips(a, area, holder)
+        dpg.delete_item("editor_fields", children_only=True)
+        self.strips += panels.build_strips(a, "editor_fields", "editor_fields")
         dpg.delete_item("ext_ai_tools", children_only=True)
         for b in schema.buttons_for(a.module_ui, ("ai_tools",), needs="file"):
             with dpg.group(horizontal=True, parent="ext_ai_tools"):
@@ -132,7 +131,6 @@ class ControlsPane:
                 with dpg.child_window(border=False) as box:
                     pass
             self.panel_views[tag] = panels.PanelView(a, spec, box, with_file=True, width=300)
-        dpg.configure_item("album_pick", items=[x["name"] for x in a.albums])
         a.bg(lambda: a.client.get("/api/ai/actions"), self.set_ai_groups, lambda e: None)
 
     def set_ai_groups(self, d):
@@ -157,42 +155,10 @@ class ControlsPane:
         dpg.configure_item("flag_banner", show=bool(flag))
         if flag:
             dpg.set_value("flag_banner", "Flagged: " + str((flag or {}).get("reason") or "for deletion"))
-        self.refresh_albums()
         self.render_regions()
         self.close_region_editor()
-        dpg.set_value("status_text", "Ready")
+        dpg.set_value("status_text", schema.t("editor.ready", "Ready."))
         a.viewer.redraw()
-
-    def refresh_albums(self):
-        """! @brief The open file's album chips and the picker's albums (albums.js: /api/albums/of)."""
-        a = self.app
-        key = a.current
-        if not key:
-            return
-
-        def done(d):
-            if a.current == key and d.get("success", True):
-                self.render_albums(d.get("albums") or [])
-                dpg.configure_item("album_pick", items=d.get("all") or [])
-        a.bg(lambda: a.client.post("/api/albums/of", {"filename": key}), done, lambda e: None)
-
-    def render_albums(self, names):
-        dpg.delete_item("album_chips", children_only=True)
-        for n in names:
-            dpg.add_button(label=n + "  x", small=True, parent="album_chips",
-                           callback=lambda s, _, u=n: self.remove_from_album(u))
-
-    def add_to_album(self):
-        a, name = self.app, dpg.get_value("album_pick")
-        if a.current and name:
-            a.post("/api/albums/add", {"album": name, "files": [a.current]}, label="add to album",
-                   then=lambda r: self.refresh_albums())
-
-    def remove_from_album(self, name):
-        a = self.app
-        if a.current:
-            a.post("/api/albums/remove", {"album": name, "files": [a.current]}, label="remove from album",
-                   then=lambda r: self.refresh_albums())
 
     def delete_current(self):
         a = self.app

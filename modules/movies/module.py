@@ -42,7 +42,7 @@ from . import editor, identify_pipeline, movie_import
 MANIFEST = {
     "id":          "movies",
     "name":        "Movies",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Movie library with posters, fanart, .nfo metadata and subtitles; Movies tab.",
     "core":        False,
     "requires":    ["video_metadata"],

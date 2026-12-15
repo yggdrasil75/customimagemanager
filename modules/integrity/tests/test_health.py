@@ -393,44 +393,10 @@ def test_a_jxl_fixed_through_its_sidecar_is_not_wrong_again():
     # a JPEG's own tags are writable: a sidecar never hides them
     jpg = {"a.jpg": jxl["a.jxl"], "a.xmp": fixed["a.xmp"]}
     assert len(meta_check.find_wrong(jpg, w, h)) == 2
-
-
-@needs_exiv2
-def test_thumbnail_tags_are_ignored_and_main_tags_fixed(tmp_path):
-    # the reported case: IFD0 says 3600, the Exif sub-IFD 1920, the thumbnail IFD 0
-    fp = _jpeg_with_tags(tmp_path / "a.jpg", (1920, 1080),
-                         exif={"Exif.Image.ImageWidth": 3600, "Exif.Image.ImageLength": 2400,
-                               "Exif.Photo.PixelXDimension": 1920, "Exif.Photo.PixelYDimension": 1080,
-                               "Exif.Thumbnail.ImageWidth": 0, "Exif.Thumbnail.ImageLength": 0},
-                         xmp={"Xmp.tiff.ImageWidth": 128})
-    wh = meta_check.pixel_size(fp)
-    wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), *wh)
-    assert sorted(x["key"] for x in wrong) == ["Exif.Image.ImageLength", "Exif.Image.ImageWidth",
-                                              "Xmp.tiff.ImageWidth"]
-    assert "EXIF ImageWidth=3600" in meta_check.describe(wrong, *wh, base=fp)
-    assert meta_check.fix(fp, wrong) == ""
-    assert meta_check.find_wrong(meta_check.read_size_tags(fp), *wh) == []
-    import pyexiv2
-    with pyexiv2.Image(fp) as img:
-        assert img.read_exif()["Exif.Thumbnail.ImageWidth"] == "0"    # thumbnail left alone
-    from PIL import Image
-    with Image.open(fp) as im:
-        assert im.size == (1920, 1080)                                 # pixels untouched
-
-
-@needs_exiv2
-def test_wrong_tags_in_a_sidecar_are_fixed_there(tmp_path):
-    fp = _jpeg_with_tags(tmp_path / "b.jpg", (640, 480))
-    side = tmp_path / "b.xmp"
-    from modules.metadata import exif_export
-    side.write_text(exif_export._EMPTY_XMP, encoding="utf-8")
-    import pyexiv2
-    with pyexiv2.Image(str(side)) as img:
-        img.modify_xmp({"Xmp.exif.PixelXDimension": "64", "Xmp.exif.PixelYDimension": "48"})
-    wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), 640, 480)
-    assert {x["holder"] for x in wrong} == {str(side)}
-    assert meta_check.fix(fp, wrong) == ""
-    assert meta_check.find_wrong(meta_check.read_size_tags(fp), 640, 480) == []
+    # an XMP size property the file embeds is shadowed by the sidecar's (read first)
+    emb = {"a.jpg": {"Xmp.tiff.ImageWidth": 128}, "a.xmp": {"Xmp.tiff.ImageWidth": 1280}}
+    assert meta_check.find_wrong(emb, w, h) == []
+    assert len(meta_check.find_wrong({"a.jpg": emb["a.jpg"]}, w, h)) == 1
 
 
 def _place(rel, src):
@@ -438,6 +404,128 @@ def _place(rel, src):
     os.makedirs(os.path.dirname(fp), exist_ok=True)
     shutil.copy(src, fp)
     return fp
+
+
+def _drop(host, rel, fp):
+    """! @brief Forget a test file: its rows and its folder in the test library."""
+    d = host.db()
+    for t in ("files", "meta_issues", "meta_seen", "corrupt_seen", "corrupt_files"):
+        d.execute(f"DELETE FROM {t} WHERE rel_path=?", (rel,))
+    d.commit()
+    shutil.rmtree(os.path.dirname(fp), ignore_errors=True)
+
+
+@needs_exiv2
+def test_thumbnail_tags_are_ignored_and_main_tags_fixed(host, tmp_path):
+    # the reported case: IFD0 says 3600, the Exif sub-IFD 1920, the thumbnail IFD 0
+    rel = "cf_meta_thumb/a.jpg"
+    fp = _place(rel, _jpeg_with_tags(tmp_path / "a.jpg", (1920, 1080),
+                                     exif={"Exif.Image.ImageWidth": 3600, "Exif.Image.ImageLength": 2400,
+                                           "Exif.Photo.PixelXDimension": 1920,
+                                           "Exif.Photo.PixelYDimension": 1080,
+                                           "Exif.Thumbnail.ImageWidth": 0, "Exif.Thumbnail.ImageLength": 0},
+                                     xmp={"Xmp.tiff.ImageWidth": 128}))
+    try:
+        host.core.index_file(rel, force=True)
+        wh = meta_check.pixel_size(fp)
+        wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), *wh)
+        assert sorted(x["key"] for x in wrong) == ["Exif.Image.ImageLength", "Exif.Image.ImageWidth",
+                                                  "Xmp.tiff.ImageWidth"]
+        assert "EXIF ImageWidth=3600" in meta_check.describe(wrong, *wh, base=fp)
+        assert meta_check.fix(fp, wrong) == ""
+        assert meta_check.find_wrong(meta_check.read_size_tags(fp), *wh) == []
+        import pyexiv2
+        with pyexiv2.Image(fp) as img:
+            exif = img.read_exif()
+        assert exif["Exif.Thumbnail.ImageWidth"] == "0"                  # thumbnail left alone
+        assert (exif["Exif.Image.ImageWidth"], exif["Exif.Image.ImageLength"]) == ("1920", "1080")
+        from PIL import Image
+        with Image.open(fp) as im:
+            assert im.size == (1920, 1080)                                 # pixels untouched
+    finally:
+        _drop(host, rel, fp)
+
+
+@needs_exiv2
+def test_wrong_tags_in_a_sidecar_are_fixed_there(host, tmp_path):
+    rel = "cf_meta_side/b.jpg"
+    fp = _place(rel, _jpeg_with_tags(tmp_path / "b.jpg", (640, 480)))
+    side = os.path.splitext(fp)[0] + ".xmp"
+    try:
+        host.core.index_file(rel, force=True)
+        from modules.metadata import exif_export
+        if not os.path.exists(side):
+            with open(side, "w", encoding="utf-8") as fh:
+                fh.write(exif_export._EMPTY_XMP)
+        import pyexiv2
+        with pyexiv2.Image(side) as img:          # another tool left a wrong size there
+            img.modify_xmp({"Xmp.exif.PixelXDimension": "64", "Xmp.exif.PixelYDimension": "48"})
+        wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), 640, 480)
+        assert {x["holder"] for x in wrong} == {side}
+        assert meta_check.fix(fp, wrong) == ""
+        assert meta_check.find_wrong(meta_check.read_size_tags(fp), 640, 480) == []
+        with pyexiv2.Image(side) as img:
+            got = img.read_xmp()
+        assert (got["Xmp.exif.PixelXDimension"], got["Xmp.exif.PixelYDimension"]) == ("640", "480")
+        with pyexiv2.Image(fp) as img:            # the file gained no tags of its own
+            assert "Exif.Photo.PixelXDimension" not in (img.read_exif() or {})
+    finally:
+        _drop(host, rel, fp)
+
+
+@needs_exiv2
+def test_wrong_tags_in_an_exv_sidecar_are_fixed_there(host, tmp_path):
+    """! @brief A wrong size held in an exiv2 .exv sidecar, EXIF or
+    XMP, is corrected there by the metadata package's writers, so the check does not keep
+    reporting it."""
+    pyexiv2 = meta_check.pyexiv2
+    rel = "cf_meta_exv/e.jpg"
+    fp = _place(rel, _jpeg_with_tags(tmp_path / "e.jpg", (640, 480)))
+    exv = os.path.splitext(fp)[0] + ".exv"
+    try:
+        host.core.index_file(rel, force=True)
+        with open(exv, "wb") as fh:
+            fh.write(b"\xff\x01Exiv2\xff\xd9")         # an empty .exv
+        with pyexiv2.Image(exv) as img:
+            img.modify_exif({"Exif.Photo.PixelXDimension": "64", "Exif.Photo.PixelYDimension": "48"})
+            img.modify_xmp({"Xmp.tiff.ImageWidth": "64"})
+        wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), 640, 480)
+        assert {(x["holder"], x["key"]) for x in wrong} == {
+            (exv, "Exif.Photo.PixelXDimension"), (exv, "Exif.Photo.PixelYDimension"),
+            (exv, "Xmp.tiff.ImageWidth")}
+        assert meta_check.fix(fp, wrong) == ""
+        assert meta_check.find_wrong(meta_check.read_size_tags(fp), 640, 480) == []
+        with pyexiv2.Image(exv) as img:
+            assert img.read_xmp()["Xmp.tiff.ImageWidth"] == "640"
+            assert img.read_exif()["Exif.Photo.PixelXDimension"] == "640"
+    finally:
+        _drop(host, rel, fp)
+
+
+@needs_exiv2
+def test_fix_writes_through_update_file_only(host, tmp_path, monkeypatch):
+    # the one write path: fix() hands the corrected values to update_file, and the
+    # metadata package refuses a size tag that does not match the pixels
+    rel = "cf_meta_path/c.jpg"
+    fp = _place(rel, _jpeg_with_tags(tmp_path / "c.jpg", (320, 200),
+                                     exif={"Exif.Image.ImageWidth": 32, "Exif.Image.ImageLength": 20}))
+    calls = []
+    real = meta_check._update_file
+    try:
+        host.core.index_file(rel, force=True)
+        monkeypatch.setattr(meta_check, "_update_file",
+                            lambda *a, **kw: calls.append((a, kw)) or real(*a, **kw))
+        wrong = meta_check.find_wrong(meta_check.read_size_tags(fp), 320, 200)
+        assert meta_check.fix(fp, wrong) == ""
+        assert calls == [((fp,), {"exif": {"ImageWidth": 320, "ImageHeight": 200}, "xmp": None,
+                                  "history": False})]
+        bad = host.update_file(rel, exif={"ImageWidth": 999}, xmp={"Xmp.tiff.ImageWidth": "999"},
+                               history=False)
+        assert [x["reason"] for x in bad["exif"]["skipped"]] == ["read-only"]
+        assert [x["reason"] for x in bad["xmp"]["skipped"]] == ["read-only"]
+        assert meta_check.find_wrong(meta_check.read_size_tags(fp), 320, 200) == []
+    finally:
+        _drop(host, rel, fp)
 
 
 @needs_exiv2

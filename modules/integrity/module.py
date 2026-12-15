@@ -27,11 +27,12 @@ from . import checks, health
 MANIFEST = {
     "id":          "integrity",
     "name":        "Integrity checks",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Background checks for missing, changed and corrupted files, wrong size metadata"
                    " and broken sidecars. Findings show in Review.",
     "core":        False,
     "requires":    [],
+    "after":       ["books", "notifications", "tagging"],
     "pip":         [],
     # PDF books' damage check (page by page); without it PDFs are not checked
     "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz"],
@@ -459,6 +460,7 @@ def register(host):
             where = "gone"
         else:
             members = [fp] + (own_sidecars(fp) if row is not None else [])
+            host.emit("file.before_trash", rel_path=rel, abs_path=fp, members=members)
             claimed = any(host.emit("file.trash", rel_path=rel, abs_path=fp, members=list(members)))
             where = "trash" if claimed else quarantine(rel, members)
             if row is not None:
@@ -1602,7 +1604,7 @@ def register(host):
         rel = str(request.args.get("rel_path") or "").strip()
         fp = host.safe_path(host.media_dir, rel) if rel else None
         if not fp or not os.path.isfile(fp):
-            return jsonify({"success": False, "error": "not found"}), 404
+            return jsonify({"success": False, "error": core.t("errors.not_found", None)}), 404
         return jsonify({"success": True, "candidates": find_owner(rel)})
 
     def api_attach():
@@ -1614,13 +1616,12 @@ def register(host):
         fp = host.safe_path(host.media_dir, rel) if rel else None
         tfp = host.safe_path(host.media_dir, target) if target else None
         if not fp or not os.path.isfile(fp) or not fp.lower().endswith(".xmp"):
-            return jsonify({"success": False, "error": "no such sidecar"}), 404
+            return jsonify({"success": False, "error": tr("msg.no_such_sidecar")}), 404
         if not tfp or not os.path.isfile(tfp) or files_row(target) is None:
-            return jsonify({"success": False, "error": "the file is not in the library"}), 404
+            return jsonify({"success": False, "error": tr("msg.not_in_library")}), 404
         dest = checks.sidecar_path(tfp)
         if os.path.exists(dest):
-            return jsonify({"success": False, "error": "%s already has a sidecar"
-                            % os.path.basename(target)}), 409
+            return jsonify({"success": False, "error": tr("msg.has_sidecar", name=os.path.basename(target))}), 409
         try:
             shutil.move(fp, dest)
         except OSError as e:
@@ -1661,11 +1662,10 @@ def register(host):
         body = request.get_json(silent=True) or {}
         folder = str(body.get("folder") or "").strip().strip("/")
         if folder and not host.safe_path(host.media_dir, folder):
-            return jsonify({"success": False, "error": "bad folder"}), 400
+            return jsonify({"success": False, "error": core.t("errors.folder_not_found", None)}), 400
         s = locked_scan(folder, min_age=WALK_MIN_AGE)
         if s is None:
-            return jsonify({"success": False, "error": "an integrity pass is still running; "
-                            "try again shortly"}), 409
+            return jsonify({"success": False, "error": tr("msg.pass_running")}), 409
         return jsonify({"success": True, "adopted": s.get("adopted", 0), "invalid": s.get("invalid", 0),
                         "auto_purged": s.get("auto_purged", 0), "recent": s.get("recent", [])})
 
@@ -1695,16 +1695,14 @@ def register(host):
 
         def when(t):
             """! @brief An epoch as local date and time, or "never"."""
-            return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
-        rows = [{"label": "Open issues",
-                 "value": ", ".join("%d %s" % (c[k], k) for k in checks.KINDS if c.get(k)) or "none"},
-                {"label": "Last quick check", "value": when(st["cheap_finished"])},
-                {"label": "Adopted from disk",
-                 "value": "%d (indexed in place: files put in the media folder outside the app)"
-                          % walk_status()["adopted_total"]},
-                {"label": "Last deep check", "value": when(st["deep_finished"])}]
-        return {"id": "integrity", "title": "Integrity checks",
-                "description": "Details in Settings -> Integrity checks.", "rows": rows}
+            return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else tr("status.never")
+        rows = [{"label": tr("info.open_issues"),
+                 "value": ", ".join("%d %s" % (c[k], k) for k in checks.KINDS if c.get(k)) or tr("status.none")},
+                {"label": tr("info.last_quick"), "value": when(st["cheap_finished"])},
+                {"label": tr("info.adopted"), "value": tr("info.adopted_n", n=walk_status()["adopted_total"])},
+                {"label": tr("info.last_deep"), "value": when(st["deep_finished"])}]
+        return {"id": "integrity", "title": tr("module.name"), "description": tr("info.details"), "rows": rows,
+                "feature": FEATURE}
     host.on("info.sections", _info_section)
 
     host.provide_service("integrity", {"plan_tick": checks.plan_tick, "check_cheap": check_cheap,

@@ -29,12 +29,11 @@ from . import tags as T
 MANIFEST = {
     "id":          "tagging",
     "name":        "Tags",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Tags with namespaces and hierarchies, kept in each file's mwg-kw keyword tree: "
                    "the tag box, bulk tagging, suggestions, tag search, the tag browser and Settings -> Tags.",
     "core":        False,
     "requires":    ["metadata"],
-    "after":       ["music_metadata", "video_metadata", "comic_metadata", "book_metadata"],
     "pip":         [],
     "assets":      ["tagging.js", "tagging.css", "tag_browser.js", "tag_browser.css"],
 }

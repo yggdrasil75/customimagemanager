@@ -73,12 +73,12 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "family_share",
     "name":        "Peer share",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Share folders, albums and tags with other instances and paired devices. End-to-"
                    "end encrypted.",
     "core":        False,
     "requires":    [],
-    "after":       ["transport"],   # its exempt() is there when this registers
+    "after":       ["transport", "albums", "model_share", "tagging"],
     "pip":         ["requests", "cryptography"],
     "pip_optional": ["qrcode"],   # "Code for the app" as a QR the phone scans
     "assets":      ["family_share.js", "family_devices.js", "family_share.css"],
@@ -466,14 +466,11 @@ def register(host):
                 return paths, True
             return None, False
 
-    def _tags():
-        """! @brief The tagging service (rules and packets read tags through it; a sharing
-        verdict must not depend on who asks), or None while the module is off."""
-        return host.get_service("tagging")
-
+    # Rules and packets read tags through the tagging service, not the feature: a sharing
+    # verdict must not depend on who asks. With albums off album rules match nothing.
     def run_plan(paths=None):
-        db = host.db()
-        res = _write(lambda: sc.plan(db, _cfg(), None if paths is None else sorted(paths), _tags()))
+        db, tg, als = host.db(), host.get_service("tagging"), host.get_service("albums")
+        res = _write(lambda: sc.plan(db, _cfg(), None if paths is None else sorted(paths), tg, als))
         _last_plan["t"] = time.time(); _last_plan["result"] = res
         if res.get("new") or res.get("changed") or res.get("revoke"):
             log.info(f"family_share plan: {res}")
@@ -671,12 +668,8 @@ def register(host):
         if not share_regions:
             drop.append("Xmp.mwg-rs.*")
         md = host.get_service("metadata")
-        meta = {"tags": list(facts.tags), "albums": albums}
-        if md is not None and getattr(md, "export_sidecar", None):
-            meta["sidecar"] = md.export_sidecar(fp, drop)
-        ds = getattr(md, "description", None)
-        if ds is not None:
-            meta["description"] = ds.get(facts.rel_path)
+        meta = {"tags": list(facts.tags), "albums": albums,
+                "sidecar": md.export_sidecar(fp, drop), "description": md.description.get(facts.rel_path)}
         if share_regions:
             try:
                 meta["regions"] = core.read_metadata(fp).get("regions") or []
@@ -691,11 +684,11 @@ def register(host):
         if not peer or not peer.get("enabled"):
             return
         fp = host.safe_path(host.media_dir, rel)
-        tags = _tags()
-        facts = sc.facts_for(db, rel, tags)
+        tags = host.get_service("tagging")
+        facts = sc.facts_for(db, rel, tags, host.get_service("albums"))
         if not fp or not os.path.exists(fp) or facts is None:
             _del_row(rel, pid); return
-        want = sc.desired(db, _cfg(), [rel], tags).get((rel, pid))
+        want = sc.desired(db, _cfg(), [rel], tags, host.get_service("albums")).get((rel, pid))
         if want is None:                  # the answer changed since it was queued
             if job.get("sha") and _cfg().get("revoke_on_unshare", True):
                 _set_row(rel, pid, status="revoke", attempts=0, error="")
@@ -822,14 +815,13 @@ def register(host):
         """! @brief The sender's sidecar becomes this copy's, exactly, but for what stays
         this library's own (KEEP_LOCAL: its albums, module data, the file's identity);
         the received-from tag is added back after."""
-        md = host.get_service("metadata")
-        if not sidecar or md is None or not getattr(md, "import_sidecar", None):
+        if not sidecar:
             return
-        res = md.import_sidecar(rel_path, sidecar, keep=KEEP_LOCAL)
+        res = host.get_service("metadata").import_sidecar(rel_path, sidecar, keep=KEEP_LOCAL)
         if not res.get("success"):
             log.warning(f"family_share: sidecar of {rel_path}: {res.get('error')}")
             return
-        tg = _tags()
+        tg = host.get_service("tagging")
         if rtag and tg is not None:
             tg.add(rel_path, [{"tag": rtag, "confirmed": True}])
 
@@ -849,12 +841,10 @@ def register(host):
                 _retire_copy(pid, str(old_sha), rel_path)
             except Exception as e:
                 log.error(f"family_share: retiring {old_sha} for {rel_path}: {e}")
-        if albums:
+        als = host.get_service("albums")
+        if als is not None and albums:
             try:
-                cur = core.file_albums(rel_path)
-                new = cur + [a for a in albums if a not in cur]
-                if new != cur:
-                    core.set_file_albums(rel_path, new)
+                if als.add_names(rel_path, albums):
                     core.index_file(rel_path, force=True)
             except Exception as e:
                 log.error(f"family_share: albums on {rel_path}: {e}")
@@ -1054,17 +1044,16 @@ def register(host):
         if not ofp or not nfp or not os.path.exists(ofp) or not os.path.exists(nfp):
             return
         old = core.read_metadata(ofp); new = core.read_metadata(nfp)
-        albums = core.file_albums(new_rel)
-        albums += [a for a in core.file_albums(old_rel) if a not in albums]
-        merged = {"albums": albums,
-                  "regions": new.get("regions") or old.get("regions") or []}
-        ds = getattr(host.get_service("metadata"), "description", None)
-        if ds is not None:                    # the new copy's caption, else the old one's
-            merged["description"] = ds.read(new_rel) or ds.read(old_rel)
+        merged = {"regions": new.get("regions") or old.get("regions") or []}
+        ds = host.get_service("metadata").description     # the new copy's caption, else the old one's
+        merged["description"] = ds.read(new_rel) or ds.read(old_rel)
         if new.get("flag") or old.get("flag"):
             merged["flag"] = new.get("flag") or old.get("flag")
         core.update_file(nfp, set=merged, meta=new)
-        tg = _tags()
+        als = host.get_service("albums")
+        if als is not None:                   # the old copy's albums join the new one's
+            als.add_names(new_rel, als.names(old_rel))
+        tg = host.get_service("tagging")
         if tg is not None:                    # the old copy's tags join the new one's
             res = tg.add(new_rel, tg.get(old_rel))
             if not res.get("success"):
@@ -1145,9 +1134,11 @@ def register(host):
                 # Metadata update in place: never touch albums we didn't get.
                 try:
                     core.update_file(fp, set={"description": ingest_meta["description"],
-                                              "regions": ingest_meta["regions"]},
-                                     add={"albums": list(albums)} if albums else None)
-                    tg = _tags()
+                                              "regions": ingest_meta["regions"]})
+                    als = host.get_service("albums")
+                    if als is not None and albums:
+                        als.add_names(row["rel_path"], albums)
+                    tg = host.get_service("tagging")
                     if tg is not None:
                         res = tg.set(row["rel_path"], tags)
                         if not res.get("success"):
@@ -1996,7 +1987,8 @@ def register(host):
         received = db.execute("SELECT COUNT(*) c FROM fs_received WHERE rel_path<>''").fetchone()["c"]
         folders = sorted({os.path.dirname(r["rel_path"]) for r in
                           db.execute("SELECT DISTINCT rel_path FROM files").fetchall()} - {""})
-        albums = [r["name"] for r in db.execute("SELECT name FROM albums ORDER BY name").fetchall()]
+        als = host.get_service("albums")
+        albums = als.all_names() if als is not None else []
         opts = {k: _cfg().get(k) for k in (
             "family_share_name", "family_share_my_url", "family_share_incoming_folder", "family_share_outbound",
             "family_share_inbound", "revoke_on_unshare", "revoke_on_delete", "honor_revoke",
@@ -2353,7 +2345,8 @@ def register(host):
                    feature=DEVICES_FEATURE, level="write")
     # front ends pair a device for the encrypted link through these (the desktop app's
     # Server > Pair this app); they know the service, not this module
-    host.offer_client_service("device_pairing", save_url="/api/family_share/devices/save",
+    host.offer_client_service("device_pairing", feature="settings." + DEVICES_TAB,
+                              save_url="/api/family_share/devices/save",
                               key_url="/api/family_share/devices/key")
 
     # -- quick pairing (pairing.py): a small QR, then the same words on both screens ----
@@ -2594,7 +2587,7 @@ def register(host):
     def api_rule_save():
         d = request.get_json(silent=True) or {}
         try:
-            r = sc.norm_rule(d, _tags())
+            r = sc.norm_rule(d, host.get_service("tagging"))
         except (ValueError, TypeError) as e:
             return jsonify({"ok": False, "error": str(e)}), 400
         known = {p["id"] for p in sc.load_peers(host.db(), enabled_only=False)}
@@ -2635,8 +2628,9 @@ def register(host):
     def api_preview():
         pid = int(request.args.get("peer_id") or 0)
         limit = max(1, min(5000, int(request.args.get("limit") or 500)))
-        rows = sc.preview(host.db(), _cfg(), pid, limit, tags=_tags())
-        total = sum(1 for k in sc.desired(host.db(), _cfg(), tags=_tags()) if k[1] == pid) \
+        tg, als = host.get_service("tagging"), host.get_service("albums")
+        rows = sc.preview(host.db(), _cfg(), pid, limit, tags=tg, albums=als)
+        total = sum(1 for k in sc.desired(host.db(), _cfg(), tags=tg, albums=als) if k[1] == pid) \
             if len(rows) >= limit else len(rows)
         return jsonify({"ok": True, "peer_id": pid, "files": rows, "total": total})
     host.add_route("/api/family_share/preview", api_preview, feature=FEATURE)
@@ -2644,8 +2638,8 @@ def register(host):
     def api_file():
         rel = request.args.get("rel_path") or ""
         db = host.db()
-        tags = _tags()
-        facts = sc.facts_for(db, rel, tags)
+        tags = host.get_service("tagging")
+        facts = sc.facts_for(db, rel, tags, host.get_service("albums"))
         if facts is None:
             return jsonify({"ok": True, "peers": [], "received_from": None})
         peers = sc.load_peers(db, enabled_only=False)
@@ -2719,8 +2713,9 @@ def register(host):
 
     host.provide_service("family_share", {"mark_dirty": mark_dirty, "plan": run_plan,
                                           "claim": _claim, "handle": _handle,
-                                          "desired": lambda paths=None: sc.desired(host.db(), _cfg(), paths,
-                                                                                   _tags()),
+                                          "desired": lambda paths=None: sc.desired(
+                                              host.db(), _cfg(), paths, host.get_service("tagging"),
+                                              host.get_service("albums")),
                                           "private_key": _my_priv, "devices": _paired_devices,
                                           "peers": _paired_peers})
     log.info("family_share registered")

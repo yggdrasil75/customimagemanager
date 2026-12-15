@@ -197,9 +197,10 @@ class Tagging:
                 updated += 1
         return {"success": not errors, "updated": updated, "errors": errors}
 
-    def leaves(self, rel):
-        """! @brief The confirmed tags' leaf texts of a file."""
-        return T.leaves(self.read(rel))
+    def leaves(self, rel, suggestions=False):
+        """! @brief The leaf texts (each tag's last level) of a file's confirmed tags, and of
+        its suggestions too with `suggestions`."""
+        return T.leaves(self.read(rel), suggestions)
 
     def count_unconfirmed(self, rel_or_tags):
         """! @brief How many suggestions a file (a rel path of an existing file) or a tag

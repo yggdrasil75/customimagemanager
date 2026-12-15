@@ -9,9 +9,9 @@
     <span id="comic_pageinfo" class="text-xs text-gray-400"></span>
     <div class="ml-auto flex gap-2 items-center">
       <span data-ext-area="comic_tools" class="contents"></span>
-      <button onclick="comicPipeline()" data-feature="ai.smarttag" data-comic-kind="folder"
+      <button onclick="comicPipeline()" data-feature="ai.smarttag" data-write-gate="ai.smarttag" data-comic-kind="folder"
         class="text-xs bg-sky-600 hover:bg-sky-500 px-3 py-1 rounded font-bold">{{ t('comics.ui.smart_tag') }}</button>
-      <button onclick="comicBoxAll()" data-feature="ai.autotag" data-comic-kind="folder"
+      <button onclick="comicBoxAll()" data-feature="ai.autotag" data-write-gate="ai.autotag" data-comic-kind="folder"
         class="text-xs bg-sky-700 hover:bg-sky-600 px-3 py-1 rounded font-bold">{{ t('comics.ui.box_all') }}</button>
     </div>
   </div>

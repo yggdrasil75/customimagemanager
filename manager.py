@@ -5,7 +5,7 @@ Host (modules/host.py).
 """
 
 from types import SimpleNamespace
-import base64, re, xml.sax.saxutils as saxutils
+import base64, re
 import tempfile, io, time, random, json, threading
 import os, sys, glob, subprocess, shutil, errno, numpy as np
 from optional_deps import optional_import
@@ -16,7 +16,6 @@ import modules
 from modules import registry as module_registry
 modules.config.declare("install", default={}, owner="core")
 cv2, _HAVE_CV2 = optional_import("cv2")
-pyexiv2, _HAVE_PYEXIV2 = optional_import("pyexiv2")
 import hashlib, sqlite3, uuid, functools
 import urllib.request, urllib.parse
 import atexit
@@ -54,10 +53,6 @@ def _read_bytes_loose(path):
     except OSError:
         return None
 
-def _read_text_loose(path, encoding="utf-8", errors="replace"):
-    data = _read_bytes_loose(path)
-    return None if data is None else data.decode(encoding, errors)
-
 import auth as _auth
 import features
 import capabilities
@@ -65,6 +60,7 @@ import exif_import, exif_export
 import xmp_import, xmp_export
 import iptc_import
 import mwg_fields
+from modules.metadata import sidecar as metadata_sidecar
 try:
     import rawpy
 except Exception:
@@ -98,7 +94,6 @@ shutil.rmtree(os.path.join(MEDIA_DIR, ".thumbs"), ignore_errors=True)  # old loo
 os.makedirs("logs",     exist_ok=True)
 
 from cimlogger import access_logger, audit, training_logger as cimlogger_training_logger
-import xml.etree.ElementTree as ET
 
 state = {
     "classes": ["object"], "available_models": [],
@@ -741,29 +736,6 @@ def _init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_raws_derived ON raws(derived_rel);
 
-        -- -- Albums ----------------------------------------------------------
-        -- Album-level metadata that has nowhere to live inside an image file
-        -- (cover choice, description, creation time). Membership itself is NOT
-        -- authoritative here: it is rebuilt from each file's XMP
-        -- mwg-coll:Collections on scan, so the sidecars remain the portable
-        -- source of truth and nothing breaks when the library moves machines.
-        CREATE TABLE IF NOT EXISTS albums (
-            name        TEXT PRIMARY KEY,
-            description TEXT DEFAULT '',
-            cover       TEXT DEFAULT '',
-            created     REAL
-        );
-        -- Denormalised membership index. An image may appear in many rows here
-        -- (many-to-many). Rebuilt from XMP; safe to drop and regenerate.
-        CREATE TABLE IF NOT EXISTS album_members (
-            album    TEXT NOT NULL,
-            rel_path TEXT NOT NULL,
-            added    REAL,
-            PRIMARY KEY (album, rel_path)
-        );
-        CREATE INDEX IF NOT EXISTS idx_album_members_album ON album_members(album);
-        CREATE INDEX IF NOT EXISTS idx_album_members_file  ON album_members(rel_path);
-
         -- Facts about this DB itself: last_launch (the launch that last opened
         -- it, compared with <media>/.cim/last_launch to spot a restored or
         -- recreated DB), dirty_reason, last_sync.
@@ -819,15 +791,6 @@ def _init_db():
         "ALTER TABLE files ADD COLUMN alt_of TEXT DEFAULT ''",
         # PRISM PageCount (written for comics)
         "ALTER TABLE files ADD COLUMN page_count INTEGER DEFAULT NULL",
-        # JSON list of album names; a cache of the sidecar's mwg-coll:Collections
-        "ALTER TABLE files ADD COLUMN albums TEXT DEFAULT '[]'",
-        "ALTER TABLE albums ADD COLUMN description TEXT DEFAULT ''",
-        "ALTER TABLE albums ADD COLUMN cover TEXT DEFAULT ''",
-        "ALTER TABLE albums ADD COLUMN created REAL",
-        # the album's grid order: a sort token ("taken", "-added", "manual", ...; '' = path)
-        "ALTER TABLE albums ADD COLUMN sort TEXT DEFAULT ''",
-        # manual album order (sort "manual"); mirrored from the member's cim:Data album_positions
-        "ALTER TABLE album_members ADD COLUMN position INTEGER DEFAULT NULL",
         # Capture dates as YYYY-MM-DD (plus *_epoch), resolved by _resolve_dates from
         # every date field in EXIF / IPTC / XMP and the file times, bucketed by the
         # field name: d_actual (plain date), d_original, d_capture, d_digitized (also
@@ -978,20 +941,10 @@ def _free_store_path(store_path: str) -> str:
             return cand
     return f"{base}_{uuid.uuid4().hex[:12]}{ext}"
 
-def _merge_albums(rel_path, albums):
-    """! @brief Add albums from upload metadata to a library file (never removes)."""
-    albums = [str(a).strip() for a in (albums or []) if str(a).strip()]
-    if not albums:
-        return False
-    cur = _file_albums(rel_path)
-    new = cur + [a for a in albums if a not in cur]
-    if new == cur:
-        return False
-    return _set_file_albums(rel_path, new)
-
 def _merge_into_existing(rel_path, meta):
     """! @brief Apply an upload's metadata to the file that already holds the same bytes;
-    its tags go to the tagging service (skipped while tagging is off).
+    its tags go to the tagging service, its albums to the albums service (each skipped
+    while its module is off).
     @return True when the file's metadata changed.
     """
     fp = get_safe_path(MEDIA_DIR, rel_path)
@@ -1039,11 +992,13 @@ def _merge_into_existing(rel_path, meta):
                 changed = True
         except Exception as e:
             access_logger.error(f"dup merge: {what} patch failed for {rel_path}: {e}")
-    try:
-        if _merge_albums(rel_path, meta.get("albums")):
-            changed = True
-    except Exception as e:
-        access_logger.error(f"dup merge: albums failed for {rel_path}: {e}")
+    als = module_host.get_service("albums")
+    if als is not None and meta.get("albums"):
+        try:
+            if als.add_names(rel_path, meta["albums"]):
+                changed = True
+        except Exception as e:
+            access_logger.error(f"dup merge: albums failed for {rel_path}: {e}")
     return changed
 
 def _form_metadata(rel_path=""):
@@ -1221,9 +1176,7 @@ def _raw_name_for_image(rel_path):
     except Exception:
         pass
     try:
-        xmp = xmp_import.resolve_xmp(fp)[0] or {}
-        name = xmp.get("Xmp.crs.RawFileName") or xmp.get("Xmp.crd.RawFileName")
-        return (str(name).strip() or None) if name else None
+        return xmp_import.raw_file_name(fp)
     except Exception:
         return None
 
@@ -1305,8 +1258,7 @@ def _purge_file_everywhere(rel_path):
     """
     db = _db()
     for sql in ("DELETE FROM files         WHERE rel_path=?",
-                "DELETE FROM file_history  WHERE rel_path=?",
-                "DELETE FROM album_members WHERE rel_path=?"):
+                "DELETE FROM file_history  WHERE rel_path=?"):
         try:
             db.execute(sql, (rel_path,))
         except Exception as e:
@@ -1459,9 +1411,11 @@ def _parse_search(search: str) -> tuple[str, list, list, list]:
             text.append(tok)
     return ' '.join(text).strip(), where, params, structured
 
-def _files_where(search: str, folder: str = '', album: str = '', recursive: bool | None = None):
+def _files_where(search: str, folder: str = '', scope: str = '', recursive: bool | None = None):
     """! @brief The WHERE for a gallery query (tokens, gallery filters, access policies,
-    album, folder, free text).
+    the listing scope, folder, free text).
+    @param scope      the value of the listing scope a module owns (an album name: see
+                      host.register_listing_scope); '' for none.
     @param recursive  the folder scope includes subfolders; None = the request's
                       `recursive=1` (so module routes forwarding it follow too).
     @return (where_sql, params, text, structured).
@@ -1476,10 +1430,10 @@ def _files_where(search: str, folder: str = '', album: str = '', recursive: bool
     vclauses, vp = module_host.files_clause("rel_path")  # access policies
     clauses += vclauses
     p += vp
-    if album:
-        clauses.append(
-            "rel_path IN (SELECT rel_path FROM album_members WHERE album=?)")
-        p.append(album)
+    if scope:
+        ssql, sp = module_host.scope_clause(scope)
+        clauses.append(ssql)
+        p += list(sp)
     fclauses, fp = _folder_scope_clause("rel_path", folder, recursive)
     clauses += fclauses
     p += fp
@@ -1732,27 +1686,28 @@ def _provider_results(search, text, folder, filters, spec, fresh=True) -> list:
 
 
 def _query_files(search: str, offset: int, limit: int,
-                 folder: str = '', album: str = '') -> tuple[list, int]:
+                 folder: str = '', scope: str = '') -> tuple[list, int]:
     """! @brief One gallery page: images and module results (books, comics: one tile
     each) interleaved in the query's order.
     Module results sort by path, or by the value they give for each `sort:` key in
     entry["sort"] (missing = NULL, like a file without one).
-    @param album  only that album's images; module results are left out.
+    @param scope  the listing scope's value (an album: only its files); module results
+                  are left out.
     @return (entries, total); entries carry kind "comic" | "book" | "image".
     """
-    where_sql, p, text, structured = _files_where(search, folder, album)
+    where_sql, p, text, structured = _files_where(search, folder, scope)
 
     # sort tokens order images; search providers only get the filters
     filters = [s for s in structured if s[0] != "sort"]
     order = ", ".join(f"{s[1]} {'DESC' if s[2] else 'ASC'}" for s in structured if s[0] == "sort")
     order_p = []
-    if album and not order:
-        # an open album uses its own sort unless the search names one
-        order, order_p = _album_order(album)
+    if scope and not order:
+        # a scope (an open album) uses its own order unless the search names one
+        order, order_p = module_host.scope_order(scope)
     order_sql = f"{order}, rel_path" if order else "rel_path"
-    spec = _sort_spec(structured) if not album else []
+    spec = _sort_spec(structured) if not scope else []
     # the first page asks the providers; the next pages of the same search reuse that
-    keyed = _provider_results(search, text, folder, filters, spec, fresh=offset == 0) if not album else []
+    keyed = _provider_results(search, text, folder, filters, spec, fresh=offset == 0) if not scope else []
     nc = len(keyed)
     total_files = _files_count(where_sql, p)
     total = nc + total_files
@@ -1936,16 +1891,7 @@ def _decode_jxl_uncached(path: str) -> np.ndarray | None:
 
 def _jxl_orientation(path: str) -> int:
     """! @brief The EXIF Orientation a JXL's sidecar adds (tiff:Orientation), 1 when none."""
-    side = os.path.splitext(path)[0] + ".xmp"
-    if not os.path.exists(side):
-        return 1
-    try:
-        vals, src, _xml = xmp_import.resolve_xmp(path)
-    except Exception:
-        return 1
-    if not (src and src.lower().endswith(".xmp")):
-        return 1
-    return common.norm_orientation((vals or {}).get("Xmp.tiff.Orientation"))
+    return xmp_import.sidecar_orientation(path)
 
 
 def _image_adjust(path: str) -> dict:
@@ -1972,15 +1918,7 @@ def _image_adjust(path: str) -> dict:
                 out["orientation"] = common.norm_orientation(im.getexif().get(0x0112))
         except Exception:
             pass
-    if str(vals.get("Xmp.crs.HasCrop", "")).strip().lower() in ("true", "1"):
-        try:
-            raw = {"left": float(vals["Xmp.crs.CropLeft"]), "top": float(vals["Xmp.crs.CropTop"]),
-                   "right": float(vals["Xmp.crs.CropRight"]),
-                   "bottom": float(vals["Xmp.crs.CropBottom"])}
-            out["crop_raw"] = common.clean_crop(raw)
-            out["angle"] = float(vals.get("Xmp.crs.CropAngle") or 0.0)
-        except (KeyError, TypeError, ValueError):
-            pass
+    out["crop_raw"], out["angle"] = xmp_import.crs_crop(vals)
     if out["crop_raw"]:
         out["crop"] = common.orient_rect(out["orientation"], out["crop_raw"])
     return out
@@ -2177,20 +2115,13 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
         img = read_jxl(abs_path)
 
         if img is None:
-            # Undecodable: a stub row; its sidecar (albums) still counts.
-            try:
-                _smeta = read_metadata(abs_path) or {}
-            except Exception:
-                _smeta = {}
+            # Undecodable: a stub row; its sidecar still counts (modules mirroring a
+            # sidecar part, such as album membership, read it on file.indexed).
             dates, kind = _dates(" (stub)"), _kind()
 
             def apply_stub():
                 _upsert_file(rel_path, mtime, 0, 0, sha, None, None)
-                try:
-                    _sync_album_cache(rel_path, _smeta.get('albums') or [])
-                    _db().commit()
-                except Exception as e:
-                    access_logger.warning(f"album cache (stub) {rel_path}: {e}")
+                _db().commit()
                 if dates is not None:
                     try:
                         _store_dates(rel_path, dates)
@@ -2199,6 +2130,7 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
                 if kind is not None:
                     _set_media_kind(rel_path, kind)
                 return True
+            apply_stub.announce = (rel_path, abs_path)
             return apply_stub
 
         h, w  = img.shape[:2]
@@ -2249,9 +2181,6 @@ def _index_read(rel_path: str, abs_path: str, mtime: float, known_sha: str | Non
                 except Exception as e:
                     access_logger.warning(f"date resolve {rel_path}: {e}")
             update_file(rel_path, db=row, dont_write=True, commit=False)
-            # Album membership from the sidecar (empty = no albums): albums survive a
-            # move to another machine.
-            _sync_album_cache(rel_path, meta.get('albums') or [])
             _db().commit()
             if kind is not None:
                 _set_media_kind(rel_path, kind)
@@ -2360,15 +2289,28 @@ def save_config():
     with open(CFG_FILE, 'w') as f:
         json.dump({k: state[k] for k in keys if k in state}, f, indent=2)
 
-def load_classes():
-    p = os.path.join(MEDIA_DIR, "classes.txt")
-    if os.path.exists(p):
-        lines = [l.strip() for l in open(p) if l.strip()]
-        if lines: state["classes"] = lines
-
 def save_classes():
-    with open(os.path.join(MEDIA_DIR, "classes.txt"), 'w') as f:
-        f.writelines(c+'\n' for c in state["classes"])
+    """! @brief Redirect: the boxes module keeps the class list file (nothing while it is off)."""
+    svc = module_host.get_service("boxes")
+    if svc is not None:
+        svc.save_classes()
+
+def add_classes(names):
+    """! @brief Redirect: the boxes module adds class names to its list and saves it
+    (nothing while it is off)."""
+    svc = module_host.get_service("boxes")
+    if svc is not None:
+        svc.add_classes(names)
+
+def add_regions(fp, regions):
+    """! @brief Redirect: the boxes module adds found boxes to a file's regions (one that
+    overlaps an existing region fills it). Nothing is written while it is off (logged).
+    @return True when the regions were written."""
+    svc = module_host.get_service("boxes")
+    if svc is None:
+        access_logger.info(f"{fp}: the boxes module is off, {len(regions)} region(s) not written")
+        return False
+    return bool(svc.add(fp, regions).get("success"))
 
 def populate_model_selector():
     """! @brief Fill the model choices: "available_models" (flat list) and
@@ -2386,7 +2328,6 @@ def populate_model_selector():
     state["available_models"] = trained + groups["face"] + groups["custom"]
 
 load_config()
-load_classes()
 populate_model_selector()
 
 # -- authentication: its before_request gate runs first; only /login and /api/auth/* are open --
@@ -2396,38 +2337,9 @@ _authmgr = _auth.Auth(
     save_cfg=save_config,
 ).install()
 
-# -- XMP: AI analysis lives in the sidecar under a private namespace, base64 JSON;
-# the analysis column is a cache rebuilt on index --
-_MM_NS = "http://mediamanager/ns/1.0/"
-
-def _embed_analysis_xml(analysis):
-    """! @brief (namespace attribute, XML element) for the analysis block, or ('', '')."""
-    if not analysis:
-        return "", ""
-    raw = base64.b64encode(json.dumps(analysis).encode("utf-8")).decode("ascii")
-    return f' xmlns:mm="{_MM_NS}"', f'<mm:analysis>{raw}</mm:analysis>'
-
-def _read_mm_tag(xmp_path, tag):
-    """! @brief The base64 JSON payload under <mm:TAG> in a sidecar, or None."""
-    try:
-        if not os.path.exists(xmp_path):
-            return None
-        text = _read_text_loose(xmp_path) or ""
-        # element form as written here, or attribute form (mm:tag="...") as exiv2
-        # writes it back after any EXIF / XMP patch to the sidecar
-        m = (re.search(rf'<mm:{tag}>(.*?)</mm:{tag}>', text, re.DOTALL)
-             or re.search(rf'\bmm:{tag}\s*=\s*"([^"]*)"', text))
-        if not m:
-            return None
-        return json.loads(base64.b64decode(m.group(1).strip()).decode("utf-8"))
-    except Exception as e:
-        access_logger.warning(f"_read_mm_tag({tag}) {xmp_path}: {e}")
-        return None
-
-
 def _document_id(path):
     """! @brief A file's xmpMM:DocumentID (media file or sidecar path), or None."""
-    return xmp_import.resolve_xmp(path)[0].get("Xmp.xmpMM.DocumentID") or None
+    return xmp_import.document_id(path)
 
 def _ensure_document_id(filepath, doc_id=None):
     """! @brief The file's DocumentID, created (or set to `doc_id`) when missing.
@@ -2452,27 +2364,6 @@ def _ensure_document_id(filepath, doc_id=None):
         reasons = "; ".join(str(x.get("reason")) for x in res.get("skipped") or [] if isinstance(x, dict))
         raise ValueError(f"DocumentID for {filepath}: {out.get('error') or reasons or 'write failed'}")
     return doc_id
-
-def _read_analysis_from_xmp(xmp_path):
-    """! @brief The analysis dict from a sidecar, or None."""
-    return _read_mm_tag(xmp_path, "analysis")
-
-def _b64dump(obj):
-    return base64.b64encode(json.dumps(obj).encode("utf-8")).decode("ascii")
-
-def _read_flag_from_xmp(xmp_path):
-    """! @brief The deletion flag {delete, reason} from a sidecar, or None."""
-    return _read_mm_tag(xmp_path, "flag")
-
-def _read_pose_from_xmp(xmp_path):
-    """! @brief The pose keypoints from a sidecar, or None."""
-    return _read_mm_tag(xmp_path, "pose")
-
-def _read_anim_delays_from_xmp(xmp_path):
-    """! @brief Animation timing from a sidecar (captured from the source at upload).
-    @return {"delays_ms", "duration_ms", "n_frames"}, or None.
-    """
-    return _read_mm_tag(xmp_path, "animDelays")
 
 def _extract_anim_delays(src_path):
     """! @brief Per-frame delays of an animated GIF / APNG / WebP, read before cjxl
@@ -2501,171 +2392,6 @@ def _extract_anim_delays(src_path):
     except Exception as e:
         access_logger.warning(f"_extract_anim_delays {src_path}: {e}")
         return None
-
-# PRISM: prism:PageCount is written for comics
-_PRISM_NS = "http://prismstandard.org/namespaces/basic/3.0/"
-
-# MWG Collections: albums live in the sidecar here, readable by Lightroom,
-# digiKam and ExifTool.
-_MWG_COLL_NS = "http://www.metadataworkinggroup.com/schemas/collections/"
-
-def _read_albums_from_xmp(filepath):
-    """! @brief Album names from the file's XMP (sidecar or embedded), or []. Never raises."""
-    try:
-        xmp, _src, _xml = xmp_import.resolve_xmp(filepath)
-        if not xmp:
-            return []
-        return mwg_fields.parse_collections(xmp)
-    except Exception as e:
-        access_logger.warning(f"album read {filepath}: {e}")
-        return []
-
-def _build_mwg_collections_xml(albums):
-    """! @brief Album names as an mwg-coll:Collections bag (CollectionName only).
-    @return (xml, namespace attribute), like _build_mwg_regions_xml.
-    """
-    names = [str(a).strip() for a in (albums or []) if str(a).strip()]
-    # an image is in an album once
-    seen, uniq = set(), []
-    for n in names:
-        if n not in seen:
-            seen.add(n)
-            uniq.append(n)
-    if not uniq:
-        return "", ""
-    esc = saxutils.escape
-    items = "".join(
-        f'<rdf:li rdf:parseType="Resource">'
-        f'<mwg-coll:CollectionName>{esc(n)}</mwg-coll:CollectionName>'
-        f'</rdf:li>'
-        for n in uniq)
-    xml = (f'<mwg-coll:Collections><rdf:Bag>{items}</rdf:Bag>'
-           f'</mwg-coll:Collections>')
-    return xml, f' xmlns:mwg-coll="{_MWG_COLL_NS}"'
-
-def _read_page_count_from_xmp(xmp_path):
-    """! @brief prism:PageCount from a sidecar, or None."""
-    try:
-        if not os.path.exists(xmp_path):
-            return None
-        text = _read_text_loose(xmp_path) or ""
-        # attribute or element form
-        m = (re.search(r'prism:PageCount\s*=\s*"(\d+)"', text) or
-             re.search(r'<prism:PageCount>\s*(\d+)\s*</prism:PageCount>', text))
-        return int(m.group(1)) if m else None
-    except Exception as e:
-        access_logger.warning(f"_read_page_count_from_xmp {xmp_path}: {e}")
-        return None
-
-# -- regions: MWG Regions (Xmp.mwg-rs.*) --
-# Area (centre x/y, w/h), Name (label), Type (confirmed / unconfirmed),
-# SeeAlso (filter link), BarCodeValue (UUID), Description (JSON: description and
-# per-region tags; generated tags carry a confirmed flag, user tags are confirmed).
-
-_MWG_RS_NS = mwg_fields.MWG_RS_URI
-_MWG_ST_NS = mwg_fields.MWG_ST_URI
-
-def _region_filter_link(name):
-    return f"cim:region?name={urllib.parse.quote(str(name or ''))}"
-
-def _region_desc_to_json(region):
-    """! @brief A region's description and tags as the mwg-rs:Description JSON."""
-    tags = []
-    for t in region.get("region_tags", []) or []:
-        if isinstance(t, str):
-            tags.append({"tag": t, "generated": False})
-            continue
-        entry = {"tag": t.get("tag", ""), "generated": bool(t.get("generated", False))}
-        if entry["generated"]:
-            # only generated tags carry confirmed
-            if "confirmed" in t and t["confirmed"] is not None:
-                entry["confirmed"] = bool(t["confirmed"])
-        tags.append(entry)
-    payload = {"description": region.get("region_description", "") or "", "tags": tags}
-    cls = region.get("class_name", "") or ""
-    if cls and cls != (region.get("region_type", "") or ""):
-        payload["class"] = cls
-    return json.dumps(payload, ensure_ascii=False)
-
-def _region_desc_from_json(raw):
-    """! @brief Parse mwg-rs:Description JSON (plain text is taken as the description).
-    @return (description, tags, class name or '').
-    """
-    if not raw:
-        return "", [], ""
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return str(raw), [], ""
-    if not isinstance(obj, dict):
-        return "", [], ""
-    tags = []
-    for t in obj.get("tags", []) or []:
-        if isinstance(t, str):
-            tags.append({"tag": t, "generated": False})
-            continue
-        gen = bool(t.get("generated", False))
-        entry = {"tag": t.get("tag", ""), "generated": gen}
-        if gen and "confirmed" in t and t["confirmed"] is not None:
-            entry["confirmed"] = bool(t["confirmed"])
-        tags.append(entry)
-    return str(obj.get("description", "") or ""), tags, str(obj.get("class", "") or "")
-
-def _parse_mwg_regions(xmp: dict) -> list:
-    """! @brief Regions from Xmp.mwg-rs.Regions, or []."""
-    return mwg_fields.parse_region_list(xmp, _region_desc_from_json)
-
-def _parse_legacy_iptc_regions(xmp: dict) -> list:
-    """! @brief Xmp.iptcExt.ImageRegion regions as centre-form boxes (non-rectangles and
-    pixel units skipped).
-    """
-    regions = []
-    indices = {re.search(r'\[(\d+)\]', k).group(1)
-               for k in xmp.keys() if 'ImageRegion[' in k and re.search(r'\[(\d+)\]', k)}
-    for idx in sorted(indices, key=lambda s: int(s)):
-        p = f'Xmp.iptcExt.ImageRegion[{idx}]'
-        rb = f'{p}/iptcExt:RegionBoundary'
-
-        def _g(*keys, default=None):
-            """! @brief The first non-empty value among alternative key spellings."""
-            for k in keys:
-                v = xmp.get(k)
-                if v is not None and str(v).strip() != "":
-                    return v
-            return default
-
-        shape = str(_g(f'{rb}/iptcExt:RbShape', default='rectangle')).lower()
-        unit  = str(_g(f'{rb}/iptcExt:RbUnit', default='relative')).lower()
-        if shape and shape != 'rectangle':
-            continue  # not a rectangle
-        if unit and unit not in ('relative', ''):
-            continue  # pixel units need the image size
-        try:
-            w  = float(_g(f'{rb}/iptcExt:RbW', f'{rb}/iptcExt:rbW', default=0))
-            h  = float(_g(f'{rb}/iptcExt:RbH', f'{rb}/iptcExt:rbH', default=0))
-            lf = float(_g(f'{rb}/iptcExt:RbX', f'{rb}/iptcExt:rbX', default=0))
-            tp = float(_g(f'{rb}/iptcExt:RbY', f'{rb}/iptcExt:rbY', default=0))
-        except (TypeError, ValueError):
-            continue
-        if not (w > 0 and h > 0):
-            continue
-        rid = str(_g(f'{p}/iptcExt:RId', f'{p}/iptcExt:rId', default='')).lower()
-        name = _g(f'{p}/iptcExt:Name/rdf:Alt/rdf:li[1]',
-                  f'{p}/iptcExt:Name',
-                  f'{p}/iptcExt:RegionName', default='object')
-        regions.append({"class_name": str(name) or 'object',
-                        "cx": lf + w / 2, "cy": tp + h / 2, "w": w, "h": h,
-                        "confirmed": rid != 'unconfirmed',
-                        "uuid": None, "region_description": "", "region_tags": []})
-    return regions
-
-def _build_mwg_regions_xml(regions: list) -> tuple[str, str]:
-    """! @brief The <mwg-rs:Regions> block. @return (xml, namespace attributes); xml is '' with no regions."""
-    return mwg_fields.build_region_list_xml(
-        regions, saxutils.escape,
-        _region_desc_to_json, _region_filter_link,
-        lambda: str(uuid.uuid4()))
-
 
 _MONTHS = {m.lower(): i for i, m in enumerate(
     ["", "January", "February", "March", "April", "May", "June", "July",
@@ -2910,86 +2636,9 @@ def _set_compressed_bpp(filepath: str, width: int | None = None,
     except Exception as e:
         access_logger.warning(f"_set_compressed_bpp {filepath}: {e}")
 
-def _regions_overlap(a: dict, b: dict, iou_thresh: float = 0.5,
-                     center_thresh: float = 0.04) -> bool:
-    """! @brief True when two centre-form boxes are the same region (close centres or IoU)."""
-    if (abs(a["cx"] - b["cx"]) <= center_thresh and
-            abs(a["cy"] - b["cy"]) <= center_thresh and
-            abs(a["w"] - b["w"]) <= center_thresh * 2 and
-            abs(a["h"] - b["h"]) <= center_thresh * 2):
-        return True
-    ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-    ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-    bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-    bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
-    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
-    inter = iw * ih
-    if inter <= 0:
-        return False
-    union = a["w"] * a["h"] + b["w"] * b["h"] - inter
-    return union > 0 and (inter / union) >= iou_thresh
-
-def _merge_region(keep: dict, incoming: dict) -> dict:
-    """! @brief Fill a region's empty fields from a lower-precedence duplicate.
-    @return `keep`, updated in place (confirmed is OR-ed).
-    """
-    if not keep.get("class_name") or keep["class_name"] == "object":
-        if incoming.get("class_name") and incoming["class_name"] != "object":
-            keep["class_name"] = incoming["class_name"]
-    if not keep.get("region_description") and incoming.get("region_description"):
-        keep["region_description"] = incoming["region_description"]
-    if not keep.get("region_tags") and incoming.get("region_tags"):
-        keep["region_tags"] = incoming["region_tags"]
-    if not keep.get("uuid") and incoming.get("uuid"):
-        keep["uuid"] = incoming["uuid"]
-    for k in ("barcode_value", "barcode_format"):
-        if not keep.get(k) and incoming.get(k):
-            keep[k] = incoming[k]
-    if not keep.get("barcode_binary") and incoming.get("barcode_binary"):
-        keep["barcode_binary"] = True
-    if not keep.get("region_type") and incoming.get("region_type"):
-        keep["region_type"] = incoming["region_type"]
-    if not keep.get("mask_svg") and incoming.get("mask_svg"):
-        keep["mask_svg"] = incoming["mask_svg"]
-    keep["confirmed"] = bool(keep.get("confirmed")) or bool(incoming.get("confirmed"))
-    return keep
-
-def _merge_regions(*sources: list) -> list:
-    """! @brief Merge region lists from several standards, earlier lists winning.
-    @return one list with duplicates collapsed.
-    """
-    merged = []
-    for src in sources:
-        prior = list(merged)  # fold only against earlier sources
-        for r in src or []:
-            for existing in prior:
-                if _regions_overlap(existing, r):
-                    _merge_region(existing, r)
-                    break
-            else:
-                merged.append(dict(r))
-    return merged
-
 # -- per-file module data: one JSON object {module_id: value} in Xmp.cim.Data --
-CIM_DATA_TOKEN = "Xmp.cim.Data"
 _file_data_lock = threading.Lock()
 xmp_export.ensure_namespaces()  # the cim namespace must be known to exiv2 before a read
-
-def _decode_file_data(xmp: dict) -> dict:
-    """! @brief The decoded Xmp.cim.Data object of an XMP value dict; {} when absent or unreadable."""
-    raw = (xmp or {}).get(CIM_DATA_TOKEN)
-    if isinstance(raw, (list, tuple)):
-        raw = raw[0] if raw else ""
-    if not raw or not isinstance(raw, str):
-        return {}
-    try:
-        obj = json.loads(raw)
-    except ValueError:
-        access_logger.warning(f"{CIM_DATA_TOKEN}: not JSON, ignored")
-        return {}
-    return obj if isinstance(obj, dict) else {}
 
 def file_data(rel_path: str, key: str | None = None):
     """! @brief Per-file module data kept in the file's XMP (Xmp.cim.Data).
@@ -2998,7 +2647,7 @@ def file_data(rel_path: str, key: str | None = None):
     """
     try:
         fp = _norm_target(rel_path)[1]
-        obj = _decode_file_data(xmp_import.resolve_xmp(fp)[0]) if fp else {}
+        obj = metadata_sidecar.read_file_data(fp) if fp else {}
     except Exception as e:
         access_logger.warning(f"file_data {rel_path}: {e}")
         obj = {}
@@ -3027,601 +2676,41 @@ def set_file_data(rel_path: str, key: str, value) -> dict:
             made = update_file(rel, force=True)
             if not made.get("success"):
                 return made
-        return update_file(rel, xmp={CIM_DATA_TOKEN: json.dumps(
+        return update_file(rel, xmp={metadata_sidecar.CIM_DATA_TOKEN: json.dumps(
             obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)})
 
-def read_metadata(filepath: str) -> dict:
-    """! @brief Everything known about a file: regions and folded XMP fields;
-    `file_data` is the decoded Xmp.cim.Data object (per-file module data). Fields a
-    module owns are not read here: that module reads its own (keywords and so tags:
-    the tagging module; the description: the metadata module's `description` service).
-    """
-    try:
-        regions = []
-        xmp_path = os.path.splitext(filepath)[0] + '.xmp'
-        xmp, _xmp_source, _xmp_xml = xmp_import.resolve_xmp(filepath)
+## @brief Regions and folded XMP fields of a file (the metadata package's sidecar reader).
+read_metadata = metadata_sidecar.read_metadata
 
-        if not xmp:
-            return {"artist": "", "language": "",
-                    "event": "", "catalog_sets": "",
-                    "ai_generated": False, "model_age": None, "persons": "",
-                    "genre": "", "alt_of": "", "page_count": None,
-                    "albums": [], "file_data": {},
-                    "regions": [], "analysis": None, "flag": None, "pose": None}
 
-        try:
-            acd_regions = xmp_import.read_acdsee_regions(filepath)
-        except Exception as e:
-            access_logger.warning(f"acdsee region fold {filepath}: {e}")
-            acd_regions = []
-        try:
-            dos_regions = xmp_import.read_dataonscreen_regions(filepath)
-        except Exception as e:
-            access_logger.warning(f"dataonscreen region fold {filepath}: {e}")
-            dos_regions = []
-        regions = _merge_regions(
-            _parse_mwg_regions(xmp),
-            acd_regions,
-            _parse_legacy_iptc_regions(xmp),
-            dos_regions,
-        )
-
-        analysis = _read_analysis_from_xmp(xmp_path)
-
-        acd_event, acd_catsets = "", ""
-        try:
-            acd = xmp_import.folded_values(filepath)
-            acd_event = acd.get("event") or ""
-            acd_catsets = ", ".join(acd.get("catalog_sets") or [])
-        except Exception as e:
-            access_logger.warning(f"acdsee fold {filepath}: {e}")
-
-        try:
-            _raw_xmp, _ = xmp_import._read_raw_xmp(filepath)
-            if _raw_xmp:
-                mwg_sets = mwg_fields.parse_collections(_raw_xmp)
-                if mwg_sets:
-                    existing = [s for s in acd_catsets.split(", ") if s]
-                    for s in mwg_sets:
-                        if s not in existing:
-                            existing.append(s)
-                    acd_catsets = ", ".join(existing)
-        except Exception as e:
-            access_logger.warning(f"mwg fold {filepath}: {e}")
-
-        artist, language = "", ""
-        try:
-            dcx = xmp_import.dc_extras(filepath)
-            creators = list(dcx.get("creator") or [])
-            language = ", ".join(dcx.get("language") or [])
-            try:
-                for c in xmp_import.iptcext_creators(filepath):
-                    if c not in creators:
-                        creators.append(c)
-            except Exception as e:
-                access_logger.warning(f"iptcext_creators {filepath}: {e}")
-            artist = ", ".join(creators)
-        except Exception as e:
-            access_logger.warning(f"dc_extras {filepath}: {e}")
-
-        ai_generated = False
-        try:
-            ai_generated = xmp_import.is_ai_generated(filepath)
-        except Exception as e:
-            access_logger.warning(f"is_ai_generated {filepath}: {e}")
-
-        model_age = None
-        try:
-            model_age = xmp_import.iptcext_model_age(filepath)
-        except Exception as e:
-            access_logger.warning(f"model_age {filepath}: {e}")
-
-        persons = ""
-        try:
-            plist = xmp_import.iptcext_persons(filepath)
-            persons = ", ".join(plist)
-        except Exception as e:
-            access_logger.warning(f"persons {filepath}: {e}")
-
-        genre, alt_of, page_count = "", "", None
-        try:
-            px = xmp_import.prism_extras(filepath)
-            genre = ", ".join(px.get("genre") or [])
-            alt_of = ", ".join(px.get("alt_of") or [])
-            page_count = px.get("page_count")
-        except Exception as e:
-            access_logger.warning(f"prism_extras {filepath}: {e}")
-
-        # albums from mwg-coll:Collections, in the packet already read
-        try:
-            albums = mwg_fields.parse_collections(xmp)
-        except Exception as e:
-            access_logger.warning(f"album fold {filepath}: {e}")
-            albums = []
-
-        return {"regions": regions,
-                "artist": artist, "language": language,
-                "event": acd_event, "catalog_sets": acd_catsets,
-                "ai_generated": ai_generated, "model_age": model_age,
-                "persons": persons,
-                "genre": genre, "alt_of": alt_of, "page_count": page_count,
-                "albums": albums,
-                "file_data": _decode_file_data(xmp),
-                "analysis": analysis,
-                "flag": _read_flag_from_xmp(xmp_path),
-                "pose": _read_pose_from_xmp(xmp_path)}
-    except Exception as e:
-        access_logger.error(f"read_metadata {filepath}: {e}")
-        return {"regions": [],
-                "artist": "", "language": "",
-                "event": "", "catalog_sets": "",
-                "ai_generated": False, "model_age": None, "persons": "",
-                "genre": "", "alt_of": "", "page_count": None,
-                "albums": [], "file_data": {},
-                "analysis": None, "flag": None, "pose": None}
-
-# -- albums: many-to-many; the sidecar's mwg-coll:Collections is the source,
-# files.albums and album_members are caches --
-
-def _sync_album_cache(rel_path: str, albums: list) -> None:
-    """! @brief Point one file's album caches at `albums` (no commit)."""
-    names = list(dict.fromkeys(
-        s for a in (albums or []) if (s := str(a).strip())))
-    db = _db()
-    db.execute("UPDATE files SET albums=? WHERE rel_path=?",
-               (json.dumps(names), rel_path))
-    # a re-index keeps when the file joined each album and its manual position
-    prev = {r["album"]: (r["added"], r["position"]) for r in db.execute(
-        "SELECT album, added, position FROM album_members WHERE rel_path=?", (rel_path,))}
-    db.execute("DELETE FROM album_members WHERE rel_path=?", (rel_path,))
-    now = time.time()
-    for n in names:
-        if db.execute("INSERT OR IGNORE INTO albums(name, description, cover, created) "
-                      "VALUES (?,'','',?)", (n, now)).rowcount and 'module_host' in globals():
-            module_host.album_event("created", name=n, rel_path=rel_path)
-        added, pos = prev.get(n, (now, None))
-        db.execute("INSERT OR IGNORE INTO album_members(album, rel_path, added, position) "
-                   "VALUES (?,?,?,?)", (n, rel_path, added or now, pos))
-
-def _file_albums(rel_path: str) -> list:
-    """! @brief One file's album names from the cache, or []."""
-    row = _db().execute("SELECT albums FROM files WHERE rel_path=?",
-                        (rel_path,)).fetchone()
-    if not row:
-        return []
-    try:
-        return json.loads(row["albums"] or "[]")
-    except Exception:
-        return []
-
-def _set_file_albums(rel_path: str, albums: list) -> bool:
-    """! @brief Set a file's albums (sidecar and cache). @return False when the file is missing."""
-    fp = get_safe_path(MEDIA_DIR, rel_path)
-    if not fp or not os.path.exists(fp):
-        return False
-    return update_file(fp, set={"albums": list(albums or [])}).get("success", False)
-
-def _album_apply(rel_paths: list, transform) -> int:
-    """! @brief Apply an album-membership change to many files.
-    @param transform  fn(current albums) -> new albums.
-    @return how many files changed.
-    """
-    n = 0
-    for rp in rel_paths:
-        cur = _file_albums(rp)
-        new = transform(cur)
-        if new != cur and _set_file_albums(rp, new):
-            n += 1
-    return n
-
-def _album_add(rel_paths: list, album: str) -> int:
-    """! @brief Add files to an album. @return how many changed."""
-    album = str(album).strip()
-    if not album:
-        return 0
-    old_cover = _album_cover(album)
-    n = _album_apply(rel_paths, lambda cur: cur if album in cur else cur + [album])
-    cur = _db().execute("INSERT OR IGNORE INTO albums(name, description, cover, created) "
-                        "VALUES (?,'','',?)", (album, time.time()))
-    _db().commit()
-    if cur.rowcount:
-        module_host.album_event("created", name=album)
-    if n and _album_cover(album) != old_cover:
-        _album_mirror(album, old_cover=old_cover)
-    return n
-
-def _album_remove(rel_paths: list, album: str) -> int:
-    """! @brief Remove files from an album. @return how many changed."""
-    album = str(album).strip()
-    old_cover = _album_cover(album)
-    n = _album_apply(rel_paths, lambda cur: [a for a in cur if a != album])
-    _db().commit()
-    if n and _album_cover(album) != old_cover:
-        _album_mirror(album, old_cover=old_cover)
-    return n
-
-# -- album-level data (description, sort, cover) lives in the albums table and is
-# mirrored into the cover file's cim:Data "album" entry, so a rebuilt DB gets it
-# back on a library.sync pull; manual positions go to each member's
-# cim:Data "album_positions" {album: n} --
-
-## @brief Album sort tokens: an optional "-" (descending) and a key.
-_ALBUM_SORT_RE = re.compile(r"^-?[a-z_]+$")
-## @brief Album-only sort keys (the rest are the search's sort: keys).
-_ALBUM_SORT_KEYS = ("added", "manual")
-
-def _album_sort_clean(token) -> str:
-    """! @brief Validate an album sort token.
-    @return the token ('' = default order).
-    @throws ValueError for an unknown key.
-    """
-    tok = str(token or "").strip().lower()
-    if not tok:
-        return ""
-    if not _ALBUM_SORT_RE.match(tok):
-        raise ValueError(f"bad sort {token!r}")
-    key = tok.lstrip("-")
-    if key == "manual":
-        return "manual"
-    if key in _ALBUM_SORT_KEYS or key in getattr(module_host, "sort_keys", {}):
-        return tok
-    raise ValueError(f"unknown sort key {key!r}")
-
-def _album_order(album: str, sort=None) -> tuple:
-    """! @brief The ORDER BY an album's sort token gives a query over files.
-    @param sort  the token; None reads it from the albums table.
-    @return (order_sql, params); ('', []) for the default order.
-    """
-    if sort is None:
-        row = _db().execute("SELECT sort FROM albums WHERE name=?", (album,)).fetchone()
-        sort = (row["sort"] if row else "") or ""
-    if not sort:
-        return "", []
-    desc = sort.startswith("-")
-    key = sort.lstrip("-")
-    w = "m.album=? AND m.rel_path=files.rel_path"
-    if key == "added":
-        return f"(SELECT m.added FROM album_members m WHERE {w}) {'DESC' if desc else 'ASC'}", [album]
-    if key == "manual":
-        # positioned members first, then the rest in the order they joined
-        return (f"(SELECT m.position IS NULL FROM album_members m WHERE {w}) ASC, "
-                f"(SELECT m.position FROM album_members m WHERE {w}) ASC, "
-                f"(SELECT m.added FROM album_members m WHERE {w}) ASC"), [album] * 3
-    st = [s for s in _parse_search("sort:" + sort)[3] if s[0] == "sort"]
-    return ", ".join(f"{s[1]} {'DESC' if s[2] else 'ASC'}" for s in st), []
-
-def _album_cover(name: str, cover=None) -> str:
-    """! @brief An album's effective cover: the chosen one while it is a member, else the
-    first member by path ('' for an empty album).
-    @param cover  the albums.cover value when the caller has it.
-    """
-    db = _db()
-    if cover is None:
-        row = db.execute("SELECT cover FROM albums WHERE name=?", (name,)).fetchone()
-        cover = (row["cover"] if row else "") or ""
-    if cover and db.execute("SELECT 1 FROM album_members WHERE album=? AND rel_path=?",
-                            (name, cover)).fetchone():
-        return cover
-    first = db.execute("SELECT rel_path FROM album_members WHERE album=? "
-                       "ORDER BY rel_path LIMIT 1", (name,)).fetchone()
-    return first["rel_path"] if first else ""
-
-def _album_entries(value) -> list:
-    """! @brief The album entries of a file's cim:Data "album" value (a dict, or a list
-    when the file is the cover of several albums)."""
-    if isinstance(value, dict):
-        return [value]
-    if isinstance(value, list):
-        return [e for e in value if isinstance(e, dict)]
-    return []
-
-def _album_put_entry(rel: str, name: str, entry, drop=()) -> None:
-    """! @brief Replace (entry None: remove) album `name`'s entry in a file's cim:Data,
-    also dropping entries named in `drop`; writes only on a change."""
-    cur = _album_entries(file_data(rel, "album"))
-    keep = [e for e in cur if e.get("name") != name and e.get("name") not in drop]
-    if entry:
-        keep.append(entry)
-    if keep == cur:
-        return
-    set_file_data(rel, "album", None if not keep else keep[0] if len(keep) == 1 else keep)
-
-def _album_mirror(name: str, old_cover: str = "", old_name: str = "") -> None:
-    """! @brief Mirror an album's description / sort / cover choice into its cover file.
-    @param old_cover  the previous carrier, cleared when the cover moved.
-    @param old_name   the album's previous name (rename), cleared too.
-    Failures are logged: the DB keeps the value either way.
-    """
-    try:
-        row = _db().execute("SELECT description, sort, cover FROM albums WHERE name=?",
-                            (name,)).fetchone()
-        cover = _album_cover(name, row["cover"] if row else "")
-        drop = (old_name,) if old_name else ()
-        if old_cover and old_cover != cover:
-            _album_put_entry(old_cover, name, None, drop)
-        if not cover or not row:
-            return
-        entry = None
-        if row["description"] or row["sort"] or row["cover"]:
-            entry = {"name": name, "description": row["description"] or "",
-                     "sort": row["sort"] or "", "cover": row["cover"] == cover}
-        _album_put_entry(cover, name, entry, drop)
-    except Exception as e:
-        access_logger.warning(f"album mirror {name!r}: {e}")
-
-def _album_set_position(rel: str, album: str, pos) -> None:
-    """! @brief Store a member's manual position (DB and its cim:Data album_positions)."""
-    _db().execute("UPDATE album_members SET position=? WHERE album=? AND rel_path=?",
-                  (pos, album, rel))
-    try:
-        cur = file_data(rel, "album_positions")
-        cur = dict(cur) if isinstance(cur, dict) else {}
-        if pos is None:
-            cur.pop(album, None)
-        else:
-            cur[album] = pos
-        set_file_data(rel, "album_positions", cur or None)
-    except Exception as e:
-        access_logger.warning(f"album position {album!r} {rel}: {e}")
-
-def _album_restore(direction=None, rel_paths=None, **_kw) -> None:
-    """! @brief library.sync pull: fill album description / sort / cover and manual
-    positions the DB lacks from the members' cim:Data (the first member carrying an
-    album's entry wins). Values already in the DB are kept."""
-    if direction != "pull":
-        return
-    db = _db()
-    rels = [r["rel_path"] for r in db.execute(
-        "SELECT DISTINCT rel_path FROM album_members ORDER BY rel_path")]
-    if rel_paths is not None:
-        want = set(rel_paths)
-        rels = [r for r in rels if r in want]
-    seen = set()
-    for rel in rels:
-        fd = file_data(rel) or {}
-        if not fd.get("album") and not fd.get("album_positions"):
-            continue
-        member_of = set(_file_albums(rel))
-        for e in _album_entries(fd.get("album")):
-            n = e.get("name")
-            if n not in member_of or n in seen:
-                continue
-            seen.add(n)
-            db.execute("INSERT OR IGNORE INTO albums(name, description, cover, created) "
-                       "VALUES (?,'','',?)", (n, time.time()))
-            try:
-                sort = _album_sort_clean(e.get("sort"))
-            except ValueError:
-                sort = ""
-            db.execute("UPDATE albums SET "
-                       "description=CASE WHEN COALESCE(description,'')='' THEN ? ELSE description END, "
-                       "sort=CASE WHEN COALESCE(sort,'')='' THEN ? ELSE sort END, "
-                       "cover=CASE WHEN COALESCE(cover,'')='' THEN ? ELSE cover END "
-                       "WHERE name=?",
-                       (str(e.get("description") or ""), sort,
-                        rel if e.get("cover") else "", n))
-        pos = fd.get("album_positions")
-        for n, p in (pos.items() if isinstance(pos, dict) else ()):
-            if n in member_of and isinstance(p, int):
-                db.execute("UPDATE album_members SET position=? WHERE album=? AND rel_path=? "
-                           "AND position IS NULL", (p, n, rel))
-    db.commit()
-
-def _album_list() -> list:
-    """! @brief Every album with its count and cover (the first member when unset or stale)."""
-    vclauses, vp = module_host.albums_clause("a")
-    where = (" WHERE " + " AND ".join(vclauses)) if vclauses else ""
-    rows = _db().execute(f"""
-        SELECT a.name, a.description, a.cover, a.created, a.sort,
-               COUNT(m.rel_path) AS n
-        FROM albums a
-        LEFT JOIN album_members m ON m.album = a.name
-        {where}
-        GROUP BY a.name
-        ORDER BY a.name COLLATE NOCASE
-    """, vp).fetchall()
-    out = []
-    for r in rows:
-        cover = _album_cover(r["name"], r["cover"] or "")
-        out.append({"name": r["name"], "description": r["description"] or "",
-                    "cover": cover, "count": r["n"], "created": r["created"],
-                    "sort": r["sort"] or "",
-                    **module_host.album_info(r["name"])})
-    return out
-
-# Properties write_metadata rebuilds on each write; everything else in a
-# sidecar (dc:description, dc:subject and mwg-kw keywords, xmp:MetadataDate: the
-# metadata module's) is carried over verbatim.
-_XMP_DC_NS = "http://purl.org/dc/elements/1.1/"
-_XMP_RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-def _xmp_owned(ns: str, local: str) -> bool:
-    """! @brief True for a sidecar property write_metadata rebuilds (not carried over)."""
-    return (ns in (_MWG_RS_NS, _MWG_COLL_NS) or ns == _MM_NS
-            or (ns == _PRISM_NS and local == "PageCount"))
-
-def _foreign_xmp_xml(xmp_path: str) -> str:
-    """! @brief The sidecar properties write_metadata doesn't own, as XML (attributes become elements)."""
-    if not os.path.exists(xmp_path):
-        return ""
-    try:
-        prefixes = {}
-        for _ev, (pfx, uri) in ET.iterparse(xmp_path, events=("start-ns",)):
-            if pfx and uri not in prefixes.values():
-                prefixes[pfx] = uri
-        for pfx, uri in prefixes.items():
-            try:
-                ET.register_namespace(pfx, uri)
-            except ValueError:
-                pass
-        root = ET.parse(xmp_path).getroot()
-    except Exception as e:
-        access_logger.warning(f"sidecar rewrite: can't read {xmp_path} to carry its other fields: {e}")
-        return ""
-    def split(tag):
-        return tag[1:].split("}", 1) if tag.startswith("{") else ("", tag)
-    by_uri = {u: p for p, u in prefixes.items()}
-    out = []
-    # top-level descriptions only: a struct inside an array item (exiv2 writes mwg-kw
-    # nodes as <rdf:li><rdf:Description ...>) is part of its property, carried whole with it
-    rdf_el = next(root.iter(f"{{{_XMP_RDF_NS}}}RDF"), None)
-    tops = [d for d in (rdf_el if rdf_el is not None else [])
-            if d.tag == f"{{{_XMP_RDF_NS}}}Description"]
-    for desc in tops:
-        for k, v in desc.attrib.items():
-            ns, local = split(k)
-            if ns in ("", _XMP_RDF_NS) or _xmp_owned(ns, local):
-                continue
-            pfx = by_uri.get(ns) or "ns" + str(abs(hash(ns)) % 10000)
-            out.append(f'<{pfx}:{local} xmlns:{pfx}="{saxutils.escape(ns)}">{saxutils.escape(v)}</{pfx}:{local}>')
-        for child in list(desc):
-            ns, local = split(child.tag)
-            if _xmp_owned(ns, local):
-                continue
-            out.append(ET.tostring(child, encoding="unicode"))
-    return "".join(out)
-
-def _display_dims(filepath):
-    """! @brief A picture's displayed (width, height): its files row, else a decode. (0, 0) when unknown."""
-    try:
-        r = _db().execute("SELECT width, height FROM files WHERE rel_path=?", (_rel(filepath),)).fetchone()
-        if r and r["width"] and r["height"]:
-            return int(r["width"]), int(r["height"])
-    except Exception:
-        pass
-    img = read_jxl(filepath)
-    return (int(img.shape[1]), int(img.shape[0])) if img is not None else (0, 0)
-
-def _settle_obb(filepath, regions):
-    """! @brief Regions holding an oriented box as (cx, cy, w, h, angle) - a detector's
-    xywhr - get its 4 corners (`obb`) and the axis-aligned bounds as their box, so the
-    box every reader draws is right and the rotation survives the sidecar."""
-    if not regions or not any(isinstance(b, dict) and b.get("angle") is not None and not b.get("obb")
-                              for b in regions):
-        return regions
-    W, H = _display_dims(filepath)
-    for b in regions:
-        # in place: the caller reads the uuids the writer fills in off these dicts
-        if not isinstance(b, dict) or b.get("angle") is None:
-            continue
-        if not b.get("obb") and W and H:
-            try:
-                corners = common.obb_corners(float(b["cx"]), float(b["cy"]), float(b["w"]),
-                                             float(b["h"]), float(b["angle"]), W, H)
-                b.update(common.points_bounds(corners), obb=corners)
-            except (KeyError, TypeError, ValueError):
-                pass
-        b.pop("angle", None)
-    return regions
-
-def write_metadata(filepath: str, regions: list,
-                   analysis: dict | None = None, flag: dict | None = None,
-                   pose: dict | None = None, page_count: int | None = None,
-                   albums: list | None = None, anim_delays: dict | None = None) -> bool:
-    """! @brief Write a file's whole metadata packet to its sidecar and DB row.
-    Low-level: everything else goes through update_file(). Keywords (dc:subject, mwg-kw)
-    and the description (dc:description) are not written here: the sidecar rewrite
-    carries them (the keyword and description contracts of the metadata modules write
-    them).
-    @param pose    {"clear": True} deletes the skeleton; None keeps it.
-    @param albums  None keeps membership; a list (even []) replaces it.
-    @return True on success; failures are recorded for the UI.
-    """
-    try:
-        try:
-            _meta_cache_drop(
-                _rel(filepath))
-        except Exception:
-            pass
-        regions = _settle_obb(filepath, regions)
-        _sync_yolo(filepath, regions)
-        xmp_path = os.path.splitext(filepath)[0] + '.xmp'
-        if albums is None:
-            albums = _read_albums_from_xmp(filepath)
-        if analysis is None:
-            analysis = _read_analysis_from_xmp(xmp_path)
-        if flag is None:
-            flag = _read_flag_from_xmp(xmp_path)
-        if page_count is None:
-            page_count = _read_page_count_from_xmp(xmp_path)
-        if isinstance(pose, dict) and pose.get("clear"):
-            pose = None
-        elif not (pose and pose.get("people")):
-            pose = _read_pose_from_xmp(xmp_path)
-        if anim_delays is None:
-            anim_delays = _read_anim_delays_from_xmp(xmp_path)
-        reg_x, reg_ns = _build_mwg_regions_xml(regions)
-        mm_x = ""
-        if analysis:
-            mm_x += f'<mm:analysis>{_b64dump(analysis)}</mm:analysis>'
-        flag_on = bool(flag and (flag.get("delete") or flag.get("reason")))
-        if flag_on:
-            mm_x += f'<mm:flag>{_b64dump(flag)}</mm:flag>'
-        if pose and pose.get("people"):
-            mm_x += f'<mm:pose>{_b64dump(pose)}</mm:pose>'
-        if anim_delays and (anim_delays.get("delays_ms") or anim_delays.get("duration_ms")):
-            mm_x += f'<mm:animDelays>{_b64dump(anim_delays)}</mm:animDelays>'
-        mm_ns = f' xmlns:mm="{_MM_NS}"' if mm_x else ''
-        prism_x = ""
+def _mirror_sidecar_row(filepath: str, values: dict, after) -> None:
+    """! @brief The files row of a sidecar write (metadata_sidecar.write's mirror): the
+    core columns, the after-write hooks (`after`), the failure cleared, in one transaction."""
+    rel = _rel(filepath)
+    flag = values.get("flag")
+    flag_on = bool(flag and (flag.get("delete") or flag.get("reason")))
+    page_count = values.get("page_count")
+    unconf = sum(1 for r in values.get("regions") or [] if not r.get('confirmed', True))
+    analysis_txt = json.dumps(values["analysis"]) if values.get("analysis") else ''
+    fd = 1 if flag_on and flag.get("delete") else 0
+    fr = (flag.get("reason", "") if flag_on else "")
+    def _write_row():
+        db = _db()
+        db.execute(
+            "UPDATE files SET unconfirmed_count=?, "
+            "autotag_done=1, analysis=?, flagged_delete=?, flag_reason=? WHERE rel_path=?",
+            (unconf, analysis_txt, fd, fr, rel))
         if page_count is not None:
             try:
-                prism_x = f'<prism:PageCount>{int(page_count)}</prism:PageCount>'
+                db.execute("UPDATE files SET page_count=? WHERE rel_path=?",
+                           (int(page_count), rel))
             except (TypeError, ValueError):
-                prism_x = ""
-        prism_ns = f' xmlns:prism="{_PRISM_NS}"' if prism_x else ''
-        coll_x, coll_ns = _build_mwg_collections_xml(albums)
-        carried = _foreign_xmp_xml(xmp_path)
-        xmp = (f'<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
-               f'<x:xmpmeta xmlns:x="adobe:ns:meta/">'
-               f'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-               f'<rdf:Description rdf:about="" '
-               f'xmlns:dc="http://purl.org/dc/elements/1.1/"'
-               f'{reg_ns}{mm_ns}{prism_ns}{coll_ns}>'
-               f'{reg_x}{mm_x}{prism_x}{coll_x}{carried}'
-               f'</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
-        _xmp_dir = os.path.dirname(xmp_path) or "."
-        _fd, _tmp_xmp = tempfile.mkstemp(suffix=".xmp.tmp", dir=_xmp_dir)
-        try:
-            with os.fdopen(_fd, 'w', encoding='utf-8') as f:
-                f.write(xmp)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(_tmp_xmp, xmp_path)
-            _tmp_xmp = None
-        finally:
-            if _tmp_xmp and os.path.exists(_tmp_xmp):
-                try:
-                    os.remove(_tmp_xmp)
-                except OSError:
-                    pass
-        rel = _rel(filepath)
-        unconf = sum(1 for r in regions if not r.get('confirmed', True))
-        analysis_txt = json.dumps(analysis) if analysis else ''
-        fd = 1 if flag_on and flag.get("delete") else 0
-        fr = (flag.get("reason", "") if flag_on else "")
-        def _write_row():
-            db = _db()
-            db.execute(
-                "UPDATE files SET unconfirmed_count=?, "
-                "autotag_done=1, analysis=?, flagged_delete=?, flag_reason=? WHERE rel_path=?",
-                (unconf, analysis_txt, fd, fr, rel))
-            if page_count is not None:
-                try:
-                    db.execute("UPDATE files SET page_count=? WHERE rel_path=?",
-                               (int(page_count), rel))
-                except (TypeError, ValueError):
-                    pass
-            _sync_album_cache(rel, albums)
-            _clear_metadata_failure(filepath, defer_commit=True)
-            db.commit()
+                pass
+        after()
+        _clear_metadata_failure(filepath, defer_commit=True)
+        db.commit()
 
-        _db_retry(_write_row)
-        return True
-    except Exception as e:
-        access_logger.error(
-            f"write_metadata FAILED for {filepath}: {type(e).__name__}: {e}",
-            exc_info=True)
-        _record_metadata_failure(filepath, e)
-        return False
+    _db_retry(_write_row)
 
 _metadata_failures = {}
 _metadata_failures_lock = threading.Lock()
@@ -3683,8 +2772,8 @@ def metadata_failures() -> list:
 # (a description is no core field: update_file(set={"description": ...}) reaches the
 # writer the metadata module registers for it, see register_metadata_writer)
 FILE_FIELDS = ("regions", "analysis", "flag", "pose",
-               "page_count", "albums", "anim_delays")
-_FILE_LIST_FIELDS = ("regions", "albums")
+               "page_count", "anim_delays")
+_FILE_LIST_FIELDS = ("regions",)
 _metadata_writers = {}  # media kind -> (writer, owned field names, claims)
 _container_writers = {}  # container name -> fn(abs_path, {key: value | None}) -> result
 _files_columns_cache = set()
@@ -3760,14 +2849,17 @@ def _norm_target(target):
     return target, fp
 
 
+def _module_fields() -> tuple:
+    """! @brief The file fields modules own: the sidecar parts they registered with the
+    metadata package (the albums module's `albums`); set= only, their service merges."""
+    return tuple(p.name for p in metadata_sidecar.parts() if p.name not in FILE_FIELDS)
+
 def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
     """! @brief One field's value after set, then add, then remove."""
     val = set_ if has_set else cur
     if add is not None:
         if name == "regions":
             val = list(val or []) + list(add)
-        elif name == "albums":
-            val = list(val or []) + [a for a in add if a not in (val or [])]
         else:
             raise ValueError(f"update_file: cannot add to {name}")
     if remove is not None and remove is not False:
@@ -3777,8 +2869,8 @@ def _merge_field(name, cur, set_=None, add=None, remove=None, has_set=False):
             else:
                 gone = set(remove)
                 val = [r for i, r in enumerate(val or []) if i not in gone]
-        elif name == "albums":
-            val = [a for a in (val or []) if a not in set(remove)]
+        elif name not in FILE_FIELDS:
+            raise ValueError(f"update_file: cannot remove from {name}: set= it")
         elif name == "pose":
             val = {"clear": True}
         else:  # analysis / flag / page_count / anim_delays
@@ -3859,10 +2951,10 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
     @param target      rel or abs path, or a list of them.
     @param set         {field: value} replacing file fields; the columns to upsert
                        for a module table.
-    @param add         regions (appended), albums (union). Tags and the description
-                       are no core fields: the tagging service and the metadata
+    @param add         regions (appended). Tags, albums and the description are no
+                       core fields: the tagging and albums services and the metadata
                        service's `description` (append / clear) write them.
-    @param remove      albums (names), regions (indices or fn(region) -> True),
+    @param remove      regions (indices or fn(region) -> True),
                        pose / flag / analysis / page_count / anim_delays (True
                        clears); True deletes a module-table row.
     @param exif        {Tag: value}; None deletes the tag.
@@ -3976,8 +3068,9 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
             set = {k: v for k, v in set.items() if k not in mine}
             mine = {k: v for k, v in mine.items() if k not in same}
 
-        fields = [f for f in FILE_FIELDS if f in set or f in add or f in remove]
-        unknown = [f for f in list(set) + list(add) + list(remove) if f not in FILE_FIELDS]
+        known = FILE_FIELDS + _module_fields()
+        fields = [f for f in known if f in set or f in add or f in remove]
+        unknown = [f for f in list(set) + list(add) + list(remove) if f not in known]
         if unknown:
             raise ValueError(f"update_file: not file fields {unknown}; use db= for DB columns")
         if (exif or xmp) and dont_write:
@@ -4021,15 +3114,12 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
                         sets["page_count"] = new["page_count"]
                     _db().execute(f"UPDATE files SET {', '.join(k + '=?' for k in sets)} "
                                   f"WHERE rel_path=?", list(sets.values()) + [rel])
-                    if "albums" in new:
-                        _sync_album_cache(rel, new["albums"])
                 else:
-                    ok = write_metadata(
-                        fp, regions,
-                        analysis=new.get("analysis"), flag=new.get("flag"),
-                        pose=new.get("pose"), page_count=new.get("page_count"),
-                        albums=new.get("albums"), anim_delays=new.get("anim_delays"))
-                    if not ok:
+                    # only the fields being changed: a part keeps what the sidecar holds
+                    ok = metadata_sidecar.write(
+                        fp, {f: new[f] for f in fields},
+                        mirror=_mirror_sidecar_row, on_error=_record_metadata_failure)
+                    if ok is None:
                         return {"success": False, "changed": [], "error": _tr("errors.metadata_write_failed")}
                 result.update({f: new[f] for f in fields if f != "pose"})
 
@@ -4126,37 +3216,6 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
                             f"{type(e).__name__}: {e}", exc_info=True)
         return {"success": False, "changed": [], "error": str(e)}
 
-
-def _sync_yolo(filepath: str, regions: list) -> None:
-    """! @brief Write confirmed regions as a YOLO label .txt (or delete it). Only for
-    pictures and videos: beside a plain-text book <stem>.txt is the book itself, and
-    beside a song it is the song's lyrics or notes, never a label file."""
-    txt = os.path.splitext(filepath)[0] + ".txt"
-    ext = os.path.splitext(filepath)[1].lower()
-    if (os.path.abspath(txt) == os.path.abspath(filepath)
-            or not (mt.is_video(filepath) or ext in mt.IMAGE_EXTS or ext in mt.library_image_exts())):
-        return
-    def _usable(r):
-        name = r.get('class_name')
-        return (isinstance(name, str) and name != "" and
-                all(k in r for k in ('cx', 'cy', 'w', 'h')))
-    confirmed = [r for r in regions
-                 if r.get('confirmed', True) and not r.get('debug') and _usable(r)]
-    for r in confirmed:
-        if r['class_name'] not in state["classes"]:
-            state["classes"].append(r['class_name'])
-    save_classes()
-    if not confirmed:
-        if os.path.exists(txt): os.remove(txt)
-        return
-    with open(txt,'w') as f:
-        for r in confirmed:
-            cid = state["classes"].index(r['class_name'])
-            try:
-                f.write(f"{cid} {float(r['cx']):.6f} {float(r['cy']):.6f} "
-                        f"{float(r['w']):.6f} {float(r['h']):.6f}\n")
-            except (TypeError, ValueError):
-                continue
 
 _thumbdb_local = threading.local()
 
@@ -4548,10 +3607,7 @@ def _background_instances(img_bgr) -> list:
             inst = {"class_name": name, "cx": h["cx"], "cy": h["cy"], "w": h["w"],
                     "h": h["h"], "conf": h.get("conf")} if "cx" in h else None
             if inst is not None and h.get("angle") is not None:
-                # an oriented box: xywhr in, corners + bounds out (the region writer
-                # would settle it too, but the mask pass below wants the bounds now)
-                corners = common.obb_corners(h["cx"], h["cy"], h["w"], h["h"], float(h["angle"]), W, H)
-                inst.update(common.points_bounds(corners), obb=corners)
+                inst["angle"] = float(h["angle"])
             if cap == "segment":
                 poly = h.get("mask") or []
                 if not poly:
@@ -4563,34 +3619,15 @@ def _background_instances(img_bgr) -> list:
                         "polygon": poly}
             if inst:
                 out.append(inst)
+    # oriented boxes settle in the boxes module (the masks below want the bounds); while
+    # it is off they keep their angle, as the region writer stores them
+    bx = module_host.get_service("boxes")
+    if bx is not None:
+        bx.settle_in(out, W, H)
     # polygons become mask_svg in the segmentation module; without it, boxes only
     for _ in module_host.emit("regions.masks", instances=out, width=W, height=H):
         pass
     return out
-
-def _fold_background(insts, person_regions, out):
-    """! @brief Add background instances to the region lists: a 'person' mask joins an
-    overlapping person box; anything else becomes its own unconfirmed region.
-    """
-    for inst in insts:
-        if inst.get("class_name") == "person" and inst.get("mask_svg"):
-            best, best_iou = None, 0.0
-            for r in person_regions:
-                iou = _iou_center(r, inst)
-                if iou > best_iou:
-                    best, best_iou = r, iou
-            if best is not None and best_iou >= 0.5:
-                best["mask_svg"] = inst["mask_svg"]
-                if inst.get("polygon"):
-                    best["polygon"] = inst["polygon"]
-                continue
-        reg = {"class_name": inst.get("class_name", "object"), "region_name": "",
-               "cx": inst["cx"], "cy": inst["cy"], "w": inst["w"], "h": inst["h"],
-               "confirmed": False, "region_tags": [], "region_description": ""}
-        for k in ("mask_svg", "conf", "polygon", "obb"):
-            if inst.get(k) is not None:
-                reg[k] = inst[k]
-        (person_regions if reg["class_name"] == "person" else out).append(reg)
 
 def _folder_scope_clause(column: str, folder: str, recursive: bool = False) -> tuple[list, list]:
     """! @brief SQL limiting `column` to the direct children of a folder ('/' = top level).
@@ -4727,6 +3764,7 @@ def _resolve_media(filename):
     return fp, None
 
 @app.route("/api/metadata/failures")
+@_auth.require_feature("library.reconcile")
 def api_metadata_failures():
     """! @brief Files whose last sidecar write failed (DB record merged with in-process state)."""
     out = {}
@@ -4785,7 +3823,7 @@ def api_exif_undo():
     rel = _rel(fp)
     entry = _history_undo(rel)
     if not entry:
-        return jsonify({"success": True, "reverted": None, "note": "nothing to undo"})
+        return jsonify({"success": True, "reverted": None, "note": _tr("editor.nothing_to_undo")})
     return _apply_history_step(fp, rel, entry, "old")
 
 @app.route("/api/exif/redo", methods=["POST"])
@@ -4799,7 +3837,7 @@ def api_exif_redo():
     rel = _rel(fp)
     entry = _history_redo(rel)
     if not entry:
-        return jsonify({"success": True, "reapplied": None, "note": "nothing to redo"})
+        return jsonify({"success": True, "reapplied": None, "note": _tr("editor.nothing_to_redo")})
     return _apply_history_step(fp, rel, entry, "new")
 
 def _apply_history_step(fp, rel, entry, which):
@@ -4894,11 +3932,12 @@ def api_workers():
 
 @app.route("/api/modules")
 def api_modules():
-    """! @brief Every module's descriptor and on/off state (Settings > Modules)."""
+    """! @brief Every module's descriptor and on/off state (Settings > Modules); the settings
+    tabs and fields only of the tabs the requester may read (a field carries its value)."""
     # tabs of enabled modules only
     tabs = [dict(t, label=_tr(f"{_module_ns(t['module_id'])}tabs.{t['id']}", t["label"]))
             for t in getattr(module_host, "settings_tabs", [])
-            if module_registry.is_enabled(t["module_id"])]
+            if module_registry.is_enabled(t["module_id"]) and _may_read(t["feature"])]
     # pipeline stages of enabled modules only
     stages = [{"name": name, "label": _tr(f"{_module_ns(s['module_id'])}pipeline_stages.{_kid(name)}", s["label"]),
                "editor": s["editor"]}
@@ -4908,6 +3947,8 @@ def api_modules():
     fields = []
     for f in getattr(module_host, "settings_fields", []):
         if f["module_id"] and not module_registry.is_enabled(f["module_id"]):  # None = core
+            continue
+        if _settings_denied([f["key"]], "read"):
             continue
         opts = f.get("options")
         if callable(opts):
@@ -4992,6 +4033,9 @@ def _search_catalog() -> list:
     registered module's ({token, help, source}), the help in the user's language."""
     filters = [{"token": t, "help": h, "source": "core"} for t, h in _CORE_SEARCH_HELP]
     for prefix, meta in sorted(module_host.search_help.items()):
+        need = module_host.search_type_features.get(prefix)
+        if need and not _may_read(need):
+            continue
         # a module's help in the user's language: "<module>.search_types.<prefix>"
         hlp = _tr(f"{_module_ns(meta['module_id'])}search_types.{_kid(prefix.rstrip(':'))}", meta["help"]) \
             if meta["module_id"] and has_request_context() else meta["help"]
@@ -5007,12 +4051,15 @@ def api_info():
          "rows": filters},
     ]
     # modules add their own sections (version, server stats, ...): a handler returns
-    # one {id, title, description?, rows: [{token|label, help|value}]} or a list of them
+    # one {id, title, description?, rows: [{token|label, help|value}], feature?} or a list
+    # of them; a section whose feature the requester can't read is left out
     for extra in module_host.emit("info.sections"):
-        sections.extend(extra if isinstance(extra, list) else [extra])
+        sections.extend(s for s in (extra if isinstance(extra, list) else [extra])
+                        if not s.get("feature") or _may_read(s["feature"]))
     return jsonify({"success": True, "sections": sections})
 
 @app.route("/api/models")
+@_auth.require_feature("settings.models")
 def api_models():
     """! @brief Capabilities, their providers (sizes, types, widgets) and the current picks."""
     return jsonify({"capabilities": _models_payload()})
@@ -5189,6 +4236,13 @@ def _inject_i18n():
     """! @brief The page's language and its strings (globals.js _t() reads CIM_I18N)."""
     return {"lang": _lang(), "i18n": catalog.strings(_lang())}
 
+@app.route("/api/i18n")
+def api_i18n():
+    """! @brief The request's language and its strings, what the page gets as CIM_I18N, for a
+    front end that is not the page (the desktop app looks its texts up here).
+    @return {success, lang, strings: {key: text}}."""
+    return jsonify({"success": True, "lang": _lang(), "strings": catalog.strings(_lang())})
+
 def _user_setting_is_set(key):
     r = _db().execute("SELECT 1 FROM user_prefs WHERE username=? AND key=?",
                       (_user_name(), key)).fetchone()
@@ -5345,12 +4399,17 @@ def api_folders():
         return jsonify({"success": True, "folders": folders, "tree": _folder_tree(counts)})
     return jsonify({"success": True, "folders": folders})
 
+def _scope_value() -> str:
+    """! @brief The request's listing scope value (the argument a module owns: `album=`), or ''."""
+    arg = module_host.scope_arg()
+    return request.args.get(arg, "").strip() if arg else ""
+
 @app.route("/api/list")
 @_auth.require_feature("tab.gallery")
 def api_list():
     search = request.args.get("q","").strip()
     folder = request.args.get("folder","").strip()
-    album  = request.args.get("album","").strip()
+    scope  = _scope_value()
     page   = max(0, int(request.args.get("page",0)))
 
     # "sem:" or "~" ranks by text-to-image embedding similarity instead of keywords;
@@ -5362,7 +4421,7 @@ def api_list():
         sem = search[1:].strip()
     if sem is not None:
         entries, total, err = _semantic_list(sem, page * state["page_size"], state["page_size"],
-                                              folder, album)
+                                              folder, scope)
         if err:
             return jsonify({"success": False, "error": err,
                             "files": [], "total": 0, "page": page,
@@ -5372,7 +4431,7 @@ def api_list():
                         "page": page, "page_size": state["page_size"], "mode": "semantic",
                         "contains": bool(contains) and any(e.get("filename") == contains for e in entries)})
 
-    entries, total = _query_files(search, page * state["page_size"], state["page_size"], folder, album)
+    entries, total = _query_files(search, page * state["page_size"], state["page_size"], folder, scope)
     out = {"success":True,"files":entries,"total":total,
            "page":page,"page_size": state["page_size"]}
     # ?contains=<rel_path>: does this query match that file at all (any page)?
@@ -5382,7 +4441,7 @@ def api_list():
         if any(e.get("filename") == contains or e.get("folder") == contains for e in entries):
             out["contains"] = True
         else:
-            where_sql, p, _, _ = _files_where(search, folder, album)
+            where_sql, p, _, _ = _files_where(search, folder, scope)
             sql = f"SELECT 1 FROM files{where_sql}{' AND' if where_sql else ' WHERE'} rel_path=? LIMIT 1"
             out["contains"] = _db().execute(sql, (*p, contains)).fetchone() is not None
     return jsonify(out)
@@ -5394,8 +4453,7 @@ def api_list_all():
     search = request.args.get("q", "").strip()
     if search.lower().startswith("sem:") or search.startswith("~"):
         return jsonify({"success": False, "error": _tr("errors.select_all_ranked")})
-    where_sql, p, _, _ = _files_where(search, request.args.get("folder", "").strip(),
-                                      request.args.get("album", "").strip())
+    where_sql, p, _, _ = _files_where(search, request.args.get("folder", "").strip(), _scope_value())
     rows = _db().execute(f"SELECT rel_path FROM files{where_sql} ORDER BY rel_path", p).fetchall()
     return jsonify({"success": True, "filenames": [r["rel_path"] for r in rows]})
 
@@ -5436,7 +4494,7 @@ def api_dates_backfill():
         ).fetchone()[0]
     return jsonify({"success": True, "processed": done, "remaining": remaining})
 
-def _semantic_list(query, offset, limit, folder='', album=''):
+def _semantic_list(query, offset, limit, folder='', scope=''):
     """! @brief Rank the library by text-to-image similarity (embedding module).
     @return (entries, total, error); error is shown to the user.
     """
@@ -5446,285 +4504,7 @@ def _semantic_list(query, offset, limit, folder='', album=''):
     emb_svc = module_host.get_service("embedding") if 'module_host' in globals() else None
     if not emb_svc:
         return [], 0, "Embedding module not available."
-    return emb_svc["semantic_list"](query, offset, limit, folder, album)
-
-# -- albums: membership is written to each member's sidecar --
-
-@app.route("/api/albums")
-@_auth.require_feature("tab.albums")
-def api_albums():
-    """! @brief Every album with its count and cover."""
-    return jsonify({"success": True, "albums": module_host.enrich_album_rows(_album_list())})
-
-@app.route("/api/albums/create", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_create', fields=('name',))
-def api_album_create():
-    """! @brief Create an album, optionally with files."""
-    d = request.json or {}
-    name = str(d.get("name", "")).strip()
-    if not name:
-        return jsonify({"success": False, "error": _tr("errors.album_name_required")}), 400
-    exists = _db().execute("SELECT 1 FROM albums WHERE name=?", (name,)).fetchone()
-    if exists:
-        return jsonify({"success": False, "error": _tr("errors.an_album_with_that_name_already")}), 409
-    try:
-        sort = _album_sort_clean(d.get("sort"))
-    except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
-    _db().execute("INSERT INTO albums(name, description, cover, created, sort) VALUES (?,?,?,?,?)",
-                  (name, str(d.get("description", "") or "").strip(), "", time.time(), sort))
-    _db().commit()
-    module_host.album_event("created", name=name)
-    files = d.get("files") or []
-    added = _album_add(files, name) if files else 0
-    _album_mirror(name)
-    return jsonify({"success": True, "name": name, "added": added})
-
-def _album_create(name: str, description: str = "", owner_hint: str = "") -> bool:
-    """! @brief Create an album if it doesn't exist (no request needed: the library
-    pipeline uses it from a background job).
-    @param owner_hint  a member rel_path; outside a request the access policies
-                       (ownership) take the owner from its folder.
-    @return True when it was created.
-    """
-    name = str(name or "").strip()
-    if not name:
-        return False
-    cur = _db().execute("INSERT OR IGNORE INTO albums(name, description, cover, created, sort) "
-                        "VALUES (?,?,?,?,?)", (name, str(description or "").strip(), "", time.time(), ""))
-    _db().commit()
-    if not cur.rowcount:
-        return False
-    module_host.album_event("created", name=name, rel_path=owner_hint or None)
-    _album_mirror(name)
-    return True
-
-def _album_set_cover(name: str, cover: str) -> None:
-    """! @brief Choose an album's cover (a member's rel_path; '' = the first member)."""
-    old_cover = _album_cover(name)
-    _db().execute("UPDATE albums SET cover=? WHERE name=?", (str(cover or ""), name))
-    _db().commit()
-    _album_mirror(name, old_cover=old_cover)
-
-def _album_set_description(name: str, description: str) -> None:
-    """! @brief Set an album's description (mirrored into its cover file)."""
-    _db().execute("UPDATE albums SET description=? WHERE name=?", (str(description or "").strip(), name))
-    _db().commit()
-    _album_mirror(name)
-
-@app.route("/api/albums/delete", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_delete', fields=('name',))
-def api_album_delete():
-    """! @brief Delete an album (removed from every member's sidecar; images stay)."""
-    d = request.json or {}
-    name = str(d.get("name", "")).strip()
-    if not name:
-        return jsonify({"success": False, "error": _tr("errors.album_name_required")}), 400
-    if module_host.album_level(name) != "owner":
-        return jsonify({"success": False, "error": _tr("errors.only_the_album_owner_can_delete")}), 403
-    members = [r["rel_path"] for r in _db().execute(
-        "SELECT rel_path FROM album_members WHERE album=?", (name,)).fetchall()]
-    cover = _album_cover(name)
-    _album_remove(members, name)
-    if cover:
-        try:
-            _album_put_entry(cover, name, None)
-        except Exception as e:
-            access_logger.warning(f"album mirror clear {name!r}: {e}")
-    _db().execute("DELETE FROM album_members WHERE album=?", (name,))
-    _db().execute("DELETE FROM albums WHERE name=?", (name,))
-    _db().commit()
-    module_host.album_event("deleted", name=name)
-    return jsonify({"success": True, "removed": len(members)})
-
-@app.route("/api/albums/rename", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_rename', fields=('old', 'new', 'old_name', 'new_name'))
-def api_album_rename():
-    """! @brief Rename an album in every member's sidecar."""
-    d = request.json or {}
-    old = str(d.get("name", "")).strip()
-    new = str(d.get("new_name", "")).strip()
-    if not old or not new:
-        return jsonify({"success": False, "error": _tr("errors.both_names_are_required")}), 400
-    if old == new:
-        return jsonify({"success": True, "changed": 0})
-    if module_host.album_level(old) != "owner":
-        return jsonify({"success": False, "error": _tr("errors.only_the_album_owner_can_rename")}), 403
-    if _db().execute("SELECT 1 FROM albums WHERE name=?", (new,)).fetchone():
-        return jsonify({"success": False, "error": _tr("errors.an_album_with_that_name_already")}), 409
-    members = [r["rel_path"] for r in _db().execute(
-        "SELECT rel_path FROM album_members WHERE album=?", (old,)).fetchall()]
-    # when each member joined and its manual position carry over to the new name
-    kept = {r["rel_path"]: (r["added"], r["position"]) for r in _db().execute(
-        "SELECT rel_path, added, position FROM album_members WHERE album=?", (old,))}
-    old_cover = _album_cover(old)
-    # keep each member's album order
-    changed = 0
-    for rp in members:
-        cur = _file_albums(rp)
-        nxt = [new if a == old else a for a in cur]
-        if _set_file_albums(rp, nxt):
-            changed += 1
-    row = _db().execute("SELECT description, cover, created, sort FROM albums WHERE name=?",
-                        (old,)).fetchone()
-    if row:
-        # re-tagging the members already made a blank row for the new name
-        _db().execute("INSERT INTO albums(name, description, cover, created, sort) "
-                      "VALUES (?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET "
-                      "description=excluded.description, cover=excluded.cover, "
-                      "created=excluded.created, sort=excluded.sort",
-                      (new, row["description"], row["cover"], row["created"], row["sort"]))
-    _db().execute("DELETE FROM albums WHERE name=?", (old,))
-    _db().execute("DELETE FROM album_members WHERE album=?", (old,))
-    for rp, (added, pos) in kept.items():
-        _db().execute("UPDATE album_members SET added=?, position=? WHERE album=? AND rel_path=?",
-                      (added, pos, new, rp))
-    _db().commit()
-    for rp, (_added, pos) in kept.items():
-        if pos is not None:
-            try:
-                cur = dict(file_data(rp, "album_positions") or {})
-                cur.pop(old, None)
-                cur[new] = pos
-                set_file_data(rp, "album_positions", cur)
-            except Exception as e:
-                access_logger.warning(f"album position rename {rp}: {e}")
-    _album_mirror(new, old_cover=old_cover, old_name=old)
-    module_host.album_event("renamed", old=old, new=new)
-    return jsonify({"success": True, "changed": changed})
-
-@app.route("/api/albums/add", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_add', fields=('name', 'filename', 'filenames'))
-def api_album_add():
-    """! @brief Add files to an album (created if new)."""
-    d = request.json or {}
-    name = str(d.get("album", "")).strip()
-    files = d.get("files") or []
-    if not name or not files:
-        return jsonify({"success": False, "error": _tr("errors.album_and_files_are_required")}), 400
-    if module_host.album_level(name) not in ("owner", "write"):
-        return jsonify({"success": False, "error": _tr("errors.you_cannot_add_to_this_album")}), 403
-    return jsonify({"success": True, "added": _album_add(files, name)})
-
-@app.route("/api/albums/remove", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_remove', fields=('name', 'filename', 'filenames'))
-def api_album_remove():
-    """! @brief Remove files from an album."""
-    d = request.json or {}
-    name = str(d.get("album", "")).strip()
-    files = d.get("files") or []
-    if not name or not files:
-        return jsonify({"success": False, "error": _tr("errors.album_and_files_are_required")}), 400
-    if module_host.album_level(name) not in ("owner", "write"):
-        return jsonify({"success": False, "error": _tr("errors.you_cannot_remove_from_this_album")}), 403
-    return jsonify({"success": True, "removed": _album_remove(files, name)})
-
-@app.route("/api/albums/set_cover", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write")
-def api_album_set_cover():
-    """! @brief Set an album's cover image."""
-    d = request.json or {}
-    name = str(d.get("album", "")).strip()
-    cover = str(d.get("cover", "")).strip()
-    if not name:
-        return jsonify({"success": False, "error": _tr("errors.album_name_required")}), 400
-    if module_host.album_level(name) not in ("owner", "write"):
-        return jsonify({"success": False, "error": _tr("errors.you_cannot_edit_this_album")}), 403
-    old_cover = _album_cover(name)
-    _db().execute("UPDATE albums SET cover=? WHERE name=?", (cover, name))
-    _db().commit()
-    _album_mirror(name, old_cover=old_cover)
-    return jsonify({"success": True})
-
-def _album_edit_target(d):
-    """! @brief The album an edit route names, after the existence and level checks.
-    @return (name, None) or (None, error response).
-    """
-    name = str(d.get("album", "")).strip()
-    if not name:
-        return None, (jsonify({"success": False, "error": _tr("errors.album_name_required")}), 400)
-    if not _db().execute("SELECT 1 FROM albums WHERE name=?", (name,)).fetchone():
-        return None, (jsonify({"success": False, "error": _tr("errors.no_such_album")}), 404)
-    if module_host.album_level(name) not in ("owner", "write"):
-        return None, (jsonify({"success": False, "error": _tr("errors.you_cannot_edit_this_album")}), 403)
-    return name, None
-
-@app.route("/api/albums/describe", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_describe', fields=('album',))
-def api_album_describe():
-    """! @brief Set an album's description {album, description} (mirrored into its cover file)."""
-    d = request.json or {}
-    name, err = _album_edit_target(d)
-    if err:
-        return err
-    desc = str(d.get("description", "") or "").strip()
-    _db().execute("UPDATE albums SET description=? WHERE name=?", (desc, name))
-    _db().commit()
-    _album_mirror(name)
-    return jsonify({"success": True, "description": desc})
-
-@app.route("/api/albums/sort", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_sort', fields=('album', 'sort'))
-def api_album_sort():
-    """! @brief Set an album's grid order {album, sort} (a sort token, '' = by path)."""
-    d = request.json or {}
-    name, err = _album_edit_target(d)
-    if err:
-        return err
-    try:
-        sort = _album_sort_clean(d.get("sort"))
-    except ValueError as e:
-        return jsonify({"success": False, "error": str(e)}), 400
-    _db().execute("UPDATE albums SET sort=? WHERE name=?", (sort, name))
-    _db().commit()
-    _album_mirror(name)
-    return jsonify({"success": True, "sort": sort})
-
-@app.route("/api/albums/order", methods=["POST"])
-@_auth.require_feature("tab.albums", level="write", action='album_order', fields=('album',))
-def api_album_order():
-    """! @brief Reorder album members by hand {album, rel_paths}: the listed members take
-    the slots they already hold in the album's current order, in the order given
-    (so one page of the grid can be reordered alone). The album's sort becomes "manual".
-    """
-    d = request.json or {}
-    name, err = _album_edit_target(d)
-    if err:
-        return err
-    order, op = _album_order(name)
-    members = [r["rel_path"] for r in _db().execute(
-        "SELECT m0.rel_path FROM album_members m0 JOIN files ON files.rel_path=m0.rel_path "
-        f"WHERE m0.album=? ORDER BY {order + ', ' if order else ''}files.rel_path",
-        (name, *op))]
-    index = {r: i for i, r in enumerate(members)}
-    rels = [r for r in dict.fromkeys(str(x) for x in (d.get("rel_paths") or [])) if r in index]
-    if not rels:
-        return jsonify({"success": False, "error": _tr("errors.no_album_members_given")}), 400
-    new = list(members)
-    for slot, rp in zip(sorted(index[r] for r in rels), rels):
-        new[slot] = rp
-    cur = {r["rel_path"]: r["position"] for r in _db().execute(
-        "SELECT rel_path, position FROM album_members WHERE album=?", (name,))}
-    moved = 0
-    for i, rp in enumerate(new):
-        if cur.get(rp) != i:
-            _album_set_position(rp, name, i)
-            moved += 1
-    _db().execute("UPDATE albums SET sort='manual' WHERE name=?", (name,))
-    _db().commit()
-    _album_mirror(name)
-    return jsonify({"success": True, "moved": moved, "sort": "manual"})
-
-@app.route("/api/albums/of", methods=["POST"])
-@_auth.require_feature("tab.albums")
-def api_albums_of():
-    """! @brief The albums a file is in."""
-    d = request.json or {}
-    fn = str(d.get("filename", "")).strip()
-    visible = _album_list()
-    names = {a["name"] for a in visible}
-    return jsonify({"success": True, "albums": [a for a in _file_albums(fn) if a in names],
-                    "all": [a["name"] for a in visible]})
+    return emb_svc["semantic_list"](query, offset, limit, folder, scope)
 
 def _predicted_rel(tdir, orig_name):
     """! @brief The rel_path an upload will probably get (the real one is known after conversion)."""
@@ -6363,9 +5143,6 @@ def _run_upload():
                     up["description"] = str(meta["description"])
                 if anim_delays:
                     up["anim_delays"] = anim_delays
-                albums = [str(a) for a in (meta.get("albums") or []) if str(a).strip()]
-                if albums:
-                    up["albums"] = albums
                 update_file(store_path, set=up, force=True)
             except Exception as e:
                 # a malformed region doesn't sink the file: store it without sidecar metadata
@@ -6428,7 +5205,8 @@ def _run_upload():
                         f"upload: xmp fallback failed for {rel_path}: {e}")
 
             # the upload's tags (an archive's: every file in it) go to the tagging module,
-            # after the sidecar writes above; skipped while it is off
+            # its albums to the albums module, after the sidecar writes above; each
+            # skipped while its module is off
             tagging = module_host.get_service("tagging")
             if tagging is not None and meta.get("tags"):
                 try:
@@ -6437,6 +5215,12 @@ def _run_upload():
                         access_logger.warning(f"upload: tags for {rel_path}: {tres.get('error')}")
                 except Exception as e:
                     access_logger.error(f"upload: tags for {rel_path}: {e}")
+            als = module_host.get_service("albums")
+            if als is not None and meta.get("albums"):
+                try:
+                    als.add_names(rel_path, meta["albums"])
+                except Exception as e:
+                    access_logger.error(f"upload: albums for {rel_path}: {e}")
 
             st = os.stat(store_path)
             unchanged = (st.st_size, st.st_mtime_ns) == (stored_stat.st_size, stored_stat.st_mtime_ns)
@@ -7349,7 +6133,7 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None,
                change_ext: bool = False) -> tuple[bool, str]:
     """! @brief Move a library file to a new rel_path (folder and/or name), taking its
     sidecars and same-stem relatives (mt.related_exts) along, and keep every
-    record in step: the files row, album membership, the edit history, the old
+    record in step: the files row, the edit history, the old
     thumbnail, and every module table (file.renamed). The extension never changes,
     except with `content` or `change_ext`.
     @param content     a file that replaces the media file (a re-encode): new_rel takes
@@ -7403,8 +6187,7 @@ def _move_file(rel_path: str, new_rel: str, content: str | None = None,
     # file's rows onto that path collides with them (UNIQUE rel_path keys).
     _purge_file_everywhere(new_rel)
     db = _db()
-    for sql in ("UPDATE OR IGNORE album_members SET rel_path=? WHERE rel_path=?",
-                "UPDATE OR IGNORE file_history SET rel_path=? WHERE rel_path=?"):
+    for sql in ("UPDATE OR IGNORE file_history SET rel_path=? WHERE rel_path=?",):
         try:
             db.execute(sql, (new_rel, rel_path))
         except Exception as e:
@@ -7485,22 +6268,21 @@ def _rebuild_sidecar(rel_path: str) -> dict:
     still holds about it (a sidecar that can't be read or repaired). Modules that mirror
     data kept in the sidecar answer sidecar.rebuild(rel_path) - before it is removed -
     with fn() restoring their own part afterwards (the tagging module its tags, the
-    metadata module the description and what the file itself carries); the core
-    restores the album membership. The caller keeps a backup of the old one.
+    metadata module the description and what the file itself carries, the albums module
+    the album membership). The caller keeps a backup of the old one.
     @return the update_file result of the rewrite, plus "restore_errors"."""
     fp = get_safe_path(MEDIA_DIR, rel_path)
     if not fp or not os.path.exists(fp):
         return {"success": False, "changed": [], "error": _tr("errors.file_not_found")}
     rel = _rel(fp)
     restores = [r for r in module_host.emit("sidecar.rebuild", rel_path=rel) if callable(r)]
-    albums = _file_albums(rel)
     side = os.path.splitext(fp)[0] + ".xmp"
     try:
         if os.path.exists(side):
             os.remove(side)
     except OSError as e:
         return {"success": False, "changed": [], "error": str(e)}
-    res = update_file(rel, set={"albums": albums}, force=True)
+    res = update_file(rel, force=True)
     if not res.get("success"):
         return res
     errors = []
@@ -7747,7 +6529,7 @@ def api_thumb(filename):
 
 def _jxl_duration_s(fp):
     """! @brief Duration of an animated JXL from its XMP timing (libjxl can't tell), or None."""
-    d = _read_anim_delays_from_xmp(os.path.splitext(fp)[0] + '.xmp')
+    d = metadata_sidecar.read_field(fp, "anim_delays")
     if d and d.get("duration_ms"):
         try:
             return float(d["duration_ms"]) / 1000.0
@@ -7789,7 +6571,7 @@ def api_jxl_frames(filename):
         return jsonify({"success": False, "error": _tr("errors.not_animated")}), 400
     n = info.get("n_frames") or 0
     idxs = mt.jxl_keyframe_indices(n)
-    delays = _read_anim_delays_from_xmp(os.path.splitext(fp)[0] + '.xmp')
+    delays = metadata_sidecar.read_field(fp, "anim_delays")
     dl = (delays or {}).get("delays_ms")
     total_ms = (delays or {}).get("duration_ms")
     def t_of(i):
@@ -7839,7 +6621,7 @@ def api_jxl_track(filename):
     if not frames:
         return jsonify({"success": False, "error": _tr("errors.decode_failed")}), 422
 
-    delays = _read_anim_delays_from_xmp(os.path.splitext(fp)[0] + '.xmp')
+    delays = metadata_sidecar.read_field(fp, "anim_delays")
     dl = (delays or {}).get("delays_ms")
     total_ms = (delays or {}).get("duration_ms")
     def t_of(i):
@@ -7847,17 +6629,6 @@ def api_jxl_track(filename):
             return sum(dl[:i]) / total_ms if total_ms else (i / max(1, n - 1))
         return i / max(1, n - 1)
     times = [t_of(i) for i in idxs]
-
-    def iou(a, b):
-        ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-        ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-        bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-        bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-        ix1, iy1, ix2, iy2 = max(ax1, bx1), max(ay1, by1), min(ax2, bx2), min(ay2, by2)
-        iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
-        inter = iw * ih
-        ua = a["w"] * a["h"] + b["w"] * b["h"] - inter
-        return inter / ua if ua > 0 else 0.0
 
     # detect once per keyframe
     dets_by_frame = []
@@ -7886,7 +6657,7 @@ def api_jxl_track(filename):
             for d in dets_by_frame[fi]:
                 if cls and d["class_name"].lower() != cls.lower():
                     continue
-                s = iou(exp, d)
+                s = _iou_center(exp, d)
                 if s > best_s:
                     best, best_s = d, s
             if best is not None:
@@ -8056,17 +6827,6 @@ def api_video_detect(filename):
     n = max(2, min(48, int(dur / 0.5)))
     times = [dur * i / (n - 1) for i in range(n)]
 
-    def iou(a, b):
-        ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-        ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-        bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-        bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-        ix1, iy1, ix2, iy2 = max(ax1, bx1), max(ay1, by1), min(ax2, bx2), min(ay2, by2)
-        iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
-        inter = iw * ih
-        ua = a["w"] * a["h"] + b["w"] * b["h"] - inter
-        return inter / ua if ua > 0 else 0.0
-
     cap = cv2.VideoCapture(fp)
     if not cap.isOpened():
         return jsonify({"success": False, "error": _tr("errors.could_not_open_video")}), 422
@@ -8087,7 +6847,7 @@ def api_video_detect(filename):
                 for i, tr in enumerate(tracks):
                     if i in used or tr["class_name"] != d["class_name"]:
                         continue
-                    s = iou(tr["_last"], d)
+                    s = _iou_center(tr["_last"], d)
                     if s > best:
                         best, best_i = s, i
                 if best_i >= 0:
@@ -8154,7 +6914,7 @@ def _fast_metadata(fn, fp):
 
     pose = None
     try:
-        pose = _read_pose_from_xmp(os.path.splitext(fp)[0] + '.xmp')
+        pose = metadata_sidecar.read_field(fp, "pose")
     except Exception:
         pass
 
@@ -8167,7 +6927,7 @@ def _fast_metadata(fn, fp):
         "regions": regions,
         "analysis": None, "flag": flag, "pose": pose,
         "ai_generated": False, "model_age": None, "persons": "",
-        "genre": "", "alt_of": "", "page_count": None, "albums": [],
+        "genre": "", "alt_of": "", "page_count": None,
     }
 
 @app.route("/api/metadata", methods=["POST"])
@@ -8317,8 +7077,9 @@ def api_delete():
 def _delete_file(rel_path, permanent=False):
     """! @brief Delete a library file with its sidecars, thumbnail and DB rows.
 
-    Unless `permanent`, the `file.trash` event runs first: a module (the trash
-    bin) that moves the file and its sidecars out of the library answers truthy
+    Unless `permanent`, `file.before_trash` runs first (a module adds the files that
+    go along, e.g. a motion photo's companion clip, to `members`), then `file.trash`:
+    a module (the trash bin) that moves the members out of the library answers truthy
     and the core skips the physical removal. The DB rows and thumbnail are
     purged either way; a restore re-indexes the file from its sidecar.
     @return whether it existed; None for an unsafe path.
@@ -8329,9 +7090,10 @@ def _delete_file(rel_path, permanent=False):
     existed = os.path.exists(fp)
     base = os.path.splitext(fp)[0]
     members = [base + ext for ext in mt.related_exts(fp) if os.path.exists(base + ext)]
-    trashed = (not permanent and existed
-               and any(module_host.emit("file.trash", rel_path=rel_path, abs_path=fp,
-                                        members=members)))
+    trashed = False
+    if not permanent and existed:
+        module_host.emit("file.before_trash", rel_path=rel_path, abs_path=fp, members=members)
+        trashed = any(module_host.emit("file.trash", rel_path=rel_path, abs_path=fp, members=members))
     if not trashed:
         for member in members:
             if os.path.exists(member): tiering.safe_remove(member)
@@ -8548,21 +7310,18 @@ def _sync_progress(phase=None, done=None, total=None):
     module_host.set_status(f"Sync ({st['mode']}): {label}...{count}")
 
 def _sync_push() -> dict:
-    """! @brief Rewrite the DB-held fields (albums) of every file whose last metadata
-    write failed (tags and the description live only in the files: their modules mirror
-    them). @return {"pushed", "failed"}.
+    """! @brief Rewrite the sidecar of every file whose last metadata write failed (tags,
+    the description and album membership live in the files: their modules mirror them;
+    what a module holds only in its tables it writes on library.sync "push").
+    @return {"pushed", "failed"}.
     """
     rows = _db().execute(
-        "SELECT rel_path, albums FROM files "
+        "SELECT rel_path FROM files "
         "WHERE metadata_error IS NOT NULL AND metadata_error != ''").fetchall()
     _sync_progress("push", 0, len(rows))
     pushed = failed = 0
     for i, r in enumerate(rows, 1):
-        try:
-            albums = json.loads(r["albums"] or "[]")
-        except ValueError:
-            albums = []
-        res = update_file(r["rel_path"], set={"albums": albums}, force=True)
+        res = update_file(r["rel_path"], force=True)
         if res.get("success"):
             pushed += 1
         else:
@@ -8780,7 +7539,7 @@ def api_audit_log():
         n = 500
     path = "logs/audit.log"
     if not os.path.exists(path):
-        return jsonify({"lines": [], "note": "no audit entries yet"})
+        return jsonify({"lines": [], "note": _tr("info.no_audit_entries")})
     with open(path, "r", errors="replace") as f:
         tail = f.readlines()[-n:]
     return jsonify({"lines": [l.rstrip("\n") for l in tail]})
@@ -8855,73 +7614,16 @@ def api_flag():
     update_file(fp, set={"flag": {"delete": delete, "reason": reason}})
     return jsonify({"success": True})
 
-@app.route("/api/review_boxes", methods=["POST"])
-@_auth.require_feature("tab.review", level="write", action='review_boxes', fields=('filename',))
-def api_review_boxes():
-    """! @brief Review boxes of one file: {filename, decisions: [{index, action, name?}]};
-    action "accept" (confirm, optionally rename), "deny" (remove), "rename".
-    Indices refer to the regions of /api/metadata.
-    """
-    d = request.json or {}
-    fn = d.get("filename", "")
-    decisions = d.get("decisions", []) or []
-    fp = get_safe_path(MEDIA_DIR, fn)
-    if not fp or not os.path.exists(fp):
-        return jsonify({"success": False, "error": _tr("errors.file_not_found")})
-    meta = read_metadata(fp)
-    regions = list(meta.get("regions", []))
-
-    by_idx = {}
-    for dec in decisions:
-        try:
-            by_idx[int(dec.get("index"))] = dec
-        except Exception:
-            continue
-
-    kept, accepted, denied = [], 0, 0
-    for i, r in enumerate(regions):
-        dec = by_idx.get(i)
-        if not dec:
-            kept.append(r); continue
-        act = (dec.get("action") or "").lower()
-        nm = (dec.get("name") or "").strip()
-        if act == "deny":
-            denied += 1
-            continue
-        if act == "accept":
-            if nm:
-                r["class_name"] = nm
-            r["confirmed"] = True
-            accepted += 1
-        elif act == "rename" and nm:
-            r["class_name"] = nm
-        kept.append(r)
-
-    update_file(fp, set={"regions": kept}, meta=meta)
-    remaining = sum(1 for r in kept if not r.get("confirmed"))
-    return jsonify({"success": True, "accepted": accepted, "denied": denied,
-                    "remaining_unconfirmed": remaining})
-
-@app.route("/api/confirm_all", methods=["POST"])
-@_auth.require_feature("annot.boxes", level="write", action="confirm_all_boxes", fields=("filename",))
-def api_confirm_all():
-    """! @brief Confirm every box of a file."""
-    fn = request.json.get("filename", "")
-    fp = get_safe_path(MEDIA_DIR, fn)
-    if not fp or not os.path.exists(fp):
-        return jsonify({"success": False, "error": _tr("errors.file_not_found")})
-    meta = read_metadata(fp)
-    regions = [{**r, "confirmed": True} for r in meta["regions"]]
-    update_file(fp, set={"regions": regions}, meta=meta)
-    return jsonify({"success": True, "confirmed": len(meta["regions"])})
-
 @app.route("/api/bulk_box", methods=["POST"])
 @_auth.require_feature("ai.autotag", level="write")
 def bulk_box():
-    """! @brief Detect boxes on many files (added unconfirmed).
+    """! @brief Detect boxes on many files (added unconfirmed, through the boxes module;
+    refused while it is off).
     method "detect" (the Models-tab detector, default), "yolo" (a given .pt) or
     "llm" (the vision model).
     """
+    if module_host.get_service("boxes") is None:
+        return jsonify({"success": False, "error": _tr("errors.boxes_off")})
     filenames = request.json.get("filenames", [])
     method    = request.json.get("method", "detect")
     model     = request.json.get("model", "")
@@ -8977,12 +7679,9 @@ def bulk_box():
                 except Exception:
                     pass
         if new:
-            for n in new:
-                if n["class_name"] not in state["classes"]:
-                    state["classes"].append(n["class_name"])
-            save_classes()
-            update_file(fp, add={"regions": new})
-            job["counts"]["boxed"] = job["counts"].get("boxed", 0) + 1
+            add_classes([n["class_name"] for n in new])
+            if add_regions(fp, new):
+                job["counts"]["boxed"] = job["counts"].get("boxed", 0) + 1
         return True
 
     res = run_bulk("AI Box", items, work, audit_action="bulk_box", errors=errors)
@@ -9004,9 +7703,13 @@ AI_TARGET_LABELS = [("description", "📝 Description"), ("regions", "📦 Boxes
                     ("ocr", "OCR"), ("pose", "Pose")]
 
 
-def _ai_sources():
+def _ai_sources(level="read"):
+    """! @brief (group, action) of every AI action of an enabled module whose feature the
+    requester has at `level` (the core route gates on ai_tooling only)."""
     for grp in module_host.ai_action_groups:
         if grp["module_id"] and not module_registry.is_enabled(grp["module_id"]):
+            continue
+        if grp.get("feature") and not module_host.can(grp["feature"], level):
             continue
         try:
             acts = list(grp["list"]() or [])
@@ -9035,7 +7738,7 @@ def _ai_groups():
 
 def _ai_resolve(action_id):
     src, _, aid = str(action_id or "").partition(":")
-    for grp, a in _ai_sources():
+    for grp, a in _ai_sources("write"):
         if grp["source"] == src and str(a["id"]) == aid:
             return grp, a
     return None, None
@@ -9052,9 +7755,7 @@ def _detect_action(action_id, fp, bgr, meta):
         name = b.get("class_name") or "object"
         regions.append({"class_name": name, "cx": cb["cx"], "cy": cb["cy"], "w": cb["w"], "h": cb["h"],
                         "confirmed": False, "region_tags": [], "region_description": ""})
-        if name not in state["classes"]:
-            state["classes"].append(name)
-    save_classes()
+    add_classes([r["class_name"] for r in regions])
     return {"regions": regions, "note": None if regions else "No objects detected."}
 
 
@@ -9131,14 +7832,6 @@ def api_ai_run():
                                         audit_action="ai_run", errors=errors)))
 
 
-@app.route("/api/box_labels")
-def api_box_labels():
-    labels = set(l for l in (state.get("classes") or []) if l and l != "object")
-    for extra in module_host.emit("labels.pool"):
-        labels.update(extra or [])
-    return jsonify({"success": True, "labels": sorted(labels)})
-
-
 @app.route("/tailwind")
 def get_tailwind():
     if not os.path.exists('static/tailwindcss.js'):
@@ -9202,14 +7895,14 @@ _core_api = SimpleNamespace(
     library_section=_library_section, section_folders=_section_folders,
     section_clause=_section_clause, library_sections=mt.library_sections,
     api_upload=api_upload, auth=_auth, authmgr=_authmgr, features=features, save_classes=save_classes,
-    model_key=_yolo_key, merge_regions=_merge_regions,
+    model_key=_yolo_key,
     read_image=read_jxl, to_bgr=_to_bgr, resolve_media=_resolve_media, rel=_rel,
     db_retry=_db_retry, db_close=_db_close, db_release_pool=_db_release_pool,
     read_metadata=read_metadata,
     update_file=update_file, register_metadata_writer=register_metadata_writer,
     register_container_writer=register_container_writer,
     FILE_FIELDS=FILE_FIELDS,
-    parse_mwg_regions=_parse_mwg_regions,
+    parse_mwg_regions=mwg_fields.parse_regions,
     history_record=_history_record, history_as_imagehistory=_history_as_imagehistory,
     index_file=_index_file, enumerate_library=_enumerate_library,
     thumb_drop=_thumb_drop, delete_file_row=_delete_file_row,
@@ -9217,18 +7910,15 @@ _core_api = SimpleNamespace(
     models_dir=MODELS_DIR, training_logger=cimlogger_training_logger,
     upload_spool_dir=_UPLOAD_SPOOL_DIR, upload_workers_wake=_upload_workers_wake,
     upload_chunk_bytes=_UPLOAD_CHUNK_BYTES,
-    background_instances=_background_instances, fold_background=_fold_background,
+    background_instances=_background_instances,
     detect_boxes_batch=_detect_obb_or_box_batch, detect_objects=_detect_objects,
-    read_pose_from_xmp=_read_pose_from_xmp,
+    read_pose_from_xmp=lambda path: metadata_sidecar.read_field(path, "pose"),
     last_activity=lambda: _last_activity,
     current_user=lambda: (getattr(g, "user", None) or {}).get("username", ""),
     object_grouping=og,
     ingest_inline=_process_spooled_inline, enqueue_spooled_upload=_enqueue_spooled_upload,
     upload_context=lambda: _upload_ctx(),
-    file_albums=_file_albums, set_file_albums=_set_file_albums, delete_file=_delete_file,
-    album_create=_album_create, album_add=_album_add, album_remove=_album_remove,
-    album_set_description=_album_set_description, album_set_cover=_album_set_cover,
-    album_list=lambda: _album_list(),
+    delete_file=_delete_file,
     search_catalog=_search_catalog, move_file=_move_file, copy_file=_copy_file, rebuild_sidecar=_rebuild_sidecar, upload_file=_upload_file,
     get_file_row=_get_file_row, thumb_bytes=thumb_bytes, thumb_reset=_thumb_reset,
     files_where=_files_where,
@@ -9377,11 +8067,6 @@ for _t, _k in (
         # also written to EXIF ImageHistory, but the undone flags and non-EXIF
         # entries exist only here
         ("file_history", "state"),
-        # membership is mirrored (mwg-coll:Collections), but album description,
-        # cover, sort and created live in the DB (description / sort / cover are
-        # mirrored into the cover file's cim:Data "album" entry for a rebuild)
-        ("albums", "state"),
-        ("album_members", "mirrored"),
         ("raws", "state"),                  # the hidden raw store's index
         ("upload_queue", "state"),          # ingest jobs in flight
         ("lib_version", "cache"),
@@ -9389,8 +8074,6 @@ for _t, _k in (
     module_host.declare_table(_t, _k)
 for _t in ("auth_users", "auth_groups", "auth_user_groups", "auth_sessions"):
     module_host.declare_table(_t, "state", module_id="auth")
-# album description / sort / cover and manual positions come back from the files on a pull
-module_host.on("library.sync", _album_restore)
 modules.config.declare("search_quick_filters", default=state["search_quick_filters"],
                        validate=_clean_quick_filters, owner="core")
 _QF_COLUMNS = [{"key": "label", "label": "Label", "placeholder": "Untagged"},
@@ -9621,16 +8304,30 @@ def _module_ui() -> dict:
     add_panel, register_left_pane / register_controls_pane tabs, add_tile_badge, ...) for
     every front end (module_ui.js, module_panels.js, the desktop app), its texts in the
     request's language (_tr_ui). Blocks another module added to a panel (extend_panel)
-    go with that module."""
+    go with that module. An entry, panel or action whose feature the requester lacks at
+    its level is left out, so no front end draws what would only answer 403 (one this
+    machine can't run is still sent: the front ends hide it from the features map)."""
     on = lambda e: not e.get("module_id") or module_registry.is_enabled(e["module_id"])
+    u = (g.get("user") or {}) if has_request_context() else {"is_admin": True}
+    may = lambda feature, level="read": not feature or bool(u.get("is_admin")) or \
+        features.has_level(u.get("features") or {}, feature, level or "read")
     out = {}
     for k, v in module_host.ui.items():
         rows = []
         for e in v:
-            if not on(e):
+            if not on(e) or not may(e.get("feature"), e.get("level")):
                 continue
             if k == "panels":
-                e = dict(e, blocks=[b for b in e["blocks"] if on(b)])
+                blocks = []
+                for b in e["blocks"]:
+                    if not on(b):
+                        continue
+                    if b.get("actions"):
+                        b = dict(b, actions=[a for a in b["actions"] if may(e["feature"], a.get("level"))])
+                    blocks.append(b)
+                e = dict(e, blocks=blocks)
+            elif k == "sections":
+                e = dict(e, actions=[a for a in e["actions"] if may(e["feature"], a.get("level"))])
             rows.append(_tr_ui(k, e))
         out[k] = rows
     return out

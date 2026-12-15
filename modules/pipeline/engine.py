@@ -56,6 +56,7 @@ substituted before the call.
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import common
 import object_grouping as og
 from optional_deps import optional_import
 cv2, _HAVE_CV2 = optional_import("cv2")
@@ -189,23 +190,23 @@ def _cond_ok(when, subj):
         return True
     return subj.get(field) == when.get("equals")
 
+def attach_subject_masks(subjects, insts, iou_min=0.5):
+    """! @brief A box-prompted segmenter's masks (seg_fn instances) back onto the subjects
+    whose boxes prompted them, in place: each mask goes to the subject box it overlaps
+    most (IoU >= iou_min), with its outline. This pairs one run's output with its own
+    prompts; nothing here is a region yet (regions are merged by the boxes service)."""
+    boxed = [s for s in subjects if all(k in (s.get("box") or {}) for k in ("cx", "cy", "w", "h"))]
+    for inst in insts:
+        if not inst.get("mask_svg") or not boxed:
+            continue
+        best = max(boxed, key=lambda s: common.iou_center(s["box"], inst))
+        if common.iou_center(best["box"], inst) >= iou_min:
+            best["mask_svg"] = inst["mask_svg"]
+            if inst.get("polygon"):
+                best["polygon"] = inst["polygon"]
+
+
 # -- pose <-> box validation -----------------------------------------------------
-def _iou_boxes(a, b):
-    """! @brief IoU of two normalised center-form boxes ({cx,cy,w,h}). 0 on no overlap."""
-    try:
-        ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-        ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-        bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-        bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    except (KeyError, TypeError):
-        return 0.0
-    ix = max(0.0, min(ax2, bx2) - max(ax1, bx1))
-    iy = max(0.0, min(ay2, by2) - max(ay1, by1))
-    inter = ix * iy
-    if inter <= 0:
-        return 0.0
-    ua = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
-    return inter / ua if ua > 0 else 0.0
 
 def _box_corners(b):
     """! @brief (x1,y1,x2,y2) for a normalised center-form box."""
@@ -561,19 +562,7 @@ def run_pipeline(tree, image_bgr, llm, progress=None, crop_pad=0.04,
                 except Exception as e:
                     insts = []
                     _report(f"segment failed: {e}")
-                for inst in insts:
-                    if not inst.get("mask_svg"):
-                        continue
-                    best, best_iou = None, 0.0
-                    for s in subs:
-                        b = s.get("box") or {}
-                        iou = _iou_boxes(b, inst)
-                        if iou > best_iou:
-                            best, best_iou = s, iou
-                    if best is not None and best_iou >= 0.5:
-                        best["mask_svg"] = inst["mask_svg"]
-                        if inst.get("polygon"):
-                            best["polygon"] = inst["polygon"]
+                attach_subject_masks(subs, insts)
                 _report(f"segment: masked {sum(1 for s in subs if s.get('mask_svg'))}"
                         f"/{len(subs)} subject(s)")
             elif not seg_fn:

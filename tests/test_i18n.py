@@ -8,6 +8,8 @@ import glob
 import json
 import os
 
+from flask import g
+
 import i18n
 from modules import registry
 
@@ -157,6 +159,7 @@ def test_declared_ui_models_sections_and_features_are_translated(app, client, mo
         return default
     monkeypatch.setattr(app, "_tr", fake)
     with app.app.test_request_context("/"):
+        g.user = {"username": "anonymous", "is_admin": True}   # the declarations are per requester
         ui = app._module_ui()
         app._models_payload()
         app._sections_reply()

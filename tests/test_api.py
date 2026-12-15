@@ -2,7 +2,6 @@
 @brief HTTP surface through the Flask test client. Every test uploads its own
 files via the `upload` fixture, which deletes them afterwards."""
 import io, os
-import pytest
 from cimtest import png_bytes, read_tags
 
 
@@ -132,26 +131,6 @@ def test_flag_and_review_list(client, upload):
     client.post("/api/flag", json={"filename": fn, "delete": False})
     assert not any(it.get("filename") == fn for it in client.get("/api/review_list").get_json()["items"])
     assert client.post("/api/flag", json={"filename": "nope.jxl", "delete": True}).get_json()["success"] is False
-
-
-def test_albums(client, upload):
-    a, b = upload("al1.png", seed=8), upload("al2.png", seed=9)
-    assert client.post("/api/albums/create", json={"name": ""}).status_code == 400
-    j = client.post("/api/albums/create", json={"name": "Trip", "files": [a]}).get_json()
-    assert j["success"] and j["added"] == 1
-    assert client.post("/api/albums/create", json={"name": "Trip"}).status_code == 409
-    assert client.post("/api/albums/add", json={"album": "Trip", "files": [b]}).get_json()["added"] == 1
-    names = {x["name"]: x for x in client.get("/api/albums").get_json()["albums"]}
-    assert names["Trip"]["count"] == 2
-    assert client.post("/api/albums/of", json={"filename": a}).get_json()["albums"] == ["Trip"]
-    assert _lst(client, album="Trip")["total"] == 2
-    assert client.post("/api/albums/remove", json={"album": "Trip", "files": [a]}).get_json()["removed"] == 1
-    assert _lst(client, album="Trip")["total"] == 1
-    assert client.post("/api/albums/rename", json={"name": "Trip", "new_name": "Trip2"}).get_json()["success"]
-    assert client.post("/api/albums/of", json={"filename": b}).get_json()["albums"] == ["Trip2"]
-    assert client.post("/api/albums/delete", json={"name": "Trip2"}).get_json()["success"]
-    assert "Trip2" not in {x["name"] for x in client.get("/api/albums").get_json()["albums"]}
-    assert client.post("/api/albums/of", json={"filename": b}).get_json()["albums"] == []
 
 
 def test_folders_move_delete(client, upload):

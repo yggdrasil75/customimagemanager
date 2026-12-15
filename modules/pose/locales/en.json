@@ -19,7 +19,6 @@
     "bulk_done": "Pose: {posed}/{done} had people{errors}.",
     "bulk_errors": ", {n} errors",
     "bulk_network": "Network error during pose estimation.",
-    "skeleton": "Skeleton",
     "pose": "Pose",
     "remove": "Remove skeleton",
     "remove_tip": "Delete the current (bad) skeleton from this image",

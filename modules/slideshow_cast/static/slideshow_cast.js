@@ -193,8 +193,9 @@
 
   function registerButton() {
     if (typeof registerControlButton !== "function") return;
+    // casting opens a session on the server: write on the slideshow feature
     registerControlButton("slideshow_tools", { label: T("button"), id: "ssc_btn", variant: "tertiary", feature: FEATURE,
-      onclick: "CIMSlideshowCast.toggle()", title: T("button_tip") });
+      attrs: { "data-write-gate": FEATURE }, onclick: "CIMSlideshowCast.toggle()", title: T("button_tip") });
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", registerButton);
   else registerButton();

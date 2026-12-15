@@ -1,0 +1,14 @@
+{
+  "module": {
+    "name": "Boxes",
+    "description": "Region boxes: duplicate merging, ordering, oriented boxes, YOLO label files, the box overlay and the box review routes."
+  },
+  "ui": {
+    "this_one": "this one",
+    "unnamed": "region"
+  },
+  "errors": {
+    "no_read_access": "No access to {rel}.",
+    "no_write_access": "No write access to {rel}."
+  }
+}

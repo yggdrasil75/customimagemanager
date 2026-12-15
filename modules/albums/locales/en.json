@@ -1,0 +1,72 @@
+{
+  "module": {
+    "name": "Albums"
+  },
+  "no_albums_yet": "No albums yet",
+  "select_images_in_the_gallery": "Select files in the Gallery tab and use \"Album\" in the bulk bar,",
+  "or_create_an_empty_album": "or create an empty album above.",
+  "no_match": "No albums match.",
+  "images": {
+    "one": "{n} file",
+    "other": "{n} files"
+  },
+  "sort_order": "Sort order",
+  "rename": "Rename album",
+  "delete_title": "Delete album (its files are kept)",
+  "rename_prompt": "Rename album:",
+  "confirm_delete": "Delete the album \"{name}\"? Its files are kept.",
+  "select_first": "Select some files first.",
+  "add_which": {
+    "one": "Add this file to an album (a new name creates one).",
+    "other": "Add {n} files to an album (a new name creates one)."
+  },
+  "added": {
+    "one": "Added 1 file to \"{name}\".",
+    "other": "Added {n} files to \"{name}\"."
+  },
+  "cover_select_one": "Select one file for the cover.",
+  "not_in_any": "Not in any album",
+  "open": "Open this album",
+  "remove_from": "Remove from \"{name}\"",
+  "sort": {
+    "path": "Path (default)",
+    "taken": "Date taken, oldest first",
+    "taken_desc": "Date taken, newest first",
+    "added": "Added, oldest first",
+    "added_desc": "Added, newest first",
+    "path_desc": "Path, reversed",
+    "manual": "Manual (drag to reorder)"
+  },
+  "add_description": "Add a description",
+  "bar": {
+    "album": "Album",
+    "edit_description": "Edit the description and order of this album",
+    "remove_title": "Remove the selected files from this album",
+    "remove": "Remove selected",
+    "cover_title": "Use the selected file as this album's cover",
+    "cover": "Set cover"
+  },
+  "editor": {
+    "albums": "Albums",
+    "add": "+ Add to album",
+    "add_title": "Add this file to an album",
+    "remove": "x"
+  },
+  "errors": {
+    "name_required": "Album name required.",
+    "exists": "An album with that name already exists.",
+    "owner_delete": "Only the album owner can delete it.",
+    "owner_rename": "Only the album owner can rename it.",
+    "album_and_files": "Album and files are required.",
+    "cannot_add": "You cannot add to this album.",
+    "cannot_remove": "You cannot remove from this album.",
+    "cannot_edit": "You cannot edit this album.",
+    "no_members_given": "No album members given.",
+    "no_such_album": "No such album.",
+    "no_write_access_album": "No write access to album {name}.",
+    "no_write_access": "No write access to {rel}."
+  },
+  "open_label": "Open",
+  "confirm_remove_selected": "Remove the selected files from \"{name}\"? They stay in your library.",
+  "saved": "Saved \"{name}\"."
+}

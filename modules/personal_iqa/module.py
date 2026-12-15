@@ -70,10 +70,11 @@ import model_registry
 MANIFEST = {
     "id":          "personal_iqa",
     "name":        "Personal IQA (learned taste)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Quality scorer trained on your star ratings. Needs torch.",
     "core":        False,
     "requires":    ["rating"],
+    "after":       ["people", "pose", "tagging"],
     "pip":         ["torch"],
 }
 
@@ -376,15 +377,11 @@ def register(host):
         tg = host.get_service("tagging")
         if tg is None:
             return []
-        names = []
         try:
-            for t in tg.get(rel_path):
-                p = tg.parse(t.get("tag") or "")
-                if p and p.get("path"):
-                    names.append(str(p["path"][-1]))
+            return tg.leaves(rel_path, suggestions=True)
         except Exception as e:
             host.logger.warning(f"personal_iqa: tags of {rel_path}: {e}")
-        return names
+            return []
 
     ## @brief -- live parts (tags / faces / pose from where the app stores them) --
     def _live(db, rel_path, img=None):
@@ -409,16 +406,16 @@ def register(host):
             if names:
                 out["tags"] = net.hash_tags(names)
             proc["face"], proc["tags"] = bool(r and r["fd"]), bool(r and r["td"])
+            # face_regions is the people module's table: no face tokens while it is off
             for r in db.execute("SELECT shape, cx, cy, w, h FROM face_regions WHERE rel_path=? AND shape IS NOT NULL "
-                                "AND COALESCE(not_face,0)=0", (rel_path,)):
+                                "AND COALESCE(not_face,0)=0", (rel_path,)) if core.module_loaded("people") else ():
                 out["face"].append(np.frombuffer(r["shape"], np.float32).tolist())
                 out["face_raw"].append([float(r["cx"] or 0), float(r["cy"] or 0), float(r["w"] or 0), float(r["h"] or 0)])
             try:
                 md = core.read_metadata(fp)
                 pose = md.get("pose")
                 proc["pose"] = pose is not None            # a pose dict with no people is still "ran"
-                ds = getattr(host.get_service("metadata"), "description", None)
-                text = ds.get(rel_path) if ds is not None else ""
+                text = host.get_service("metadata").description.get(rel_path)
                 if text:
                     names.append(text[:500])
             except Exception:
@@ -537,10 +534,13 @@ def register(host):
     def _train():
         db = host.db()
         try:
-            rows = db.execute(
-                "SELECT r.rel_path, r.user_stars, f.mtime, c.trained, c.mtime cm, c.key "
-                "FROM ratings r JOIN files f USING(rel_path) LEFT JOIN personal_iqa_cache c USING(rel_path) "
-                "WHERE r.user_stars IS NOT NULL").fetchall()
+            rs = host.get_service("rating")
+            stars = rs.user_stars()
+            rated, rp = rs.files_rated("f.rel_path")
+            rows = [r for r in db.execute(
+                "SELECT f.rel_path, f.mtime, c.trained, c.mtime cm, c.key "
+                "FROM files f LEFT JOIN personal_iqa_cache c USING(rel_path) WHERE " + rated, rp)
+                if r["rel_path"] in stars]
             if len(rows) < MIN_RATINGS:
                 state["text"] = f"Personal IQA: need at least {MIN_RATINGS} rated images ({len(rows)} now)."; return
             key = _cache_key()
@@ -556,7 +556,7 @@ def register(host):
                         skipped[m] = skipped.get(m, 0) + 1
                     continue
                 fresh = bool(r["trained"]) and r["cm"] == r["mtime"] and r["key"] == key
-                s = {"rel": r["rel_path"], "feats": fe, "y": r["user_stars"] / 5.0, "seen": fresh}
+                s = {"rel": r["rel_path"], "feats": fe, "y": stars[r["rel_path"]] / 5.0, "seen": fresh}
                 (val if _is_val(r["rel_path"]) else train).append(s)
                 if i % 25 == 0: db.commit()
             db.commit()
@@ -721,8 +721,7 @@ def register(host):
         return jsonify({"success": True, "message": tr("msg.started")})
 
     def api_status():
-        db = host.db()
-        n = db.execute("SELECT COUNT(*) c FROM ratings WHERE user_stars IS NOT NULL").fetchone()["c"]
+        n = len(host.get_service("rating").user_stars())
         size, d, depth = net.tier_for(n, net.parse_sizes(host.config.get("personal_iqa_sizes")))
         m = _metrics() or None
         pre = os.path.exists(os.path.join(os.path.dirname(ckpt_path), f"scorer_{size}.pt"))
@@ -746,7 +745,7 @@ def register(host):
                         "metrics": m, "available": _available(), "busy": state["busy"],
                         "text": state["text"], "torch": _HAVE_TORCH, "view": view})
 
-    host.add_route("/api/personal_iqa/status", api_status)
+    host.add_route("/api/personal_iqa/status", api_status, feature="ai.iqa")
     host.add_route("/api/personal_iqa/train", api_train, methods=["POST"], feature="ai.iqa", level="write")
     host.add_settings_section("personal_iqa", "train", status_url="/api/personal_iqa/status", poll=2, feature="ai.iqa",
                               text="Learns your taste from your star ratings. Rate images, retrain, then pick "

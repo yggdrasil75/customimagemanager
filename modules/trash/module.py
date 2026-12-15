@@ -9,8 +9,7 @@ so the core only drops the thumbnail and the DB rows. Two backends:
   * internal (default): members go to `<media_dir>/.trash/<id>/` keeping their
     file names (dot-folders are invisible to the library scan). A row in
     `trash_items` keeps the original rel_path, the member names, a snapshot
-    of the files row (size, dimensions, kind, description), the file's tags
-    (from the tagging service, while it is on; they also travel in the sidecar) and the
+    of the files row (size, dimensions, kind, description) and the
     thumbnail bytes, so the Trash view can show what was deleted and a
     restore puts everything back at the original path (with a " (restored)"
     suffix when the path is taken again) and re-indexes it from disk.
@@ -53,7 +52,7 @@ send2trash, _HAVE_SEND2TRASH = optional_import("send2trash", "send2trash", quiet
 MANIFEST = {
     "id":          "trash",
     "name":        "Trash bin",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Deleted files go to a recycle bin (the app's own, or the "
                    "OS one) and can be restored or purged from the Trash view.",
     "core":        False,
@@ -78,7 +77,6 @@ CREATE TABLE IF NOT EXISTS trash_items (
     width       INTEGER,
     height      INTEGER,
     media_kind  TEXT,
-    tags        TEXT,
     description TEXT,
     thumb       BLOB,
     restorable  INTEGER DEFAULT 1,
@@ -88,7 +86,7 @@ CREATE INDEX IF NOT EXISTS idx_trash_deleted_at ON trash_items(deleted_at);
 """
 
 _LIST_COLS = ("id", "rel_path", "members", "size", "deleted_at", "deleted_by",
-              "width", "height", "media_kind", "tags", "description", "restorable", "backend")
+              "width", "height", "media_kind", "description", "restorable", "backend")
 
 
 def _new_id():
@@ -208,19 +206,6 @@ def register(host):
         return "deleted_by=?", [user]
 
     # -- the delete hook -------------------------------------------------------
-    def snapshot_tags(rel_path):
-        """! @brief The file's tags as JSON [{"tag", "confirmed"}] for the bin's record,
-        from the tagging service; None while tagging is off or the file has none."""
-        tg = host.get_service("tagging")
-        if tg is None:
-            return None
-        try:
-            got = tg.get(rel_path)
-        except Exception as e:
-            host.logger.debug(f"trash: no tags for {rel_path}: {e}")
-            return None
-        return json.dumps(got) if got else None
-
     def on_trash(rel_path, abs_path, members, **_kw):
         """! @brief Claim a delete: move the members into the bin and record the item.
         @return True when the members were moved away (the core skips its removal).
@@ -233,7 +218,6 @@ def register(host):
         db = host.db()
         row = db.execute("SELECT width, height, media_kind, description "
                          "FROM files WHERE rel_path=?", (rel_path,)).fetchone()
-        tags = snapshot_tags(rel_path)
         thumb = None
         try:
             got = core.thumb_bytes(rel_path, abs_path)
@@ -266,11 +250,11 @@ def register(host):
             restorable = 1
         db.execute(
             "INSERT OR REPLACE INTO trash_items (id, rel_path, members, size, deleted_at, deleted_by, "
-            "width, height, media_kind, tags, description, thumb, restorable, backend) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "width, height, media_kind, description, thumb, restorable, backend) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (item_id, rel_path, json.dumps(names), size, time.time(), viewer()[0],
              row["width"] if row else None, row["height"] if row else None,
-             row["media_kind"] if row else None, tags,
+             row["media_kind"] if row else None,
              row["description"] if row else None, thumb, restorable, be))
         db.commit()
         return True

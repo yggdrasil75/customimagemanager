@@ -40,7 +40,6 @@ FEATURE_SECTIONS = {
         "label": "Gallery tabs",
         "features": [
             ("tab.gallery", "Gallery tab", "read"),
-            ("tab.albums",  "Albums tab (read=view, write=create/edit)", "read"),
             ("tab.review",  "Review tab", "write"),
         ],
     },

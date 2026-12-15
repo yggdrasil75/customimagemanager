@@ -3,7 +3,7 @@
 Recently Deleted), and live iCloud against a fake account - 2FA sign-in,
 import, and a purge that only removes what is safely in the library, older
 than the keep window, and not a favourite; an expired session asks to sign in."""
-import os, time, zipfile
+import os, zipfile
 from datetime import datetime, timedelta, timezone
 import pytest
 from cimtest import png_bytes, read_tags
@@ -36,12 +36,12 @@ def test_apple_export(client, app, imports):
     one = ledger(app, "apple_export", "IMG_0001.png")
     assert one["status"] == "done" and one["d_original"] == "2021-06-05" and one["rel_path"].startswith("apple-photos/2021/")
     assert "general:favorite" in _tags(client, one["rel_path"])
-    assert "Summer" in app._file_albums(one["rel_path"])
+    assert "Summer" in app.module_host.get_service("albums").names(one["rel_path"])
     assert ledger(app, "apple_export", "IMG_0002.png")["status"] == "skipped"          # Recently Deleted
     three = ledger(app, "apple_export", "IMG_0003.png")
     assert "general:hidden" in _tags(client, three["rel_path"])
     mov = ledger(app, "apple_export", "IMG_0003.mov")
-    assert mov["status"] == "done" and "Summer" in app._file_albums(mov["rel_path"])   # live video follows its still
+    assert mov["status"] == "done" and "Summer" in app.module_host.get_service("albums").names(mov["rel_path"])   # live video follows its still
 
 
 # -- live iCloud, faked -------------------------------------------------------
@@ -162,7 +162,7 @@ def test_icloud_sign_in_import_and_purge(client, app, imports, icloud):
 
     run_source(client, app, "icloud", sid)
     one = ledger(app, "icloud", "IMG_1.png")
-    assert one["status"] == "done" and "Trip" in app._file_albums(one["rel_path"])
+    assert one["status"] == "done" and "Trip" in app.module_host.get_service("albums").names(one["rel_path"])
     assert "general:hidden" in _tags(client, ledger(app, "icloud", "IMG_H.png")["rel_path"])
     assert ledger(app, "icloud", "IMG_4.MOV")["status"] == "done"
     assert not any(a.deleted for a in icloud.assets.values())           # first run: still ingesting, nothing purged

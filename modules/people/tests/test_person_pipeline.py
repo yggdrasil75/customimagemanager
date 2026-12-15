@@ -216,3 +216,20 @@ def test_without_the_task_pipeline_module_the_steps_run_in_default_order(app, ho
     count = lambda fn: db.execute("SELECT COUNT(*) FROM face_regions WHERE rel_path=?", (fn,)).fetchone()[0]
     done = lambda fn: db.execute("SELECT face_done FROM files WHERE rel_path=?", (fn,)).fetchone()[0]
     assert done(without) == 1 and count(without) == count(with_engine)
+
+
+def test_regions_through_boxes_and_none_while_it_is_off(app, host, upload, ungated, monkeypatch):
+    """! @brief The scan writes its face regions through the boxes service, so a rescan folds
+    into them instead of piling up copies; with the boxes module off the faces are still
+    scanned (the file marked done) but no region is written into it."""
+    db = app._db()
+    fn = upload(seed=305, name="people_boxes_on.png")
+    _detect(fn)
+    _detect(fn)
+    fp = app.get_safe_path(app.MEDIA_DIR, fn)
+    assert [r["class_name"] for r in app.read_metadata(fp)["regions"]] == ["face"]
+    off = upload(seed=306, name="people_boxes_off.png")
+    monkeypatch.delitem(host.services, "boxes")
+    _detect(off)
+    assert app.read_metadata(app.get_safe_path(app.MEDIA_DIR, off))["regions"] == []
+    assert db.execute("SELECT face_done FROM files WHERE rel_path=?", (off,)).fetchone()[0] == 1

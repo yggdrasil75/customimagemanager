@@ -5,7 +5,8 @@
   },
   "msg": {
     "found": "Barcodes: {found} found, {decoded} decoded",
-    "not_readable": " ({n} not readable)"
+    "not_readable": " ({n} not readable)",
+    "scan_failed": "Barcode scan failed: {error}"
   },
   "buttons": {
     "barcodes": {

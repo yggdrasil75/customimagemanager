@@ -3,8 +3,31 @@
 }
 
 body {
-  font-family: system-ui, sans-serif
+  font-family: system-ui, sans-serif;
+  /* image overlay tones (static/viewer.js drawOverlay): a theme recolors every overlay,
+     whichever module draws it, by setting these; set on body so a palette's role ramps
+     reach them */
+  --cim-overlay-accent: var(--cim-accent-500, #3b82f6);
+  --cim-overlay-accent2: var(--cim-accent2-500, #6366f1);
+  --cim-overlay-accent3: var(--cim-accent3-500, #0ea5e9);
+  --cim-overlay-ok: var(--cim-ok-500, #22c55e);
+  --cim-overlay-warn: var(--cim-warn-500, #f59e0b);
+  --cim-overlay-danger: var(--cim-danger-500, #ef4444);
+  --cim-overlay-muted: #9ca3af;
+  --cim-overlay-selected: #10b981;
+  --cim-overlay-ink: #ffffff;
+  --cim-overlay-ink-dark: #000000
 }
+
+/* a list's marker in an overlay tone (the editor's region dots) */
+.cim-ov-accent { background: var(--cim-overlay-accent) }
+.cim-ov-accent2 { background: var(--cim-overlay-accent2) }
+.cim-ov-accent3 { background: var(--cim-overlay-accent3) }
+.cim-ov-ok { background: var(--cim-overlay-ok) }
+.cim-ov-warn { background: var(--cim-overlay-warn) }
+.cim-ov-danger { background: var(--cim-overlay-danger) }
+.cim-ov-muted { background: var(--cim-overlay-muted) }
+.cim-ov-selected { background: var(--cim-overlay-selected) }
 
 select option,
 select optgroup {

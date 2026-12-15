@@ -34,9 +34,3 @@ test("the star control shows the open file's rating and saves a click", { skip }
   b.run(`runFileMetaHooks({}, "b.jpg")`);
   assert.equal(on(), 0);
 });
-
-test("the album banner offers the rating sorts (core lists none of its own)", { skip }, () => {
-  const b = page({ modules: ["rating"] });
-  const toks = b.val(`JSON.stringify(ALBUM_SORTS.map(s => s[0]))`);
-  assert.deepEqual(JSON.parse(toks), ["", "taken", "-taken", "added", "-added", "-rating", "rating", "-path", "manual"]);
-});

@@ -1,5 +1,6 @@
 """! @file
-@brief manager.py core (no HTTP): path safety, region merge, XMP write/read,
+@brief manager.py core (no HTTP): path safety, XMP write/read through
+update_file (the sidecar packet itself: modules/metadata/tests/test_sidecar.py),
 indexing, search parsing. Uses the shared app fixture (temp cwd)."""
 import os
 import numpy as np
@@ -20,29 +21,6 @@ def test_get_safe_path(app):
     assert app.get_safe_path(base, "a/../../x") is None
 
 
-def test_regions_overlap():
-    import manager as m
-    a = _box()
-    assert m._regions_overlap(a, _box(cx=.51))                       # centre match
-    assert m._regions_overlap(a, _box(w=.5))                         # IoU high
-    assert not m._regions_overlap(a, _box(cx=.1, cy=.1, w=.1, h=.1))
-
-
-def test_merge_regions_precedence_and_backfill():
-    import manager as m
-    hi = [_box(class_name="object", uuid=None)]
-    lo = [_box(class_name="girl", uuid="u9", region_type="", confirmed=True,
-               region_description="d")]
-    out = m._merge_regions(hi, lo)
-    assert len(out) == 1
-    r = out[0]
-    assert r["class_name"] == "girl" and r["uuid"] == "u9"
-    assert r["confirmed"] is True and r["region_description"] == "d"
-    # non-overlapping second source is appended, same-source duplicates are not folded
-    out = m._merge_regions([_box(), _box(cx=.52)], [_box(cx=.1, cy=.1, w=.1, h=.1)])
-    assert len(out) == 3
-
-
 def _make_jxl(app, name, seed=0):
     import imagecodecs
     rng = np.random.default_rng(seed)
@@ -59,7 +37,7 @@ def test_write_read_metadata_roundtrip(app):
     try:
         regions = [_box(), _box(class_name="face", cx=.3, cy=.3, w=.1, h=.1,
                                 region_name="jill", region_tags=["smile"])]
-        assert app.write_metadata(p, regions)
+        assert app.update_file(p, set={"regions": regions})["success"]
         assert os.path.exists(os.path.splitext(p)[0] + ".xmp")
         m = app.read_metadata(p)
         assert "tags" not in m and "description" not in m, "both are their modules'"
@@ -71,7 +49,7 @@ def test_write_read_metadata_roundtrip(app):
         assert face["region_tags"] and all(isinstance(r["uuid"], str) for r in m["regions"])
         # uuids survive a rewrite
         ids = {r["uuid"] for r in m["regions"]}
-        app.write_metadata(p, m["regions"])
+        assert app.update_file(p, set={"regions": m["regions"]}, force=True)["success"]
         assert {r["uuid"] for r in app.read_metadata(p)["regions"]} == ids
     finally:
         app._purge_file_everywhere("core_rt.jxl")
@@ -80,28 +58,27 @@ def test_write_read_metadata_roundtrip(app):
             except OSError: pass
 
 
-def test_write_flag_pose_albums_persist(app):
+def test_write_flag_pose_persist(app):
     p = _make_jxl(app, "core_flag.jxl", seed=1)
     try:
         pose = {"people": [{"keypoints": [{"x": .5, "y": .5, "v": .9}] * 3}]}
-        app.write_metadata(p, [], flag={"delete": True, "reason": "blurry"},
-                           pose=pose, albums=["Trip"])
+        assert app.update_file(p, set={"flag": {"delete": True, "reason": "blurry"},
+                                       "pose": pose})["success"]
         m = app.read_metadata(p)
         assert m["flag"] and m["flag"].get("delete") is True
         assert m["pose"] and len(m["pose"]["people"]) == 1
-        assert m["albums"] == ["Trip"]
-        # None keeps the existing flag/pose/albums (and the description, carried over)
+        # None keeps the existing flag/pose (and the description, carried over)
         assert app.update_file(p, set={"description": "x"})["success"]
-        app.write_metadata(p, [])
+        assert app.update_file(p, set={"regions": []}, force=True)["success"]
         m = app.read_metadata(p)
-        assert m["flag"]["delete"] is True and m["albums"] == ["Trip"]
+        assert m["flag"]["delete"] is True and m["pose"]
         assert app.module_host.get_service("metadata").description.read(p) == "x"
-        app.write_metadata(p, [], pose={"clear": True}, flag={"delete": False, "reason": ""})
+        assert app.update_file(p, set={"pose": {"clear": True},
+                                       "flag": {"delete": False, "reason": ""}})["success"]
         m = app.read_metadata(p)
         assert not m["pose"] and not (m["flag"] or {}).get("delete")
     finally:
         app._purge_file_everywhere("core_flag.jxl")
-        app._db().execute("DELETE FROM albums WHERE name='Trip'"); app._db().commit()   # test_api creates it
         for e in (".jxl", ".xmp"):
             try: os.remove(os.path.splitext(p)[0] + e)
             except OSError: pass
@@ -144,7 +121,7 @@ _KEYWORD_SIDECAR = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 </rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"""
 
 
-def test_write_metadata_carries_keywords(app):
+def test_sidecar_write_carries_keywords(app):
     """! @brief The core owns no keywords: a sidecar rewrite (regions) keeps dc:subject and
     the mwg-kw tree as they were, and the core read has no tags."""
     p = _make_jxl(app, "core_kw.jxl", seed=3)
@@ -152,7 +129,7 @@ def test_write_metadata_carries_keywords(app):
     try:
         with open(side, "w", encoding="utf-8") as f:
             f.write(_KEYWORD_SIDECAR)
-        assert app.write_metadata(p, [_box()])
+        assert app.update_file(p, set={"regions": [_box()]})["success"]
         m = app.read_metadata(p)
         assert "tags" not in m and len(m["regions"]) == 1
         xmp = app.xmp_import.resolve_xmp(p)[0]
@@ -184,16 +161,3 @@ def test_tags_is_not_a_file_field(app):
     assert text == "hello" and not any("tags" in w for w in where)
     sql, p, _t, _st = app._files_where("hello")
     assert "tags LIKE" not in sql
-
-
-def test_region_desc_json_roundtrip(app):
-    r = _box(class_name="girl", region_type="Full body", region_description="d",
-             region_tags=["a", "?b"])
-    raw = app._region_desc_to_json(r)
-    desc, tags, cls = app._region_desc_from_json(raw)
-    assert desc == "d" and cls == "girl"
-    assert [t["tag"] for t in tags] == ["a", "?b"] and not tags[0]["generated"]
-    # type==class -> class not duplicated in the JSON
-    assert app._region_desc_from_json(app._region_desc_to_json(_box(region_type="person")))[2] == ""
-    assert app._region_desc_from_json("not json")[0] == "not json"
-    assert app._region_desc_from_json("") == ("", [], "")

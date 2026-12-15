@@ -21,7 +21,7 @@ which is why the table is "state".
 Rows follow the library: `file.deleted` drops a file's rows, `file.renamed`
 repoints them, and a tiny access policy with only `album_event` cascades an
 album rename / delete (onto the admin entries in the files too). Reading needs the viewer to see the album
-(`host.album_level` not None), posting needs write on the `album_activity`
+(the albums service's `level` not None), posting needs write on the `album_activity`
 feature, deleting a comment is for its author, the album owner or an admin.
 The UI is declared (host.add_panel), so the web page and the desktop app draw the
 same thing: a strip in the album banner (Like, Activity), a strip in the viewer
@@ -38,11 +38,11 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "album_activity",
     "name":        "Album activity",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Comments and likes on albums and on the files inside them, "
                    "with an activity drawer in the album view.",
     "core":        False,
-    "requires":    [],
+    "requires":    ["albums"],
     "pip":         [],
     "assets":      [],
 }
@@ -75,8 +75,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS album_activity_like_once
 
 class ActivityPolicy:
     """! @brief An access policy that only listens: it never restricts anything,
-    it is registered so the core's album_event("deleted" / "renamed") reaches
-    this module's rows (there is no core event for album changes)."""
+    it is registered so the albums module's album_event("deleted" / "renamed")
+    reaches this module's rows."""
 
     def __init__(self, host, edit_files=None):
         self.host = host
@@ -131,6 +131,9 @@ def _sorted_entries(entries):
 
 def register(host):
     """! @brief Wire the table, the policy, the routes, the sync, the setting and the assets."""
+    def tr(key, **params):
+        return host.core.t("album_activity." + key, None, **params)
+
     # "state": album-level and non-admin rows are DB-only; admin file rows are
     # mirrored in the files.
     host.add_table(_DDL, kind="state")
@@ -255,12 +258,13 @@ def register(host):
     def _album_ok(name):
         """! @brief (level, error_response): the viewer's level on an existing album."""
         if not name:
-            return None, (jsonify({"success": False, "error": "album required"}), 400)
-        if not db().execute("SELECT 1 FROM albums WHERE name=?", (name,)).fetchone():
-            return None, (jsonify({"success": False, "error": "Album not found."}), 404)
-        level = host.album_level(name)
+            return None, (jsonify({"success": False, "error": tr("msg.album_required")}), 400)
+        als = host.get_service("albums")
+        if not als.exists(name):
+            return None, (jsonify({"success": False, "error": tr("msg.album_not_found")}), 404)
+        level = als.level(name)
         if level is None:
-            return None, (jsonify({"success": False, "error": "You cannot see this album."}), 403)
+            return None, (jsonify({"success": False, "error": tr("msg.cannot_see")}), 403)
         return level, None
 
     def _rel(d):
@@ -322,10 +326,9 @@ def register(host):
         limit = int(host.config.get("album_activity_max_comment") or 2000)
         if not text or len(text) > limit:
             return jsonify({"success": False,
-                            "error": f"text must be 1..{limit} characters"}), 400
-        if rel is not None and not db().execute(
-                "SELECT 1 FROM album_members WHERE album=? AND rel_path=?", (album, rel)).fetchone():
-            return jsonify({"success": False, "error": "File is not in this album."}), 404
+                            "error": tr("msg.text_length", limit=limit)}), 400
+        if rel is not None and not host.get_service("albums").is_member(album, rel):
+            return jsonify({"success": False, "error": tr("msg.not_member")}), 404
         # Comments accumulate (several rows per rel_path), which the upsert of
         # update_file(table=) cannot express: it would overwrite the previous
         # comment. A direct insert into this module's own table is the honest
@@ -351,9 +354,8 @@ def register(host):
             return err
         rel = _rel(d)
         me = _user()
-        if rel is not None and not db().execute(
-                "SELECT 1 FROM album_members WHERE album=? AND rel_path=?", (album, rel)).fetchone():
-            return jsonify({"success": False, "error": "File is not in this album."}), 404
+        if rel is not None and not host.get_service("albums").is_member(album, rel):
+            return jsonify({"success": False, "error": tr("msg.not_member")}), 404
         like = d.get("like")
         if like is None:
             like = not _likes(album, rel, me)["mine"]
@@ -398,15 +400,15 @@ def register(host):
         try:
             cid = int(d.get("id"))
         except (TypeError, ValueError):
-            return jsonify({"success": False, "error": "id required"}), 400
+            return jsonify({"success": False, "error": host.core.t("errors.id_required", None)}), 400
         r = db().execute(f"SELECT * FROM {TABLE} WHERE id=? AND kind='comment'", (cid,)).fetchone()
         if not r:
-            return jsonify({"success": False, "error": "Comment not found."}), 404
+            return jsonify({"success": False, "error": tr("msg.comment_not_found")}), 404
         level, err = _album_ok(r["album"])
         if err:
             return err
         if not (r["username"] == _user() or level == "owner" or host.is_admin()):
-            return jsonify({"success": False, "error": "Not your comment."}), 403
+            return jsonify({"success": False, "error": tr("msg.not_yours")}), 403
         db().execute(f"DELETE FROM {TABLE} WHERE id=?", (cid,))
         db().commit()
         if r["rel_path"] is not None and host.is_admin(r["username"]):
@@ -418,14 +420,14 @@ def register(host):
     def api_summary():
         """! @brief Per-album {comments, likes, last} for badges on the album list."""
         names = [n.strip() for n in str(request.args.get("albums", "")).split(",") if n.strip()]
-        out = {}
+        out, als = {}, host.get_service("albums")
         for i in range(0, len(names), 400):
             chunk = names[i:i + 400]
             q = ",".join("?" * len(chunk))
             for r in db().execute(
                     f"SELECT album, SUM(kind='comment') c, SUM(kind='like') l, MAX(created) t "
                     f"FROM {TABLE} WHERE album IN ({q}) GROUP BY album", chunk).fetchall():
-                if host.album_level(r["album"]) is None:
+                if als.level(r["album"]) is None:
                     continue
                 out[r["album"]] = {"comments": r["c"] or 0, "likes": r["l"] or 0, "last": r["t"]}
         return jsonify({"success": True, "albums": out})
@@ -487,15 +489,14 @@ def _declare_ui(host, db, user, likes, comment):
 
     def seen(album):
         """! @brief The album the context names, if it exists and the viewer sees it."""
-        album = str(album or "").strip()
-        if not album or host.album_level(album) is None:
+        album, als = str(album or "").strip(), host.get_service("albums")
+        if not album or als.level(album) is None:
             return ""
-        return album if db().execute("SELECT 1 FROM albums WHERE name=?", (album,)).fetchone() else ""
+        return album if als.exists(album) else ""
 
     def in_album(album, rel):
         """! @brief True when `rel` is a member of `album`."""
-        return bool(rel) and db().execute("SELECT 1 FROM album_members WHERE album=? AND rel_path=?",
-                                          (album, rel)).fetchone() is not None
+        return host.get_service("albums").is_member(album, rel)
 
     def heart(lk):
         """! @brief The like count with a filled or empty heart."""
@@ -587,7 +588,7 @@ def _declare_ui(host, db, user, likes, comment):
         """! @brief Comment counts per file in the album the gallery lists (the listing's
         `album`), for the tile badge; outside an album, none."""
         album = request.args.get("album", "") if has_request_context() else ""
-        if not album or host.album_level(album) is None:
+        if not album or host.get_service("albums").level(album) is None:
             return {}
         out = {}
         rels = list(rels)
@@ -613,5 +614,5 @@ def _declare_ui(host, db, user, likes, comment):
                 if parts:
                     out[r["album"]] = ", ".join(parts)
         return out
-    host.register_album_enricher(album_notes)
+    host.get_service("albums").register_enricher(album_notes)
     host.add_tile_badge("aa_comments", "\U0001f5e8 {value}", title="Comments", feature=FEATURE)

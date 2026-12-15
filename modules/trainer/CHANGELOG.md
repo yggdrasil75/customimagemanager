@@ -1,0 +1,11 @@
+# trainer changelog
+
+## 1.0.1
+
+- Uses the shared `common.iou_center` for box overlap.
+- Load order: loads after boxes, embedding, mayaku, people and vlm when enabled (none of them is required).
+- Validation boxes are drawn by the core image overlay (the `trainer` provider, gated on `ai.trainer`) from the requester's last validation run kept on the server, in theme tones (ok matched, warn off, danger missed or wrong class, accent2 false positive, accent3 your duplicate); the Show checkbox toggles that layer, and trainer.js no longer draws on the canvas.
+- Duplicate boxes (your double-tagged ones in validation and training, the model's in validation) follow the boxes module's "contain" rule through its service; the trainer's own duplicate rule is gone. With the boxes module off no duplicates are told apart and Snap is hidden.
+- The validation summary chips take the overlay tones of their verdicts (`VERDICT_TONES`, sent with the validate reply) through the theme's `--cim-overlay-<tone>` CSS variables instead of fixed colors, so a theme recolors them without editing the module.
+- Set building, auto-label, the set's rename / delete / clear, Start training, Validate, Snap / Accept and the preset buttons need write on their feature; a reader no longer marks opened images checked.
+- Removed the unused `templates/training.html` and `static/training.js`.

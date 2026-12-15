@@ -4,21 +4,26 @@ name and save state, the media fitted to the pane with the region boxes drawn
 over it (static/viewer.js drawCanvas), the boxes toggle and the modules' viewer
 buttons (ext area viewer_toggles).
 
+What is drawn over the picture is the core image overlay: the draw list of every
+module's overlay provider, asked through the "overlay" client service when what is drawn
+changes (the file's saved state at once when it opens, the regions once they are
+edited) and drawn by desktop/overlay.py, which highlights the selected region and
+hit-tests clicks on the items. With more than one provider a checkbox per provider
+switches its layer. With no provider registered nothing is drawn over the picture.
+
 Video and audio do not play here; they show their poster and open in the
 system's player.
 """
 
+import json
 import os
 import tempfile
 
 import dearpygui.dearpygui as dpg
 
-from . import imaging, layout, panels, schema
+from . import imaging, layout, overlay, panels, schema
 from .client import path_url
 
-CONFIRMED = (59, 130, 246, 255)      # viewer.js box colours
-UNCONFIRMED = (245, 158, 11, 255)
-DEBUG = (156, 163, 175, 255)
 MUTED = (140, 146, 158)
 VIDEO_EXT = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
 
@@ -33,6 +38,11 @@ class ViewerPane:
         self.box = (0, 0)
         self.dirty = True
         self.key = None
+        self.items = []             # the draw list drawn last
+        self.hidden = set()         # overlay providers whose layer is switched off
+        self.providers = []         # [{name, label, layer}] the last reply listed
+        self._ov, self._ov_want = None, None   # the service's last draw list / what was asked
+        self._ov_got = None         # what the last draw list answers
 
     def build(self, parent):
         a = self.app
@@ -47,6 +57,7 @@ class ViewerPane:
             with dpg.group(horizontal=True):
                 dpg.add_checkbox(label="Boxes", tag="toggle_regions", default_value=True,
                                  callback=lambda: self.redraw())
+                dpg.add_group(tag="overlay_layers", horizontal=True)
                 dpg.add_group(tag="viewer_toggles", horizontal=True)
                 dpg.add_button(label="Open in system viewer", tag="btn_open_external", callback=a.open_external)
                 dpg.add_text("", tag="viewer_note", color=MUTED)
@@ -58,7 +69,7 @@ class ViewerPane:
         self.strips = panels.build_strips(self.app, "viewer_toggles", "viewer_toggles")
 
     def refresh_strips(self):
-        """! @brief The file or album changed: the viewer_toggles strips re-read."""
+        """! @brief The file or a listing scope changed: the viewer_toggles strips re-read."""
         for v in getattr(self, "strips", []):
             v.refresh()
 
@@ -66,9 +77,11 @@ class ViewerPane:
         """! @brief Load a file's picture (the file itself for stills, the poster otherwise)."""
         a = self.app
         self.key = key
+        self.forget()
         dpg.set_value("selected_filename", key)
         video = key.lower().endswith(VIDEO_EXT) or (entry or {}).get("kind") in ("video", "audio")
-        dpg.set_value("viewer_note", "plays in the system player" if video else "")
+        dpg.set_value("viewer_note", schema.t("desktop.plays_in_system_player", "plays in the system player")
+                      if video else "")
         c, v = a.client, a.state.get("thumb_v", "")
 
         def work():
@@ -94,7 +107,7 @@ class ViewerPane:
 
     def clear(self):
         self.key = None
-        dpg.set_value("selected_filename", "No file selected")
+        dpg.set_value("selected_filename", schema.t("viewer.no_file_selected", "No file selected"))
         dpg.delete_item("media_image", children_only=True)
         dpg.delete_item("media_boxes", children_only=True)
 
@@ -127,23 +140,110 @@ class ViewerPane:
         dpg.draw_image(self.tex, (fx, fy), (fx + fw, fy + fh), parent="media_image")
         if not dpg.get_value("toggle_regions"):
             return
+        self.items = self.draw_list()
         sel = self.app.region_idx
-        for i, b in enumerate(self.app.regions):
-            x0, y0, x1, y1 = layout.region_rect(b, fx, fy, fw, fh)
-            col = DEBUG if b.get("debug") else (CONFIRMED if b.get("confirmed") is not False else UNCONFIRMED)
-            dpg.draw_rectangle((x0, y0), (x1, y1), color=col, thickness=3 if i == sel else 1.5, parent="media_boxes")
-            label = b.get("class_name") or "region"
-            dpg.draw_rectangle((x0, y0 - 16), (x0 + 7 * len(label) + 8, y0), fill=col, color=col, parent="media_boxes")
-            dpg.draw_text((x0 + 4, y0 - 15), label, size=13, color=(255, 255, 255), parent="media_boxes")
+        for op in overlay.plan(self.items, fx, fy, fw, fh, hidden=self.hidden,
+                               highlight=[{"region": sel}] if sel is not None and sel >= 0 else []):
+            kind, args = op[0], op[1:]
+            if kind == "polyline":
+                dpg.draw_polyline(args[0], color=args[1], thickness=args[2], parent="media_boxes")
+            elif kind == "polygon":
+                dpg.draw_polygon(args[0], color=(0, 0, 0, 0), fill=args[1], parent="media_boxes")
+            elif kind == "rect":
+                dpg.draw_rectangle(args[0], args[1], color=args[2], fill=args[2], parent="media_boxes")
+            elif kind == "circle":
+                dpg.draw_circle(args[0], args[1], color=args[2], fill=args[3], thickness=args[4],
+                                parent="media_boxes")
+            elif kind == "ellipse":
+                dpg.draw_ellipse(args[0], args[1], color=args[2], fill=args[3], thickness=args[4],
+                                 parent="media_boxes")
+            elif kind == "text":
+                dpg.draw_text(args[0], args[1], size=args[2], color=args[3], parent="media_boxes")
+
+    def forget(self):
+        """! @brief Drop the draw list: the next draw asks again (another file, or the open
+        one read again after an action changed it)."""
+        self._ov, self._ov_want, self._ov_got = None, None, None
+
+    def overlay_context(self):
+        """! @brief What the providers draw from: the regions once they differ from the
+        file's saved ones ({} until then: the file's saved state)."""
+        a = self.app
+        if a.meta_for == self.key and a.regions_saved != json.dumps(a.regions, sort_keys=True, default=str):
+            return {"regions": [dict(r) for r in a.regions]}
+        return {}
+
+    def draw_list(self):
+        """! @brief The overlay draw list: the "overlay" service's reply, asked in the
+        background only when what is drawn changes (another file: its saved state with a
+        GET at once; edited regions: a POST), never for the selection, which plan()
+        highlights. The last list is drawn meanwhile; a new file drops it. [] while no
+        module registers an overlay provider."""
+        a = self.app
+        svc = schema.client_service(a.module_ui, "overlay")
+        if not svc or not svc.get("url") or not a.client:
+            return []
+        context = self.overlay_context()
+        want = (self.key, json.dumps(context, sort_keys=True, default=str))
+        if want != self._ov_want:
+            if self._ov_want and self._ov_want[0] != self.key:
+                self._ov = None
+            self._ov_want = want
+            key, url = self.key, svc["url"]
+
+            def ask():
+                if not context:
+                    return a.client.get(path_url(url.rstrip("/") + "/", key))
+                return a.client.post(url, {"filename": key, "context": context})
+
+            def done(r):
+                if self._ov_want == want:
+                    self._ov, self._ov_got = (r.get(svc.get("items") or "items") if r.get("success") else None), want
+                    self.set_providers(r.get("providers") if r.get("success") else None)
+                    self.dirty = True
+
+            def failed(_e):
+                if self._ov_want == want:
+                    self._ov, self.dirty = None, True
+            a.bg(ask, done, failed)
+        return self._ov or []
+
+    def set_providers(self, providers):
+        """! @brief The layer toggles: a checkbox per overlay provider (its translated label)
+        while more than one draws; a cleared one leaves that provider's items out."""
+        providers = [p for p in providers or [] if isinstance(p, dict) and p.get("name")]
+        if [(p["name"], p.get("label")) for p in providers] == [(p["name"], p.get("label")) for p in self.providers]:
+            return
+        self.providers = providers
+        dpg.delete_item("overlay_layers", children_only=True)
+        if len(providers) < 2:
+            return
+        for p in providers:
+            cb = dpg.add_checkbox(label=schema.plain(p.get("label") or p["name"]), parent="overlay_layers",
+                                  default_value=p["name"] not in self.hidden,
+                                  callback=lambda s, on, u=p["name"]: self.toggle_layer(u, on))
+            with dpg.tooltip(cb):
+                dpg.add_text(schema.t("viewer.layers_title", "Show or hide what each module draws over the picture"))
+
+    def toggle_layer(self, name, on):
+        """! @brief Show or hide one provider's items (a layer toggle)."""
+        if on:
+            self.hidden.discard(name)
+        else:
+            self.hidden.add(name)
+        self.dirty = True
 
     def click(self):
-        """! @brief A click on a box selects that region in the editor."""
-        if not dpg.is_item_hovered("media_draw") or not self.tex or not dpg.get_value("toggle_regions"):
+        """! @brief A click on an item standing for a region (the overlay's hit test) selects
+        that region in the editor; nothing while the list drawn is not yet the one for the
+        regions held (an edit is on its way), so a stale index is never selected."""
+        if not dpg.is_item_hovered("media_draw") or not self.tex or not dpg.get_value("toggle_regions") \
+                or self._ov_got != self._ov_want:
             return
         x, y = dpg.get_drawing_mouse_pos()
-        i = layout.region_at(self.app.regions, x, y, *self.placement())
-        if i is not None:
-            self.app.controls.select_region(i)
+        h = overlay.hit_at(self.items, x, y, *self.placement(), hidden=self.hidden)
+        if h and isinstance(h.get("region"), int) and 0 <= h["region"] < len(self.app.regions):
+            self.app.controls.select_region(h["region"])
 
 
 def download_to_temp(client, key):

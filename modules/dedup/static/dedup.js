@@ -261,7 +261,7 @@ function renderDedupGroup(group){
       <button class="w-full bg-green-700 hover:bg-green-600 text-xs font-bold py-1 rounded mb-1"
         onclick="keepAndMerge(this)">${_ddH('keep_merge')}</button>
       <button class="w-full bg-gray-700 hover:bg-red-700 text-xs py-0.5 rounded mb-1"
-        onclick="deleteFromDedup(this)">${_escHtml(_t('common.delete'))}</button>
+        data-feature="data.delete" data-write-gate="data.delete" onclick="deleteFromDedup(this)">${_escHtml(_t('common.delete'))}</button>
       <button class="w-full bg-gray-800 hover:bg-gray-600 text-[10px] py-0.5 rounded text-gray-400 hover:text-white"
         onclick="removeFromGroup(this)" title="${_ddH('not_dup_tip')}">
         ✕ ${_ddH('not_dup')}
@@ -271,6 +271,7 @@ function renderDedupGroup(group){
   inner+=`</div>`;
   div.innerHTML=inner;
   c.appendChild(div);
+  if(window.applyFeatureVisibility) applyFeatureVisibility(div);
 }
 
 function disbandIfTooSmall(gid){

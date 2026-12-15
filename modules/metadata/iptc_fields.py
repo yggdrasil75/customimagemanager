@@ -34,6 +34,7 @@ class IPTCField:
 
     @property
     def key(self) -> str:
+        """! @brief "<dataset>:<name>", the field's unique key."""
         return f"{self.tag_id}:{self.name}"
 
     def label_for(self, raw):
@@ -41,7 +42,7 @@ class IPTCField:
         if self.values is None:
             return raw
         # enum keys may be ints or hex
-        for k in (raw, _try_int(raw)):
+        for k in (raw, try_int(raw)):
             if k in self.values:
                 return self.values[k]
         return raw
@@ -60,7 +61,9 @@ class IPTCField:
             d["values"] = {str(k): v for k, v in self.values.items()}
         return d
 
-def _try_int(v):
+def try_int(v):
+    """! @brief An enum key as an int ("0x1A" as hex) when it is one, else as given (shared
+    by the EXIF, IPTC and XMP field tables)."""
     try:
         if isinstance(v, str) and v.lower().startswith("0x"):
             return int(v, 16)
@@ -454,9 +457,10 @@ _IPTCEXT_FIELDS = [
 
     ("Headline", "langalt", False, None, "A brief synopsis/headline of the content."),
 
-    # -- ImageRegion: rectangles fold into regions; circles / polygons skipped --
+    # -- ImageRegion: folds into regions (circles / polygons as their bounds) --
     ("ImageRegion", "string", True, "regions",
-     "Struct root (ImageRegion+). IPTC image region; rectangles fold into MWG-RS."),
+     "Struct root (ImageRegion+). IPTC image region; folds into MWG-RS, and the "
+     "app's sidecar rewrite converts it to MWG-RS."),
     ("ImageRegionName", "langalt", True, "regions",
      "ImageRegion.Name - region label. Becomes the MWG region name."),
     ("ImageRegionCtype", "string", True, None,
@@ -469,8 +473,8 @@ _IPTCEXT_FIELDS = [
     ("ImageRegionBoundaryRx", "real", True, "regions",
      "RegionBoundary.RbRx (circle radius)."),
     ("ImageRegionBoundaryShape", "string", True, "regions",
-     "RegionBoundary.RbShape: 'circle' | 'polygon' | 'rectangle'. Only "
-     "rectangle folds into MWG-RS."),
+     "RegionBoundary.RbShape: 'circle' | 'polygon' | 'rectangle'. A circle or "
+     "polygon folds as its bounding box (a polygon keeps its outline)."),
     ("ImageRegionBoundaryUnit", "string", True, "regions",
      "RegionBoundary.RbUnit: 'pixel' | 'relative'."),
     ("ImageRegionBoundaryVertices", "string", True, None,

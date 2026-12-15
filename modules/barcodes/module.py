@@ -20,10 +20,11 @@ from . import scan as _scan
 MANIFEST = {
     "id":          "barcodes",
     "name":        "Barcodes (scan + decode)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Detect and decode barcodes and QR codes and save each as a BarCode region.",
     "core":        False,
     "requires":    [],
+    "after":       ["boxes"],
     "pip":         [],  # zxing-cpp decodes more formats; the OpenCV path always works
     "pip_optional": ["zxing-cpp:zxingcpp"],
     "default_enabled": False,
@@ -110,7 +111,7 @@ def register(host):
         except Exception as e:
             host.logger.error(f"barcode scan: {e}")
             return {"engine": None, "codes": [], "detected": 0, "decoded": 0,
-                    "note": f"Barcode scan failed: {e}"}
+                    "note": tr("msg.scan_failed", error=e)}
 
     host.provide_service("barcodes", run)
 

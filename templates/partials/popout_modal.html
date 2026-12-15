@@ -12,6 +12,7 @@
         <input type="checkbox" id="popout_toggle_masks" checked onchange="drawPopout()" class="accent-indigo-500">
         {{ t('viewer.masks') }}
       </label>
+      <span data-overlay-layers class="flex items-center gap-2 hidden"></span>
       <span class="text-[10px] text-gray-500 hidden sm:inline" id="popout_hint">{{ t('viewer.drag_add_mid_rename_right') }}</span>
       <button onclick="closePopout()" class="text-gray-400 hover:text-white text-lg leading-none ml-2">✕</button>
     </div>

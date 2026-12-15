@@ -71,11 +71,12 @@ from . import stacks_core as sc
 MANIFEST = {
     "id":          "stacks",
     "name":        "Stacks",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Stacks raws with their JPEGs and burst shots into one tile; merge and split "
                    "stacks.",
     "core":        False,
     "requires":    [],
+    "after":       ["albums", "dedup", "tagging"],
     "pip":         ["numpy", "Pillow:PIL"],
     "assets":      ["stacks.js", "stacks.css"],
 }
@@ -636,15 +637,13 @@ def register(host):
             return 0
         rels = sorted({m for g in dg for m in g["members"]})
         info = {}
+        als = host.get_service("albums")           # None while it is off: no album grouping
         for i in range(0, len(rels), 400):
             chunk = rels[i:i + 400]
             ph = ",".join("?" * len(chunk))
-            for r in db.execute(f"SELECT rel_path, {_EPOCH}, albums FROM files WHERE rel_path IN ({ph})", chunk):
-                try:
-                    albums = json.loads(r[2] or "[]")
-                except Exception:
-                    albums = []
-                info[r[0]] = {"folder": sc.folder_of(r[0]), "albums": albums, "epoch": r[1]}
+            names = als.get_many(chunk) if als is not None else {}
+            for r in db.execute(f"SELECT rel_path, {_EPOCH} FROM files WHERE rel_path IN ({ph})", chunk):
+                info[r[0]] = {"folder": sc.folder_of(r[0]), "albums": names.get(r[0], []), "epoch": r[1]}
         skip = _optouts() | {r[0] for r in db.execute("SELECT rel_path FROM stack_members")}
         n = 0
         for members, cover in sc.group_bursts(dg, info, drift, sim, skip):
@@ -855,12 +854,12 @@ def register(host):
             return None, (payload or {}).get("detail") or (payload or {}).get("error") or "ingest failed"
         return payload.get("filename"), None
 
+    # confirmed tags (as the requester: none when they may not read tags) and albums of a
+    # merge / split's sources, for the new files' upload packet
     def _carry_meta(rels):
-        """! @brief The confirmed tags (read through the tagging feature as the requester;
-        none while it is off or they may not read tags) and albums of a merge / split's
-        sources, for the new files' upload packet."""
         tags, albums = [], []
         api = host.feature_api("tagging")
+        als = host.get_service("albums")
         for rel in rels:
             if api is not None:
                 try:
@@ -871,7 +870,7 @@ def register(host):
                     api = None
                 except Exception as e:
                     host.logger.warning(f"stacks: tags of {rel}: {e}")
-            for a in core.file_albums(rel):
+            for a in (als.names(rel) if als is not None else ()):
                 if a not in albums:
                     albums.append(a)
         meta = {"tags": tags}

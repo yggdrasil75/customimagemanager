@@ -14,16 +14,18 @@ activates it in "simple" meta mode (theme_simple.js).
 MANIFEST = {
     "id":          "simple_theme",
     "name":        "Layout: Simple",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Timeline and albums fill the screen; pictures open full screen.",
     "core":        False,
     "requires":    ["theming", "timeline"],
+    "after":       ["albums", "tagging"],
     "pip":         [],
     "assets":      ["simple_viewer.js", "simple_viewer.css", "theme_simple.js", "theme_simple.css"],
 }
 
 
 def register(host):
+    """! @brief Register the Simple layout with the theming module (skipped while it is off)."""
     theming = host.get_service("theming")
     if theming is None:
         return

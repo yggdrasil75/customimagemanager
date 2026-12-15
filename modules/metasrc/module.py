@@ -74,12 +74,13 @@ pyexiv2, _HAVE_EXIV = optional_import("pyexiv2", quiet=True)
 MANIFEST = {
     "id":          "metasrc",
     "name":        "Metadata sources",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Look up photo / music / book metadata from external sources "
                    "(Open Library, MusicBrainz, Danbooru, ...). Source modules "
                    "register into this one.",
     "core":        False,
     "requires":    [],
+    "after":       ["books", "map", "tagging"],
     "pip":         [],
     "assets":      ["metasrc.js"],
 }
@@ -367,7 +368,8 @@ def register(host):
         own = reg.kind_handler(kind)
         if callable(own.get("current")):
             return own["current"](rel) or {}
-        if kind in ("movie", "tv"):
+        if kind in ("movie", "tv") or (kind == "music" and not host.has_service("music")) \
+                or (kind == "book" and not host.has_service("books")):
             return {}
         if kind == "music":
             r = host.db().execute("SELECT * FROM music WHERE rel_path=?", (rel,)).fetchone()
@@ -382,8 +384,7 @@ def register(host):
             return cur
         fp = host.safe_path(host.media_dir, rel)
         m = core.read_metadata(fp)
-        ds = getattr(host.get_service("metadata"), "description", None)
-        return {"description": ds.read(rel) if ds is not None else "",
+        return {"description": host.get_service("metadata").description.read(rel),
                 "artist": m.get("artist") or "", **file_places(fp)}
 
     def _query(kind, rel, q):
@@ -476,7 +477,7 @@ def register(host):
         try:
             query = _query(kind, rel, d.get("q"))
         except Exception as e:
-            return jsonify({"success": False, "error": f"could not read file: {e}"}), 400
+            return jsonify({"success": False, "error": core.t("metasrc.ui.read_failed", None, error=e)}), 400
         srcs = [s for s in reg.for_kind(kind) if reg.available(s)
                 and (not d.get("source") or s["id"] == d["source"])]
         def _one(s):
@@ -516,7 +517,7 @@ def register(host):
         tags = to_write.pop("tags", None)
         tagger = host.feature_api("tagging") if tags else None
         if not to_write and tagger is None:
-            return jsonify({"success": True, "written": {}, "note": "nothing to fill"})
+            return jsonify({"success": True, "written": {}, "note": core.t("metasrc.ui.nothing", None)})
         if to_write:
             ok, err = _write(kind, rel, to_write)
             if not ok:

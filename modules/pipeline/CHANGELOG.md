@@ -1,0 +1,12 @@
+# pipeline changelog
+
+## 1.0.1
+
+- Album names of similar files come from the albums service (none while it is off); descriptions are read through the metadata service without a fallback.
+- Uses the shared `common.iou_center` and the tagging service's `leaves`.
+- Load order: loads after albums, boxes, barcodes, embedding, map, personal_box, rating, tagging and vlm when enabled (none of them is required).
+- No longer binds the core's removed `merge_regions`.
+- The same-kind overlap merge of a run's boxes into the file's regions moved to the boxes module (its merge rule `same_kind`); `_iou_boxes`, `_merge_region` and `MATCH_IOU` are gone, and the segment node's mask pairing is one helper (`attach_subject_masks`) instead of two copies.
+- With the boxes module off a run writes no regions (logged) and still writes the description, analysis, pose and tags; subject masks go to the segmentation module's masks field.
+- Smart tag (AI tools, gallery bulk bar) needs write on `ai.smarttag`.
+- Background auto-tag adds the trained model's boxes through the boxes service (an overlapping box fills the existing region) and its class names with `add_classes`; with the boxes module off it claims no file.

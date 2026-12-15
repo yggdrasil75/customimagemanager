@@ -91,8 +91,9 @@
           <div class="text-xs text-gray-400 truncate">${esc(c.subtitle || '')}</div>
           <div class="text-[11px] text-gray-500 mt-1 line-clamp-3">${esc(fieldsPreview(c.fields))}</div>
         </div>
-        <button onclick="metasrcApply(${i})" class="self-start bg-green-700 hover:bg-green-600 rounded px-3 py-1 text-xs font-bold">${esc(T('use'))}</button>
+        <button onclick="metasrcApply(${i})" data-write-gate="metasrc" class="self-start bg-green-700 hover:bg-green-600 rounded px-3 py-1 text-xs font-bold">${esc(T('use'))}</button>
       </div>`).join('');
+    if (window.applyFeatureVisibility) applyFeatureVisibility(list);   // Use needs write: a reader only looks
   };
 
   function fieldsPreview(f) {

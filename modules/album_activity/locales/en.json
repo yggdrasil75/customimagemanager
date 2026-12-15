@@ -40,5 +40,14 @@
     "like_failed": "Like failed.",
     "comment_failed": "Comment failed.",
     "open_album": "Open an album to see its activity."
+  },
+  "msg": {
+    "album_required": "Album required.",
+    "album_not_found": "Album not found.",
+    "cannot_see": "You cannot see this album.",
+    "text_length": "A comment is 1 to {limit} characters long.",
+    "not_member": "File is not in this album.",
+    "comment_not_found": "Comment not found.",
+    "not_yours": "Not your comment."
   }
 }

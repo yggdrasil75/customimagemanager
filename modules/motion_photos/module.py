@@ -27,11 +27,12 @@ from . import detect
 MANIFEST = {
     "id":          "motion_photos",
     "name":        "Motion & live photos",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Plays motion photos and Live Photos, keeps their video through conversion and "
                    "hides it from the gallery.",
     "core":        False,
     "requires":    [],
+    "after":       ["slideshow", "tagging"],
     "pip":         [],
     "assets":      ["motion_photos.js", "motion_photos.css"],
 }
@@ -377,8 +378,8 @@ def register(host):
                     write_data(s, dict(r))
 
     def on_trash(rel_path, abs_path, members, **_kw):
-        """! @brief A still goes to the trash: its companion goes along (as a member),
-        its paired video is trashed too. Never claims the delete itself.
+        """! @brief file.before_trash: a still goes to the trash, so its companion goes along
+        (appended to `members`) and its paired video is trashed too.
         """
         row = row_of(rel_path)
         if row is None:
@@ -446,7 +447,7 @@ def register(host):
     host.on("upload.stored", on_stored)
     host.on("file.indexed", on_indexed)
     host.on("file.renamed", on_renamed)
-    host.on("file.trash", on_trash)
+    host.on("file.before_trash", on_trash)
     host.on("file.deleted", on_deleted)
     host.on("library.sync", on_sync)
 

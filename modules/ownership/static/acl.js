@@ -31,6 +31,11 @@
     subfolders_files: 1, subfolders: 1, files: 1 },
     { get: (o, k) => (k in o ? _t('ownership.ui.acl.applies.' + String(k)) : undefined) });
 
+  /** @brief Whether the requester may change permissions here: the server's rights on the
+   *  object (data.can) and write on acl.manage, which every changing route checks. */
+  const canWrite = key => !window.CIMFeatures || CIMFeatures.canWrite(key);
+  const mayEdit = can => !!can.write_acl && canWrite('acl.manage');
+
   let meta = null;            // /api/acl/principals
   let target = null;          // {path, kind}
   let data = null;            // /api/acl payload
@@ -118,7 +123,7 @@
   // -- rendering --------------------------------------------------------------------
   function render() {
     const pane = document.getElementById('acl_pane');
-    const d = data, isDir = d.is_dir, edit = d.can.write_acl;
+    const d = data, isDir = d.is_dir, edit = mayEdit(d.can);
     const fileName = target.kind === 'file' ? target.path : null;
     const opts = [];
     if (window.currentFile && !(d.is_dir && target.path === window.currentFile))
@@ -135,8 +140,8 @@
          <span class="text-gray-500">${esc(T(d.owner_source === 'upload' ? 'uploaded_it' : 'owns_folder'))}</span>`
       : `<span class="text-gray-500">${esc(T('nobody_owner'))}</span>`;
     const me = (window.CIMAuth && window.CIMAuth.user) || {};
-    const canTake = d.can.write_owner && (!own || own.id !== me.id);
-    const canGive = d.can.admin || (own && own.id === me.id && d.can.write_acl);
+    const canTake = d.can.write_owner && canWrite('acl.manage') && (!own || own.id !== me.id);
+    const canGive = canWrite('acl.manage') && (d.can.admin || (own && own.id === me.id && d.can.write_acl));
     pane.innerHTML = `
       <div class="flex items-center gap-2">
         <select id="acl_target" class="bg-gray-700 rounded px-1 py-1 flex-1 min-w-0">${opts.join('')}</select>
@@ -174,7 +179,7 @@
       </div>
       ${fileName ? `<div class="acl-box"><b>${esc(T('public_link'))}</b>
         <div class="mt-1">${esc(T(d.public_link.allowed ? 'public_link_yes' : 'public_link_no'))}</div>
-        ${d.public_link.allowed && d.public_link.links_module ? `<button id="acl_mklink" class="acl-btn mt-1">${esc(T('create_link'))}</button><div id="acl_link" class="mt-1 break-all"></div>` : ''}
+        ${d.public_link.allowed && d.public_link.links_module && canWrite('shared_links') ? `<button id="acl_mklink" class="acl-btn mt-1">${esc(T('create_link'))}</button><div id="acl_link" class="mt-1 break-all"></div>` : ''}
       </div>` : ''}
       <div class="acl-box" id="acl_disk_box"><b>${esc(T('on_disk'))}</b> <span id="acl_disk" class="text-gray-400">${esc(T('checking'))}</span></div>
       <div class="acl-box"><b>${esc(T('effective'))}</b>
@@ -240,7 +245,7 @@
   function renderRows() {
     const tb = document.getElementById('acl_rows');
     if (!tb) return;
-    const isDir = data.is_dir, edit = data.can.write_acl;
+    const isDir = data.is_dir, edit = mayEdit(data.can);
     if (!draft.length) { tb.innerHTML = '<tr><td class="text-gray-500 py-1">' +
       esc(T(draftProtected ? 'no_entries_protected' : 'no_entries_inherited')) + '</td></tr>'; return; }
     tb.innerHTML = '';
@@ -315,7 +320,7 @@
       if (!st.ldap) box.classList.add('hidden');
       return;
     }
-    const edit = data && data.can.write_acl;
+    const edit = data && mayEdit(data.can);
     const state = d.in_sync === null ? esc(T('could_not_read', { error: d.error || '' }))
       : d.in_sync ? '<span class="text-green-400">' + esc(T('matches', { backend: st.backend })) + '</span>'
       : '<span class="text-amber-400">' + esc(T('differs')) + '</span>';

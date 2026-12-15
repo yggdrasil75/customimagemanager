@@ -15,30 +15,22 @@ class by highest IoU, then label each box:
                (double-tagged). Not scored: the model isn't blamed for it.
     dup_pred   an unmatched prediction sitting on another prediction of the
                same class (the model boxed one object twice). Scored as FP.
+    (Duplicates follow the boxes module's "contain" rule; with it off there are none.)
 
 Accuracy is reported two ways so callers can pick a bound:
     mean_iou   average IoU over matched pairs (0..1)
     f1         detection F1 at iou_ok (added=FP, dropped=FN, correct=TP)
 
+overlay_items() turns one image's diff into core overlay draw items.
+
 Nothing here writes anything; it just reports. The trainer route decides what to
 do with the diffs (show them, let the user confirm, maybe retrain).
 """
+import common
+from modules import overlay_kit as ov
 
 
-def _iou(a, b):
-    """! @brief IoU of two center-form normalised boxes {cx,cy,w,h}."""
-    ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-    ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-    bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-    bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
-    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
-    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
-    inter = iw * ih
-    if inter <= 0:
-        return 0.0
-    ua = a["w"] * a["h"] + b["w"] * b["h"] - inter
-    return inter / ua if ua > 0 else 0.0
+_iou = common.iou_center
 
 
 def _area(b):
@@ -48,42 +40,15 @@ def _area(b):
 COUNT_KEYS = ("correct", "tightened", "loosened", "shifted", "dropped", "added",
               "dup_gt", "dup_pred")
 
-# Two same-class boxes are "the same object" when they overlap this much, or when
-# the smaller one sits mostly inside the larger (a slightly bigger re-draw).
-DUP_IOU = 0.5
-DUP_CONTAIN = 0.85
-
-
-def _is_dup(a, b):
-    """! @brief Same-class boxes covering the same object: IoU >= DUP_IOU, or the smaller
-    box is >= DUP_CONTAIN inside the larger."""
-    if (a.get("class_name") or "").strip() != (b.get("class_name") or "").strip():
-        return False
-    v = _iou(a, b)
-    if v >= DUP_IOU:
-        return True
-    if v <= 0:
-        return False
-    inter = v * (_area(a) + _area(b)) / (1 + v)       # invert IoU -> intersection
-    return inter / min(_area(a), _area(b)) >= DUP_CONTAIN
-
-
-def split_dups(boxes):
-    """! @brief (kept, dups): the first box of each same-object cluster is kept, later
-    ones are dups. First = earliest drawn, which is usually the careful one."""
-    kept, dups = [], []
-    for b in boxes or []:
-        (dups if any(_is_dup(k, b) for k in kept) else kept).append(b)
-    return kept, dups
-
-
-def diff_image(gt, pred, iou_ok=0.7, iou_min=0.3, area_tol=0.15):
+def diff_image(gt, pred, iou_ok=0.7, iou_min=0.3, area_tol=0.15, bx=None):
     """! @brief Compare one image's ground-truth vs predicted boxes.
 
     Returns {boxes:[...], counts:{...}, matched:[(iou)], mean_iou}. Each box entry
     carries enough to draw it and to explain the verdict.
+    @param bx  the boxes service, whose duplicate rule (duplicates / same_object) finds
+               dup_gt and dup_pred; None (the module off): no duplicates are told apart.
     """
-    gt, gt_dups = split_dups(gt)
+    gt, gt_dups = bx.duplicates(gt) if bx else (list(gt or []), [])
     pred = list(pred or [])
     used_pred = set()
     boxes = []
@@ -136,7 +101,7 @@ def diff_image(gt, pred, iou_ok=0.7, iou_min=0.3, area_tol=0.15):
         if j in used_pred:
             continue
         pname = (p.get("class_name") or "").strip()
-        if any(_is_dup(m, p) for m in matched):
+        if bx and any(bx.same_object(m, p) for m in matched):
             counts["dup_pred"] += 1
             boxes.append({"verdict": "dup_pred", "class_name": pname, "iou": 0.0,
                           "gt": None, "pred": p})
@@ -222,3 +187,60 @@ def aggregate(per_image, iou_ok=0.7):
         "n_gt": tp + fn,
         "n_pred": tp + fp,
     }
+
+## @brief Overlay tone of each verdict: matched well (ok), matched but off (warn), missed
+# (danger), a prediction with no truth (accent2: a false positive), your own duplicate
+# (accent3).
+VERDICT_TONES = {"correct": "ok", "tightened": "warn", "loosened": "warn", "shifted": "warn",
+                 "dropped": "danger", "added": "accent2", "dup_pred": "accent2", "dup_gt": "accent3"}
+
+
+def _xywh(b):
+    """! @brief A centre-form box {cx, cy, w, h} as [x, y, w, h], or None."""
+    try:
+        w, h = float(b["w"]), float(b["h"])
+        return [float(b["cx"]) - w / 2, float(b["cy"]) - h / 2, w, h]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def overlay_items(boxes, text):
+    """! @brief One image's diff (diff_image / propose_image "boxes") as core overlay draw
+    items (modules/overlay_kit.py) over the editor's own boxes (your ground truth): a missed
+    truth box a heavy solid rect in "danger", your duplicate a thick dotted one in
+    "accent3", each prediction a dashed rect in its VERDICT_TONES tone ("danger" when it
+    landed on another class), each labeled above its top edge.
+    @param text  text(key, default, **params) -> the translated label; keys
+                 overlay_missed / overlay_your_dup (cls), overlay_dup / overlay_added (cls,
+                 conf), overlay_wrong (cls, conf, other), overlay_match (cls, conf, iou).
+    @return [draw item]."""
+    out = []
+    for b in boxes or []:
+        verdict, cls = b.get("verdict"), b.get("class_name") or ""
+        if verdict in ("dropped", "dup_gt"):
+            box = _xywh(b.get("gt") or {})
+            if box:
+                miss = verdict == "dropped"
+                out.append(ov.rect(box, tone=VERDICT_TONES[verdict], line="heavy" if miss else "thick",
+                                   dash="solid" if miss else "dotted", label_at="above", ink="ink_dark",
+                                   label=text("overlay_missed" if miss else "overlay_your_dup", None, cls=cls)))
+            continue
+        pred = b.get("pred") or {}
+        box = _xywh(pred)
+        if not box:
+            continue
+        conf = f" {float(pred['conf']):.2f}" if pred.get("conf") is not None else ""
+        tone = VERDICT_TONES.get(verdict, "muted")
+        if verdict == "dup_pred":
+            label = text("overlay_dup", None, cls=cls, conf=conf)
+        elif verdict == "added" and b.get("confused_with"):
+            tone = "danger"
+            label = text("overlay_wrong", "{cls}{conf} != {other}", cls=cls, conf=conf, other=b["confused_with"])
+        elif verdict == "added":
+            label = text("overlay_added", "+ {cls}{conf}", cls=cls, conf=conf)
+        else:
+            label = text("overlay_match", "{cls}{conf} IoU {iou}", cls=cls, conf=conf,
+                         iou=f"{float(b.get('iou') or 0):.2f}")
+        out.append(ov.rect(box, tone=tone, line="normal", dash="dashed", label=label,
+                           label_at="above", ink="ink_dark"))
+    return out

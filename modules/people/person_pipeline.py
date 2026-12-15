@@ -38,6 +38,7 @@ import time
 
 import numpy as np
 
+import common
 import model_registry
 from modules.model_broker import NoProviderError
 from optional_deps import optional_import
@@ -229,17 +230,22 @@ def step_detect_persons(items, o, env):
 def step_background(items, o, env):
     """! @brief Region-shaped background capabilities (Models tab detect / segment with
     'run in background') ride the scan: person masks join person boxes, other
-    classes become their own regions."""
-    if env.get("faces") is False:
+    classes become their own regions (the boxes service folds them). While the boxes
+    module is off no region is written (step_save): the masks go to the segmentation
+    module's masks field, and without that module the step is skipped."""
+    bx = pc.HOST.get_service("boxes")
+    seg = pc.HOST.get_service("segmentation") if bx is None else None
+    if env.get("faces") is False or (bx is None and seg is None):
         return
     for it in items:
         try:
             insts = pc._background_instances(it["img"])
+            if bx is not None:
+                bx.fold_background(insts, it["persons"], it["extra"])
+            else:
+                seg["store_masks"](it["abs"], insts)
         except Exception as e:
             pc._face_err("background regions (%s): %s", it["rel"], e)
-            continue
-        if insts:
-            pc._fold_background(insts, it["persons"], it["extra"])
 
 
 def step_landmarks(items, o, env):
@@ -306,13 +312,7 @@ def step_embed_bodies(items, o, env):
         it["body_vecs"] = out
 
 
-def _iou(a, b):
-    """! @brief IoU of two normalised centre-form boxes."""
-    ax1, ay1, ax2, ay2 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2, a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-    bx1, by1, bx2, by2 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2, b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    iw, ih = max(0.0, min(ax2, bx2) - max(ax1, bx1)), max(0.0, min(ay2, by2) - max(ay1, by1))
-    u = a["w"] * a["h"] + b["w"] * b["h"] - iw * ih
-    return iw * ih / u if u > 0 else 0.0
+_iou = common.iou_center
 
 
 def _bind_detector_faces(it):
@@ -333,8 +333,13 @@ def _bind_detector_faces(it):
 
 
 def step_save(items, o, env):
-    """! @brief Regions into the file (merged with what it has, so named boxes survive a
-    rescan), face / body rows into the cache with landmarks, gender and age."""
+    """! @brief Regions into the file through the boxes service (merged with what it has, so
+    named boxes survive a rescan; not written while the boxes module is off, which is
+    logged once per run), face / body rows into the cache with landmarks, gender and age."""
+    bx = pc.HOST.get_service("boxes")
+    if bx is None and not env.get("_no_boxes_logged"):
+        env["_no_boxes_logged"] = True
+        pc.access_logger.info("people scan: the boxes module is off, face and person regions are not written")
     for it in items:
         rel, img = it["rel"], it["img"]
         found = ([_region(f, "face") for f in it["faces"]] +
@@ -343,10 +348,9 @@ def step_save(items, o, env):
             continue
         pc._scan_saving.add(rel)
         try:
-            with _timed("meta"):
-                meta = pc.read_metadata(it["abs"])
-                merged = pc._merge_regions(meta["regions"], found)
-                pc.update_file(it["abs"], set={"regions": merged}, meta=meta)
+            if bx is not None:
+                with _timed("meta"):
+                    bx.add(it["abs"], found)
             with _timed("embed"):
                 if it["faces"]:
                     it["face_ids"] = pc._store_faces(rel, img, it["faces"], it["face_info"],

@@ -43,12 +43,12 @@ from . import personlib
 MANIFEST = {
     "id":          "people",
     "name":        "People (faces tab, person records, meshes)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Scans the library for faces/bodies, clusters them into people, "
                    "and provides the People tab, person editor and 3D views.",
     "core":        False,
     "requires":    ["faces"],
-    "after":       ["task_pipeline"],
+    "after":       ["task_pipeline", "boxes", "bodies", "pose", "simple_theme", "tagging", "vlm"],
     "pip":         [],
     "assets":      ["people_pick.js", "faces_pane.js", "person.js", "person_mesh.js", "people_review.js"],
 }
@@ -344,7 +344,7 @@ def register(host):
         return clause, params
     host.register_search_type("person:", _person_search,
         help="person:<id> - photos of a person (face cluster id, plus body-bridged photos when bodies are on); "
-             "person:fav - photos of any of your favourite people")
+             "person:fav - photos of any of your favorite people")
 
     host.provide_service("people", {
         "person_for_cluster": pc.person_for_cluster,

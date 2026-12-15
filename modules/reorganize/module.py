@@ -34,11 +34,12 @@ from . import template as tpl
 MANIFEST = {
     "id":          "reorganize",
     "name":        "Reorganize (storage template)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Move files to a unified path built from a template (date, album, "
                    "people, camera, artist...) with preview, batches and undo.",
     "core":        False,
     "requires":    [],
+    "after":       ["albums", "books", "people", "rating", "tagging"],
     "pip":         [],
     "assets":      ["reorganize.js"],
 }
@@ -211,8 +212,8 @@ def register(host):
         return ""
 
     def _albums(db, rel):
-        return [r[0] for r in db.execute(
-            "SELECT album FROM album_members WHERE rel_path=? ORDER BY album COLLATE NOCASE", (rel,))]
+        als = host.get_service("albums")
+        return sorted(als.names(rel), key=str.casefold) if als is not None else []
 
     def _stars(rel):
         """! @brief The file's user rating from the rating service as text ('' when unrated

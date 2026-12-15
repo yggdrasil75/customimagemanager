@@ -110,7 +110,9 @@
     "no_duration": "one or both videos have no readable duration",
     "target_not_found": "Target not found",
     "write_failed": "Write failed",
-    "decode_tracks": "could not decode one or both tracks (ffmpeg missing?)"
+    "decode_tracks": "could not decode one or both tracks (ffmpeg missing?)",
+    "not_found": "Not found: {name}",
+    "no_change_model": "No change model is available."
   },
   "buttons": {
     "dupes": {

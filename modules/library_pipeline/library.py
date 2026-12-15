@@ -94,7 +94,7 @@ class Library:
         buckets = TAKEN + (FILE_TIMES if self.use_file_dates else ())
         cols = ", ".join("%s_epoch" % c for c in buckets)
         rows = self.db.execute(
-            "SELECT rel_path, media_kind, albums, persons, %s FROM files WHERE rel_path IN %s"
+            "SELECT rel_path, media_kind, persons, %s FROM files WHERE rel_path IN %s"
             % (cols, self._in(rels)), rels).fetchall()
         for r in rows:
             t = next((r["%s_epoch" % c] for c in buckets if r["%s_epoch" % c] is not None), None)
@@ -104,10 +104,14 @@ class Library:
                 "people": _list(r["persons"]), "tags": [],
                 "kind": r["media_kind"] or "image", "rating": None,
                 "folder": rel.rsplit("/", 1)[0] if "/" in rel else "",
-                "albums": _list(r["albums"]), "owner": self._owner_of(rel)}
+                "albums": [], "owner": self._owner_of(rel)}
         found = [r for r in rels if r in self._items]
         if not found:
             return
+        als = self.host.get_service("albums")          # None while it is off: in no album
+        if als is not None:
+            for rel, names in als.get_many(found).items():
+                self._items[rel]["albums"] = names
         q = self._in(found)
         if self.has("geo"):
             for r in self.db.execute("SELECT rel_path, lat, lon FROM geo WHERE lat IS NOT NULL AND rel_path IN " + q, found):
@@ -163,11 +167,11 @@ class Library:
 
     # -- albums -----------------------------------------------------------------
     def album_members(self):
-        """! @brief {album: set(rel_paths)} for every album."""
-        out = {}
-        for r in self.db.execute("SELECT album, rel_path FROM album_members"):
-            out.setdefault(r["album"], set()).add(r["rel_path"])
-        return out
+        """! @brief {album: set(rel_paths)} for every album ({} while the albums module is off)."""
+        als = self.host.get_service("albums")
+        return als.members_map() if als is not None else {}
 
     def album_names(self):
-        return {r[0] for r in self.db.execute("SELECT name FROM albums")}
+        """! @brief Every album's name (none while the albums module is off)."""
+        als = self.host.get_service("albums")
+        return set(als.all_names()) if als is not None else set()

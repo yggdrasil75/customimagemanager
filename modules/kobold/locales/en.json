@@ -22,5 +22,9 @@
         }
       }
     }
+  },
+  "msg": {
+    "unknown_build": "Unknown build.",
+    "download_running": "A download is already running."
   }
 }

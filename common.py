@@ -338,32 +338,6 @@ def orient_keypoints(o, keypoints) -> list:
     return [kps[i] for i in perm] if perm else kps
 
 
-def obb_corners(cx, cy, w, h, angle, W, H) -> list:
-    """! @brief An oriented box (normalised centre, side lengths normalised by image
-    width / height as ultralytics' xywhr is, angle in radians) as its 4 corners [[x, y]]
-    (0..1). The rotation happens in pixels so a non-square picture doesn't skew it."""
-    pcx, pcy, pw, ph = cx * W, cy * H, w * W, h * H
-    c, s = float(np.cos(angle)), float(np.sin(angle))
-    out = []
-    for dx, dy in ((-pw / 2, -ph / 2), (pw / 2, -ph / 2), (pw / 2, ph / 2), (-pw / 2, ph / 2)):
-        out.append([round((pcx + dx * c - dy * s) / W, 6), round((pcy + dx * s + dy * c) / H, 6)])
-    return out
-
-
-def obb_angle(corners, W, H) -> float:
-    """! @brief The rotation (radians) of an oriented box along its first edge, in pixels."""
-    (x0, y0), (x1, y1) = corners[0], corners[1]
-    return float(np.arctan2((y1 - y0) * H, (x1 - x0) * W))
-
-
-def points_bounds(pts) -> dict:
-    """! @brief The axis-aligned centre-form box {cx, cy, w, h} around [[x, y]] (clamped to 0..1)."""
-    xs = [min(1.0, max(0.0, float(p[0]))) for p in pts]
-    ys = [min(1.0, max(0.0, float(p[1]))) for p in pts]
-    return {"cx": (min(xs) + max(xs)) / 2, "cy": (min(ys) + max(ys)) / 2,
-            "w": max(xs) - min(xs), "h": max(ys) - min(ys)}
-
-
 def orient_array(img, o):
     """! @brief Pixels of the stored frame as displayed under orientation `o` (numpy)."""
     o = norm_orientation(o)

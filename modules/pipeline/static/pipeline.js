@@ -110,10 +110,10 @@ async function bulkPipeline(){
   function init() {
     if (window.registerControlButton) {
       registerControlButton('ai_tools', {label: _plT('smart_tag'), onclick: 'runPipeline()', id: 'btn_smarttag',
-        feature: 'ai.smarttag', variant: 'tertiary',
+        feature: 'ai.smarttag', variant: 'tertiary', attrs: {'data-write-gate': 'ai.smarttag'},
         title: _plT('smart_tag_tip')});
       registerControlButton('gallery_bulk', {label: _plT('smart_tag'), onclick: 'bulkPipeline()', feature: 'ai.smarttag',
-        variant: 'tertiary', title: _plT('smart_tag_bulk_tip')});
+        variant: 'tertiary', attrs: {'data-write-gate': 'ai.smarttag'}, title: _plT('smart_tag_bulk_tip')});
       registerControlButton('ai_tools',
         '<div id="analysis_panel" class="hidden">' +
         '<label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">' + _esc(_plT('ai_analysis')) + '</label>' +

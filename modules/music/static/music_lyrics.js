@@ -64,12 +64,13 @@
       lines = (d && d.lines) || []; synced = !!(d && d.synced);
       if (!lines.length) {
         el.innerHTML = `<div class="text-gray-300 text-center space-y-3"><div>${esc(T("none"))}</div>` +
-          `<button type="button" data-find class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded">${esc(T("find"))}</button></div>`;
+          `<button type="button" data-find data-write-gate="tab.music" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded">${esc(T("find"))}</button></div>`;
         el.querySelector("[data-find]").onclick = async (ev) => {
           ev.stopPropagation();
           await find(rel, false);
           shownRel = ""; render();
         };
+        if (window.applyFeatureVisibility) applyFeatureVisibility(el);   // Find writes the .lrc
         return;
       }
       el.innerHTML = lines.map((ln, i) =>

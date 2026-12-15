@@ -43,11 +43,12 @@ from . import tools as tools_mod
 MANIFEST = {
     "id":          "kobold_chat",
     "name":        "Library chat (KoboldCpp)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Chat with the library at /chat and /chatk; the model can search, view and read "
                    "files. Edits need approval.",
     "core":        False,
     "requires":    ["kobold"],
+    "after":       ["albums", "books", "embedding", "ownership", "reorganize", "tagging"],
     "pip":         [],
 }
 

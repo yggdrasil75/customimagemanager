@@ -244,12 +244,13 @@ from . import media_sig
 MANIFEST = {
     "id":          "dedup",
     "name":        "Duplicate detection",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Naive duplicate detection (sha256 + perceptual hash) and a "
                    "pair-scorer registry that heuristic/CNN modules refine. "
                    "Owns the dedup panel.",
     "core":        False,          # forced-on in practice; the backbone of dedup
     "requires":    [],
+    "after":       ["music", "rating", "tagging"],
     "pip":         [],
     "assets":      ["dedup.js"],
 }

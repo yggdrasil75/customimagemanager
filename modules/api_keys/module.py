@@ -30,7 +30,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "api_keys",
     "name":        "API keys",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Bearer keys for other apps, each carrying at most its owner's permissions.",
     "core":        False,
     "requires":    ["auth"],
@@ -45,6 +45,8 @@ audit = None
 
 PREFIX = "cim"
 SCOPES = ("all", "personal")
+## @brief The permission managing one's own keys needs (read lists them, write creates / revokes).
+FEATURE = "api_keys"
 
 
 def _hash(key):
@@ -111,7 +113,11 @@ def register(host):
     def _signed_in():
         return g.get("user") and g.user.get("id") and not g.get("api_key")   # keys don't manage keys
 
-    @host.route("/api/auth/keys")
+    host.register_feature(FEATURE, "API keys (write=create / revoke)", section="account",
+                          section_label="Account", default="write",
+                          role_defaults={"viewer": "write", "uploader": "write"})
+
+    @host.route("/api/auth/keys", feature=FEATURE)
     def _list():
         if not _signed_in():
             return jsonify({"error": "authentication required"}), 401
@@ -125,7 +131,7 @@ def register(host):
                                 for k, v in g.user["features"].items()},
                         "scopes": SCOPES, "catalog": features.catalog()})
 
-    @host.route("/api/auth/keys/create", methods=["POST"])
+    @host.route("/api/auth/keys/create", methods=["POST"], feature=FEATURE, level="write")
     def _create():
         return _create_from(request.get_json(silent=True) or {})
 
@@ -135,7 +141,7 @@ def register(host):
             return jsonify({"error": "authentication required"}), 401
         name = str(d.get("name", "")).strip()[:80]
         if not name:
-            return jsonify({"success": False, "error": "name required"}), 400
+            return jsonify({"success": False, "error": host.core.t("api_keys.ui.name_required", None)}), 400
         scope = d.get("scope", "all")
         if scope not in SCOPES:
             return jsonify({"success": False, "error": f"scope must be one of {SCOPES}"}), 400
@@ -164,14 +170,14 @@ def register(host):
         row = db().execute("SELECT * FROM auth_api_keys WHERE id=?", (cur.lastrowid,)).fetchone()
         return jsonify({"success": True, "key": key, **_public(row)})
 
-    @host.route("/api/auth/keys/delete", methods=["POST"])
+    @host.route("/api/auth/keys/delete", methods=["POST"], feature=FEATURE, level="write")
     def _delete():
         if not _signed_in():
             return jsonify({"error": "authentication required"}), 401
         kid = (request.get_json(silent=True) or {}).get("id")
         row = db().execute("SELECT * FROM auth_api_keys WHERE id=?", (kid,)).fetchone()
         if row is None:
-            return jsonify({"success": False, "error": "no such key"}), 404
+            return jsonify({"success": False, "error": host.core.t("api_keys.ui.no_such_key", None)}), 404
         if row["user_id"] != g.user["id"] and not host.is_admin():
             return jsonify({"error": "admin required"}), 403
         db().execute("DELETE FROM auth_api_keys WHERE id=?", (kid,))
@@ -268,7 +274,7 @@ def _declare_ui(host, signed_in, list_route, create_from):
             ui.field("expires_days", "{} ({})".format(T("expires_in"), T("days")), "number", min=1,
                      placeholder=T("never_placeholder")),
         ], fields_url=perm_fields, depends=["__never__"], columns=2, actions=[
-            ui.action("create", T("create"), run=create, variant="primary", on_done="clear", level="read"),
+            ui.action("create", T("create"), run=create, variant="primary", on_done="clear"),
             ui.action("all", T("all_perms"), run=fill("all"), level="read"),
             ui.action("none", T("clear"), run=fill(""), level="read"),
         ]),

@@ -33,11 +33,12 @@ import common
 MANIFEST = {
     "id":          "storage_alerts",
     "name":        "Storage alerts (email)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Email notifications when a disk runs low, the library passes a size cap, "
                    "or a storage tier is over its budget.",
     "core":        False,
     "requires":    ["email"],
+    "after":       ["notifications"],
     "pip":         [],
 }
 
@@ -477,29 +478,33 @@ def register(host):
 
     def _view(d):
         """! @brief The Alerts block in Settings -> Storage (host.add_settings_section)."""
+        T = lambda key, **p: core.t("storage_alerts.view." + key, None, **p)
         gb = lambda b: "%.1f GB" % (float(b or 0) / GB)
-        when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else "never"
+        when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else T("never")
         rcpts = d["recipients"]
-        v = {"rows": [{"label": "Alerts", "value": ("enabled" if d["enabled"] else "disabled")
-                       + f"; last check {when(d.get('at'))}" + (f", next {when(d['next_check'])}" if d["enabled"] else "")},
-                      {"label": "Recipients", "value": ", ".join(rcpts) or "none", "tone": None if rcpts else "warn"}],
+        state = T("enabled" if d["enabled"] else "disabled", at=when(d.get("at")), next=when(d["next_check"]))
+        v = {"rows": [{"label": T("alerts"), "value": state},
+                      {"label": T("recipients"), "value": ", ".join(rcpts) or T("none"),
+                       "tone": None if rcpts else "warn"}],
              "list": [{"text": f"{a.get('title')}: {a.get('detail')}", "tone": "warn"} for a in (d.get("alerts") or {}).values()],
              "log": [{"at": r["at"], "text": f"{r['kind']}: {r['subject']}"} for r in d["log"]]}
         if d.get("error"):
-            v["list"].insert(0, {"text": "Last error: " + str(d["error"]), "tone": "danger"})
+            v["list"].insert(0, {"text": T("last_error", error=d["error"]), "tone": "danger"})
         if not v["list"] and d.get("at"):
-            v["list"].append({"text": "No alert is tripped.", "tone": "ok"})
+            v["list"].append({"text": T("all_clear"), "tone": "ok"})
         table = []
         for r in d.get("readings") or []:
             if r.get("error"):
                 table.append({"cells": [r["what"], r["error"], "", ""], "tone": "danger"})
             elif r["what"] == "library":
-                table.append({"cells": ["library", gb(r["bytes"]), ("cap " + gb(r["cap"])) if r.get("cap") else "no cap", ""]})
+                table.append({"cells": [T("library"), gb(r["bytes"]),
+                                        T("cap", size=gb(r["cap"])) if r.get("cap") else T("no_cap"), ""]})
             elif r["what"] == "tier":
-                table.append({"cells": ["tier " + str(r.get("name")), gb(r["actual"]) + " used",
-                                        "budget " + gb(r["budget"]), r.get("path") or ""]})
+                table.append({"cells": [T("tier", name=r.get("name")), T("used", size=gb(r["actual"])),
+                                        T("budget", size=gb(r["budget"])), r.get("path") or ""]})
             else:
-                table.append({"cells": [r["what"], gb(r["free"]) + " free", f"of {gb(r['total'])}, floor {gb(r['floor'])}",
+                table.append({"cells": [r["what"], T("free", size=gb(r["free"])),
+                                        T("of_floor", total=gb(r["total"]), floor=gb(r["floor"])),
                                         r.get("path") or ""], "tone": "warn" if r["free"] < r["floor"] else None})
         if table:
             v["table"] = {"rows": table}
@@ -523,7 +528,7 @@ def register(host):
             log_mail("error", "test", str(e))
             return jsonify({"success": False, "error": str(e)})
         log_mail("test", "test mail", ", ".join(rcpts))
-        return jsonify({"success": True, "recipients": rcpts, "message": "Test mail sent to " + ", ".join(rcpts)})
+        return jsonify({"success": True, "recipients": rcpts, "message": core.t("storage_alerts.msg.test_sent", None, to=", ".join(rcpts))})
 
     host.add_route("/api/storage_alerts/status", api_status, feature="settings." + TAB)
     host.add_route("/api/storage_alerts/check", api_check, methods=["POST"], feature="settings." + TAB, level="write")

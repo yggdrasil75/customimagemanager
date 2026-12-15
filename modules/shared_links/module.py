@@ -36,11 +36,12 @@ qrcode, _HAVE_QR = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "shared_links",
     "name":        "Shared links",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Public links to an album or a set of files, with optional password, "
                    "expiry, download / upload / metadata switches and a QR code.",
     "core":        False,
     "requires":    [],
+    "after":       ["albums", "ownership", "tagging"],
     "pip":         [],
     "pip_optional": ["qrcode"],
     "assets":      [],
@@ -155,13 +156,13 @@ class Links:
         return self.db().execute("SELECT * FROM shared_links WHERE token=?", (token,)).fetchone()
 
     def members(self, row):
-        """! @brief The rel_paths a link exposes right now (album links read album_members live),
-        less any file whose permissions refuse a public-link visitor (ownership's ACLs:
+        """! @brief The rel_paths a link exposes right now (album links ask the albums
+        service live, in the order the files joined; none while that module is off), less
+        any file whose permissions refuse a public-link visitor (ownership's ACLs:
         ANONYMOUS@ needs read)."""
         if row["kind"] == "album":
-            rels = [r[0] for r in self.db().execute(
-                "SELECT rel_path FROM album_members WHERE album=? ORDER BY added, rel_path",
-                (row["album"],)).fetchall()]
+            als = self.host.get_service("albums")
+            rels = als.members(row["album"], sort="added") if als is not None and row["album"] else []
         else:
             try:
                 rels = [str(x) for x in json.loads(row["files"] or "[]")]
@@ -228,9 +229,7 @@ class Links:
                 out[r["rel_path"]] = r
         items = []
         tg = self.host.get_service("tagging") if with_meta else None
-        # descriptions from the metadata module's mirror (none while it is off)
-        ds = getattr(self.host.get_service("metadata"), "description", None) if with_meta else None
-        descs = ds.get_many(list(out)) if ds is not None else {}
+        descs = self.host.get_service("metadata").description.get_many(list(out)) if with_meta else {}
         for rel in rels:
             r = out.get(rel)
             if r is None:
@@ -349,10 +348,11 @@ def register(host):
             album = str(data.get("album") if "album" in data else (row["album"] if row else "")).strip()
             if not album:
                 return "", [], (jsonify({"success": False, "error": tr("msg.album_required")}), 400)
-            exists = host.db().execute("SELECT 1 FROM albums WHERE name=?", (album,)).fetchone()
+            als = host.get_service("albums")
+            exists = als is not None and als.exists(album)
             if not exists:
                 return "", [], (jsonify({"success": False, "error": tr("msg.no_album")}), 404)
-            if host.album_level(album) not in ("owner", "write"):
+            if not als.can_edit(album):
                 return "", [], (jsonify({"success": False, "error": tr("msg.no_album_access")}), 403)
             return album, [], None
         raw = data.get("files") if "files" in data else (json.loads(row["files"] or "[]") if row else [])
@@ -772,9 +772,11 @@ def _declare_ui(host, tr, links, list_route, create, update, public):
             ui.field("show_metadata", T("f.show_metadata"), "toggle", default=True),
         ], actions=[ui.action("save", T("create"), run=save, variant="primary", on_done="close")]),
     ])
-    for area, needs, tip in (("gallery_bulk", "selection", "share_selection_tip"),
-                             ("editor_actions", "file", "share_file_tip"),
-                             ("album_tools", "album", "share_album_tip")):
+    targets = [("gallery_bulk", "selection", "share_selection_tip"),
+               ("editor_actions", "file", "share_file_tip")]
+    if host.get_service("albums") is not None:
+        targets.append(("album_tools", "album", "share_album_tip"))
+    for area, needs, tip in targets:
         host.add_button(area, "share_" + needs, T("share_link"), opens="share_link", needs=needs,
                         feature=FEATURE, title=T(tip))
 

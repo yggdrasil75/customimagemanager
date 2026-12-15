@@ -50,7 +50,7 @@ tg.remove(rel, tags) -> same                         # by name, confirmed or not
 tg.confirm(rel, tags=None) -> same                   # None: every suggestion
 tg.reject(rel, tags=None) -> same                    # drop suggestions (None: all)
 tg.bulk(rels, add=None, remove=None, ns=None) -> {"success", "updated", "errors"}
-tg.leaves(rel) -> [leaf, ...]                        # confirmed, for captions / exports
+tg.leaves(rel, suggestions=False) -> [leaf, ...]     # confirmed (and suggested), for captions / exports
 tg.count_unconfirmed(rel_or_tags) -> int
 tg.files_with(tag_text, confirmed=None) -> (sql selecting rel_path, params)
 tg.files_matching(text, confirmed=None) -> (sql selecting rel_path, params)   # tag text contains `text`
@@ -60,6 +60,24 @@ tg.counts(rels=None) -> [{"tag", "files", "suggested"}]  # tags in use among the
 
 `tags` is a str (comma-separated), a list of str, or a list of `{"tag", "confirmed"}`;
 `ns` is the namespace of entries without a known prefix (`ns="artist"` for an artist list).
+
+## How other modules use this
+
+Workers, imports and rules that must not depend on who asks use the service,
+`tg = host.get_service("tagging")`; a user's request uses the feature,
+`api = host.feature_api("tagging")` (it has `get` and the write actions; take the service
+too for `parse` / `format` / `namespaces`). Both are looked up where they are used and are
+None while the module is off: skip tags then.
+
+| need | the one form |
+|---|---|
+| a file's tags | `tg.get(rel)` -> `[{"tag", "confirmed"}]` (filter on `confirmed` yourself) |
+| leaf names (captions, a model's context) | `tg.leaves(rel)`; suggestions too: `tg.leaves(rel, suggestions=True)` |
+| many files' tags | `tg.get_many(rels)` |
+| inside your own SQL | `tg.files_with(tag)` / `tg.files_matching(text)` |
+| change tags | `add` / `remove` / `set` / `confirm` / `reject` / `bulk` |
+
+Nothing outside this module reads `file_tags`, dc:subject or the mwg-kw tree.
 
 ## Feature `tagging` ("Tags (write=edit)", section annotations)
 
@@ -118,3 +136,10 @@ The desktop app draws the declared controls panel `tagging_editor`, the tile bad
 `tagging_namespaces` (rows of `{name}`), `tagging_flat_keywords` (toggle). The AI
 action target `tags` adds an action's `tags` (or the vision LLM's answer to its prompt)
 as suggestions.
+
+## With the module off
+
+The core and every other module ask `get_service("tagging")` / `feature_api("tagging")`,
+get None and skip tags (upload metadata tags are dropped, nothing is written in their
+place); the keywords already in the files (dc:subject, the mwg-kw tree, the lr / digiKam
+paths) are carried over verbatim by every sidecar rewrite (tests/test_tagging_off.py).

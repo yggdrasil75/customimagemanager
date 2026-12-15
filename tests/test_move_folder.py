@@ -1,7 +1,7 @@
 """! @file
 @brief Moving a whole folder: every file lands at the same place under the new path,
-library files keep their rows, sidecars and album membership, other files move as
-they are, and nothing is overwritten."""
+library files keep their rows, sidecars and (with the albums module on) album
+membership, other files move as they are, and nothing is overwritten."""
 import os
 
 from cimtest import media_path
@@ -42,8 +42,9 @@ def test_a_folder_moves_with_everything_in_it(app, client, upload):
             f.write("not a library file")
         with open(media_path(os.path.splitext(a)[0] + ".xmp"), "w") as f:
             f.write("<x:xmpmeta xmlns:x='adobe:ns:meta/'/>")
-        client.post("/api/albums/create", json={"name": "MvfAlbum"})
-        assert client.post("/api/albums/add", json={"album": "MvfAlbum", "files": [a]}).get_json()["added"] == 1
+        als = app.module_host.get_service("albums")
+        if als is not None:
+            assert als.add([a], "MvfAlbum") == 1
 
         j = client.post("/api/move_folder", json={"folder": "mvf_src", "new_folder": "mvf_dst/moved"}).get_json()
         assert j["success"] and not j["skipped"], j
@@ -52,8 +53,8 @@ def test_a_folder_moves_with_everything_in_it(app, client, upload):
         assert os.path.exists(media_path(os.path.splitext(na)[0] + ".xmp"))      # sidecar came along
         assert os.path.exists(media_path("mvf_dst/moved/notes.md"))              # other files too
         assert not os.path.exists(media_path("mvf_src"))                          # emptied folder gone
-        members = app._db().execute("SELECT rel_path FROM album_members WHERE album='MvfAlbum'").fetchall()
-        assert [r[0] for r in members] == [na]
+        if als is not None:
+            assert als.members("MvfAlbum") == [na]
     finally:
         restore()
         _clear(app, client, "mvf_dst", "mvf_src")

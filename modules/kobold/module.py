@@ -44,11 +44,12 @@ from flask import request
 MANIFEST = {
     "id":          "kobold",
     "name":        "KoboldCpp",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Run a local koboldcpp server (GGUF, HuggingFace auto-download) and "
                    "feed it to the vision-LLM module as its endpoint.",
     "core":        False,
     "requires":    [],
+    "after":       ["vlm"],
     "pip":         [],
 }
 
@@ -337,9 +338,9 @@ def register(host):
     def api_download():
         variant = (request.json or {}).get("variant") or (request.json or {}).get("option") or next(iter(_BUILDS))
         if variant not in _BUILDS:
-            return jsonify({"success": False, "error": "unknown build"})
+            return jsonify({"success": False, "error": host.core.t("kobold.msg.unknown_build", None)})
         if _DL["busy"]:
-            return jsonify({"success": False, "error": "download already running"})
+            return jsonify({"success": False, "error": host.core.t("kobold.msg.download_running", None)})
         threading.Thread(target=download, args=(variant, lambda p: host.set_config("kobold_exe", p)),
                          daemon=True).start()
         return jsonify({"success": True, **_status()})

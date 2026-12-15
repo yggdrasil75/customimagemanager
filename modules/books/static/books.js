@@ -396,9 +396,9 @@ function closeBook() {
  * the reader and refresh the shelf so the gone book drops out of the list. */
 async function deleteCurrentBook() {
   if (!currentBook) return;
-  // UX guard only - the server enforces tab.books.delete regardless. This just
+  // UX guard only - the server enforces write on tab.books regardless. This just
   // avoids firing a request that would 403 and gives a clear reason instead.
-  if (window.CIMFeatures && !window.CIMFeatures.allowed('tab.books.delete')) {
+  if (!_booksWritable()) {
     if (typeof showToast === 'function') showToast(_bkT("delete.no_permission"));
     return;
   }
@@ -466,6 +466,7 @@ function fillBookControls(b) {
   // the book's tags: the tagging module's box (absent while tagging is off)
   if (window.CIMTagging) window.CIMTagging.load(b.rel_path);
   renderSubjects(b.subjects || []);
+  if (typeof applyFeatureVisibility === 'function') applyFeatureVisibility(_bq('book_panel'));
   updateProgressUI(b.progress?.percent || 0);
   loadSeriesOptions();
 }
@@ -486,7 +487,7 @@ function renderBookStars(rating) {
     const s = document.createElement('span');
     s.textContent = i <= rating ? '★' : '☆';
     s.className = 'cursor-pointer ' + (i <= rating ? 'text-amber-400' : 'text-gray-600');
-    s.onclick = () => { renderBookStars(i); booksAutosave(); };
+    s.onclick = () => { if (_booksWritable()) { renderBookStars(i); booksAutosave(); } };
     el.appendChild(s);
   }
   el.dataset.rating = rating;
@@ -527,7 +528,15 @@ async function loadSeriesOptions() {
   } catch (e) { /* non-fatal */ }
 }
 
+/** @brief Whether the requester may change books (the editor's fields are read-only and
+ *  its buttons hidden otherwise: #book_panel's data-write-gate; this covers what the gate
+ *  does not reach, the stars and the autosave). */
+function _booksWritable() {
+  return !window.CIMFeatures || window.CIMFeatures.canWrite('tab.books');
+}
+
 function booksAutosave() {
+  if (!_booksWritable()) return;
   clearTimeout(booksSaveTimer);
   booksSaveTimer = setTimeout(booksSave, 700);
 }
@@ -606,7 +615,8 @@ async function booksFindSimilar() {
  *   registerBookTool('tags', {id, label, url, title, variant, feature, busy})
  *   slots: 'tags' (beside Tags), 'description' (beside Description)
  *
- * The button POSTs {rel_path} of the open book to `url`. The reply's `tags` go to
+ * The button POSTs {rel_path} of the open book to `url`, so it needs write on its
+ * `feature` (data-write-gate: a read-only user does not see it). The reply's `tags` go to
  * the tagging module as suggestions (a reply with `applied: true` wrote them itself:
  * the tag box is reloaded), its `description` is added to the book's and the usual
  * autosave writes it; `message` is shown, `error` reported. A module
@@ -623,7 +633,8 @@ function registerBookTool(slot, spec) {
   const tmp = document.createElement('span');
   tmp.innerHTML = cimButton({ size: 'xs', variant: spec.variant || 'secondary', label: spec.label,
                               title: spec.title, feature: spec.feature,
-                              attrs: { 'data-book-tool': spec.id },
+                              attrs: spec.feature ? { 'data-book-tool': spec.id, 'data-write-gate': spec.feature }
+                                                  : { 'data-book-tool': spec.id },
                               onclick: `booksRunTool('${String(spec.id).replace(/[^\w-]/g, '')}', this)` });
   const btn = tmp.firstElementChild;
   box.appendChild(btn);
@@ -839,7 +850,7 @@ async function loadBookmarks() {
     <div class="flex items-center gap-1 text-[11px] px-1.5 py-1 rounded hover:bg-gray-800">
       <span onclick="readerGoto(${_jsArg(b.locator)})"
             class="flex-1 truncate cursor-pointer text-gray-300">${_esc(b.label || b.locator)}</span>
-      <button onclick="deleteBookmark(${b.id})" class="text-gray-500 hover:text-red-400 px-1">✕</button>
+      <button onclick="deleteBookmark(${b.id})" data-gate-keep class="text-gray-500 hover:text-red-400 px-1">✕</button>
     </div>`).join('') ||
     `<div class="text-[10px] text-gray-600 px-1">${_esc(_bkT("empty.bookmarks"))}</div>`;
 }

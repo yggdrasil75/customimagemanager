@@ -154,6 +154,9 @@
 - AccousticID: lookup by the song instead of the known metadata. Vastly better, but requires an api key.
 - Some minor metasrc modules for extra lookup.
 - Tagging module: properly handle tags, tag hierarchy, tag grouping, aliases, descriptions, etc.
+- Boxes: moved boxes to a module to allow disabling boxes. turning it off prevents writing or reading boxes, existing ones should just be ignored (maintained in sidecars)
+- Albums: moved albums out of core into a module, allows disabling albums as a feature if you are not using this for personal photos.
+
 
 ### Desktop client changes
 
@@ -165,3 +168,4 @@
 - Some code hygeine.
 - Bypassed native WAL for sqlite on shared disks. This is a best effort fix, shares disks (nfs/smb) are not recommended places to store your media. Please use a host disk and set the tiering to put files on the shared disks instead.
 - Improved VLM tags (thanks @jabberjabberjabber) 
+- Improved module translation, started keeping per-module changelogs.

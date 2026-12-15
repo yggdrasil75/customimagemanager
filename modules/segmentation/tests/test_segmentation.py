@@ -3,6 +3,7 @@
 merging a mask onto an existing box instead of stacking a second one."""
 import pytest
 from cimtest import post_json, picked_model, picked_name, read_meta, write_meta, box
+from modules.segmentation import module as M
 
 POLY = [(.3, .15), (.7, .15), (.7, .95), (.3, .95)]      # person-ish, matches box()
 
@@ -40,6 +41,18 @@ def test_bulk_segment_merges_onto_existing_box(client, upload, seg_person):
     assert p["region_name"] == "jill" and p["confirmed"] is True
     assert p.get("mask_svg"), "mask should be attached to the existing box"
     assert p["region_type"] == "person"
+
+
+def test_loads_after_boxes_and_adds_through_it(client, upload, seg_person, host):
+    """! @brief The module loads after the boxes module without requiring it (with it off the
+    masks go to the `masks` field: test_segmentation_boxes_off.py); with it on masks and
+    classes go through the boxes service: a re-run folds into the regions it made."""
+    assert "boxes" in M.MANIFEST["after"] and "boxes" not in M.MANIFEST["requires"]
+    fn = upload(seed=304, name="seg_twice.png")
+    for _ in range(2):
+        assert client.post("/api/bulk_segment", json={"filenames": [fn], "classes": ["dog"]}).get_json()["success"]
+    assert [r["class_name"] for r in read_meta(client, fn)["regions"]] == ["dog"]
+    assert "dog" in host.get_service("boxes").classes()
 
 
 def test_no_provider(client, upload, app, fake_model):

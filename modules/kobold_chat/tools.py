@@ -226,15 +226,11 @@ class ChatTools:
             raise ToolError(f"no such file: {rel}")
         return p
 
-    def _tagging(self):
-        """! @brief The tagging feature API, or None while the module is off."""
-        return self.host.feature_api(TAG_FEATURE)
-
     def _file_tags(self, rel):
         """! @brief A file's tags as the model sees them (general tags by name, the rest as
         "ns:path", a suggestion marked "(suggested)"); [] while tagging is off or the
         requester may not read tags."""
-        api = self._tagging()
+        api = self.host.feature_api(TAG_FEATURE)
         if api is None or not self.has(TAG_FEATURE, "read"):
             return []
         try:
@@ -366,7 +362,9 @@ class ChatTools:
             if k in keys and row[k]:
                 info["date"] = row[k]
                 break
-        info["albums"] = self.core.file_albums(rel)
+        als = self.host.get_service("albums")
+        if als is not None:
+            info["albums"] = als.names(rel)
         section, owner, inner = self.core.library_section(rel)
         if section:
             info["section"] = {"id": section, "owner": owner, "inside": inner}
@@ -405,9 +403,9 @@ class ChatTools:
 
     def list_albums(self):
         """! @brief The albums the requester can see."""
-        out = []
-        for a in self.core.album_list():
-            level = self.host.album_level(a["name"])
+        out, als = [], self.host.get_service("albums")
+        for a in (als.list() if als is not None else []):
+            level = als.level(a["name"])
             if level is None:
                 continue
             out.append({"album": a["name"], "files": a.get("count", 0),
@@ -416,16 +414,17 @@ class ChatTools:
 
     def album_files(self, album, limit=50, offset=0):
         """! @brief The files of one album the requester can see."""
-        album = str(album or "").strip()
-        if not album or self.host.album_level(album) is None:
+        album, als = str(album or "").strip(), self.host.get_service("albums")
+        if not album or als is None or not als.exists(album) or als.level(album) is None:
             raise ToolError(f"no such album: {album}")
         clauses, params = self._policy("f.rel_path")
-        where = " AND ".join(["m.album=?"] + clauses)
+        member, mp = als.files_in(album, "f.rel_path")
+        where = " AND ".join([member] + clauses)
         limit = max(1, min(int(limit or 50), 200))
         rows = self.host.db().execute(
-            "SELECT f.rel_path, f.width, f.height FROM album_members m "
-            f"JOIN files f ON f.rel_path=m.rel_path WHERE {where} ORDER BY f.rel_path LIMIT ? OFFSET ?",
-            [album, *params, limit + 1, max(0, int(offset or 0))]).fetchall()
+            f"SELECT f.rel_path, f.width, f.height FROM files f WHERE {where} "
+            "ORDER BY f.rel_path LIMIT ? OFFSET ?",
+            [*mp, *params, limit + 1, max(0, int(offset or 0))]).fetchall()
         return {"album": album, "results": self._entries(rows[:limit]),
                 "more": len(rows) > limit}
 
@@ -649,7 +648,7 @@ class ChatTools:
             raise ToolError("edits from the chat are not permitted for this account")
         if tool == "propose_tags":
             tg = self.host.get_service("tagging")
-            if tg is None or self._tagging() is None:
+            if tg is None or self.host.feature_api(TAG_FEATURE) is None:
                 raise ToolError("tags are not available (the tagging module is off)")
             if not self.has(TAG_FEATURE, "write"):
                 raise ToolError("this account may not edit tags")
@@ -692,8 +691,11 @@ class ChatTools:
             album = str(args.get("album") or "").strip()
             if not album or len(album) > 200:
                 raise ToolError("an album name is required")
-            exists = self.host.db().execute("SELECT 1 FROM albums WHERE name=?", (album,)).fetchone()
-            if exists and self.host.album_level(album) not in ("write", "owner"):
+            als = self.host.get_service("albums")
+            if als is None:
+                raise ToolError("albums are off on this server")
+            exists = als.exists(album)
+            if exists and not als.can_edit(album):
                 raise ToolError(f"no write access to album {album}")
             paths = self._paths(args.get("paths"))
             return ({"album": album, "paths": paths},
@@ -757,7 +759,7 @@ class ChatTools:
         """! @brief Make the change of an approved, re-validated proposal."""
         g.cim_write = True  # a mutating request, as the access policies expect
         if tool == "propose_tags":
-            api = self._tagging()
+            api = self.host.feature_api(TAG_FEATURE)
             if api is None:
                 raise ToolError("tags are not available (the tagging module is off)")
             for rel in a["paths"]:
@@ -768,10 +770,7 @@ class ChatTools:
                         raise ToolError(f"{rel}: {res.get('error') or 'tag write failed'}")
             return f"tags updated on {len(a['paths'])} file(s)"
         if tool == "propose_description":
-            ds = getattr(self.host.get_service("metadata"), "description", None)
-            if ds is None:
-                raise ToolError("descriptions are not available (the metadata module is off)")
-            res = ds.write(a["path"], a["description"])
+            res = self.host.get_service("metadata").description.write(a["path"], a["description"])
             if not res.get("success"):
                 raise ToolError(f"{a['path']}: {res.get('error') or 'description write failed'}")
             return "description saved"
@@ -781,8 +780,11 @@ class ChatTools:
                 raise ToolError(err or "move failed")
             return f"moved to {a['new_path']}"
         if tool == "propose_album_add":
-            self.core.album_create(a["album"], owner_hint=a["paths"][0])
-            n = self.core.album_add(a["paths"], a["album"])
+            als = self.host.get_service("albums")
+            if als is None:
+                raise ToolError("albums are off on this server")
+            als.create(a["album"], owner_hint=a["paths"][0])
+            n = als.add(a["paths"], a["album"])
             return f"{n} file(s) added to {a['album']}"
         raise ToolError(f"unknown proposal {tool}")
 
@@ -821,10 +823,12 @@ class ChatTools:
                   ["path"]), self.read_text)
         t("list_folders", "The subfolders of a folder (empty = the top level) with their file counts.",
           _schema({"parent": _s("folder path, empty for the top level")}), self.list_folders)
-        t("list_albums", "The albums the user can see.", _schema({}), self.list_albums)
+        t("list_albums", "The albums the user can see.", _schema({}), self.list_albums,
+          available=lambda: self.host.get_service("albums") is not None)
         t("album_files", "The files of one album.",
           _schema({"album": _s("album name"), "limit": _i("max 200", 50), "offset": _i("skip", 0)},
-                  ["album"]), self.album_files)
+                  ["album"]), self.album_files,
+          available=lambda: self.host.get_service("albums") is not None)
         t("library_layout", "How the library is organised: sections (music, movies, tv, books), their "
           "naming conventions and the user's personal folder. Call this before organising or uploading.",
           _schema({}), self.library_layout)
@@ -856,7 +860,7 @@ class ChatTools:
           _schema({"paths": _arr("library paths"), "add": _arr("tags to add"), "remove": _arr("tags to remove")},
                   ["paths"]), lambda **a: self._propose("propose_tags", **a),
           needs=[(TAG_FEATURE, "write")], edit=True,
-          available=lambda: self._tagging() is not None)
+          available=lambda: self.host.feature_api(TAG_FEATURE) is not None)
         t("propose_description", "Propose a new description for a file. Applied only after the user approves.",
           _schema({"path": _s("library path"), "description": _s("the new description")},
                   ["path", "description"]), lambda **a: self._propose("propose_description", **a),
@@ -869,7 +873,8 @@ class ChatTools:
         t("propose_album_add", "Propose adding files to an album (created if new). Applied only after the "
           "user approves.",
           _schema({"album": _s("album name"), "paths": _arr("library paths")}, ["album", "paths"]),
-          lambda **a: self._propose("propose_album_add", **a), needs=[("tab.albums", "write")], edit=True)
+          lambda **a: self._propose("propose_album_add", **a), needs=[("tab.albums", "write")], edit=True,
+          available=lambda: self.host.get_service("albums") is not None)
 
 
 def action_row(r):

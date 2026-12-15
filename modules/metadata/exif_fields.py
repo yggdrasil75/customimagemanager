@@ -7,6 +7,8 @@ ExifTool tag reference. Same contract as iptc_fields.py (to_dict, label_for).
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import iptc_fields
+
 # -- data types (the editor picks an input widget per type) --
 TYPE_INT8   = "int8u"
 TYPE_INT16  = "int16u"
@@ -41,18 +43,20 @@ class EXIFField:
     pattern: Optional[str] = None  # regex a text value must match (offsets "+HH:MM")
 
     def __post_init__(self):
+        """! @brief A generated field is always writable."""
         if self.generated:
             self.writable = True
 
     @property
     def key(self) -> str:
+        """! @brief "0x<tag>:<name>", the field's unique key."""
         return f"0x{self.tag_id:04x}:{self.name}"
 
     def label_for(self, raw):
         """! @brief The label of an enum value, else the value itself."""
         if self.values is None:
             return raw
-        for k in (raw, _try_int(raw)):
+        for k in (raw, iptc_fields.try_int(raw)):
             if k in self.values:
                 return self.values[k]
         return raw
@@ -78,13 +82,6 @@ class EXIFField:
             d["values"] = {str(k): v for k, v in self.values.items()}
         return d
 
-def _try_int(v):
-    try:
-        if isinstance(v, str) and v.lower().startswith("0x"):
-            return int(v, 16)
-        return int(v)
-    except (TypeError, ValueError):
-        return v
 
 # -- InteropIFD (Exif.Iop) --
 INTEROP_FIELDS = [

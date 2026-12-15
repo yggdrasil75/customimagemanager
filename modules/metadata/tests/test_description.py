@@ -189,6 +189,19 @@ def test_append_adds_a_paragraph_once(app, jpeg, desc):
     assert D.merged("", "x") == "x" and D.merged("a x b", "x") == "a x b"
 
 
+def test_feature_actions(host, jpeg, desc):
+    """Like tags and ratings, the dispatcher's operations are feature actions (on the
+    core's annot.description permission), run as the requester."""
+    jpeg("d_act.jpg")
+    api = host.feature_api("annot.description")
+    assert {a["action"] for a in host.feature_actions_for("annot.description")} == \
+        {"get", "write", "append", "clear"}
+    assert api.write("d_act.jpg", "one")["success"]
+    assert api.append("d_act.jpg", "two")["changed"]
+    assert api.get("d_act.jpg") == desc.read("d_act.jpg") == "one\n\ntwo"
+    assert api.clear("d_act.jpg")["success"] and desc.read("d_act.jpg") == ""
+
+
 def test_add_on_update_file_points_at_the_service(app, jpeg):
     jpeg("d_add.jpg")
     with pytest.raises(ValueError, match="metadata.description"):

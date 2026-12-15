@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 from cimtest import read_meta, write_meta, box, media_path
 
+from modules.pipeline import engine
 from modules.pipeline import pipeline_core as pc
 
 FOLDER = "pipeline_tags_test"
@@ -146,3 +147,50 @@ def test_comic_panel_model_is_a_models_tab_choice(client, app):
     import numpy as np
     from modules.pipeline import pipeline_core as pc
     assert pc._run_panels(np.zeros((64, 64, 3), np.uint8)) == []      # contour: the callers' own CV path
+
+def test_merging_is_the_boxes_service_and_off_without_it(client, upload, host, tagging, monkeypatch):
+    """! @brief The run's boxes are merged by the boxes service (rule "same_kind"; the
+    pipeline has no overlap code of its own); with the boxes module off no region is
+    written, while the description, the analysis and the tags still are, and a subject's
+    mask goes to the segmentation module's masks field."""
+    seen = []
+    bx = host.get_service("boxes")
+    monkeypatch.setattr(bx, "merge", lambda *src, rule="overlap": seen.append(rule) or type(bx).merge(*src, rule=rule))
+    fn = upload(seed=507)
+    pc._apply_pipeline_result(media_path(fn), _analysis())
+    assert seen == ["same_kind"]
+    assert not hasattr(pc, "_merge_region") and not hasattr(engine, "_iou_boxes")
+    fn2 = upload(seed=508)
+    write_meta(client, fn2, regions=[box(class_name="cat", cx=.1, cy=.1, w=.1, h=.1)])
+    monkeypatch.delitem(host.services, "boxes")
+    mask = {"underscan": "M0 0 L1 0 L1 1 Z"}
+    subj = dict(_analysis()["subjects"][0], mask_svg=mask)
+    tags, desc, regions = pc._apply_pipeline_result(media_path(fn2), _analysis(subjects=[subj]))
+    assert [r["class_name"] for r in read_meta(client, fn2)["regions"]] == ["cat"]
+    assert [r["class_name"] for r in regions] == ["cat"]
+    assert "a man" in desc and {"tag": "general:outdoor", "confirmed": False} in tags
+    if host.get_service("segmentation") is not None:
+        got = host.get_service("metadata").read(fn2, ["masks"])["masks"]
+        assert [(m["class_name"], m["mask_svg"]) for m in got] == [("person", mask)]
+
+
+def test_autotag_adds_through_boxes(client, upload, host, monkeypatch):
+    """! @brief Background auto-tag hands the trained model's boxes to the boxes service (one
+    over an existing region fills it) and claims nothing while that module is off."""
+    bx = host.get_service("boxes")
+    if bx is None:
+        pytest.skip("boxes module off")
+    fn = upload(seed=507)
+    bx.set(fn, [box(class_name="a", cx=.2, cy=.2, w=.2, h=.2)])
+    found = [{"class_name": "a", "cx": .21, "cy": .2, "w": .2, "h": .2},
+             {"class_name": "pc_t_auto", "cx": .7, "cy": .7, "w": .2, "h": .2}]
+    pb = {"weights": lambda: "w.pt", "detect": lambda bgr: [dict(b) for b in found]}
+    real = host.get_service
+    monkeypatch.setattr(host, "get_service", lambda n, d=None: pb if n == "personal_box" else real(n, d))
+    monkeypatch.setattr(bx, "add_classes", lambda names: True)
+    pc._autotag_process_one(fn)
+    assert [r["class_name"] for r in bx.get(fn)] == ["a", "pc_t_auto"]
+    assert host.db().execute("SELECT autotag_done FROM files WHERE rel_path=?", (fn,)).fetchone()[0] == 1
+    monkeypatch.setitem(host.config, "autotag_enabled", True)
+    monkeypatch.setattr(host, "get_service", lambda n, d=None: None if n == "boxes" else real(n, d))
+    assert pc._claim_autotag_job() is None

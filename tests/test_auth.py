@@ -23,10 +23,9 @@ def test_gate_and_bootstrap_login(auth_on, client):
     me = client.get("/api/auth/me").get_json()
     assert me["user"]["username"] == "root" and me["user"]["is_admin"]
     # POST without CSRF is rejected, with it accepted
-    assert client.post("/api/albums/create", json={"name": "csrf"}).status_code == 403
-    r = client.post("/api/albums/create", json={"name": "csrf"}, headers={"X-CSRF-Token": csrf})
+    assert client.post("/api/flag", json={"filename": "csrf.jxl", "delete": True}).status_code == 403
+    r = client.post("/api/flag", json={"filename": "csrf.jxl", "delete": True}, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 200
-    client.post("/api/albums/delete", json={"name": "csrf"}, headers={"X-CSRF-Token": csrf})
     # wrong password does not log in
     assert client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf}).status_code == 200
     assert client.get("/api/list").status_code == 401

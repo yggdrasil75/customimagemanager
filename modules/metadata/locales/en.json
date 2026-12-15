@@ -160,5 +160,10 @@
       "label": "PNG text",
       "description": "PNG tEXt / zTXt / iTXt chunks by keyword (character cards, generation parameters)"
     }
+  },
+  "errors": {
+    "no_read_access": "No access to {rel}.",
+    "no_write_access": "No write access to {rel}.",
+    "albums_write_failed": "Album membership: the sidecar write failed."
   }
 }

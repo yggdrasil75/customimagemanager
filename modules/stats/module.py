@@ -41,10 +41,11 @@ import model_registry
 MANIFEST = {
     "id":          "stats",
     "name":        "Server stats & jobs",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Jobs dashboard and server statistics.",
     "core":        False,
     "requires":    [],
+    "after":       ["quotas", "version"],
     "pip":         [],
     "assets":      [],
 }
@@ -443,7 +444,7 @@ def register(host):
             rows.append({"label": "Version", "value": str(v)})
         rows.append({"label": "Python", "value": sys.version.split()[0]})
         return {"id": "server", "title": "Server",
-                "description": "More in Settings -> Stats & jobs.", "rows": rows}
+                "description": "More in Settings -> Stats & jobs.", "rows": rows, "feature": FEATURE}
     host.on("info.sections", _info_section)
 
     host.provide_service("stats", {"server_stats": server_stats, "measure_library": measure_library,

@@ -35,12 +35,12 @@
   <!-- worker bar -->
   <div class="px-3 py-1.5 bg-gray-850 border-b border-gray-700 flex items-center gap-2 flex-wrap
               flex-shrink-0 text-[10px]">
-    <button onclick="musicReindex()" title="{{ t('music.ui.tip.reindex') }}"
+    <button onclick="musicReindex()" data-write-gate="tab.music" title="{{ t('music.ui.tip.reindex') }}"
       class="bg-indigo-600 hover:bg-indigo-500 font-bold px-2 py-1 rounded">{{ t('music.ui.btn.reindex') }}</button>
-    <button onclick="musicEmbed()"
+    <button onclick="musicEmbed()" data-write-gate="tab.music"
       title="{{ t('music.ui.tip.embed') }}"
       class="bg-indigo-700 hover:bg-indigo-600 font-bold px-2 py-1 rounded">{{ t('music.ui.btn.embed') }}</button>
-    <button onclick="musicCluster()" title="{{ t('music.ui.tip.cluster') }}"
+    <button onclick="musicCluster()" data-write-gate="tab.music" title="{{ t('music.ui.tip.cluster') }}"
       class="bg-indigo-800 hover:bg-indigo-700 font-bold px-2 py-1 rounded">{{ t('music.ui.ctx_cluster') }}</button>
     <button onclick="toggleRadio()" id="radio_btn_pane"
       title="{{ t('music.ui.tip.radio_pane') }}"

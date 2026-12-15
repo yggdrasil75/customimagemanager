@@ -59,7 +59,7 @@ def test_file_data_round_trip(app, host, upload):
     assert host.core.file_data(rel, "mod_b") == [1, 2]
     assert app.read_metadata(os.path.join("media", rel))["file_data"] == {"mod_b": [1, 2]}
     # a description write (the metadata module's), then a full sidecar rewrite
-    # (write_metadata) carry it, and the row still indexes
+    # (the metadata sidecar writer) carry it, and the row still indexes
     assert host.update_file(rel, set={"description": "fd_desc"})["success"]
     assert host.update_file(rel, force=True)["success"]
     assert app.file_data(rel) == {"mod_b": [1, 2]}
@@ -83,7 +83,7 @@ def test_cim_namespace_in_schema(app):
     assert "Xmp.cim.Data" in app.xmp_export.known_tokens()
     ns = {n["ns"]: n for n in xmp_fields.schema_dict()["namespaces"]}
     assert ns["cim"]["uri"] == "https://github.com/yggdrasil75/customimagemanager/ns/1.0/"
-    assert [f["name"] for f in ns["cim"]["fields"]] == ["Data"]
+    assert [f["name"] for f in ns["cim"]["fields"]] == ["Data", "Masks"]
 
 
 # -- section 3: sync -----------------------------------------------------------
@@ -122,18 +122,15 @@ def test_push_rewrites_failed_metadata_write(client, app, upload, host):
     rel = upload("sync_push.png", seed=33, folder="syncpush")
     assert app.update_file(rel, set={"description": "before"})["success"]
     db = app._db()
-    # the DB holds an album edit whose sidecar write "failed"; the description column
-    # is only the metadata module's mirror of the file
-    db.execute("UPDATE files SET albums=?, description=?, metadata_error=? WHERE rel_path=?",
-               ('["pushed_album"]', "stale mirror", "OSError: disk full", rel))
+    # the file's last sidecar write "failed"; the description column is only the
+    # metadata module's mirror of the file
+    db.execute("UPDATE files SET description=?, metadata_error=? WHERE rel_path=?",
+               ("stale mirror", "OSError: disk full", rel))
     db.commit()
-    with open(_sidecar(rel), encoding="utf-8") as f:
-        assert "pushed_album" not in f.read()
     st = _sync(client, "quick")
     assert st["result"]["pushed"] >= 1
     with open(_sidecar(rel), encoding="utf-8") as f:
         side = f.read()
-    assert "pushed_album" in side
     assert "stale mirror" not in side, "a description is never pushed from the mirror"
     row = app._get_file_row(rel)
     assert not row["metadata_error"]

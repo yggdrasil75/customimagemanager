@@ -52,6 +52,7 @@
     box.querySelectorAll("[data-keep]").forEach(e => { keep[e.dataset.keep] = e.scrollTop; });
     box.innerHTML = html;
     box.querySelectorAll("[data-keep]").forEach(e => { if (keep[e.dataset.keep]) e.scrollTop = keep[e.dataset.keep]; });
+    if (window.applyFeatureVisibility) applyFeatureVisibility(box);   // the sections' write gates
   }
   const BTN = "bg-gray-700 hover:bg-gray-600 px-1.5 py-0.5 rounded flex-shrink-0";
   /** @brief This module's text (modules/integrity/locales, under "integrity."). */
@@ -161,8 +162,9 @@
     const col = LEVEL_CLS[it.level] || "#a3a3a3";
     const unknown = it.damage === null || it.damage === undefined || Number(it.damage) < 0;
     const w = unknown ? 0 : Math.max(2, Math.min(100, 100 * (Number(it.damage) || 0)));
-    const b = (act, cls, label, title) =>
-      `<button type="button" data-cf-act="${act}" class="${cls} px-1.5 py-0.5 rounded"${title ? ` title="${esc(title)}"` : ""}>${esc(label)}</button>`;
+    const b = (act, cls, label, title, attrs) =>
+      `<button type="button" data-cf-act="${act}" class="${cls} px-1.5 py-0.5 rounded"${title ? ` title="${esc(title)}"` : ""}` +
+      `${attrs ? " " + attrs : ""}>${esc(label)}</button>`;
     return `<div class="flex items-center gap-2 py-1 border-b border-gray-700/60" data-cf-row="${rel}">
       <div class="flex-shrink-0 w-12 h-12 rounded bg-gray-900 bg-center bg-cover cursor-pointer"
            data-thumb="/api/thumb/${encodeURI(it.filename)}" data-cf-act="open" title="${esc(T("row.open_title"))}"></div>
@@ -187,7 +189,8 @@
         ${b("ignore", "bg-gray-700 hover:bg-gray-600", T(showIgnored ? "damage.unignore" : "damage.ignore"),
             T(showIgnored ? "damage.unignore_title" : "damage.ignore_title"))}
         ${unknown ? `<span class="text-[10px] text-blue-300 px-1" title="${esc(T("damage.recheck_first_title"))}">${esc(T("damage.recheck_first"))}</span>`
-          : b("delete", "bg-red-800 hover:bg-red-700", _t("common.delete"))}
+          : b("delete", "bg-red-800 hover:bg-red-700", _t("common.delete"), "",
+              'data-feature="data.delete" data-write-gate="data.delete"')}
       </div>
     </div>`;
   }
@@ -229,15 +232,15 @@
     const chips = LEVELS.concat(["unknown"]).filter(l => counts[l]).map(l =>
       `<span class="text-[10px]" style="color:${LEVEL_CLS[l]}">${esc(levelName(l))} ${counts[l]}</span>`).join(" ");
     const more = d.total > d.items.length
-      ? `<button type="button" data-cf-act="more" class="text-[11px] text-gray-400 hover:text-gray-200 mt-1">${esc(T("damage.show_more", { n: d.total - d.items.length }))}</button>` : "";
-    setHTML(box, `<div class="bg-gray-800 rounded border border-red-800 p-2">
+      ? `<button type="button" data-cf-act="more" data-gate-keep class="text-[11px] text-gray-400 hover:text-gray-200 mt-1">${esc(T("damage.show_more", { n: d.total - d.items.length }))}</button>` : "";
+    setHTML(box, `<div class="bg-gray-800 rounded border border-red-800 p-2" data-write-gate="tab.review">
       <div class="flex flex-wrap items-center gap-2 mb-1">
         <span class="font-bold text-sm text-red-300">${esc(T("damage.title"))}</span>
         <span class="text-[10px] text-gray-500">${all}</span>
         ${chips}
         <span class="ml-auto flex items-center gap-2 text-[11px]">
-          <select data-cf-min class="bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-[11px]">${opts}</select>
-          <label class="flex items-center gap-1 text-gray-400"><input type="checkbox" data-cf-ign${showIgnored ? " checked" : ""}> ${esc(T("damage.show_ignored"))}</label>
+          <select data-cf-min data-gate-keep class="bg-gray-900 border border-gray-700 rounded px-1 py-0.5 text-[11px]">${opts}</select>
+          <label class="flex items-center gap-1 text-gray-400"><input type="checkbox" data-cf-ign data-gate-keep${showIgnored ? " checked" : ""}> ${esc(T("damage.show_ignored"))}</label>
           ${isAdmin() ? `<button type="button" data-cf-act="scan" class="bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded" title="${esc(T("damage.scan_title"))}">${esc(T("damage.scan"))}</button>` : ""}
         </span>
       </div>
@@ -353,13 +356,13 @@
     if (!d.total && !metaIgnored) return 0;
     box.className = "mb-3";
     const more = d.total > d.items.length
-      ? `<button type="button" data-cm-act="more" class="text-[11px] text-gray-400 hover:text-gray-200 mt-1">${esc(T("damage.show_more", { n: d.total - d.items.length }))}</button>` : "";
-    setHTML(box, `<div class="bg-gray-800 rounded border border-amber-800 p-2">
+      ? `<button type="button" data-cm-act="more" data-gate-keep class="text-[11px] text-gray-400 hover:text-gray-200 mt-1">${esc(T("damage.show_more", { n: d.total - d.items.length }))}</button>` : "";
+    setHTML(box, `<div class="bg-gray-800 rounded border border-amber-800 p-2" data-write-gate="tab.review">
       <div class="flex flex-wrap items-center gap-2 mb-1">
         <span class="font-bold text-sm text-amber-300">${esc(T("meta.title"))}</span>
         <span class="text-[10px] text-gray-500">${d.total}</span>
         <span class="ml-auto flex items-center gap-2 text-[11px]">
-          <label class="flex items-center gap-1 text-gray-400"><input type="checkbox" data-cm-ign${metaIgnored ? " checked" : ""}> ${esc(T("damage.show_ignored"))}</label>
+          <label class="flex items-center gap-1 text-gray-400"><input type="checkbox" data-cm-ign data-gate-keep${metaIgnored ? " checked" : ""}> ${esc(T("damage.show_ignored"))}</label>
           ${metaIgnored || !d.available ? "" : `<button type="button" data-cm-act="fixall" class="bg-green-800 hover:bg-green-700 px-2 py-0.5 rounded">${esc(T("meta.fix_all"))}</button>`}
         </span>
       </div>
@@ -424,7 +427,7 @@
     const total = groups.reduce((n, g) => n + g.open, 0);
     if (!total) { box.innerHTML = ""; return 0; }
     box.className = "mb-3";
-    setHTML(box, `<div class="bg-gray-800 rounded border border-sky-800 p-2" data-ii-box>
+    setHTML(box, `<div class="bg-gray-800 rounded border border-sky-800 p-2" data-ii-box data-write-gate="settings.integrity">
       <div class="flex items-center gap-2 mb-1">
         <span class="font-bold text-sm text-sky-300">${esc(T("issues.title"))}</span>
         <span class="text-[10px] text-gray-500">${total}</span>

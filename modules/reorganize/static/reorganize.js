@@ -173,9 +173,10 @@
       `<option value="all">${esc(T("scope_library"))}</option><option value="folder">${esc(T("scope_folder"))}</option><option value="search">${esc(T("scope_search"))}</option></select></label>` +
       `<label><input id="reorg_dry" type="checkbox"> ${esc(T("dry_run"))}</label>` +
       cimButton({ label: T("preview"), id: "reorg_preview_btn", variant: "secondary" }) +
+      `<span class="contents" data-write-gate="reorganize">` +
       cimButton({ label: T("run"), id: "reorg_run_btn", variant: "primary" }) +
       cimButton({ label: _t("common.cancel"), id: "reorg_cancel", variant: "neutral" }) +
-      cimButton({ label: T("undo"), id: "reorg_undo", variant: "warn" }) +
+      cimButton({ label: T("undo"), id: "reorg_undo", variant: "warn" }) + `</span>` +
       `</div>` +
       `<div id="reorg_progress" class="text-xs text-gray-400"></div>` +
       `<div id="reorg_preview" class="max-h-80 overflow-y-auto"></div>`;
@@ -230,7 +231,7 @@
   if (window.registerControlButton) {
     registerControlButton("gallery_bulk", { label: T("bulk"), onclick: "reorganizeSelected()",
                                             variant: "secondary", feature: "reorganize",
-                                            title: T("bulk_title") });
+                                            attrs: { "data-write-gate": "reorganize" }, title: T("bulk_title") });
   }
   document.addEventListener("module-settings-tab", (ev) => { if (ev.detail === TAB) render(); });
 })();

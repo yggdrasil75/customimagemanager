@@ -26,7 +26,7 @@
 
   <div id="music_detail_empty" class="text-xs text-gray-500">{{ t('music.ui.editor_empty') }}</div>
 
-  <div id="music_detail_body" class="hidden flex flex-col gap-2">
+  <div id="music_detail_body" class="hidden flex flex-col gap-2" data-write-gate="tab.music">
     <!-- format strip -->
     <div class="flex items-center gap-2 text-[10px] flex-wrap">
       <span id="mt_fmt" class="px-1.5 py-0.5 rounded bg-gray-700 text-gray-200 font-mono uppercase">-</span>
@@ -115,16 +115,16 @@
     </div>
 
     <div class="border-t border-gray-800 pt-2 text-[10px] text-gray-500 flex flex-col gap-1">
-      <button onclick="musicFilterBy('artist', musicEditField('albumartist') || musicEditField('artist'))"
+      <button onclick="musicFilterBy('artist', musicEditField('albumartist') || musicEditField('artist'))" data-gate-keep
         class="text-left text-blue-400 hover:underline">{{ t('music.ui.all_by_artist') }}</button>
-      <button onclick="musicFilterBy('album', musicEditField('album'), musicEditField('albumartist') || musicEditField('artist'))"
+      <button onclick="musicFilterBy('album', musicEditField('album'), musicEditField('albumartist') || musicEditField('artist'))" data-gate-keep
         class="text-left text-blue-400 hover:underline">{{ t('music.ui.whole_album') }}</button>
     </div>
   </div>
 </div>
 
 <!-- Album editor (music_editors.js): every track of the album picked in the Music tab -->
-<div id="music_album_editor" class="hidden flex flex-col gap-2">
+<div id="music_album_editor" class="hidden flex flex-col gap-2" data-write-gate="tab.music">
   <div id="ma_empty" class="text-xs text-gray-500">{{ t('music.ui.editor.album_empty') }}</div>
   <div id="ma_body" class="hidden flex flex-col gap-2">
     <div class="flex gap-2 items-start">
@@ -171,7 +171,7 @@
 </div>
 
 <!-- Artist editor (music_editors.js): every track of the artist picked in the Music tab -->
-<div id="music_artist_editor" class="hidden flex flex-col gap-2">
+<div id="music_artist_editor" class="hidden flex flex-col gap-2" data-write-gate="tab.music">
   <div id="mr_empty" class="text-xs text-gray-500">{{ t('music.ui.editor.artist_empty') }}</div>
   <div id="mr_body" class="hidden flex flex-col gap-2">
     <div class="flex gap-2 items-start">

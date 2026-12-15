@@ -48,9 +48,10 @@
       <div class="flex items-center gap-2 mb-2"><h2 class="font-bold text-sky-300">${H("title")}</h2>
         <span class="text-xs text-gray-400 truncate">${esc(S.rel)}</span>
         <button type="button" data-vt="close" class="ml-auto px-2 py-0.5 rounded bg-gray-700 hover:bg-gray-600">${esc(_t("common.close"))}</button></div>
-      <div id="vt_body">${inner}</div></div>`;
+      <div id="vt_body" data-write-gate="data.move">${inner}</div></div>`;
     el.addEventListener("click", (ev) => { if (ev.target === el || ev.target.closest('[data-vt="close"]')) close(); });
     document.body.appendChild(el);
+    if (window.applyFeatureVisibility) applyFeatureVisibility(el);   // read-only without write on data.move
     S.el = el;
     return el;
   }

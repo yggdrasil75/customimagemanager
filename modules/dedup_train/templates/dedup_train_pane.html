@@ -2,7 +2,8 @@
      dedup CNN size series on THIS library + your Dedup-panel decisions, scores
      and benchmarks every size, and installs the active one for the running
      scorer. dedup_train.js adopts this element into #trainer_pane. -->
-<div id="dedup_train_pane" class="hidden flex-1 overflow-y-auto p-3 space-y-3 text-sm">
+<div id="dedup_train_pane" data-feature="tab.dedup_train" data-write-gate="tab.dedup_train"
+     class="hidden flex-1 overflow-y-auto p-3 space-y-3 text-sm">
   <div>
     <div class="flex justify-between items-center">
       <span class="font-bold text-indigo-300">{{ t('dedup_train.ui.pane.heading') }}</span>

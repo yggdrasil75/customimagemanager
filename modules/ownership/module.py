@@ -73,17 +73,20 @@ import sys
 from flask import g, has_request_context, jsonify, request, Response
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from modules import ui_kit as ui
+
 from . import acl
 from . import acl_api
 
 MANIFEST = {
     "id":          "ownership",
     "name":        "Ownership & sharing",
-    "version":     "2.0.0",
+    "version":     "2.1.0",
     "description": "Personal folders, sharing, album privacy, file owners, folder and file ACLs, "
                    "and a permission audit log.",
     "core":        False,
     "requires":    ["auth"],
+    "after":       ["albums", "ldap", "trash"],
     "pip":         [],
     "assets":      ["ownership.js", "ownership.css", "acl.js", "acl.css"],
 }
@@ -527,10 +530,13 @@ class Policy:
         return bool(has_request_context() and (g.get("api_key") or {}).get("scope") == "personal")
 
     def _in_album(self, rel, u):
+        """! @brief Is `rel` in an album the user may see (never while the albums module is off)?"""
+        als = self.host.get_service("albums")
+        if als is None:
+            return False
         asql, ap = self._visible_albums_sql(u)
-        return self.db().execute(
-            f"SELECT 1 FROM album_members WHERE rel_path=? AND album IN {asql} LIMIT 1",
-            [rel, *ap]).fetchone() is not None
+        return self.db().execute(f"SELECT 1 WHERE {als.files_in_albums(asql, '?')}",
+                                 [rel, *ap]).fetchone() is not None
 
     def can_read(self, rel_path, u=_UNSET_USER):
         if u is _UNSET_USER:
@@ -697,10 +703,12 @@ class Policy:
         alts, params = [], []
         inner = [s for s, _ in allow]
         inner_p = [x for _, p in allow for x in p]
-        if soft:
+        als = self.host.get_service("albums")
+        if soft and als is not None:
+            # files of albums shared with the viewer (none while the albums module is off)
             asql, ap = self._visible_albums_sql(u)
             inner.append("((" + " OR ".join(s for s, _ in soft) + ") AND "
-                         f"{column} IN (SELECT rel_path FROM album_members WHERE album IN {asql}))")
+                         f"{als.files_in_albums(asql, column)})")
             inner_p += [x for _, p in soft for x in p] + ap
         if inner:
             alts.append(f"({column} NOT IN {explicit} AND (" + " OR ".join(inner) + "))")
@@ -1009,14 +1017,14 @@ def register(host):
             return Response(status=304, headers={"ETag": etag, "Cache-Control": headers["Cache-Control"]})
         return Response(data, mimetype="image/jpeg", headers=headers)
 
-    @host.route("/api/share/users")
+    @host.route("/api/share/users", feature="settings.sharing")
     def share_users():
         u = _me()
         if not u:
             return jsonify({"success": True, "users": []})
         return jsonify({"success": True, "users": _users_except(u["id"])})
 
-    @host.route("/api/share/library")
+    @host.route("/api/share/library", feature="settings.sharing")
     def library_get():
         u = _me()
         if not u:
@@ -1039,7 +1047,7 @@ def register(host):
                                "password_local": u.get("source") == "local"},
                         "personal_folder": personal_folder(u["username"])})
 
-    @host.route("/api/share/library", methods=["POST"])
+    @host.route("/api/share/library", methods=["POST"], feature="settings.sharing", level="write")
     def library_set():
         u = _me()
         if not u:
@@ -1059,34 +1067,108 @@ def register(host):
         policy.push_disk(personal_folder(u["username"]), True)     # the folder's ACL on disk
         return jsonify({"success": True})
 
-    @host.route("/api/albums/share", methods=["POST"], feature="tab.albums", level="write",
-                action="album_share", fields=("album", "visibility"))
-    def album_share():
-        d = request.get_json(silent=True) or {}
-        name = str(d.get("album", "")).strip()
-        if not name or not db().execute("SELECT 1 FROM albums WHERE name=?", (name,)).fetchone():
-            return jsonify({"success": False, "error": tr("msg.album_not_found")}), 404
+    def share_album(d):
+        name, als = str(d.get("album", "")).strip(), host.get_service("albums")
+        if not name or als is None or not als.exists(name):
+            return {"success": False, "error": tr("msg.album_not_found")}, 404
         if policy.album_level(name) != "owner":
-            return jsonify({"success": False, "error": tr("msg.album_owner_only")}), 403
+            return {"success": False, "error": tr("msg.album_owner_only")}, 403
         if policy._album_row(name) is None:
             # A legacy (ownerless) album: whoever shares it first owns it.
             u = _me()
             if not u:
-                return jsonify({"success": False, "error": tr("msg.sign_in_required")}), 401
+                return {"success": False, "error": tr("msg.sign_in_required")}, 401
             db().execute("INSERT INTO album_owners(album, owner_id, visibility) VALUES (?,?,'public')",
                          (name, u["id"]))
         vis = d.get("visibility")
         if vis is not None:
             if vis not in ("public", "private"):
-                return jsonify({"success": False, "error": tr("msg.visibility_values")}), 400
+                return {"success": False, "error": tr("msg.visibility_values")}, 400
             db().execute("UPDATE album_owners SET visibility=? WHERE album=?", (vis, name))
         if "shares" in d:
             shares = d.get("shares") or []
             if not all(isinstance(s, dict) and isinstance(s.get("user_id"), int)
                        and s.get("level") in LEVELS for s in shares):
-                return jsonify({"success": False, "error": "shares: [{user_id, level}]"}), 400
+                return {"success": False, "error": "shares: [{user_id, level}]"}, 400
             db().execute("DELETE FROM album_shares WHERE album=?", (name,))
             db().executemany("INSERT OR REPLACE INTO album_shares(album,user_id,level) VALUES(?,?,?)",
                              [(name, s["user_id"], s["level"]) for s in shares])
         db().commit()
-        return jsonify({"success": True, **policy.album_info(name)})
+        return {"success": True, **policy.album_info(name)}, 200
+
+    def album_share():
+        """! @brief An album owner's sharing: visibility (public / private) and per-user
+        levels; a legacy (ownerless) album becomes the sharer's.
+        @param visibility  "public" or "private" (optional).
+        @param shares      [{user_id, level}] (optional): replaces the album's shares."""
+        reply, status = share_album(request.get_json(silent=True) or {})
+        return jsonify(reply), status
+
+    als = host.get_service("albums")            # album privacy needs the albums module
+    if als is not None:
+        host.add_route("/api/albums/share", album_share, methods=["POST"], feature="tab.albums",
+                       level="write", action="album_share", fields=("album", "visibility"))
+        _album_sharing_ui(host, als, policy, share_album, _me, _users_except)
+
+def _album_sharing_ui(host, als, policy, share_album, me, users_except):
+    """! @brief Album privacy in the albums module's Albums tab: a badge on every album
+    (public, private, shared with n, the owner and your level) and, for the owner, a Share
+    button opening the share dialog (public toggle, a level per account).
+    @param share_album   fn(body) -> (reply, status): the /api/albums/share work.
+    @param users_except  fn(user id) -> the other accounts."""
+    def T(key, **params):
+        return host.core.t("ownership.ui." + key, None, **params)
+
+    def decorate(rows):
+        out = {}
+        for a in rows:
+            if not a.get("owner") and not a.get("unowned"):
+                continue
+            mine = a.get("level") == "owner"
+            n = len(a.get("shares") or [])
+            if a.get("unowned"):
+                badge = T("badge.unowned")
+            elif a.get("visibility") == "public":
+                badge = T("badge.public")
+            elif mine:
+                badge = T("badge.shared_with." + ("one" if n == 1 else "other"), n=n) if n else T("badge.private")
+            else:
+                level = T("level.can_edit" if a.get("level") == "write" else "badge.view_only")
+                badge = "{} | {}".format(a["owner"], level)
+            acts = [ui.row_action(T("share_album_claim" if a.get("unowned") else "share_album"),
+                                  open="ownership_album_share", context={"album": a["name"]})] if mine else []
+            out[a["name"]] = {"badge": badge, "actions": acts}
+        return out
+    als.register_decorator(decorate)
+
+    def share_view():
+        name = request.args.get("album", "").strip()
+        u = me()
+        if not name or not als.exists(name) or policy.album_level(name) != "owner":
+            return {"lines": [T("share_failed")], "forms": {"share": {"hidden": True}}}
+        info = policy.album_info(name)
+        cur = {s["user_id"]: s["level"] for s in info.get("shares") or []}
+        others = users_except(u["id"]) if u else []
+        levels = [["", "-"], ["read", T("level.can_view")], ["write", T("level.can_edit")]]
+        fields = [ui.field("public", T("share_public"), "toggle")]
+        fields += [ui.field("user_{}".format(x["id"]), x.get("display_name") or x["username"], "select",
+                            options=levels) for x in others]
+        values = {"public": info.get("visibility") == "public",
+                  **{"user_{}".format(x["id"]): cur.get(x["id"], "") for x in others}}
+        return {"state": T("share_title", name=name),
+                "lines": [T("share_people") if others else T("no_accounts")],
+                "forms": {"share": {"fields": fields, "values": values}}}
+
+    def save(body):
+        shares = [{"user_id": int(k[5:]), "level": v} for k, v in body.items()
+                  if k.startswith("user_") and k[5:].isdigit() and v in LEVELS]
+        reply, _status = share_album({"album": body.get("album"), "shares": shares,
+                                      "visibility": "public" if body.get("public") else "private"})
+        if not reply.get("success"):
+            return reply
+        return {"message": T("share_saved")}
+
+    host.add_panel("ownership_album_share", "Share album", place="dialog", feature="tab.albums", blocks=[
+        ui.status(share_view, id="info"),
+        ui.form("share", [], actions=[ui.action("save", "Save", run=save, variant="primary", on_done="close")]),
+    ])

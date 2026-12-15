@@ -76,11 +76,8 @@
     "vlm": "AI actions"
   },
   "ui": {
-    "select_action": "Select an action.",
     "flagged": "🚩 Flagged for deletion: {reason}",
     "keep": "AI says keep.",
-    "ai_failed": "AI failed: {error}",
-    "network_error": "Network error running AI action.",
     "ai": "AI",
     "no_action": "No AI action selected. Add actions in the Vision LLM module settings.",
     "running": "Running \"{name}\" on {n} {what}...",
@@ -121,6 +118,7 @@
     "not_configured": "Set the OAI endpoint and chat model first (Settings > Modules > Vision LLM).",
     "books_off": "The Books module is off.",
     "tagging_off": "The Tags module is off.",
+    "boxes_off": "The Boxes module is off: no regions written.",
     "open_book": "Open a book first.",
     "no_text": "No text extracted from this book yet - run Extract first.",
     "no_tags": "no tags in the response",

@@ -29,6 +29,7 @@ try:
     import file_session          # one read of a file shared by a whole step (indexing)
 except Exception:  # pragma: no cover
     file_session = None
+import common
 
 from . import xmp_fields as xfields
 from . import iptc_fields as ifields
@@ -56,7 +57,10 @@ _PACKET = re.compile(rb"<x:x[am]pmeta\b.*?</x:x[am]pmeta\s*>|<rdf:RDF\b.*?</rdf:
 _BAD_BYTES = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _BARE_AMP_B = re.compile(_BARE_AMP.encode("ascii"))
 _LONE_BYTE = re.compile("[\udc80-\udcff]")
-_XPACKET_HEAD = '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+# The xpacket wrapper every packet the app writes starts with.
+XPACKET_HEAD = '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+# ... and ends with (writable in place).
+XPACKET_TAIL = '<?xpacket end="w"?>'
 # a file bigger than this isn't copied into memory for a lenient read
 _LENIENT_MAX = 512 * 1024 * 1024
 
@@ -120,14 +124,17 @@ class _LenientImage:
     Writing raises: the file itself is never touched."""
 
     def __init__(self, path, body, xmp):
+        """! @brief Wrap the cleaned copy of a file (`body`) and its packet alone (`xmp`)."""
         self.filename = path
         self._d, self._x = body, xmp
 
     def _xmp(self, name, empty):
+        """! @brief A read method of the XMP source, or one answering `empty` without a source."""
         src = self._x or self._d
         return (lambda *a, **k: getattr(src, name)(*a, **k)) if src else (lambda *a, **k: empty)
 
     def __getattr__(self, name):
+        """! @brief Reads go to the cleaned copies; writes are refused."""
         if name.startswith(("modify_", "clear_", "copy_to")):
             raise RuntimeError(f"{self.filename}: its XMP is malformed, opened read-only")
         if name in ("read_xmp", "read_xmp_detail"):
@@ -167,7 +174,7 @@ def _lenient_image(path, data=None):
     xmp = body = None
     if packet and xmp_well_formed(packet):
         if not packet.lstrip().startswith("<?xpacket"):
-            packet = _XPACKET_HEAD + packet + '<?xpacket end="w"?>'
+            packet = XPACKET_HEAD + packet + XPACKET_TAIL
         try:
             xmp = pyexiv2.ImageData(packet.encode("utf-8"))
         except Exception:
@@ -206,10 +213,12 @@ class _Shared:
     Read-only: writing through it raises. The session closes it."""
 
     def __init__(self, img):
+        """! @brief Wrap a session's shared handle; reads are memoized."""
         self._img = img
         self._memo = {}
 
     def __getattr__(self, name):
+        """! @brief A read method, memoized per arguments; writes are refused."""
         if name.startswith(("modify_", "clear_", "copy_to")):
             raise RuntimeError("open_image: a shared read handle cannot write")
         attr = getattr(self._img, name)
@@ -228,9 +237,11 @@ class _Shared:
         return call
 
     def close(self):
+        """! @brief Nothing: the session that shares the handle closes it."""
         pass                                  # shared: the session closes it
 
     def close_now(self):
+        """! @brief Close the shared handle (the session's end)."""
         self._img.close()
 
 
@@ -353,6 +364,19 @@ def resolve_xmp(filepath):
             log.warning(f"pyexiv2 read_xmp failed on {p}: {e}")
     return {}, None, ""
 
+def sidecar_unreadable(path):
+    """! @brief True when an XMP sidecar exists but exiv2 rejects it (resolve_xmp then reads
+    the embedded packet instead); False for a missing sidecar or one exiv2 reads, even an
+    empty one."""
+    if pyexiv2 is None or not os.path.isfile(path):
+        return False
+    try:
+        with open_image(path) as img:
+            img.read_xmp()
+    except Exception:
+        return True
+    return False
+
 def _split_tag(tag_string):
     """! @brief 'Xmp.ns.Prop' -> (ns, Prop); (None, None) otherwise."""
     parts = tag_string.split(".")
@@ -421,6 +445,7 @@ def read_xmp(filepath):
 
 # -- ingest folding --
 def _as_list(v):
+    """! @brief A value as a list ([] for None)."""
     if v is None:
         return []
     return list(v) if isinstance(v, (list, tuple)) else [v]
@@ -623,122 +648,414 @@ def is_ai_generated(filepath):
     return False
 
 # IPTC Extension DataOnScreen text regions -> MWG regions (unconfirmed).
-# IPTC areas are top-left x / y with w / h (normalised); converted to centre form.
-# RegionText becomes the label.
-_DOS_BASE = "Xmp.iptcExt.DataOnScreen"
+# IPTC areas are top-left x / y with w / h (normalized); converted to centre form.
+# RegionText becomes the label. Keys are matched without their prefixes (see
+# _strip_prefixes), like ImageRegion's.
 
-def _parse_dataonscreen_regions(xmp):
-    """! @brief DataOnScreen text regions as MWG region dicts, or []. Accepts the nested
-    struct path and ExifTool's flattened 'DataOnScreenRegionX' names.
-    """
-    indices = sorted({int(m.group(1))
-                      for k in xmp.keys()
-                      if k.startswith(_DOS_BASE + "[")
-                      for m in [re.search(r"\[(\d+)\]", k)] if m})
-    regions = []
-    for idx in indices:
-        p = f"{_DOS_BASE}[{idx}]"
+def _dos_field(fields, *names):
+    """! @brief The first non-empty DataOnScreen field of `names` (prefix-free, lower case)."""
+    for n in names:
+        v = fields.get(n)
+        if v is not None and str(v).strip() != "":
+            return v
+    return None
 
-        def _g(*suffixes):
-            for s in suffixes:
-                v = xmp.get(p + s)
-                if v is not None and str(v).strip() != "":
-                    return v
-            return None
 
-        try:
-            x = float(_g("/iptcExt:Region/iptcExt:X", "/iptcExt:RegionX"))
-            y = float(_g("/iptcExt:Region/iptcExt:Y", "/iptcExt:RegionY"))
-            w = float(_g("/iptcExt:Region/iptcExt:W", "/iptcExt:RegionW"))
-            h = float(_g("/iptcExt:Region/iptcExt:H", "/iptcExt:RegionH"))
-        except (TypeError, ValueError):
-            continue
-        if not (w > 0 and h > 0):
-            continue
-        text = _g("/iptcExt:RegionText", "/iptcExt:Region/iptcExt:RegionText")
-        label = str(text).strip() if text else ""
-        regions.append({
-            # top-left -> centre
-            "class_name": label or "text",
-            "cx": x + w / 2.0, "cy": y + h / 2.0, "w": w, "h": h,
-            "confirmed": False,
-            "uuid": None,
-            "region_description": label,
-            "region_tags": [],
-        })
-    return regions
-
-def read_dataonscreen_regions(filepath):
-    """! @brief A file's DataOnScreen text regions as MWG region dicts, or []."""
-    raw, _ = _read_raw_xmp(filepath)
-    if not raw:
-        return []
+def _dos_region(fields):
+    """! @brief One DataOnScreen item as a region dict, or None when it has no usable box."""
     try:
-        return _parse_dataonscreen_regions(raw)
-    except Exception as e:
-        log.warning(f"DataOnScreen region parse failed on {filepath}: {e}")
-        return []
+        x = float(_dos_field(fields, "region/x", "regionx"))
+        y = float(_dos_field(fields, "region/y", "regiony"))
+        w = float(_dos_field(fields, "region/w", "regionw"))
+        h = float(_dos_field(fields, "region/h", "regionh"))
+    except (TypeError, ValueError):
+        return None
+    if not (w > 0 and h > 0):
+        return None
+    text = _dos_field(fields, "regiontext", "region/regiontext")
+    label = str(text).strip() if text else ""
+    return {
+        # top-left -> centre
+        "class_name": label or "text",
+        "region_type": "text",
+        "cx": x + w / 2.0, "cy": y + h / 2.0, "w": w, "h": h,
+        "confirmed": False,
+        "uuid": None,
+        "region_description": label,
+        "region_tags": [],
+    }
+
+
+def parse_dataonscreen_regions(xmp):
+    """! @brief DataOnScreen text regions as MWG region dicts, or []. Accepts the nested
+    struct path and ExifTool's flattened 'DataOnScreenRegionX' names, under whatever
+    prefix the packet binds.
+    """
+    return [r for _idx, fields in sorted(_struct_items(xmp, _DOS_ITEM).items())
+            if (r := _dos_region(fields)) is not None]
+
+# Legacy IPTC Extension ImageRegion -> MWG regions (centre form, normalized).
+# Keys are matched without their prefix and case-insensitively: exiv2 names struct
+# fields with the packet's own prefix ("Iptc4xmpExt:rbX" in a file another program
+# wrote, "iptcExt:RbX" elsewhere). Shapes: a rectangle is its box; a circle (rbX / rbY
+# the centre, rbRx the radius, relative to the image width) its bounding box; a
+# polygon (rbVertices) its bounding box with the outline kept as the region's
+# `polygon`. Pixel units are divided by the image size, which `dims` gives; without
+# it a pixel region is skipped.
+
+# The IPTC Extension namespace (ImageRegion, DataOnScreen).
+IPTC_EXT_URI = ifields.IPTCEXT_URI
+# ACDSee's region namespace (acdsee-rs:Regions).
+ACDSEE_RS_URI = xfields.ACDSEE_RS_URI
+# The top-level properties holding regions in a legacy form (namespace URI, local name).
+# They are folded into the MWG list on read; the sidecar's regions part owns them and
+# drops one on a regions write only when it converted losslessly (legacy_region_items),
+# else it is carried over verbatim.
+LEGACY_REGION_PROPS = ((IPTC_EXT_URI, "ImageRegion"), (IPTC_EXT_URI, "DataOnScreen"),
+                       (ACDSEE_RS_URI, "Regions"))
+
+# exiv2 names a struct's fields with the prefix the packet binds, and the top property
+# with the one registered for the namespace (or the packet's while none is), so the
+# legacy region parsers match keys without their prefixes.
+_IR_ITEM = re.compile(r"^Xmp\.[^.]+\.ImageRegion\[(\d+)\](?:/(.*))?$")
+_DOS_ITEM = re.compile(r"^Xmp\.[^.]+\.DataOnScreen\[(\d+)\](?:/(.*))?$")
+_ACD_ITEM = re.compile(r"^(Xmp\.[^.]+)\.Regions/[^/]+:RegionList\[(\d+)\](?:/(.*))?$")
+
+
+def _strip_prefixes(path):
+    """! @brief "Iptc4xmpExt:RegionBoundary/Iptc4xmpExt:rbX" -> "regionboundary/rbx"."""
+    return "/".join(seg.split(":", 1)[-1] for seg in path.split("/")).lower()
+
+
+def _struct_items(xmp, pattern):
+    """! @brief {item key: {prefix-free lower-case sub path: value}} of the struct array
+    items `pattern` matches. Its last group is the sub path, the others make the item
+    key (a tuple; digits as ints, so keys sort in document order)."""
+    items = {}
+    for k, v in (xmp or {}).items():
+        m = pattern.match(str(k))
+        if m and m.groups()[-1]:
+            key = tuple(int(g) if g.isdigit() else g for g in m.groups()[:-1])
+            items.setdefault(key, {})[_strip_prefixes(m.groups()[-1])] = v
+    return items
+
+
+def _legacy_region_items(xmp):
+    """! @brief {(item index,): {prefix-free lower-case sub path: value}} of ImageRegion."""
+    return _struct_items(xmp, _IR_ITEM)
+
+
+def _num(v):
+    """! @brief A float from an XMP value, or None."""
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp01(v):
+    return max(0.0, min(1.0, v))
+
+
+def _iptc_boundary(fields, dims):
+    """! @brief (cx, cy, w, h, polygon or None) of one RegionBoundary, normalized, or None
+    when it can't be placed (bad numbers, pixel units without the image size)."""
+    rb = "regionboundary/"
+    shape = str(fields.get(rb + "rbshape") or "rectangle").strip().lower()
+    unit = str(fields.get(rb + "rbunit") or "relative").strip().lower()
+    W = H = None
+    if unit == "pixel" or shape == "circle":
+        got = dims() if callable(dims) else dims
+        if got and got[0] and got[1]:
+            W, H = float(got[0]), float(got[1])
+    if unit == "pixel" and not W:
+        return None
+    sx, sy = (W, H) if unit == "pixel" else (1.0, 1.0)
+    if shape == "polygon":
+        idx = sorted({int(m.group(1)) for k in fields
+                      for m in [re.match(r"regionboundary/rbvertices\[(\d+)\]/rbx$", k)] if m})
+        pts = []
+        for i in idx:
+            x = _num(fields.get(f"{rb}rbvertices[{i}]/rbx"))
+            y = _num(fields.get(f"{rb}rbvertices[{i}]/rby"))
+            if x is None or y is None:
+                return None
+            pts.append([_clamp01(x / sx), _clamp01(y / sy)])
+        if len(pts) < 3:
+            return None
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, pts
+    x, y = _num(fields.get(rb + "rbx")), _num(fields.get(rb + "rby"))
+    if x is None or y is None:
+        return None
+    if shape == "circle":
+        r = _num(fields.get(rb + "rbrx"))
+        if r is None or r <= 0:
+            return None
+        if unit == "pixel":
+            rw, rh = r / W, r / H
+        else:                       # relative to the width; the height needs the aspect
+            rw, rh = r, (r * W / H if W else r)
+        cx, cy = x / sx, y / sy
+        x0, x1 = _clamp01(cx - rw), _clamp01(cx + rw)
+        y0, y1 = _clamp01(cy - rh), _clamp01(cy + rh)
+        return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, None
+    if shape != "rectangle":
+        return None
+    w, h = _num(fields.get(rb + "rbw")), _num(fields.get(rb + "rbh"))
+    if w is None or h is None:
+        return None
+    x0, y0 = _clamp01(x / sx), _clamp01(y / sy)
+    x1, y1 = _clamp01((x + w) / sx), _clamp01((y + h) / sy)
+    return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, None
+
+
+def _iptc_region(fields, dims):
+    """! @brief One ImageRegion item as a region dict, or None when it can't be placed.
+    @param dims  (width, height), or fn() -> that, or None (see parse_legacy_iptc_regions)."""
+    geo = _iptc_boundary(fields, dims)
+    if geo is None:
+        return None
+    cx, cy, w, h, poly = geo
+    if not (w > 0 and h > 0):
+        return None
+    rid = str(fields.get("rid") or "").strip().lower()
+    name = next((_langalt_text(fields.get(k)).strip()
+                 for k in ("name", "name/alt/li[1]", "regionname")
+                 if _langalt_text(fields.get(k)).strip()), "object")
+    # IPTC has no MWG Type; the class stands in, as for an MWG region without one
+    r = {"class_name": name, "region_type": name, "cx": cx, "cy": cy, "w": w, "h": h,
+         "confirmed": rid != "unconfirmed",
+         "uuid": None, "region_description": "", "region_tags": []}
+    if poly:
+        r["polygon"] = poly
+    return r
+
+
+def _once(dims):
+    """! @brief fn() -> the image size from `dims` ((w, h), fn() -> that, or None), asked
+    for once (a failure is logged and reads as unknown)."""
+    cache = []
+
+    def size():
+        if not cache:
+            try:
+                cache.append(dims() if callable(dims) else dims)
+            except Exception as e:
+                log.warning(f"legacy IPTC regions: image size: {e}")
+                cache.append(None)
+        return cache[0]
+    return size
+
+
+def parse_legacy_iptc_regions(xmp, dims=None):
+    """! @brief Xmp.iptcExt.ImageRegion regions as centre-form region dicts, or [].
+    @param xmp   the parsed XMP value dict.
+    @param dims  (width, height) of the image, or fn() -> that (called only when a region
+                 needs it: pixel units, a circle's aspect); None when unknown.
+    The region's Name is its class; an rId of "unconfirmed" (how this app once wrote a
+    suggestion) imports unconfirmed, anything else confirmed.
+    """
+    size = _once(dims)
+    return [r for _idx, fields in sorted(_legacy_region_items(xmp).items())
+            if (r := _iptc_region(fields, size)) is not None]
 
 # ACDSee regions (acdsee-rs) -> MWG regions. Areas are centre x / y with w / h,
-# normalised, so the conversion is a rename. DLYArea (user-placed) is preferred
-# over ALGArea (detector guess).
-_ACD_RS_BASE = "Xmp.acdsee-rs.Regions"
-_ACD_RS_LIST = _ACD_RS_BASE + "/acdsee-rs:RegionList"
+# normalized, so the conversion is a rename. DLYArea (user-placed) is preferred
+# over ALGArea (detector guess). Keys are matched without their prefixes; an item
+# without either area (an mwg-rs RegionList item has Area) is not an ACDSee region.
 
-def _acd_area(xmp, region_path, which):
-    """! @brief (cx, cy, w, h) of a region's DLYArea or ALGArea, or None."""
-    a = f"{region_path}/acdsee-rs:{which}"
+def _acd_area(fields, which):
+    """! @brief (cx, cy, w, h) of a region's DLYArea or ALGArea ("dlyarea" / "algarea"),
+    or None."""
     try:
-        cx = float(xmp.get(f"{a}/acdsee-rs:X", ""))
-        cy = float(xmp.get(f"{a}/acdsee-rs:Y", ""))
-        w  = float(xmp.get(f"{a}/acdsee-rs:W", ""))
-        h  = float(xmp.get(f"{a}/acdsee-rs:H", ""))
+        cx, cy, w, h = (float(fields.get(f"{which}/{c}", "")) for c in ("x", "y", "w", "h"))
     except (TypeError, ValueError):
         return None
     if not (w > 0 and h > 0):
         return None
     return cx, cy, w, h
 
-def _parse_acdsee_regions(xmp):
+def _acd_region(fields):
+    """! @brief One ACDSee RegionList item as a region dict, or None without an area."""
+    area = _acd_area(fields, "dlyarea")
+    confirmed = area is not None
+    if area is None:
+        area = _acd_area(fields, "algarea")
+    if area is None:
+        return None
+    cx, cy, w, h = area
+    name = str(fields.get("name") or "")
+    rtype = str(fields.get("type") or "")
+    return {
+        "class_name": name or rtype or "object",
+        "region_type": rtype or name or "object",
+        "cx": cx, "cy": cy, "w": w, "h": h,
+        "confirmed": confirmed,
+        "uuid": None,
+        "region_description": "",
+        "region_tags": [],
+    }
+
+
+def parse_acdsee_regions(xmp):
     """! @brief ACDSee regions as MWG region dicts, or []. A DLYArea imports confirmed, an
     ALGArea unconfirmed; Type is the class only when Name is missing.
     """
-    regions = []
-    indices = sorted({int(m.group(1))
-                      for k in xmp.keys()
-                      if k.startswith(_ACD_RS_LIST + "[")
-                      for m in [re.search(r"\[(\d+)\]", k)] if m})
-    for idx in indices:
-        p = f"{_ACD_RS_LIST}[{idx}]"
-        area = _acd_area(xmp, p, "DLYArea")
-        confirmed = area is not None
-        if area is None:
-            area = _acd_area(xmp, p, "ALGArea")
-        if area is None:
-            continue
-        cx, cy, w, h = area
-        name = xmp.get(f"{p}/acdsee-rs:Name", "")
-        rtype = xmp.get(f"{p}/acdsee-rs:Type", "")
-        regions.append({
-            "class_name": name or rtype or "object",
-            "cx": cx, "cy": cy, "w": w, "h": h,
-            "confirmed": confirmed,
-            "uuid": None,
-            "region_description": "",
-            "region_tags": [],
-        })
-    return regions
+    return [r for _key, fields in sorted(_struct_items(xmp, _ACD_ITEM).items())
+            if (r := _acd_region(fields)) is not None]
 
-def read_acdsee_regions(filepath):
-    """! @brief A file's ACDSee regions as MWG region dicts, or [] (fallback after MWG / iptcExt)."""
-    raw, _ = _read_raw_xmp(filepath)
-    if not raw:
-        return []
+# A legacy region property is dropped from a rewritten sidecar only when every item of it
+# converts losslessly: it parses, and it carries nothing the mwg-rs form can't hold (an
+# IPTC circle, PersonInImage, rRole, rCtype, an rId that is an identifier, a Name in more
+# than one language, ACDSee's second area, a DataOnScreen unit or rotation, ...). Fields
+# are prefix-free, lower-case sub paths (see _strip_prefixes); a struct or array node's
+# own key ('type="Struct"') is the empty path or a listed container.
+
+# ImageRegion item fields the mwg-rs form holds (rbvertices[n]/... checked apart).
+_IR_LOSSLESS = {"", "regionboundary", "regionboundary/rbshape", "regionboundary/rbunit",
+                "regionboundary/rbx", "regionboundary/rby", "regionboundary/rbw",
+                "regionboundary/rbh", "regionboundary/rbvertices", "name", "regionname", "rid"}
+_IR_VERTEX = re.compile(r"^regionboundary/rbvertices\[\d+\](?:/rb[xy])?$")
+# DataOnScreen item fields the mwg-rs form holds (relative units only).
+_DOS_LOSSLESS = {"", "region", "region/x", "region/y", "region/w", "region/h", "region/unit",
+                 "regionx", "regiony", "regionw", "regionh", "regionunit",
+                 "regiontext", "region/regiontext"}
+# ACDSee item fields the mwg-rs form holds (one area: DLYArea or ALGArea, not both).
+_ACD_LOSSLESS = {"", "name", "type", "dlyarea", "dlyarea/x", "dlyarea/y", "dlyarea/w",
+                 "dlyarea/h", "algarea", "algarea/x", "algarea/y", "algarea/w", "algarea/h"}
+# Every exiv2 key of the ImageRegion property: the bag itself, then its items.
+_IR_KEY = re.compile(r"^Xmp\.[^.]+\.ImageRegion(?:\[|$)")
+_DOS_KEY = re.compile(r"^Xmp\.[^.]+\.DataOnScreen(?:\[|$)")
+# acdsee-rs:Regions under whatever prefix the packet binds (mwg-rs:Regions is exiv2's
+# registered "mwg-rs" prefix, so it is told apart by that).
+_ACD_KEY = re.compile(r"^Xmp\.(?!mwg-rs\.)[^.]+\.Regions(?:/|$)")
+# acdsee-rs:Regions sub paths outside the item list that carry nothing of their own.
+_ACD_TOP = re.compile(r"^Xmp\.[^.]+\.Regions(?:/[^/]+:RegionList|/[^/]+:AppliedToDimensions(?:/.*)?)?$")
+
+
+def _bag_or_struct(v):
+    """! @brief True for exiv2's value of an array / struct node itself."""
+    return isinstance(v, str) and v.strip().startswith("type=")
+
+
+def _single_lang(v):
+    """! @brief True for a text value, or a lang-alt with only its default language."""
+    if isinstance(v, dict):
+        return len(v) <= 1
+    return not isinstance(v, (list, tuple)) or len(v) <= 1
+
+
+def _iptc_lossless(fields):
+    """! @brief True when an ImageRegion item carries only what the mwg-rs form holds."""
+    for k, v in fields.items():
+        if k not in _IR_LOSSLESS and not _IR_VERTEX.match(k):
+            return False
+    shape = str(fields.get("regionboundary/rbshape") or "rectangle").strip().lower()
+    unit = str(fields.get("regionboundary/rbunit") or "relative").strip().lower()
+    rid = str(fields.get("rid") or "").strip().lower()
+    return (shape in ("rectangle", "polygon") and unit in ("relative", "pixel")
+            and rid in ("", "unconfirmed")
+            and _single_lang(fields.get("name")) and _single_lang(fields.get("regionname")))
+
+
+def _dos_lossless(fields):
+    """! @brief True when a DataOnScreen item carries only what the mwg-rs form holds."""
+    unit = str(_dos_field(fields, "region/unit", "regionunit") or "relative").strip().lower()
+    return all(k in _DOS_LOSSLESS for k in fields) and unit in ("relative", "normalized")
+
+
+def _acd_lossless(fields):
+    """! @brief True when an ACDSee item carries only what the mwg-rs form holds."""
+    return (all(k in _ACD_LOSSLESS for k in fields)
+            and not (_acd_area(fields, "dlyarea") and _acd_area(fields, "algarea")))
+
+
+def _items_of(xmp, key_re, item_re, lossless, convert, top_ok):
+    """! @brief One legacy property's items as converted regions (None for an item that
+    does not convert losslessly), or None when the property is absent from `xmp`."""
+    keys = [k for k in (xmp or {}) if key_re.match(str(k))]
+    if not keys:
+        return None
+    items = _struct_items({k: xmp[k] for k in keys}, item_re)
+    out = []
+    # a key of the property that is neither an item field nor a node carrying nothing
+    # (the bag, the region list) holds something no item conversion keeps
+    for k in keys:
+        m = item_re.match(str(k))
+        if m is None and not top_ok(str(k), xmp[k]):
+            out.append(None)
+    for _key, fields in sorted(items.items()):
+        out.append(convert(fields) if lossless(fields) else None)
+    return out
+
+
+def legacy_region_items(xmp, dims=None):
+    """! @brief Each legacy region property a parsed packet holds, item by item, as its
+    conversion to the app's region form.
+    @param dims  as parse_legacy_iptc_regions.
+    @return {(namespace URI, local name): [region dict, or None for an item that does not
+            convert losslessly (not parsed, or carrying fields mwg-rs can't hold)]};
+            a property the packet lacks is left out.
+    """
+    size = _once(dims)
+    out = {}
+    for prop, key_re, item_re, lossless, convert, top_ok in (
+            ((IPTC_EXT_URI, "ImageRegion"), _IR_KEY, _IR_ITEM, _iptc_lossless,
+             lambda f: _iptc_region(f, size),
+             lambda k, v: "[" not in k and _bag_or_struct(v)),
+            ((IPTC_EXT_URI, "DataOnScreen"), _DOS_KEY, _DOS_ITEM, _dos_lossless, _dos_region,
+             lambda k, v: "[" not in k and _bag_or_struct(v)),
+            ((ACDSEE_RS_URI, "Regions"), _ACD_KEY, _ACD_ITEM, _acd_lossless, _acd_region,
+             lambda k, v: bool(_ACD_TOP.match(k)))):
+        items = _items_of(xmp, key_re, item_re, lossless, convert, top_ok)
+        if items is not None:
+            out[prop] = items
+    return out
+
+def document_id(path):
+    """! @brief A file's xmpMM:DocumentID (media file or sidecar path), or None."""
+    return resolve_xmp(path)[0].get("Xmp.xmpMM.DocumentID") or None
+
+def raw_file_name(path):
+    """! @brief The camera raw a file was developed from (crs / crd RawFileName), or None."""
+    xmp = resolve_xmp(path)[0] or {}
+    name = xmp.get("Xmp.crs.RawFileName") or xmp.get("Xmp.crd.RawFileName")
+    return (str(name).strip() or None) if name else None
+
+def sidecar_orientation(path):
+    """! @brief The EXIF Orientation a file's sidecar adds (tiff:Orientation), 1 when the
+    file has no sidecar or the sidecar none."""
+    if not os.path.exists(os.path.splitext(path)[0] + ".xmp"):
+        return 1
     try:
-        return _parse_acdsee_regions(raw)
-    except Exception as e:
-        log.warning(f"acdsee region parse failed on {filepath}: {e}")
-        return []
+        vals, src, _xml = resolve_xmp(path)
+    except Exception:
+        return 1
+    if not (src and src.lower().endswith(".xmp")):
+        return 1
+    return common.norm_orientation((vals or {}).get("Xmp.tiff.Orientation"))
+
+def crs_crop(vals):
+    """! @brief Camera Raw's crs:HasCrop / CropTop / CropLeft / CropBottom / CropRight /
+    CropAngle from an XMP value dict, normalised to the frame before orientation (Adobe
+    semantics).
+    @return (crop {left, top, right, bottom} 0..1 or None, angle in degrees)."""
+    vals = vals or {}
+    if str(vals.get("Xmp.crs.HasCrop", "")).strip().lower() not in ("true", "1"):
+        return None, 0.0
+    try:
+        raw = {"left": float(vals["Xmp.crs.CropLeft"]), "top": float(vals["Xmp.crs.CropTop"]),
+               "right": float(vals["Xmp.crs.CropRight"]),
+               "bottom": float(vals["Xmp.crs.CropBottom"])}
+        crop = common.clean_crop(raw)
+    except (KeyError, TypeError, ValueError):
+        return None, 0.0
+    try:
+        return crop, float(vals.get("Xmp.crs.CropAngle") or 0.0)
+    except (TypeError, ValueError):
+        return crop, 0.0
 
 # -- crop geometry (crd), for crop / duplicate detection --
 def crop_box(filepath):

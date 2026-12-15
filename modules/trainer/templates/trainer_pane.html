@@ -21,16 +21,16 @@
       <div class="flex gap-2 items-center">
         <select id="tr_set_select" onchange="trOnSetChange()"
           class="flex-1 p-1.5 bg-gray-700 rounded border border-gray-600 text-sm text-white"></select>
-        <button onclick="trRenameSet()" data-feature="ai.trainer.keep"
+        <button onclick="trRenameSet()" data-feature="ai.trainer.keep" data-write-gate="ai.trainer.keep"
           class="text-xs text-indigo-300 hover:text-indigo-200 whitespace-nowrap" title="{{ t('trainer.ui.pane.rename_tip') }}">{{ t('common.rename') }}</button>
-        <button onclick="trDeleteSet()" data-feature="ai.trainer.keep"
+        <button onclick="trDeleteSet()" data-feature="ai.trainer.keep" data-write-gate="ai.trainer.keep"
           class="text-xs text-red-400 hover:text-red-300 whitespace-nowrap">{{ t('common.delete') }}</button>
       </div>
       <p class="text-xs text-gray-500 mt-1">
         <span id="tr_set_count" class="text-indigo-300">0</span> {{ t('trainer.ui.pane.keep') }} |
         <span id="tr_withdata" class="text-blue-400">0</span> {{ t('trainer.ui.pane.with_data') }} |
         <span id="tr_checked" class="text-green-400">0</span> {{ t('trainer.ui.pane.checked') }}<span id="tr_acc"></span></p>
-      <label class="flex items-center gap-2 text-xs text-gray-300 mt-1" data-feature="ai.trainer.keep"
+      <label class="flex items-center gap-2 text-xs text-gray-300 mt-1" data-feature="ai.trainer.keep" data-write-gate="ai.trainer.keep"
              title="{{ t('trainer.ui.pane.gsafe_tip') }}">
         <input id="tr_gallery_safe" type="checkbox" class="accent-green-500" onchange="trSetGallerySafe()">
         <span id="tr_gsafe_label">{{ t('trainer.ui.gsafe_off') }}</span>
@@ -39,7 +39,7 @@
 
     <!-- Build a new set - collapses to a one-line summary once a set is active so
          a short monitor isn't stuck showing a single grid row. Reopens on click. -->
-    <details id="tr_build" class="border-t border-gray-700 pt-2" data-feature="ai.trainer.select">
+    <details id="tr_build" class="border-t border-gray-700 pt-2" data-feature="ai.trainer.select" data-write-gate="ai.trainer.select">
       <summary class="text-xs font-bold text-gray-300 cursor-pointer select-none">{{ t('trainer.ui.pane.build') }}</summary>
       <div class="space-y-2 mt-2">
         <div class="flex items-center gap-2">
@@ -96,7 +96,7 @@
     </details>
     <!-- Auto-label: type what to find, the vision LLM boxes it on every image in
          the set. No saved AI action needed. Repeat per component. -->
-    <details id="tr_auto" class="border-t border-gray-700 pt-2" data-feature="ai.trainer.keep" open>
+    <details id="tr_auto" class="border-t border-gray-700 pt-2" data-feature="ai.trainer.keep" data-write-gate="ai.trainer.keep" open>
       <summary class="text-xs font-bold text-green-300 cursor-pointer select-none">{{ t('trainer.ui.pane.al_title') }}</summary>
       <div class="space-y-2 mt-2">
         <input id="tr_al_prompt" type="text" placeholder='{{ t('trainer.ui.pane.al_prompt_ph') }}'
@@ -133,7 +133,7 @@
         <div id="tr_al_summary" class="space-y-1 max-h-40 overflow-y-auto"></div>
       </div>
     </details>
-    <button onclick="trClearSet()" data-feature="ai.trainer.keep"
+    <button onclick="trClearSet()" data-feature="ai.trainer.keep" data-write-gate="ai.trainer.keep"
       class="w-full bg-red-800 hover:bg-red-700 py-1 rounded text-xs">{{ t('trainer.ui.pane.clear') }}</button>
   </div>
 

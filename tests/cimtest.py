@@ -43,6 +43,8 @@ Helpers
   post_json(client, url, body)  JSON POST; skips on the machine gate's 503
   box(**kw)      a region dict with sane defaults
   signed_in_as(app, user)  requests run as this g.user (auth is off in the test app)
+  run_app(script, work, off=())  run `script` in a fresh app process in `work` with
+               the modules in `off` turned off; the dict it printed after "RESULT "
 
 Module tests (modules/<dir>/tests/test_*.py) are skipped automatically when
 that module isn't registered (disabled, or its deps missing), with the
@@ -52,7 +54,7 @@ way at collection, instead of erroring out the whole run.
 """
 import ast
 import contextlib
-import io, json, os, re, sys, shutil, tempfile, logging
+import io, json, os, re, sys, shutil, subprocess, tempfile, textwrap, logging
 import numpy as np
 import pytest
 from flask import g
@@ -653,6 +655,27 @@ def load_image(name):
     img = cv2.imread(fixture(name), cv2.IMREAD_COLOR)
     assert img is not None, f"cannot decode fixture {name}"
     return img
+
+
+def run_app(script, work, off=()):
+    """! @brief Run `script` (Python, dedented) in a fresh app process whose working dir is
+    `work` (created when missing; media/ and the DB stay there between runs) and whose
+    config turns every module id in `off` off. The script imports manager itself and prints
+    one line "RESULT <json>".
+    @return the dict it printed."""
+    os.makedirs(work, exist_ok=True)
+    with open(os.path.join(work, "app_config.json"), "w") as f:
+        json.dump({"modules": {m: False for m in off}}, f)
+    models = os.path.join(ROOT, "models")
+    if os.path.isdir(models) and not os.path.exists(os.path.join(work, "models")):
+        os.symlink(models, os.path.join(work, "models"), target_is_directory=True)
+    head = (f"ROOT = {ROOT!r}\nimport sys; sys.path.insert(0, ROOT); "
+            f"sys.path.insert(0, {os.path.join(ROOT, 'tests')!r})\n")
+    p = subprocess.run([sys.executable, "-c", head + textwrap.dedent(script)], cwd=str(work),
+                       capture_output=True, text=True, timeout=600)
+    line = next((x for x in p.stdout.splitlines() if x.startswith("RESULT ")), None)
+    assert line, f"no result (exit {p.returncode}):\n{p.stdout[-3000:]}\n{p.stderr[-3000:]}"
+    return json.loads(line[len("RESULT "):])
 
 
 def png_bytes(w=48, h=32, color=(128, 128, 128), seed=None):

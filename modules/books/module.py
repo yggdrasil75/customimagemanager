@@ -36,11 +36,12 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
     "requires":    ["book_metadata"],
+    "after":       ["embedding", "tagging"],
     "pip":         [],  # per format: PDF, DOCX, RTF; EPUB / CBZ / text need none
     "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz", "python-docx:docx", "striprtf"],
     "assets":      ["books.js", "reader.js"],
@@ -199,7 +200,9 @@ def register(host):
     # passage search, as the image / audio embeddings fill their own spaces
     host.add_background_sweep("embed.text", book_routes.sweep_pending, book_routes.sweep_run,
                               progress=book_routes.sweep_progress)
-    host.register_search_provider(book_routes.query_comics)
+    # the comics table is the comics module's: no comic tiles while it is off
+    host.register_search_provider(lambda text, folder, structured=None: book_routes.query_comics(
+        text, folder, structured) if core.module_loaded("comics") else [])
     # how front ends draw and open these listing entries: a book is a 2:3 cover the viewer
     # opens, a comic folder opens as a folder of pages
     host.add_entry_kind("book", label="book", aspect=(2, 3), opens="viewer")

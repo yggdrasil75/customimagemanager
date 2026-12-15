@@ -36,11 +36,12 @@ from flask import jsonify, request
 MANIFEST = {
     "id":          "notifications",
     "name":        "Notifications",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "In-app notifications with a bell in the header; other modules post "
                    "comments, shared-link uploads and storage alerts to it.",
     "core":        False,
     "requires":    [],
+    "after":       ["albums", "album_activity", "shared_links"],
     "pip":         [],
     "assets":      ["notifications.js", "notifications.css"],
 }
@@ -289,7 +290,8 @@ def register(host):
         if not album or kind not in ("comment", "like"):
             return None
         author = username or ANON
-        owner = (host.album_info(album) or {}).get("owner")
+        als = host.get_service("albums")
+        owner = (als.info(album) or {}).get("owner") if als is not None else None
         to = [owner] if owner else []
         if kind == "comment":
             for r in host.db().execute(

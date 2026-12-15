@@ -321,9 +321,10 @@ document.addEventListener('click',e=>{
 // (timeline, ...) with registerGalleryView({id, label, title, feature, mount,
 // refresh, unmount}):
 //   mount(host, ctx)   build the view inside `host` (#gallery_view_host)
-//   refresh(ctx)       the search / folder / album changed (loadGallery)
+//   refresh(ctx)       the search / folder / listing scope changed (loadGallery)
 //   unmount()          leaving the view; host is emptied by the core
-// ctx = galleryQuery() -> {q, folder, album}. Tiles that carry class
+// ctx = galleryQuery() -> {q, folder, recursive} plus the listing scope a module
+// set (see registerGalleryScope). Tiles that carry class
 // "gallery-item" + data-filename get the grid's selection/current-file styling
 // from refreshSelectionUI; handleGalleryClick gives them ctrl/shift select.
 // A view that sets galleryFiles to what it shows gets shift-range for free.
@@ -334,9 +335,39 @@ window._galleryViews = window._galleryViews || {};
 let galleryView = 'grid';
 let _wantedGalleryView = new URLSearchParams(location.search).get('view') || 'grid';
 
+// A module that owns a listing scope argument (host.register_listing_scope; module_panels.js
+// does it for every declared "scope:<arg>" panel) registers it: registerGalleryScope({arg, value, missing}),
+// value() -> the value now ('' = none), missing() -> what to tell a user who runs a
+// button that needs it with none set. Every listing request and galleryQuery() carry
+// {arg: value} while it is set; galleryScopeChanged(arg) after a change re-reads the
+// strips and drawers that follow it (event cim:scope-changed).
+window._galleryScopes = window._galleryScopes || {};
+function registerGalleryScope(spec){
+  if(spec && spec.arg) window._galleryScopes[spec.arg]=spec;
+}
+window.registerGalleryScope=registerGalleryScope;
+/** @brief {arg: value} of every scope set now. */
+function galleryScopeArgs(){
+  const out={};
+  for(const arg in window._galleryScopes){
+    let v='';
+    try{ v=window._galleryScopes[arg].value()||''; }catch(e){ console.error(e); }
+    if(v) out[arg]=v;
+  }
+  return out;
+}
+window.galleryScopeArgs=galleryScopeArgs;
+/** @brief Tell the page a scope changed (cim:scope-changed {arg, value}). */
+function galleryScopeChanged(arg){
+  document.dispatchEvent(new CustomEvent('cim:scope-changed', {detail: {arg, value: galleryScopeArgs()[arg]||''}}));
+}
+window.galleryScopeChanged=galleryScopeChanged;
+function _setScopeParams(params){
+  for(const [k, v] of Object.entries(galleryScopeArgs())) params.set(k, v);
+}
+
 function galleryQuery(){
-  const album = (typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum) ? currentAlbum : '';
-  return {q: currentSearch, folder: currentFolder, album, recursive: !!(currentFolder && currentFolderRecursive)};
+  return {q: currentSearch, folder: currentFolder, ...galleryScopeArgs(), recursive: !!(currentFolder && currentFolderRecursive)};
 }
 
 function _renderGalleryViewSwitch(){
@@ -448,12 +479,9 @@ async function loadGallery(){
   const listUrl=galleryView==='grid' ? '/api/list' : window._galleryViews[galleryView].source;
   const params=new URLSearchParams({page:currentPage,q:currentSearch,folder:currentFolder});
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
-  // When the gallery modal was opened from an album, scope the listing to that
-  // album's members. The server ANDs this with the normal search/folder terms,
-  // so searching *within* an album still works.
-  if(typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum){
-    params.set('album', currentAlbum);
-  }
+  // a module's listing scope: the server ANDs it with the search and folder terms, so
+  // searching within the scope works
+  _setScopeParams(params);
   // A new search: remember the open file so we can tell whether it survived.
   const searchChanged=(currentSearch!==_lastListedSearch);
   _lastListedSearch=currentSearch;
@@ -500,7 +528,7 @@ async function _libCatchUp(){
   const listUrl=galleryView==='grid' ? '/api/list' : window._galleryViews[galleryView].source;
   const params=new URLSearchParams({page:currentPage,q:currentSearch,folder:currentFolder});
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
-  if(typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum) params.set('album', currentAlbum);
+  _setScopeParams(params);
   let data;
   try{ data=await fetch(listUrl+'?'+params).then(r=>r.json()); }catch(e){ return; }
   if(!data || data.success===false || !_gridIsListing) return;
@@ -865,14 +893,13 @@ function refreshSelectionUI(){
   }
 }
 
-/** @brief Select every image matching the current search/folder/album, across all
+/** @brief Select every image matching the current search/folder/scope, across all
  *  pages, so any bulk button (core or module) runs over the whole result set.
  */
 async function selectAllMatching(){
   const params=new URLSearchParams({q:currentSearch,folder:currentFolder});
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
-  if(typeof galleryModalMode!=='undefined' && galleryModalMode==='album' && currentAlbum)
-    params.set('album', currentAlbum);
+  _setScopeParams(params);
   // a module's gallery view (archive, trash...) lists every file of its own with all=1
   const src=galleryView!=='grid' && (window._galleryViews[galleryView]||{}).source;
   if(src) params.set('all','1');
@@ -913,6 +940,7 @@ async function selectFile(fn, opts){
   if(!opts.keepCentre && typeof setMediaMode==='function') setMediaMode('image');
   const _mySeq=++_selectSeq;
   window.currentFile=fn;
+  if(window.cimOverlay && cimOverlay.forget) cimOverlay.forget(fn);
   if(typeof highlightRegionFile!=='undefined' && highlightRegionFile!==fn){
     highlightRegionBox=null; highlightRegionFile=null;
   }
@@ -927,9 +955,6 @@ async function selectFile(fn, opts){
   document.getElementById('ai_picker')?.classList.remove('opacity-50','pointer-events-none');
   document.getElementById('btn_delete').classList.remove('hidden');
   document.getElementById('save_indicator').classList.add('hidden');
-  // Repopulate the editor pane's album chips for this file (fire-and-forget:
-  // it must not block the image/metadata load below).
-  if(typeof refreshCurrentFileAlbums==='function') refreshCurrentFileAlbums();
   // Fill the region-name datalist (vt_labels) with existing box labels so the
   // still-image box editor has a searchable dropdown, like the video path does.
   if(typeof fillBoxLabels==='function') fillBoxLabels();
@@ -980,6 +1005,7 @@ async function selectFile(fn, opts){
     currentRegionsFile=fn;
     document.getElementById('meta_desc').value=d.metadata.description||'';
     currentRegions=d.metadata.regions||[];
+    currentRegionsSaved=JSON.stringify(currentRegions);
     currentFlag=d.metadata.flag||null;
     activeRegionIdx=-1;
     selectedRegionIdx=-1;

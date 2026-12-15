@@ -14,12 +14,17 @@ owns everything that turns their output into region masks:
 Core touchpoints: pipeline stage "segment_boxes" (the run_pipeline seg_fn),
 action target "segment", and the `regions.masks` event that converts the
 background sweep's polygons into mask_svg.
+
+Masks become regions through the boxes service; while the boxes module is off they
+go to the metadata package's `masks` field instead (save_masks; the boxes module
+adopts them into regions once it is on: boxes README, "Masks kept outside the regions").
 """
 import os
 
 import numpy as np
 from flask import request, jsonify
 
+from modules import overlay_kit as ov
 from modules.model_broker import NoProviderError
 from optional_deps import optional_import
 from . import mask_svg
@@ -28,8 +33,8 @@ import common
 cv2, _HAVE_CV2 = optional_import("cv2")
 
 HOST = None
-_db = state = MEDIA_DIR = get_safe_path = read_jxl = _to_bgr = _coerce_bgr3 = None
-read_metadata = update_file = _merge_regions = access_logger = save_classes = None
+_db = MEDIA_DIR = get_safe_path = read_jxl = _to_bgr = _coerce_bgr3 = None
+access_logger = None
 _iou_center = None
 
 
@@ -42,11 +47,10 @@ def tr(key, **params):
 def _bind(host):
     c = host.core
     globals().update({
-        "HOST": host, "_db": host.db, "state": host.config, "MEDIA_DIR": host.media_dir,
+        "HOST": host, "_db": host.db, "MEDIA_DIR": host.media_dir,
         "get_safe_path": host.safe_path, "read_jxl": c.read_image, "_to_bgr": c.to_bgr,
-        "_coerce_bgr3": common.coerce_bgr, "read_metadata": c.read_metadata,
-        "update_file": c.update_file, "_merge_regions": c.merge_regions,
-        "access_logger": host.logger, "save_classes": c.save_classes, "_iou_center": common.iou_center,
+        "_coerce_bgr3": common.coerce_bgr,
+        "access_logger": host.logger, "_iou_center": common.iou_center,
     })
 
 
@@ -105,6 +109,72 @@ def _polygon_mask_svg(poly, W, H):
         return mask_svg.mask_to_svg_paths(m > 0, method="all") or None
     except Exception:
         return None
+
+
+# What a stored mask keeps of a segmenter's region (the `masks` field's entries).
+MASK_KEYS = ("class_name", "cx", "cy", "w", "h", "mask_svg", "polygon", "conf", "obb")
+
+
+def stored_masks(target):
+    """! @brief A file's masks kept outside the regions (the metadata `masks` field), [] for none."""
+    got = HOST.get_service("metadata").read(target, ["masks"]).get("masks")
+    return [m for m in got if isinstance(m, dict)] if isinstance(got, list) else []
+
+
+def store_masks(target, regions):
+    """! @brief Keep masked regions in the file's `masks` field (no region is written): a
+    class this run found replaces that class's stored masks, other classes stay.
+    @return the number of masks stored."""
+    new = [{k: r[k] for k in MASK_KEYS if r.get(k) is not None} for r in regions or [] if r.get("mask_svg")]
+    if not new:
+        return 0
+    classes = {m["class_name"] for m in new}
+    kept = [m for m in stored_masks(target) if m.get("class_name") not in classes]
+    res = HOST.get_service("metadata").write(target, {"masks": kept + new})
+    if not res.get("success"):
+        raise RuntimeError(res.get("error") or "writing the masks failed")
+    return len(new)
+
+
+def save_masks(fp, regions):
+    """! @brief A run's masked regions into the file: added to its regions through the boxes
+    service (new class names joining its list), or, while the boxes module is off, kept in
+    the `masks` field (store_masks; the boxes module adopts them once it is on).
+    @return "regions" or "masks": where they went."""
+    bx = HOST.get_service("boxes")
+    if bx is None:
+        store_masks(fp, regions)
+        return "masks"
+    if regions:
+        bx.add_classes([r["class_name"] for r in regions])
+        bx.add(fp, regions)
+    return "regions"
+
+
+def mask_path(m):
+    """! @brief The outline path of a mask_svg (a path, or its centerline, overscan or
+    underscan variant, in that preference), "" for none."""
+    if isinstance(m, str):
+        return m
+    if isinstance(m, dict):
+        return next((m[k] for k in ("centerline", "overscan", "underscan") if isinstance(m.get(k), str) and m[k]), "")
+    return ""
+
+
+def overlay(rel, context):
+    """! @brief The `masks` overlay provider, registered while the boxes module is off: the
+    file's stored masks as paths (group "mask": the viewers' Masks toggle), hovering their
+    class. With the boxes module on, masks are regions and the boxes overlay draws them."""
+    fp = get_safe_path(MEDIA_DIR, rel) if rel else None
+    if not fp or not os.path.isfile(fp):
+        return []
+    out = []
+    for i, m in enumerate(stored_masks(fp)):
+        d = mask_path(m.get("mask_svg"))
+        if d:
+            out.append(ov.path(d, tone="accent2", fill=0.22, fill_rule="evenodd", group="mask",
+                               hover=str(m.get("class_name") or ""), hit=i))
+    return out
 
 
 def _segment_image(img_bgr, classes=None) -> list:
@@ -172,11 +242,9 @@ def _segment_regions(bgr, query):
                     "confirmed": False, "region_tags": [],
                     "region_description": "", "mask_svg": inst["mask_svg"],
                     **{k: inst[k] for k in ("conf", "polygon", "obb") if inst.get(k) is not None}})
-    for n in new:
-        if n["class_name"] not in state["classes"]:
-            state["classes"].append(n["class_name"])
-    if new:
-        save_classes()
+    bx = HOST.get_service("boxes")
+    if new and bx is not None:
+        bx.add_classes([n["class_name"] for n in new])
     return new
 
 
@@ -199,12 +267,7 @@ def bulk_segment():
         new = [{k: r[k] for k in ("class_name", "cx", "cy", "w", "h", "confirmed", "mask_svg")}
                for r in _segment_image(_to_bgr(img), sel)]
         if new:
-            meta = read_metadata(fp)
-            for n in new:
-                if n["class_name"] not in state["classes"]:
-                    state["classes"].append(n["class_name"])
-            save_classes()
-            update_file(fp, set={"regions": _merge_regions(meta["regions"], new)}, meta=meta)
+            save_masks(fp, new)
             job["counts"]["segmented"] = job["counts"].get("segmented", 0) + 1
         return True
 
@@ -225,7 +288,8 @@ def api_segment():
     Body: {filename, classes?}. `classes` (optional list of class names) overrides
     the saved whitelist for this run; omitted -> the segment capability's whitelist (Models tab)
     ([] = every class the model knows). Returns regions with mask_svg attached;
-    the client adds them to the canvas and autosaves (same flow as OCR/pose).
+    the client adds them to the canvas and autosaves (same flow as OCR/pose). While the
+    boxes module is off the masks are stored here (store_masks) and no region is returned.
     """
     fn = request.json.get("filename", "")
     fp = get_safe_path(MEDIA_DIR, fn)
@@ -244,6 +308,14 @@ def api_segment():
         HOST.set_status("Ready.")
         return jsonify({"success": False, "error": tr("msg.failed", error=e)})
     HOST.set_status("Ready.")
+    if HOST.get_service("boxes") is None:
+        try:
+            n = store_masks(fp, regions)
+        except RuntimeError as e:
+            return jsonify({"success": False, "error": tr("msg.failed", error=e)})
+        return jsonify({"success": True, "regions": [], "masks": n, "count": n,
+                        "model": HOST.broker.selected_id("segment"),
+                        "note": tr("msg.stored." + ("one" if n == 1 else "other"), n=n) if n else tr("msg.none")})
     return jsonify({"success": True, "regions": [{**r, "confirmed": False} for r in regions],
                     "model": HOST.broker.selected_id("segment"), "count": len(regions),
-                    "note": f"Segment: {len(regions)} region(s) added." if regions else "No objects segmented."})
+                    "note": tr("msg.added." + ("one" if len(regions) == 1 else "other"), n=len(regions)) if regions else tr("msg.none")})

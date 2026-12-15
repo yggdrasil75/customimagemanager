@@ -366,12 +366,12 @@ def from_read(data, namespaces=None, persons=()):
     return dedupe(out)
 
 
-def leaves(records):
-    """! @brief The confirmed tags' leaves, de-duplicated case-insensitively: the flat
-    keyword copy (dc:subject) and what captions / exports use."""
+def leaves(records, suggestions=False):
+    """! @brief The confirmed tags' leaves (with `suggestions`, every tag's), de-duplicated
+    case-insensitively: the flat keyword copy (dc:subject) and what captions / exports use."""
     out, seen = [], set()
     for r in records:
-        if not r["confirmed"]:
+        if not (r["confirmed"] or suggestions):
             continue
         leaf = r["path"][-1]
         if leaf.casefold() not in seen:

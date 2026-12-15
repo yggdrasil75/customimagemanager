@@ -81,9 +81,17 @@ def apply_body(rel, bgr, action):
     return True
 
 
+def _boxes(prompt, bgr):
+    """! @brief The model's boxes for `prompt`, unconfirmed."""
+    return [{**b, "confirmed": False} for b in
+            (client.call(prompt + "\n\nReturn bounding boxes normalised 0..1.", bgr, "boxes") or [])]
+
+
 def apply(fp, action):
     """! @brief Run one action against a file and merge the result into its metadata.
-    Returns the regions it added (list), or True/False."""
+    Regions go through the boxes service (an overlapping box fills the existing region);
+    while that module is off none are written (logged) and [] is returned.
+    @return the regions found (list), or True/False."""
     c = HOST.core
     target = action.get("target", "description")
     prompt = action.get("prompt", "")
@@ -105,24 +113,21 @@ def apply(fp, action):
     if handler:                      # another module's target (segmentation: "segment")
         return handler(fp, bgr, meta, action)
     if target == "regions":
-        new = [{**b, "confirmed": False} for b in
-               (client.call(prompt + "\n\nReturn bounding boxes normalised 0..1.", bgr, "boxes") or [])]
+        bx = HOST.get_service("boxes")
+        if bx is None:
+            HOST.logger.info(f"vlm: {fp}: the boxes module is off, no regions written")
+            return []
+        new = _boxes(prompt, bgr)
         if new:
-            classes = HOST.config["classes"]
-            for n in new:
-                if n["class_name"] not in classes:
-                    classes.append(n["class_name"])
-            c.save_classes()
-            c.update_file(fp, add={"regions": new}, meta=meta)
+            bx.add_classes([n["class_name"] for n in new if n.get("class_name")])
+            bx.add(fp, new)
         return new
     if target == "tags":             # the tagging module's target; it is off: no tags
         return False
     text = (client.call(prompt, bgr, "text") or "").strip()     # description
     if text:
         # the description is the metadata module's: a new paragraph, once
-        ds = getattr(HOST.get_service("metadata"), "description", None)
-        if ds is not None:
-            ds.append(fp, text)
+        HOST.get_service("metadata").description.append(fp, text)
     return text
 
 
@@ -140,7 +145,7 @@ def run_one(action, fp, bgr, meta=None):
         meta = meta or c.read_metadata(fp)
         c.update_file(fp, set={"flag": {"delete": delete, "reason": reason}}, meta=meta)
         return {"flag": {"delete": delete, "reason": reason},
-                "note": ("🚩 Flagged for deletion: " + reason) if delete else "AI says keep."}
+                "note": tr("ui.flagged", reason=reason) if delete else tr("ui.keep")}
     if t == "tags":
         # handed to the editor (cim:ai-result), where the tagging module adds them as
         # suggestions as the user; nothing to ask for while tagging is off
@@ -151,13 +156,11 @@ def run_one(action, fp, bgr, meta=None):
         res = apply(fp, action)
         return {"regions": res if isinstance(res, list) else []}
     if t == "regions":
-        boxes = [{**b, "confirmed": False} for b in
-                 (client.call(action["prompt"] + "\n\nReturn bounding boxes normalised 0..1.", bgr, "boxes") or [])]
-        classes = HOST.config["classes"]
-        for b in boxes:
-            if b.get("class_name") and b["class_name"] not in classes:
-                classes.append(b["class_name"])
-        c.save_classes()
+        bx = HOST.get_service("boxes")
+        if bx is None:
+            return {"regions": [], "note": tr("msg.boxes_off")}
+        boxes = _boxes(action["prompt"], bgr)
+        bx.add_classes([b["class_name"] for b in boxes if b.get("class_name")])
         return {"regions": boxes}
     return {"description": client.call(action["prompt"], bgr, "text") or ""}
 
@@ -174,7 +177,7 @@ def picker_run(action_id, fp, bgr, meta):
 def run_llm():
     """! @brief Run one action on one file and return the raw result for the editor to
     apply live (it is NOT written here; the editor's autosave does that).
-    Kept for the bulk / comic bars; the editor itself uses /api/ai/run."""
+    For API clients; the editor uses /api/ai/run, the bulk / comic bars /api/bulk_llm."""
     c = HOST.core
     fp = HOST.safe_path(HOST.media_dir, request.json.get("filename", ""))
     action = _action(request.json.get("action_id", ""))
@@ -244,4 +247,7 @@ def bulk_llm():
                 release(ex, workers)
             ex.shutdown(wait=True)
     HOST.set_status("Ready.")
-    return jsonify({"success": True, "done": done, "applied": applied, "errors": errors})
+    out = {"success": True, "done": done, "applied": applied, "errors": errors}
+    if action.get("target") == "regions" and HOST.get_service("boxes") is None:
+        out["note"] = tr("msg.boxes_off")
+    return jsonify(out)

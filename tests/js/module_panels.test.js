@@ -248,3 +248,40 @@ test("a gallery view's strip (place view:<id>) shows above the grid only in that
   await b.tick(20);
   assert.ok(strip.classList.contains("hidden"));
 });
+
+test("a listing scope's banner (place scope:<arg>): a row action sets the scope, the banner shows over the grid", async () => {
+  const b = page({});
+  const strip = (id, place, url) => ({ id, title: "S", place, where: { kind: place.split(":")[0], arg: place.split(":")[1], host: null },
+    feature: null, web: true, module_id: "t", order: 1, blocks: [{ type: "status", id: "s", url, poll: null }] });
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [
+    strip("sc_bar", "scope:coll", "/api/t/bar"), strip("sc_pick", "area:editor_fields", "/api/t/pick")] });
+  b.api.on("/api/t/pick", { success: true, actions: [{ label: "Go", scope: { coll: "C1" } }] });
+  b.api.on("/api/t/bar", c => ({ success: true, lines: ["in " + c.query.coll],
+    actions: [{ label: "Drop", url: "/api/t/drop", needs: "selection" }] }));
+  b.api.on("POST /api/t/drop", { success: true, relist: true });
+  await b.tick(60);
+  const bar = b.document.querySelector('[data-scope-bar="coll"]');
+  assert.ok(bar && bar.classList.contains("hidden"));
+  assert.ok(bar.querySelector('[data-ext-area="coll_tools"]'), "the scope's button area");
+  b.run(`window.currentFile = "x.jpg"; runFileMetaHooks({}, "x.jpg")`);
+  await b.tick(30);
+  [...b.document.querySelectorAll('[data-panel-strip="sc_pick"] [data-row-act]')].find(x => x.textContent === "Go").click();
+  await b.tick(40);
+  assert.equal(b.run(`CIMPanels.scope("coll")`), "C1");
+  assert.ok(!bar.classList.contains("hidden"));
+  assert.equal(b.api.last("/api/list").query.coll, "C1", "the listing carries the scope");
+  assert.match(bar.textContent, /in C1/);
+  const lists = b.api.find("/api/list").length;
+  bar.querySelector("[data-row-act]").click();                   // nothing selected: refused
+  await b.tick(10);
+  assert.equal(b.api.find("/api/t/drop").length, 0);
+  b.run(`selectedFiles.add("x.jpg")`);
+  bar.querySelector("[data-row-act]").click();
+  await b.tick(40);
+  assert.deepEqual(b.api.last("/api/t/drop", "POST").body, { coll: "C1", filenames: ["x.jpg"] });
+  assert.ok(b.api.find("/api/list").length > lists, "relist: the grid listed again");
+  bar.querySelector("[data-scope-close]").click();
+  await b.tick(20);
+  assert.equal(b.run(`CIMPanels.scope("coll")`), "");
+  assert.ok(bar.classList.contains("hidden"));
+});

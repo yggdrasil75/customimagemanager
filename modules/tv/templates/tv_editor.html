@@ -3,7 +3,7 @@
      Body only: the core wraps this in #controls_pane_tv (register_controls_pane).
      tv_editor.js fills #tv_edit_form for the kind picked and talks to /api/tv/edit/*
      and /api/tv/identify/*. -->
-<div id="tv_editor" class="flex flex-col gap-2 text-xs">
+<div id="tv_editor" class="flex flex-col gap-2 text-xs" data-write-gate="tab.tv">
   <div class="flex justify-between items-center gap-2">
     <span id="tv_edit_kind" class="text-sm font-bold text-gray-300">{{ t('tv.ui.edit.title') }}</span>
     <label id="tv_edit_lock_box" class="hidden flex items-center gap-1 text-[10px] text-gray-400"

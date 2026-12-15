@@ -23,34 +23,22 @@
           <span class="text-sm font-bold text-gray-300 pt-1">{{ t('editor.editor') }}</span>
           <div id="editor_actions" class="flex flex-wrap items-center justify-end gap-1">
             <span data-ext-area="editor_actions" class="contents"></span>
-            <button onclick="moveCurrentFile()" data-feature="data.move"
+            <button onclick="moveCurrentFile()" data-feature="data.move" data-write-gate="data.move"
               class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded uppercase font-bold">{{ t('editor.move') }}</button>
             <button onclick="confirmAllRegions()" title="{{ t('editor.confirm_boxes_title') }}" data-annot-edit="annot.boxes"
               class="text-[10px] bg-amber-700 hover:bg-amber-600 px-2 py-1 rounded text-white">✓ {{ t('editor.confirm_all') }}</button>
-            <button id="btn_delete" onclick="deleteCurrentFile()" data-feature="data.delete"
+            <button id="btn_delete" onclick="deleteCurrentFile()" data-feature="data.delete" data-write-gate="data.delete"
               class="hidden text-red-400 hover:text-red-300 text-xs px-1">{{ t('common.delete') }}</button>
           </div>
-        </div>
-
-        <!-- Albums this image belongs to. Chips are click-to-remove; the button
-             opens a picker of existing albums (or creates a new one). -->
-        <div class="flex flex-col gap-1 border-t border-gray-800 pt-2">
-          <div class="flex items-center gap-2">
-            <span class="text-[10px] text-gray-500 uppercase tracking-wider font-bold">{{ t('editor.albums') }}</span>
-            <span id="album_chip_count" class="text-[10px] text-gray-600"></span>
-            <button id="btn_add_to_album" onclick="addCurrentToAlbum()" title="{{ t('editor.add_this_image_to_an') }}" data-feature="tab.albums.edit"
-              class="ml-auto text-[10px] bg-indigo-700 hover:bg-indigo-600 px-2 py-1 rounded text-white uppercase font-bold">+ {{ t('editor.add_to_album') }}</button>
-          </div>
-          <div id="album_chips" class="flex flex-wrap gap-1"></div>
         </div>
 
         <div id="flag_banner" class="hidden text-xs bg-red-900/60 border border-red-700 rounded p-2 text-red-200">
           <div class="font-bold mb-1">🚩 {{ t('editor.ai_suggests_deletion') }}</div>
           <div id="flag_reason" class="mb-2 text-red-300"></div>
           <div class="flex gap-2">
-            <button onclick="deleteFlaggedCurrent()"
+            <button onclick="deleteFlaggedCurrent()" data-write-gate="data.delete"
               class="bg-red-700 hover:bg-red-600 px-2 py-1 rounded font-bold">{{ t('common.delete') }}</button>
-            <button onclick="clearCurrentFlag()" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">{{ t('editor.keep') }}</button>
+            <button onclick="clearCurrentFlag()" data-write-gate="tab.review" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">{{ t('editor.keep') }}</button>
           </div>
         </div>
 

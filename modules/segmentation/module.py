@@ -6,11 +6,12 @@ from . import seg_core as sc
 MANIFEST = {
     "id":          "segmentation",
     "name":        "Segmentation (masks)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Turns segmenter output into region masks for the Segment buttons, the pipeline "
                    "and the background sweep.",
     "core":        False,
     "requires":    [],
+    "after":       ["boxes"],
     "pip":         [],  # vtracer fits smoother SVG paths; OpenCV contours otherwise
     "pip_optional": ["vtracer"],
 }
@@ -18,12 +19,14 @@ MANIFEST = {
 
 def register(host):
     sc._bind(host)
+    # loaded after boxes: while it is off masks are stored outside the regions (sc.save_masks)
+    boxes_on = host.get_service("boxes") is not None
     host.register_feature("ai.segment", "Segment (masks)", section="ai_tooling",
                           section_label="AI Tooling", default="write")
     host.add_route("/api/bulk_segment", sc.bulk_segment, methods=["POST"], feature="ai.segment", level="write")
     host.add_route("/api/segment", sc.api_segment, methods=["POST"], feature="ai.segment", level="write")
     host.add_button("ai_tools", "segment", "Segment", url="/api/segment", feature="ai.segment",
-                    busy="Segmenting...", on_done="apply",
+                    busy="Segmenting...", on_done="apply" if boxes_on else "reload",
                     title="Run the picked segmenter (Models > Segmentation) on this image and add masked regions for the whitelisted classes.")
     host.add_button("gallery_bulk", "segment", "Segment", url="/api/bulk_segment", needs="selection",
                     feature="ai.segment", busy="Segmenting...", on_done="reload",
@@ -32,24 +35,29 @@ def register(host):
     # Pipeline: the segment node's box-masking hook (run_pipeline seg_fn).
     host.register_pipeline_stage("segment_boxes", sc._segment_boxes, label="Segment (masks)")
 
-    ## @brief AI action target "segment": prompted masks merged into the file's regions.
+    # AI action target "segment": prompted masks merged into the file's regions (its masks
+    # field while the boxes module is off)
     def _action(fp, bgr, meta, action):
         new = sc._segment_regions(bgr, action.get("prompt", ""))
         if new:
-            host.update_file(fp, set={"regions": sc._merge_regions(meta["regions"], new)}, meta=meta)
+            sc.save_masks(fp, new)
         return new
     host.register_action_target("segment", _action)
 
-    ## @brief The editor's AI picker: target "segment" -> everything the picked
-    # segmentation model finds (masks become regions).
+    # the editor's AI picker: everything the picked model finds, as regions for the editor;
+    # while the boxes module is off they are stored as masks here instead
     def _picker_run(action_id, fp, bgr, meta):
         regs = sc._segment_regions(bgr, "") or []
-        return {"regions": [{**r, "confirmed": False} for r in regs],
-                "note": None if regs else "No objects segmented."}
+        if not regs:
+            return {"regions": [], "note": sc.tr("msg.none")}
+        if boxes_on:
+            return {"regions": [{**r, "confirmed": False} for r in regs], "note": None}
+        n = sc.store_masks(fp, regs)
+        return {"regions": [], "note": sc.tr("msg.stored." + ("one" if n == 1 else "other"), n=n)}
     host.register_ai_actions("segment", lambda: [{"id": "all", "label": "Segment objects (picked model)", "target": "segment"}],
                              _picker_run, feature="ai.segment")
 
-    ## @brief Background sweep: polygons -> mask_svg on the instances the core built.
+    # background sweep: polygons -> mask_svg on the instances the core built
     def _masks(instances, width, height):
         for inst in instances:
             poly = inst.get("polygon")
@@ -57,7 +65,11 @@ def register(host):
                 inst["mask_svg"] = sc._polygon_mask_svg(poly, width, height)
     host.on("regions.masks", _masks)
 
+    if not boxes_on:
+        host.register_overlay("masks", sc.overlay, feature="ai.segment", label="Masks")
+
     host.provide_service("segmentation", {
+        "save_masks": sc.save_masks, "store_masks": sc.store_masks, "stored_masks": sc.stored_masks,
         "segment_boxes": sc._segment_boxes, "segment_image": sc._segment_image,
         "segment_regions": sc._segment_regions, "attach_masks": sc._attach_masks,
         "polygon_to_mask_svg": sc._polygon_mask_svg,

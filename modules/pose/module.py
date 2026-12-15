@@ -2,7 +2,7 @@
 @brief Pose module (YOLO body pose + RTMPose wholebody).
 ======================================================================
 The pose feature, extracted from manager.py into a pluggable module.
-It owns the pose ENDPOINTS, the on-image skeleton OVERLAY, the controls-
+It owns the pose ENDPOINTS, the skeleton overlay provider, the controls-
 panel button, and the gallery bulk-select button. Disable the module and
 all of that disappears; the app still runs.
 
@@ -34,13 +34,14 @@ from . import skeleton as _pose_core   # COCO topology + wholebody/tpose
 MANIFEST = {
     "id":          "pose",
     "name":        "Pose (skeleton)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Body and whole-body pose estimation, drawn on the canvas and runnable in bulk.",
     "core":        False,          # ultralight ships without it
     "requires":    [],             # soft-needs a 'pose' provider; degrades if none
+    "after":       ["boxes"],
     "pip":         [],  # hosts the pose sweep; its own RTMPose provider needs rtmlib, other providers ship their deps
     "pip_optional": ["rtmlib"],
-    "assets":      ["pose.js"],    # overlay + buttons
+    "assets":      ["pose.js"],    # buttons
 }
 
 
@@ -145,6 +146,15 @@ def register(host):
     host.register_pipeline_stage("pose", _pipeline_pose, label="Pose (skeleton)")
 
     core = host.core        # image decode + metadata IO handed over by the app
+
+    # The file's stored skeletons over the picture in every front end; the viewers'
+    # Skeleton layer toggle shows or hides them.
+    def _overlay(rel, context):
+        fp = host.safe_path(host.media_dir, rel) if rel else None
+        if not fp or not os.path.exists(fp):
+            return []
+        return _pose_core.overlay_items(core.read_metadata(fp).get("pose"))
+    host.register_overlay("pose", _overlay, feature="ai.pose", layer=10, label="Skeleton")
 
     def tr(key, **params):
         """! @brief This module's text `key` ("pose.<key>" in locales/) in the request's

@@ -24,7 +24,7 @@ from . import takeout
 MANIFEST = {
     "id":          "google_photos_import",
     "name":        "Google Photos import",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Import Google Takeout exports (once, or from a watched folder) with dates, GPS,"
                    " people, favorites and albums.",
     "core":        False,

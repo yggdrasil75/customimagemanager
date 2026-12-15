@@ -262,23 +262,12 @@ def _png_read(path, ckeys):
         return {}
 
 
-def _write_path(path):
-    """! @brief The file to rewrite for library file `path`: its tier object when it is a
-    tier link. Replacing the link itself would pull the whole file back into media/
-    and strand the object on its tier."""
-    try:
-        import tiering
-        return tiering.write_target(path)
-    except Exception:
-        return path
-
-
 def _swap_write(path, apply, verify):
     """! @brief Write a media file safely: apply(copy) on a copy beside it, verify(copy)
     must say None (else it is the error), then the copy replaces the original. The
     original is never opened for writing, so a failure anywhere leaves it as it was.
     A tier link's object is rewritten in place (the link stays a link)."""
-    path = _write_path(path)
+    path = png_text.write_path(path)
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".", suffix=os.path.splitext(path)[1] + ".tmp", dir=folder)
     os.close(fd)

@@ -14,11 +14,6 @@ sidecar reads as what its legacy blocks say.
 
 import re
 
-## @property MWG_KW_NS
-# The MWG keywords namespace (its prefix and URI).
-MWG_KW_NS = "mwg-kw"
-MWG_KW_URI = "http://www.metadataworkinggroup.com/schemas/keywords/"
-
 ## @property KW_ROOT
 # The struct root of the keyword tree as exiv2 names it.
 KW_ROOT = "Xmp.mwg-kw.Keywords"

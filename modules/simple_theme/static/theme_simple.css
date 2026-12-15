@@ -14,7 +14,7 @@ body[data-layout="simple"] #gallery_pane > div:first-child,     /* folder / sear
 body[data-layout="simple"] #gallery_pane #dropzone,
 body[data-layout="simple"] #gallery_pane #bulk_bar,
 body[data-layout="simple"] #gallery_pane #gallery_pager_bar,
-body[data-layout="simple"] #gallery_album_bar button:not([onclick="exitAlbumView()"]),
+body[data-layout="simple"] [data-scope-bar] button:not([data-scope-close]),
 body[data-layout="simple"] #btn_dedup, body[data-layout="simple"] #dedup_cache_badge,
 body[data-layout="simple"] #btn_gdl, body[data-layout="simple"] #file_count,
 body[data-layout="simple"] .tl-levels, body[data-layout="simple"] .tl-zoom,

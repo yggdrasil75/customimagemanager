@@ -8,6 +8,7 @@ import pytest
 
 import common
 from cimtest import box, media_path, read_meta
+from modules.boxes import regions as R
 
 
 def _kps(n=17, x0=.4, y0=.2):
@@ -53,13 +54,13 @@ def test_oriented_box_from_angle_gets_corners_and_bounds(host, upload):
     # a 24 x 8 px box turned a quarter: 8 x 24 px around the centre
     assert len(r["obb"]) == 4 and "angle" not in r
     assert r["w"] == pytest.approx(8 / W, abs=1e-4) and r["h"] == pytest.approx(24 / H, abs=1e-4)
-    assert abs(abs(common.obb_angle(r["obb"], W, H)) - math.pi / 2) < 1e-3
+    assert abs(abs(R.obb_angle(r["obb"], W, H)) - math.pi / 2) < 1e-3
 
 
 def test_obb_corners_square_and_bounds():
-    c = common.obb_corners(.5, .5, .2, .2, 0.0, 100, 100)
+    c = R.obb_corners(.5, .5, .2, .2, 0.0, 100, 100)
     assert c == [[.4, .4], [.6, .4], [.6, .6], [.4, .6]]
-    b = common.points_bounds(common.obb_corners(.5, .5, .2, .2, math.pi / 4, 100, 100))
+    b = R.points_bounds(R.obb_corners(.5, .5, .2, .2, math.pi / 4, 100, 100))
     assert b["w"] == pytest.approx(.2 * math.sqrt(2), abs=1e-5)
 
 

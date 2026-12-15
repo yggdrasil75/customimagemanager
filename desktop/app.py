@@ -130,8 +130,9 @@ class Desktop:
         self.current, self.meta, self.selected, self.anchor = None, {}, set(), None
         self.meta_for = None                  # the file whose metadata self.meta holds
         self.regions, self.region_idx = [], -1
+        self.regions_saved = "[]"             # self.regions as read from the file (JSON)
         # server data
-        self.state, self.module_ui, self.modules, self.albums = {}, {}, {}, []
+        self.state, self.module_ui, self.modules = {}, {}, {}
         # the three columns (sizes in pixels; 0 = the web page's defaults)
         self.left_w, self.right_w = int(self.cfg.get("left_w", 0)), int(self.cfg.get("right_w", 0))
         self._drag = None
@@ -337,6 +338,8 @@ class Desktop:
         with dpg.handler_registry():
             dpg.add_key_press_handler(callback=lambda s, k: self.on_key(k))
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=lambda: self.on_click())
+            dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Left,
+                                          callback=lambda: self.client and self.gallery.release())
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right,
                                         callback=lambda: self.client and self.gallery.right_click())
 
@@ -857,15 +860,15 @@ class Desktop:
         c = self.client
 
         def work():
-            return {"state": c.get("/api/state"), "ui": c.get("/api/module_ui"),
+            return {"i18n": c.get("/api/i18n"), "state": c.get("/api/state"), "ui": c.get("/api/module_ui"),
                     "modules": c.get("/api/modules"), "folders": c.get("/api/folders", tree=1),
-                    "albums": c.get("/api/albums"), "sections": c.get("/api/sections")}
+                    "sections": c.get("/api/sections")}
 
         def done(d):
+            schema.set_strings(d["i18n"].get("strings") if d["i18n"].get("success") else None)
             self.state, self.module_ui = d["state"], d["ui"]
             self.modules = {m["id"]: m for m in d["modules"].get("modules", [])}
-            self.albums = d["albums"].get("albums", [])
-            self.gallery.refresh_meta(d["folders"], self.albums, d["sections"].get("sections", []))
+            self.gallery.refresh_meta(d["folders"], d["sections"].get("sections", []))
             self.viewer.declared()
             self.controls.declared()
             self.gallery.load()
@@ -884,13 +887,15 @@ class Desktop:
         self.gallery.dirty = True
         self.gallery.scroll_to(key)
         self.viewer.show(key, self.gallery.entry(key))
-        self.reopen()
+        self.reopen(forget=False)
         self.controls.file_opened()
         self.viewer.refresh_strips()
         panels.refresh_drawers()
 
-    def reopen(self):
-        """! @brief Read the open file's metadata again (after a module or bulk action changed it)."""
+    def reopen(self, forget=True):
+        """! @brief Read the open file's metadata again (after a module or bulk action changed it).
+        @param forget  the viewer drops its overlay draw list too (what the file holds may
+                       have changed); False right after opening it (the list is fresh)."""
         key = self.current
         if not key:
             return
@@ -901,6 +906,9 @@ class Desktop:
             self.meta = d.get("metadata") or {}
             self.meta_for = key if isinstance(d.get("metadata"), dict) else None
             self.regions = [dict(r) for r in self.meta.get("regions") or []]
+            self.regions_saved = json.dumps(self.regions, sort_keys=True, default=str)
+            if forget:
+                self.viewer.forget()
             self.controls.load(self.meta)
         self.bg(lambda: self.client.post("/api/metadata", {"action": "read", "filename": key}), done)
 
@@ -925,7 +933,7 @@ class Desktop:
     # -- declared module buttons and dialogs ---------------------------------------------
     def open_panel(self, pid, context=None):
         """! @brief Open a declared dialog panel (add_panel place "dialog"); `context` (what
-        the opening button needs: the file, the selection, the album) goes with it."""
+        the opening button needs: the file, the selection, a listing scope) goes with it."""
         spec = schema.panel(self.module_ui, pid)
         if spec is None:
             self.notify("{}: not available on this server".format(pid), WARN)
@@ -934,7 +942,8 @@ class Desktop:
 
     def open_button_panel(self, b):
         """! @brief A declared button with `opens`: its dialog, given what the button needs."""
-        body, err = schema.button_body(b, self.current, sorted(self.selected), getattr(self.gallery, "album", ""))
+        body, err = schema.button_body(b, self.current, sorted(self.selected), self.gallery.scopes,
+                                       module_ui=self.module_ui)
         if err:
             self.notify(err, WARN)
             return None
@@ -975,7 +984,8 @@ class Desktop:
         option = None
         if opt is not None:
             option = schema.option_value(dpg.get_item_user_data(opt), dpg.get_value(opt))
-        body, err = schema.button_body(b, self.current, sorted(self.selected), self.gallery.album, option)
+        body, err = schema.button_body(b, self.current, sorted(self.selected), self.gallery.scopes, option,
+                                       module_ui=self.module_ui)
         if err:
             self.notify("{}: {}".format(b.get("label"), err), WARN)
             return

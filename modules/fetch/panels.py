@@ -333,8 +333,8 @@ COMMON = [
 ## @brief The tagging fields every importer source has while the tagging module is on: the
 # tag texts the import hands to it (a known namespace prefix such as "meta:" is kept).
 TAG_FIELDS = [
-    {"key": "favorite_tag", "label": "Tag favourites as", "kind": "text", "default": "favorite",
-     "help": "Empty: favourites get no tag."},
+    {"key": "favorite_tag", "label": "Tag favorites as", "kind": "text", "default": "favorite",
+     "help": "Empty: favorites get no tag."},
     {"key": "archived_tag", "label": "Tag archived items as", "kind": "text", "default": "archived"},
     {"key": "hidden_tag", "label": "Tag hidden items as", "kind": "text", "default": "hidden"},
     {"key": "source_tag", "label": "Also tag every import with", "kind": "text", "default": "",

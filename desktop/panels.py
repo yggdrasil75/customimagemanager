@@ -48,6 +48,7 @@ class PanelView:
         self.app, self.spec, self.parent = app, spec, parent
         self.with_file, self.extra, self.compact = with_file, dict(extra or {}), compact
         self.view_strip = False
+        self.scope_strip = False      # a listing scope's banner (place "scope:<arg>")
         self.close = close
         self.width = width
         self.forms = {}         # block id -> (FormState, group tag)
@@ -100,7 +101,7 @@ class PanelView:
     def context(self):
         """! @brief What this window has open, sent with every request (ui_kit: Context)."""
         return schema.panel_context(self.extra, self.app.current if self.with_file else None,
-                                    getattr(self.app.gallery, "album", ""))
+                                    self.app.gallery.scopes)
 
     def refresh(self):
         """! @brief Re-read every status view (and keep polling while one is busy / live)."""
@@ -121,6 +122,8 @@ class PanelView:
         if self.compact:
             # an area strip: short lines and the view's buttons; hidden when it says so
             dpg.configure_item(self.root, show=not v["hidden"])
+            if self.scope_strip:
+                self.app.gallery.reorder = (v["reorder"], self.context()) if v["reorder"] else None
             for blk in v["blocks"]:
                 if blk[0] == "text":
                     dpg.add_text(blk[1], parent=g, color=MUTED)
@@ -379,6 +382,10 @@ class PanelView:
         if a.get("file"):
             self.app.open_file(a["file"])
             return
+        if a.get("scope"):
+            for arg, value in a["scope"].items():
+                self.app.gallery.set_scope(arg, value)
+            return
         if a.get("fill"):
             entry = self.forms.get(a["fill"])
             if entry:
@@ -386,10 +393,15 @@ class PanelView:
                 self.draw_form(a["fill"])
             return
 
+        base = dict(a.get("body") or {})
+        if a.get("needs") == "selection":
+            if not self.app.selected:
+                self.app.notify(schema.t("module_ui.select_files", "Select some files first."), WARN)
+                return
+            base["filenames"] = sorted(self.app.selected)
+
         def post(extra=None):
-            """! @brief Post the row action's body with the panel's context."""
-            self.post(a, schema.action_body({}, self.context(), base=dict(a.get("body") or {}, **(extra or {}))),
-                      None, None)
+            self.post(a, schema.action_body({}, self.context(), base=dict(base, **(extra or {}))), None, None)
 
         def go():
             """! @brief Ask for a value first when the row action wants one, else post."""
@@ -438,8 +450,10 @@ class PanelView:
             return
         if d.get("message") or d.get("note"):
             self.app.notify(d.get("message") or d.get("note"), OK)
-        if self.view_strip:            # a gallery view's strip: the grid under it lists again
+        if self.view_strip or d.get("relist"):     # what the grid lists changed: it lists again
             self.app.gallery.load()
+        if not self.compact:           # what the action changed may show in the strips too
+            refresh_strips(self)
         p = d.get("prompt")
         if isinstance(p, dict) and p.get("url") and p.get("field"):
             def answered(v):
@@ -642,7 +656,7 @@ _DRAWERS = {}     # panel id -> PanelView of an open drawer (place "drawer")
 def open_dialog(app, spec, context=None):
     """! @brief A dialog panel in its own window (add_button(..., opens=), a row action's
     open=); `context` (the opener's) goes with its requests. A drawer (place "drawer")
-    is a tall window at the right edge that follows the open file and album
+    is a tall window at the right edge that follows the open file and listing scope
     (refresh_drawers); opening it again closes it."""
     drawer = (spec.get("where") or {}).get("kind") == "drawer"
     win = _tag("dialog_" + spec["id"])
@@ -681,7 +695,7 @@ def open_dialog(app, spec, context=None):
 
 
 def refresh_drawers():
-    """! @brief The open drawers read again (the open file or album changed)."""
+    """! @brief The open drawers read again (the open file or a listing scope changed)."""
     for pid, v in list(_DRAWERS.items()):
         if v.alive():
             v.refresh()
@@ -718,9 +732,31 @@ def build_view_strips(app, vid, parent, scope=None):
     return views
 
 
+def refresh_strips(but=None):
+    """! @brief Every drawn strip (area, view and scope strips) reads its view again."""
+    _STRIPS[:] = [v for v in _STRIPS if v.alive()]
+    for v in _STRIPS:
+        if v is not but:
+            v.refresh()
+
+
+def build_scope_strips(app, arg, parent):
+    """! @brief The banner strips of listing scope `arg` (add_panel place "scope:<arg>"),
+    shown over the grid while the scope is set; a view's `reorder` lets tiles be dragged.
+    @return their PanelViews."""
+    views = []
+    for spec in schema.panels_at(app.module_ui, "scope"):
+        if (spec.get("where") or {}).get("arg") == arg:
+            v = PanelView(app, spec, parent, compact=True, width=600)
+            v.scope_strip = True
+            v.refresh()
+            views.append(v)
+    return views
+
+
 def build_strips(app, area, parent):
     """! @brief The area strips (add_panel place "area:<area>") into a button area.
-    @return their PanelViews (refresh them when the file or album changes)."""
+    @return their PanelViews (refresh them when the file or a listing scope changes)."""
     views = []
     for spec in schema.panels_at(app.module_ui, "area"):
         if (spec.get("where") or {}).get("arg") == area:

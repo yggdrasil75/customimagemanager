@@ -53,11 +53,14 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.0",
+    "version":     "2.1.1",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
     "requires":    ["music_metadata"],   # audio tags, cover art frames, the audio writer
+    "after":       ["embedding", "metasrc", "metasrc_acoustid", "metasrc_coverart",
+                    "metasrc_musicbrainz_detail", "rating", "reorganize", "tagging",
+                    "task_pipeline"],
     "pip":         ["librosa"],
     "pip_optional": ["scikit-learn:sklearn", "soundfile"],   # soundfile: the radio's segment clips
     "assets":      ["music.js", "music_lyrics.js", "music_editors.js"],

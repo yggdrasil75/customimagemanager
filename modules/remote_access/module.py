@@ -54,7 +54,7 @@ from . import link
 MANIFEST = {
     "id":          "remote_access",
     "name":        "Remote access",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Reach this server from paired phones anywhere, without port forwarding. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -405,7 +405,7 @@ def register(host):
 
     host.on("info.sections", lambda **_: {"id": "remote_access", "title": tr("info.title"),
                                           "description": tr("info.description"),
-                                          "rows": status_rows()[0]})
+                                          "rows": status_rows()[0], "feature": "settings.modules"})
 
     def api_status():
         rows, st = status_rows()

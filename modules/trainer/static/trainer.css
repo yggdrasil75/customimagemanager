@@ -22,7 +22,16 @@
 .tr-vrow:hover      { background:#1f2937; }
 .tr-vrow.tr-current { outline:2px solid var(--cim-accent-400, #60a5fa); }
 .tr-vthumb { width:44px; height:44px; object-fit:cover; border-radius:.2rem; flex-shrink:0; }
-.tr-chip   { font-size:.6rem; padding:0 .3rem; border-radius:.6rem; }
+.tr-chip   { font-size:.6rem; padding:0 .3rem; border-radius:.6rem;
+             color:var(--tr-tone); background:color-mix(in srgb, var(--tr-tone) 13%, transparent); }
+/* a validation chip's verdict tone: the overlay tone its boxes are drawn in */
+.tr-tone-accent  { --tr-tone:var(--cim-overlay-accent); }
+.tr-tone-accent2 { --tr-tone:var(--cim-overlay-accent2); }
+.tr-tone-accent3 { --tr-tone:var(--cim-overlay-accent3); }
+.tr-tone-ok      { --tr-tone:var(--cim-overlay-ok); }
+.tr-tone-warn    { --tr-tone:var(--cim-overlay-warn); }
+.tr-tone-danger  { --tr-tone:var(--cim-overlay-danger); }
+.tr-tone-muted   { --tr-tone:var(--cim-overlay-muted); }
 
 /* Flow layout for the trainer controls: fields wrap and grow, so a wide (bottom-
    docked) controls pane shows many columns while a narrow (right-docked) one

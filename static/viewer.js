@@ -1,54 +1,370 @@
-const _maskPathCache = new Map();
-function maskPath2D(d, dw, dh) {
-  if (!d) return null;
-  const key = d + '|' + Math.round(dw) + 'x' + Math.round(dh);
-  const hit = _maskPathCache.get(key);
-  if (hit !== undefined) return hit;
-  let path = null;
-  try {
-    path = new Path2D();
-    const toks = d.match(/[MLCZz]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) || [];
-    let i = 0;
-    const num = () => parseFloat(toks[i++]);
-    while (i < toks.length) {
-      const c = toks[i++];
-      if (c === 'M') { path.moveTo(num() * dw, num() * dh); }
-      else if (c === 'L') { path.lineTo(num() * dw, num() * dh); }
-      else if (c === 'C') {
-        const x1 = num() * dw, y1 = num() * dh, x2 = num() * dw, y2 = num() * dh,
-              x = num() * dw, y = num() * dh;
-        path.bezierCurveTo(x1, y1, x2, y2, x, y);
-      } else if (c === 'Z' || c === 'z') { path.closePath(); }
-      // stray number without a command: skip it
-    }
-  } catch (e) { path = null; }
-  if (_maskPathCache.size > 200) _maskPathCache.clear();  // bound the cache
-  _maskPathCache.set(key, path);
-  return path;
-}
-
-/** @brief Pick which of the three stored scan variants to draw. Centerline is the
- *  balanced default; fall back to whichever exists.
+/** @file
+ *  @brief The viewers (makeViewer: the main canvas, the review viewer) and the core image
+ *  overlay: the draw items modules' overlay providers return (modules/overlay_kit.py has
+ *  the format) asked from /api/overlay with the state a viewer holds, and drawn here on
+ *  any 2D canvas. Colors are the theme's: the --cim-overlay-<tone> CSS variables.
  */
-function maskD(b) {
-  const m = b && b.mask_svg;
-  if (!m) return '';
-  return m.centerline || m.overscan || m.underscan || '';
-}
-function _isHighlightBox(b){
-  const h = (typeof highlightRegionBox!=='undefined') ? highlightRegionBox : null;
-  if(!h) return false;
-  return Math.abs(b.cx-h.cx)<0.01 && Math.abs(b.cy-h.cy)<0.01
-      && Math.abs(b.w -h.w )<0.02 && Math.abs(b.h -h.h )<0.02;
+
+/** @property OVERLAY_TONES Each tone's color while the theme sets no --cim-overlay-<tone>. */
+const OVERLAY_TONES = { accent: '#3b82f6', accent2: '#6366f1', accent3: '#0ea5e9', ok: '#22c55e',
+  warn: '#f59e0b', danger: '#ef4444', muted: '#9ca3af', selected: '#10b981', ink: '#ffffff',
+  ink_dark: '#000000' };
+/** @property OVERLAY_LINES Stroke width of each weight class, in screen pixels. */
+const OVERLAY_LINES = { none: 0, thin: 1, normal: 1.5, thick: 3, heavy: 4 };
+const OVERLAY_DASHES = { solid: [], dashed: [5, 4], dotted: [2, 3] };
+/** @property OVERLAY_HIGHLIGHT A highlighted item's tone, fill factor and line classes
+ *  (overlay_kit.HIGHLIGHT). */
+const OVERLAY_HIGHLIGHT = { tone: 'selected', fill: 1.6,
+  line: { none: 'none', thin: 'normal', normal: 'thick', thick: 'heavy', heavy: 'heavy' } };
+/** @property OVERLAY_DEBOUNCE_MS How long a viewer's state must hold before it is posted. */
+const OVERLAY_DEBOUNCE_MS = 40;
+
+/** @brief The overlay tones' colors under element `el` (the active theme's
+ *  --cim-overlay-<tone> variables, OVERLAY_TONES where it sets none). */
+function overlayColors(el) {
+  let cs = null;
+  try { cs = el && el.nodeType === 1 ? window.getComputedStyle(el) : null; } catch (e) { cs = null; }
+  const out = {};
+  for (const k in OVERLAY_TONES) {
+    const v = cs ? String(cs.getPropertyValue('--cim-overlay-' + k.replace('_', '-')) || '').trim() : '';
+    out[k] = v || OVERLAY_TONES[k];
+  }
+  return out;
 }
 
-function regionAtCanvas(px,py){
-  for(let i=currentRegions.length-1;i>=0;i--){
-    const b=currentRegions[i];
-    const x=(b.cx-b.w/2)*canvas.width, y=(b.cy-b.h/2)*canvas.height;
-    if(px>=x&&px<=x+b.w*canvas.width&&py>=y&&py<=y+b.h*canvas.height) return i;
+const _pathCache = new Map();
+/** @brief SVG path data as absolute commands: [['M', x, y] | ['L', x, y] |
+ *  ['C', x1, y1, x2, y2, x, y] | ['Q', x1, y1, x, y] | ['Z']] (M L H V C Q Z, lower case
+ *  relative; numbers after a command repeat it). Cached by `d`. */
+function overlayPath(d) {
+  const hit = _pathCache.get(d);
+  if (hit) return hit;
+  const toks = String(d || '').match(/[MmLlHhVvCcQqZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g) || [];
+  const ops = [];
+  let i = 0, cmd = '', x = 0, y = 0, sx = 0, sy = 0;
+  const isNum = t => t !== undefined && !/^[A-Za-z]$/.test(t);
+  const n = () => parseFloat(toks[i++]);
+  while (i < toks.length) {
+    if (!isNum(toks[i])) cmd = toks[i++];
+    else if (!cmd) { i++; continue; }
+    const rel = cmd === cmd.toLowerCase(), C = cmd.toUpperCase();
+    const ox = rel ? x : 0, oy = rel ? y : 0;
+    if (C === 'Z') { ops.push(['Z']); x = sx; y = sy; cmd = ''; continue; }
+    const need = { M: 2, L: 2, H: 1, V: 1, C: 6, Q: 4 }[C];
+    if (!need || !toks.slice(i, i + need).every(isNum) || i + need > toks.length) { i++; continue; }
+    if (C === 'M') { x = ox + n(); y = oy + n(); sx = x; sy = y; ops.push(['M', x, y]); cmd = rel ? 'l' : 'L'; }
+    else if (C === 'L') { x = ox + n(); y = oy + n(); ops.push(['L', x, y]); }
+    else if (C === 'H') { x = ox + n(); ops.push(['L', x, y]); }
+    else if (C === 'V') { y = oy + n(); ops.push(['L', x, y]); }
+    else if (C === 'C') {
+      const a = [ox + n(), oy + n(), ox + n(), oy + n(), ox + n(), oy + n()];
+      x = a[4]; y = a[5]; ops.push(['C', ...a]);
+    } else if (C === 'Q') {
+      const a = [ox + n(), oy + n(), ox + n(), oy + n()];
+      x = a[2]; y = a[3]; ops.push(['Q', ...a]);
+    }
   }
-  return -1;
+  if (_pathCache.size > 300) _pathCache.clear();
+  _pathCache.set(d, ops);
+  return ops;
+}
+
+/** @brief An item's bounds [x, y, w, h] in 0..1 of the picture (where its badge goes and
+ *  what a hit test covers); null when it has none. */
+function overlayBounds(it) {
+  if (it.box && it.shape !== 'path') return it.box;
+  let pts = it.points;
+  if (it.shape === 'point') { const a = it.at; return [a[0], a[1], 0, 0]; }
+  if (it.shape === 'text') return [it.at[0], it.at[1], 0, 0];
+  if (it.shape === 'path') {
+    if (it.box) return it.box;
+    pts = [];
+    for (const op of overlayPath(it.d)) for (let k = 1; k < op.length; k += 2) pts.push([op[k], op[k + 1]]);
+  }
+  if (!pts || !pts.length) return null;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  return [x0, y0, Math.max(...xs) - x0, Math.max(...ys) - y0];
+}
+
+/** @brief Trace an item's outline on context `c` as the current path (dw x dh pixels). */
+function overlayTrace(c, it, dw, dh, z) {
+  const P = (x, y) => [x * dw, y * dh];
+  c.beginPath();
+  if (it.shape === 'rect') { const [x, y, w, h] = it.box; c.rect(x * dw, y * dh, w * dw, h * dh); }
+  else if (it.shape === 'ellipse') {
+    const [x, y, w, h] = it.box;
+    c.ellipse((x + w / 2) * dw, (y + h / 2) * dh, Math.abs(w * dw / 2), Math.abs(h * dh / 2), 0, 0, Math.PI * 2);
+  } else if (it.shape === 'polygon' || it.shape === 'polyline') {
+    it.points.forEach((p, i) => (i ? c.lineTo(...P(p[0], p[1])) : c.moveTo(...P(p[0], p[1]))));
+    if (it.shape === 'polygon') c.closePath();
+  } else if (it.shape === 'point') {
+    c.arc(it.at[0] * dw, it.at[1] * dh, it.radius / z, 0, Math.PI * 2);
+  } else if (it.shape === 'path') {
+    const b = it.box || [0, 0, 1, 1];
+    const M = (x, y) => [(b[0] + x * b[2]) * dw, (b[1] + y * b[3]) * dh];
+    for (const op of overlayPath(it.d)) {
+      if (op[0] === 'M') c.moveTo(...M(op[1], op[2]));
+      else if (op[0] === 'L') c.lineTo(...M(op[1], op[2]));
+      else if (op[0] === 'C') c.bezierCurveTo(...M(op[1], op[2]), ...M(op[3], op[4]), ...M(op[5], op[6]));
+      else if (op[0] === 'Q') c.quadraticCurveTo(...M(op[1], op[2]), ...M(op[3], op[4]));
+      else c.closePath();
+    }
+  }
+}
+
+const _overlayImages = new Map();
+/** @brief Draw a draw list (overlay items in z-order) on a 2D context whose image space is
+ *  dw x dh pixels; at zoom z line widths, dashes, radii and text are divided by z so
+ *  they keep their screen size.
+ *  @param opts  {masks: false hides "mask" items (the Masks toggle), redraw: called when
+ *               an image item's picture arrives, highlight: [{region} | {provider?, hit}]
+ *               the hovered / selected items, drawn as OVERLAY_HIGHLIGHT says}. Providers
+ *               in cimOverlay.hidden are skipped.
+ */
+function drawOverlay(c, items, dw, dh, z, opts) {
+  z = z || 1; opts = opts || {};
+  const col = overlayColors(c.canvas);
+  for (const raw of items || []) {
+    if (window.cimOverlay.hidden.has(raw.provider) || (raw.group === 'mask' && opts.masks === false)) continue;
+    const it = overlayStyled(raw, opts.highlight);
+    const alpha = it.opacity == null ? 1 : it.opacity;
+    c.save();
+    if (it.shape === 'text' || (it.shape === 'glyph')) {
+      const size = it.shape === 'text' ? it.size / z : it.box[3] * dh;
+      c.font = `${size}px sans-serif`; c.globalAlpha = alpha; c.fillStyle = col[it.tone];
+      const s = it.shape === 'text' ? it.text : it.glyph;
+      const x = it.shape === 'text' ? it.at[0] * dw : (it.box[0] + it.box[2] / 2) * dw - c.measureText(s).width / 2;
+      const y = (it.shape === 'text' ? it.at[1] * dh : it.box[1] * dh) + size * 0.85;
+      c.fillText(s, x, y);
+    } else if (it.shape === 'image') {
+      let img = _overlayImages.get(it.src);
+      if (!img) { img = new Image(); img.onload = () => opts.redraw && opts.redraw(); img.src = it.src; _overlayImages.set(it.src, img); }
+      if (img.complete && img.naturalWidth) {
+        c.globalAlpha = alpha;
+        const [x, y, w, h] = it.box; c.drawImage(img, x * dw, y * dh, w * dw, h * dh);
+      }
+    } else {
+      overlayTrace(c, it, dw, dh, z);
+      if (it.fill > 0) { c.globalAlpha = alpha * it.fill; c.fillStyle = col[it.fill_tone || it.tone]; c.fill(it.fill_rule || 'nonzero'); }
+      const lw = OVERLAY_LINES[it.line] == null ? 1.5 : OVERLAY_LINES[it.line];
+      if (lw > 0 && it.shape !== 'point') {
+        c.globalAlpha = alpha; c.strokeStyle = col[it.tone]; c.lineWidth = lw / z;
+        c.setLineDash((OVERLAY_DASHES[it.dash] || []).map(v => v / z)); c.stroke(); c.setLineDash([]);
+      }
+    }
+    c.restore();
+    if (it.label || it.caption) overlayBadge(c, it, col, dw, dh, z);
+  }
+}
+
+/** @brief An item's number badge (label, inside its top-left corner or above it) and its
+ *  caption (a tab above), in its tone with `ink` text. */
+function overlayBadge(c, it, col, dw, dh, z) {
+  const b = overlayBounds(it);
+  if (!b) return;
+  const x = b[0] * dw, y = b[1] * dh;
+  c.save();
+  c.font = `${12 / z}px sans-serif`;
+  if (it.label) {
+    const above = it.label_at === 'above';
+    const w = c.measureText(it.label).width + 6 / z;
+    c.fillStyle = col[it.tone]; c.fillRect(x, above ? Math.max(0, y - 15 / z) : y, w, 14 / z);
+    c.fillStyle = col[it.ink || 'ink']; c.fillText(it.label, x + 3 / z, above ? Math.max(10 / z, y - 4 / z) : y + 11 / z);
+  }
+  if (it.caption) {
+    const w = c.measureText(it.caption).width + 8 / z;
+    c.fillStyle = col[it.tone]; c.fillRect(x, Math.max(0, y - 18 / z), w, 18 / z);
+    c.fillStyle = col[it.ink || 'ink']; c.fillText(it.caption, x + 4 / z, Math.max(13 / z, y - 5 / z));
+  }
+  c.restore();
+}
+
+/** @brief Does highlight entry `h` name item `it`? {region} names every item standing for
+ *  that region, {provider?, hit} the items with that hit id (of that provider). */
+function overlayNames(h, it) {
+  if (!h) return false;
+  if (h.region != null) return it.region === h.region;
+  return h.hit != null && it.hit === h.hit && (!h.provider || it.provider === h.provider);
+}
+
+/** @brief Item `it` as drawn while highlighted (OVERLAY_HIGHLIGHT), or `it` itself when no
+ *  entry of `highlight` names it. */
+function overlayStyled(it, highlight) {
+  if (!highlight || !highlight.length || !highlight.some(h => overlayNames(h, it))) return it;
+  const H = OVERLAY_HIGHLIGHT;
+  return Object.assign({}, it, { tone: H.tone, line: H.line[it.line] || 'thick',
+    fill: Math.min(1, (it.fill || 0) * H.fill), caption: it.caption || it.hover || '' });
+}
+
+/** @brief The item with a hit id under (x, y), 0..1 of the picture: the one with the
+ *  smallest bounds (a box inside another stays reachable), the topmost of equals.
+ *  @return {provider, hit, region}, or null. */
+function overlayHitAt(items, x, y) {
+  let best = null, area = Infinity;
+  for (let i = (items || []).length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.hit == null || window.cimOverlay.hidden.has(it.provider)) continue;
+    const b = overlayBounds(it);
+    if (!b || x < b[0] || x > b[0] + b[2] || y < b[1] || y > b[1] + b[3]) continue;
+    if (b[2] * b[3] < area) { area = b[2] * b[3]; best = it; }
+  }
+  return best ? { provider: best.provider, hit: best.hit, region: best.region } : null;
+}
+
+// Requests by body, shared by every viewer that asks for the same state (the main viewer
+// and the popout), and what each viewer (by key) shows.
+const _overlayReqs = new Map();
+const _overlayViews = {};
+let _overlayPending = null;
+let _overlayProviders = [];
+
+/** @brief Send request `req` (GET for a file's saved state, else POST) and hand its reply
+ *  to every viewer still showing that state. */
+function _overlaySend(svc, req) {
+  _overlayPending = _overlayPending === req ? null : _overlayPending;
+  req.sent = true;
+  const p = req.saved
+    ? fetch(svc.url + '/' + encodeURIComponent(req.filename).replace(/%2F/g, '/'))
+    : fetch(svc.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: req.body });
+  p.then(r => r.json()).then(d => {
+    req.done = true;
+    req.items = (d && d.success && d[svc.items || 'items']) || [];
+    if (d && d.success && Array.isArray(d.providers)) overlaySetProviders(d.providers);
+    for (const key in _overlayViews) {
+      const v = _overlayViews[key];
+      if (v.body !== req.body) continue;
+      v.items = req.items; v.fresh = true;
+      if (v.redraw) v.redraw(v.items);
+    }
+  }).catch(() => { _overlayReqs.delete(req.body); });
+}
+
+/** @brief The draw list for what viewer `key` shows: the reply for its file and context,
+ *  asked once per distinct state and shared by every viewer asking the same (a file's
+ *  saved state at once with GET, a live one posted after OVERLAY_DEBOUNCE_MS). Hover and
+ *  selection are not part of the state: drawOverlay's `highlight` draws them. [] while no
+ *  module offers the "overlay" client service; a new file drops the old list.
+ *  @param context  {regions?, pinned?, decisions?, ...}: what the providers draw from;
+ *                  empty (or null) asks for the file's saved state.
+ *  @param redraw   called with the list when a new one arrives. */
+function overlayList(key, filename, context, redraw) {
+  const svc = clientService('overlay');
+  if (!svc || !svc.url) return [];
+  filename = filename || null;
+  const ctx = context || {};
+  const body = JSON.stringify({ filename, context: ctx });
+  const v = _overlayViews[key] || (_overlayViews[key] = { body: null, file: undefined, items: [], fresh: false });
+  v.redraw = redraw;
+  if (v.file !== filename) {
+    if (v.file) overlayForget(v.file);
+    v.file = filename; v.items = []; v.fresh = false;
+  }
+  if (v.body === body) return v.items;
+  v.body = body; v.fresh = false;
+  let req = _overlayReqs.get(body);
+  if (!req) {
+    req = { body, filename, saved: !!filename && !Object.keys(ctx).length, items: [], done: false, sent: false };
+    _overlayReqs.set(body, req);
+    while (_overlayReqs.size > 12) _overlayReqs.delete(_overlayReqs.keys().next().value);
+    if (req.saved) _overlaySend(svc, req);
+    else {
+      // a newer live state replaces one not sent yet (edits in quick succession)
+      if (_overlayPending && !_overlayPending.sent) {
+        clearTimeout(_overlayPending.timer); _overlayReqs.delete(_overlayPending.body);
+      }
+      _overlayPending = req;
+      req.timer = setTimeout(() => _overlaySend(svc, req), OVERLAY_DEBOUNCE_MS);
+    }
+  } else if (req.done) {
+    v.items = req.items; v.fresh = true;
+  }
+  return v.items;
+}
+
+/** @brief Drop every remembered reply about `filename` (its saved state may have changed:
+ *  the file is opened again), so the next ask goes to the server. */
+function overlayForget(filename) {
+  for (const [body, req] of _overlayReqs) if (req.filename === filename && req.sent) _overlayReqs.delete(body);
+  for (const key in _overlayViews) if (_overlayViews[key].file === filename) _overlayViews[key].body = null;
+}
+
+/** @brief The last draw list a viewer (`key`) received, without asking again. */
+function overlayLast(key) { return (_overlayViews[key] || {}).items || []; }
+
+/** @brief The region index of the item under (x, y), 0..1 of the picture, in viewer
+ *  `key`'s draw list; -1 when there is none or the list is not yet the one for what the
+ *  viewer holds (an edit is on its way), so a click never acts on a stale index. */
+function overlayRegionAt(key, x, y) {
+  const v = _overlayViews[key];
+  if (!v || !v.fresh) return -1;
+  const h = overlayHitAt(v.items, x, y);
+  return h && h.region != null ? h.region : -1;
+}
+
+/** @brief The tone of the item standing for region `index` in a draw list (the editor's
+ *  region list dots), "accent" when none does. */
+function overlayRegionTone(items, index) {
+  const it = (items || []).find(x => x.region === index && x.group !== 'mask');
+  return it ? it.tone : 'accent';
+}
+
+/** @brief Remember the overlay providers a reply listed ({name, label, layer}) and draw
+ *  the layer toggles: a checkbox per provider in every [data-overlay-layers] element
+ *  while more than one provider draws. */
+function overlaySetProviders(list) {
+  const sig = p => p.map(x => x.name + '\u0000' + x.label).join('\u0001');
+  if (sig(list) === sig(_overlayProviders)) return;
+  _overlayProviders = list.slice();
+  overlayRenderLayers();
+}
+
+function overlayRenderLayers() {
+  const many = _overlayProviders.length > 1;
+  document.querySelectorAll('[data-overlay-layers]').forEach(el => {
+    el.classList.toggle('hidden', !many);
+    el.title = _t('viewer.layers_title');
+    el.innerHTML = !many ? '' : _overlayProviders.map(p => `<label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer">
+      <input type="checkbox" class="accent-blue-500" data-overlay-layer="${_esc(p.name)}" ${window.cimOverlay.hidden.has(p.name) ? '' : 'checked'}>
+      ${_esc(p.label)}</label>`).join('');
+    el.querySelectorAll('[data-overlay-layer]').forEach(cb =>
+      cb.addEventListener('change', () => window.cimOverlay.toggle(cb.dataset.overlayLayer, cb.checked)));
+  });
+}
+
+window.cimOverlay = window.cimOverlay || { hidden: new Set() };
+Object.assign(window.cimOverlay, {
+  draw: drawOverlay, list: overlayList, hitAt: overlayHitAt, regionAt: overlayRegionAt, colors: overlayColors,
+  regionTone: overlayRegionTone, forget: overlayForget,
+  /** @brief The overlay providers the last reply listed: [{name, label, layer}]. */
+  providers() { return _overlayProviders.slice(); },
+  /** @brief Show or hide one provider's items in every viewer (a layer toggle); the
+   *  viewers redraw and every toggle follows. */
+  toggle(name, on) {
+    if (on) this.hidden.delete(name); else this.hidden.add(name);
+    document.querySelectorAll('[data-overlay-layer]').forEach(cb => {
+      if (cb.dataset.overlayLayer === name) cb.checked = !!on; });
+    for (const key in _overlayViews) if (_overlayViews[key].redraw) _overlayViews[key].redraw(_overlayViews[key].items);
+  },
+});
+
+/** @brief What the main viewer and the popout ask the overlay for (the same, so they share
+ *  one request): the regions once they differ from the file's saved ones (until then the
+ *  file's saved state, asked at once when a file opens) and the pinned box. */
+function mainOverlayContext() {
+  const ctx = {};
+  if (currentRegionsFile === window.currentFile && JSON.stringify(currentRegions) !== currentRegionsSaved)
+    ctx.regions = currentRegions;
+  if (highlightRegionBox) ctx.pinned = highlightRegionBox;
+  return ctx;
+}
+
+/** @brief The main viewer's and the popout's highlight: the active region and a hovered
+ *  item of another provider (one standing for no region). */
+function mainOverlayHighlight() {
+  const out = activeRegionIdx >= 0 ? [{ region: activeRegionIdx }] : [];
+  if (window.cimOverlay.hover) out.push(window.cimOverlay.hover);
+  return out;
 }
 
 function makeViewer(prefix, opts) {
@@ -84,7 +400,6 @@ function makeViewer(prefix, opts) {
     const t = P('toggle_regions');
     return t ? t.checked : true;    // review viewer has no toggle -> always on
   }
-  function activeIdx() { return isMain ? activeRegionIdx : -1; }
 
   /** @brief -- image canvas draw -- */
   function drawCanvas() {
@@ -97,62 +412,14 @@ function makeViewer(prefix, opts) {
     canvas.style.left = `${(pw - dw) / 2}px`; canvas.style.top = `${(ph - dh) / 2}px`;
     ctx.clearRect(0, 0, dw, dh); ctx.drawImage(imgObj, 0, 0, dw, dh);
     if (regionsVisible()) {
-      ctx.font = '12px sans-serif';
-      regionsFor().forEach((b, idx) => {
-        const x = (b.cx - b.w / 2) * dw, y = (b.cy - b.h / 2) * dh, w = b.w * dw, h = b.h * dh;
-        let col, conf = (b.confirmed !== false), active = (idx === activeIdx());
-        const pinned = isMain && _isHighlightBox(b);
-        const dbg = !!b.debug;   // model output stored by trainer validation
-        if (isMain) {
-          col = dbg ? '#9CA3AF' : pinned ? '#10B981' : (conf ? '#3B82F6' : '#F59E0B');
-        } else {
-          // review: colour by decision
-          const dec = self.decisions[idx];
-          col = dec === 'deny' ? '#ef4444' : dec === 'accept' ? '#22c55e'
-              : dec === 'keep' ? '#3b82f6' : '#f59e0b';
-        }
-        ctx.strokeStyle = col; ctx.lineWidth = pinned ? 4 : (active ? 3 : 1.5);
-        // Fine segmentation mask (if present and Masks toggle is on): translucent
-        // fill + solid outline in the region colour, under the box/label.
-        const masksOn = (function(){ const t = P('toggle_masks'); return !t || t.checked; })();
-        if (masksOn) {
-          const md = maskD(b);
-          if (md) {
-            const mp = maskPath2D(md, dw, dh);
-            if (mp) {
-              ctx.save();
-              ctx.globalAlpha = active ? 0.35 : 0.22;
-              ctx.fillStyle = col; ctx.fill(mp, 'evenodd');
-              ctx.globalAlpha = 1; ctx.lineWidth = active ? 2.5 : 1.5;
-              ctx.strokeStyle = col; ctx.stroke(mp);
-              ctx.restore();
-            }
-          }
-        }
-        ctx.setLineDash(conf || !isMain ? (isMain ? [] : []) : [5, 4]);
-        if (isMain && !conf) ctx.setLineDash([5, 4]);
-        if (dbg) ctx.setLineDash([2, 3]);
-        ctx.strokeRect(x, y, w, h); ctx.setLineDash([]);
-        const num = isMain ? (String(idx + 1) + (dbg ? 'D' : conf ? '' : '?'))
-                           : `${idx + 1} ${b.class_name || ''}`.trim();
-        const nbw = ctx.measureText(num).width + 6;
-        ctx.fillStyle = col; ctx.fillRect(x, Math.max(0, y - (isMain ? 0 : 15)), nbw, 14);
-        ctx.fillStyle = isMain ? '#fff' : '#000';
-        ctx.fillText(num, x + 3, isMain ? y + 11 : Math.max(10, y - 4));
-        if (isMain && active) {
-          const label = b.class_name + (conf ? '' : ' (?)');
-          const lw = ctx.measureText(label).width + 8;
-          ctx.fillStyle = col; ctx.fillRect(x, y - 18, lw, 18);
-          ctx.fillStyle = '#fff'; ctx.fillText(label, x + 4, y - 5);
-        } else if (pinned) {
-          // Persistent marker so the pinned face is findable without hovering -
-          // in a crowd of blurry boxes this is the one you clicked from People.
-          const label = '\u25B6 ' + _t('viewer.this_one');
-          const lw = ctx.measureText(label).width + 8;
-          ctx.fillStyle = col; ctx.fillRect(x, Math.max(0, y - 18), lw, 18);
-          ctx.fillStyle = '#fff'; ctx.fillText(label, x + 4, Math.max(13, y - 5));
-        }
+      const masksOn = (function(){ const t = P('toggle_masks'); return !t || t.checked; })();
+      const context = isMain ? mainOverlayContext() : { regions: regionsFor(), decisions: self.decisions };
+      const items = overlayList(prefix || 'main', isMain ? window.currentFile : null, context, () => {
+        drawCanvas();
+        if (isMain && typeof paintRegionDots === 'function') paintRegionDots();
       });
+      drawOverlay(ctx, items, dw, dh, 1,
+        { masks: masksOn, redraw: drawCanvas, highlight: isMain ? mainOverlayHighlight() : [] });
     }
     if (isMain) {
       runCanvasOverlays(ctx, dw, dh, 1);
@@ -188,6 +455,7 @@ function makeViewer(prefix, opts) {
   if (isMain && canvas) {
     const boxesEditable = () =>
       !window.CIMFeatures || window.CIMFeatures.canWrite('annot.boxes');
+    const regionAt = e => overlayRegionAt('main', e.offsetX / canvas.width, e.offsetY / canvas.height);
     canvas.addEventListener('mousedown', e => {
       if (!window.currentFile) return;
       if (!boxesEditable()) return;   // read-only: no create/confirm/edit via canvas
@@ -195,31 +463,28 @@ function makeViewer(prefix, opts) {
       else if (e.button === 1) {
         e.preventDefault();
         if (!regionsVisible()) return;
-        for (let i = currentRegions.length - 1; i >= 0; i--) {
-          const b = currentRegions[i];
-          const px = (b.cx - b.w / 2) * canvas.width, py = (b.cy - b.h / 2) * canvas.height;
-          if (e.offsetX >= px && e.offsetX <= px + b.w * canvas.width &&
-              e.offsetY >= py && e.offsetY <= py + b.h * canvas.height) {
-            if (b.confirmed === false) { b.confirmed = true; drawCanvas(); triggerAutosave(); }
-            else {
-              _suppressPaste = true; setTimeout(() => _suppressPaste = false, 400);
-              editingBoxIdx = i;
-              P('modal_region_name') && (document.getElementById('modal_region_name').value = b.class_name);
-              document.getElementById('modal_region_name').value = b.class_name;
-              document.getElementById('region_modal').classList.remove('hidden');
-              setTimeout(() => document.getElementById('modal_region_name').focus(), 80);
-            }
-            break;
-          }
+        const i = regionAt(e), b = currentRegions[i];
+        if (!b) return;
+        if (b.confirmed === false) { b.confirmed = true; drawCanvas(); triggerAutosave(); }
+        else {
+          _suppressPaste = true; setTimeout(() => _suppressPaste = false, 400);
+          editingBoxIdx = i;
+          document.getElementById('modal_region_name').value = b.class_name;
+          document.getElementById('region_modal').classList.remove('hidden');
+          setTimeout(() => document.getElementById('modal_region_name').focus(), 80);
         }
       }
     });
     canvas.addEventListener('mousemove', e => {
       if (drawing) { curX = e.offsetX; curY = e.offsetY; drawCanvas(); return; }
-      if (regionsVisible()) {
-        const i = regionAtCanvas(e.offsetX, e.offsetY);
-        if (i !== activeRegionIdx) setActiveRegion(i);
-      }
+      if (!regionsVisible()) return;
+      // hover only redraws here: the draw list stays, the highlight follows the pointer
+      const h = overlayHitAt(overlayLast('main'), e.offsetX / canvas.width, e.offsetY / canvas.height);
+      const i = h && h.region != null ? h.region : -1;
+      const other = h && h.region == null ? h : null, was = window.cimOverlay.hover;
+      window.cimOverlay.hover = other;
+      if (i !== activeRegionIdx) setActiveRegion(i);
+      else if (JSON.stringify(other) !== JSON.stringify(was || null)) drawCanvas();
     });
     canvas.addEventListener('auxclick', e => { if (e.button === 1) e.preventDefault(); });
     canvas.addEventListener('mouseup', e => {
@@ -238,14 +503,8 @@ function makeViewer(prefix, opts) {
     canvas.addEventListener('contextmenu', e => {
       e.preventDefault(); if (!window.currentFile || !regionsVisible()) return;
       if (!boxesEditable()) return;   // read-only: no delete-box via right-click
-      for (let i = currentRegions.length - 1; i >= 0; i--) {
-        const b = currentRegions[i];
-        const px = (b.cx - b.w / 2) * canvas.width, py = (b.cy - b.h / 2) * canvas.height;
-        if (e.offsetX >= px && e.offsetX <= px + b.w * canvas.width &&
-            e.offsetY >= py && e.offsetY <= py + b.h * canvas.height) {
-          currentRegions.splice(i, 1); drawCanvas(); triggerAutosave(); break;
-        }
-      }
+      const i = regionAt(e);
+      if (i >= 0 && currentRegions[i]) { currentRegions.splice(i, 1); drawCanvas(); triggerAutosave(); }
     });
   }
 

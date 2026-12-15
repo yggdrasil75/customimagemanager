@@ -33,11 +33,9 @@
   function canRead(feats, key) { return levelOf(feats, key) >= 1; }
   function canWrite(feats, key) { return levelOf(feats, key) >= 2; }
 
-  // Back-compat shim: featureAllowed now means "can read/see". Old ".edit"
-  // keys map to a WRITE check on their base feature.
-  const EDIT_KEY_BASE = { 'tab.albums.edit': 'tab.albums' };
+  // featureAllowed means "can read/see"; a control that edits gates on WRITE with
+  // data-write-gate (below) or canWrite.
   function featureAllowed(feats, key) {
-    if (key in EDIT_KEY_BASE) return canWrite(feats, EDIT_KEY_BASE[key]);
     return canRead(feats, key);
   }
 

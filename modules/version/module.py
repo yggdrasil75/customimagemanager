@@ -26,7 +26,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "version",
     "name":        "Version & updates",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Shows the installed version and changelog, publishes the `about` "
                    "service and checks GitHub for a newer release.",
     "core":        False,
@@ -326,7 +326,7 @@ def register(host):
             rows.append({"label": tr("info.latest_release"), "value": tr("info.not_checked")})
         rows.append({"label": tr("info.last_checked"), "value": p["checked_at"] or tr("info.never")})
         rows.append({"label": tr("info.changelog"), "value": tr("info.n_releases", n=len(parse_changelog(read_changelog())))})
-        return {"id": "about", "title": tr("info.about"), "rows": rows}
+        return {"id": "about", "title": tr("info.about"), "rows": rows, "feature": FEATURE}
     host.on("info.sections", _info_section)
 
     # -- the `about` service --------------------------------------------------------

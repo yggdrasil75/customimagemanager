@@ -102,27 +102,9 @@
         </div>
       </div>
 
-      <!-- album-mode banner: shown when the Albums tab scoped the grid to one album -->
-      <div id="gallery_album_bar"
-        class="hidden items-center gap-2 px-4 py-2 bg-indigo-900/40 border-b border-indigo-800 flex-shrink-0 text-xs">
-        <span class="text-indigo-200">{{ t('gallery.album') }}</span>
-        <span id="gallery_album_name" class="font-bold text-white truncate"></span>
-        <!-- description (inline edit with the pencil) and the album's own sort order (albums.js) -->
-        <span id="gallery_album_desc" class="text-indigo-100 italic truncate min-w-0" title="{{ t('gallery.album_description') }}"></span>
-        <button id="gallery_album_desc_edit" onclick="albumEditDescription()" title="{{ t('gallery.edit_the_album_description') }}"
-          data-feature="tab.albums.edit" class="text-indigo-200 hover:text-white px-1">✏</button>
-        <select id="gallery_album_sort" onchange="albumSetSort(this.value)" title="{{ t('gallery.order_of_this_album_s') }}"
-          data-feature="tab.albums.edit"
-          class="bg-gray-800 border border-gray-600 rounded px-1 py-0.5 text-xs text-white"></select>
-        <button onclick="albumRemoveSelected()" title="{{ t('gallery.remove_the_selected_images_from') }}"
-          class="ml-auto bg-red-700 hover:bg-red-600 px-2 py-1 rounded font-bold text-white whitespace-nowrap">{{ t('gallery.remove_selected') }}</button>
-        <button onclick="albumSetCoverSelected()" title="{{ t('gallery.use_the_selected_image_as') }}"
-          class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded font-bold text-white whitespace-nowrap">{{ t('gallery.set_cover') }}</button>
-        <!-- module buttons that act on the whole album (export) -->
-        <span class="contents" data-ext-area="album_tools"></span>
-        <button onclick="exitAlbumView()" title="{{ t('gallery.back_to_folder_browsing') }}"
-          class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded font-bold text-white">✕</button>
-      </div>
+      <!-- Extension region: banners over the grid from modules (a listing
+           scope's bar) via registerControlButton('gallery_banners', html). -->
+      <div data-ext-area="gallery_banners" class="contents"></div>
 
       <!-- Bulk action bar - shown only when items are selected -->
       <!-- One row of the everyday actions; everything else (AI, every module's
@@ -134,8 +116,6 @@
         <!-- Extension region: the bar's own controls from modules (bulk tag) via
              registerControlButton('bulk_primary', html). -->
         <span data-ext-area="bulk_primary" class="contents"></span>
-        <button onclick="addSelectedToAlbum()" title="{{ t('gallery.add_every_selected_image_to') }}" data-feature="tab.albums.edit"
-          class="text-xs bg-indigo-700 hover:bg-indigo-600 px-3 py-1.5 rounded font-bold whitespace-nowrap">📁 {{ t('gallery.album') }}</button>
         <button onclick="bulkDelete()" data-feature="data.delete" class="text-xs bg-red-700 hover:bg-red-600 px-3 py-1.5 rounded font-bold whitespace-nowrap">🗑
           {{ t('common.delete') }}</button>
         <button id="bulk_more_btn" onclick="toggleBulkMore()" aria-expanded="false" title="{{ t('gallery.more_actions_for_the_selection') }}"
@@ -149,7 +129,7 @@
           <div class="flex flex-col gap-2">
           <span data-ext-area="bulk_more_top" class="contents"></span>
           <div class="flex flex-wrap gap-1.5">
-            <button onclick="bulkBox()" data-feature="ai.autotag" title="{{ t('gallery.run_ai_box_detection_on') }}"
+            <button onclick="bulkBox()" data-feature="ai.autotag" data-write-gate="ai.autotag" title="{{ t('gallery.run_ai_box_detection_on') }}"
               class="text-xs bg-sky-700 hover:bg-sky-600 px-3 py-1.5 rounded font-bold">{{ t('gallery.ai_box') }}</button>
             <!-- Extension region: modules append bulk buttons here via
                  registerControlButton('gallery_bulk', html). -->
@@ -196,7 +176,7 @@
       </div>
 
       <!-- Non-grid gallery views mount here; the grid's dropzone, pager and
-           scroll are hidden while one is active. Same search / folder / album
+           scroll are hidden while one is active. Same search / folder / scope
            scope, same selection set and bulk bar. -->
       <div id="gallery_view_host" class="hidden flex-1 min-h-0 flex flex-col overflow-hidden"></div>
     </div>

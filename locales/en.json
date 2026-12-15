@@ -263,6 +263,7 @@
     "regions": "Regions",
     "masks_title": "Show segmentation masks",
     "masks": "Masks",
+    "layers_title": "Show or hide what each module draws over the picture",
     "drag_add_mid_rename_right": "Drag:Add | Mid:Rename | Right:Delete | Scroll:Zoom | Click+drag canvas:Pan",
     "keyframes": "keyframes",
     "keyframe_remove": "Remove the keyframe here",
@@ -280,8 +281,7 @@
     "tracking": "Tracking...",
     "tracking_failed": "Tracking failed.",
     "loading_frames": "Loading frames...",
-    "frames_failed": "Could not load frames.",
-    "this_one": "this one"
+    "frames_failed": "Could not load frames."
   },
   "smart_tag": {
     "smart_tag_pipeline": "Smart Tag pipeline",
@@ -289,75 +289,11 @@
     "pipeline_advanced_json": "Pipeline (advanced JSON)",
     "edit_hint": "Edit below, or switch to raw JSON."
   },
-  "albums": {
-    "filter_albums": "Filter albums...",
-    "new_album": "New album",
-    "no_albums_yet": "No albums yet",
-    "select_images_in_the_gallery": "Select files in the Gallery tab and use \"Add to album\",",
-    "or_create_an_empty_album": "or create an empty album above.",
-    "no_match": "No albums match.",
-    "images": {
-      "one": "{n} file",
-      "other": "{n} files"
-    },
-    "sort_order": "Sort order",
-    "rename": "Rename album",
-    "delete_title": "Delete album (its files are kept)",
-    "new_name": "New album name:",
-    "new_description": "Description for \"{name}\" (optional):",
-    "create_failed": "Could not create the album.",
-    "rename_prompt": "Rename album:",
-    "rename_failed": "Could not rename the album.",
-    "confirm_delete": "Delete the album \"{name}\"? Its files are kept.",
-    "delete_failed": "Could not delete the album.",
-    "select_first": "Select some files first.",
-    "existing": "Existing albums:{names}",
-    "add_which": {
-      "one": "Add this file to which album? (a new name creates one)",
-      "other": "Add {n} files to which album? (a new name creates one)"
-    },
-    "add_failed": "Could not add to the album.",
-    "added": {
-      "one": "Added 1 file to \"{name}\".",
-      "other": "Added {n} files to \"{name}\"."
-    },
-    "select_to_remove": "Select the files to remove from this album.",
-    "confirm_remove": {
-      "one": "Remove 1 file from \"{name}\"? It stays in your library.",
-      "other": "Remove {n} files from \"{name}\"? They stay in your library."
-    },
-    "remove_failed": "Could not remove from the album.",
-    "cover_select_one": "Select one file for the cover.",
-    "cover_failed": "Could not set the cover.",
-    "not_in_any": "Not in any album",
-    "open": "Open this album",
-    "remove_from": "Remove from this album",
-    "open_image_first": "Open a file first.",
-    "already_in": "This file is already in \"{name}\".",
-    "added_one": "Added to \"{name}\".",
-    "sort": {
-      "path": "Path (default)",
-      "taken": "Date taken, oldest first",
-      "taken_desc": "Date taken, newest first",
-      "added": "Added, oldest first",
-      "added_desc": "Added, newest first",
-      "path_desc": "Path, reversed",
-      "manual": "Manual (drag to reorder)"
-    },
-    "add_description": "Add a description",
-    "description": "Album description",
-    "describe_failed": "Could not save the description.",
-    "sort_failed": "Could not change the sort order.",
-    "reorder_failed": "Could not reorder the album."
-  },
   "editor": {
     "editor": "Editor",
     "move": "Move",
     "confirm_boxes_title": "Confirm all boxes",
     "confirm_all": "Confirm all",
-    "albums": "Albums",
-    "add_this_image_to_an": "Add this file to an album",
-    "add_to_album": "Add to album",
     "ai_suggests_deletion": "AI suggests deletion",
     "keep": "Keep",
     "region": "Region",
@@ -389,19 +325,12 @@
       "other": "Confirmed {n} boxes."
     },
     "no_unconfirmed": "No unconfirmed boxes.",
-    "id_on_save": "(id on save)"
+    "id_on_save": "(id on save)",
+    "nothing_to_undo": "Nothing to undo.",
+    "nothing_to_redo": "Nothing to redo."
   },
   "gallery": {
-    "gallery": "Gallery",
-    "viewing_album": "Viewing album",
-    "remove_the_selected_images_from": "Remove the selected files from this album",
-    "remove_selected_from_album": "Remove selected from album",
-    "use_the_selected_image_as": "Use the selected file as this album's cover",
-    "set_as_cover": "Set as cover",
     "all_folders": "All folders",
-    "search_hint": "Search... e.g. is:untagged, sem:red car",
-    "add_every_selected_image_to": "Add every selected file to an album",
-    "add_to_album": "Add to album",
     "run_ai_box_detection_on": "Run AI box detection on every selected image",
     "ai_box": "AI Box",
     "deselect": "Deselect",
@@ -429,13 +358,6 @@
     "view": "View",
     "grid": "Grid",
     "more": "More",
-    "album": "Album",
-    "album_description": "Album description",
-    "edit_the_album_description": "Edit the album description",
-    "order_of_this_album_s": "Order of this album's files",
-    "remove_selected": "Remove selected",
-    "set_cover": "Set cover",
-    "back_to_folder_browsing": "Back to folder browsing",
     "more_actions_for_the_selection": "More actions for the selection",
     "upload_folder_title": "Upload a folder with its subfolders",
     "select_all_title": "Select every match, on all pages",
@@ -488,7 +410,6 @@
   },
   "tabs": {
     "gallery": "Gallery",
-    "albums": "Albums",
     "review": "Review",
     "more_tabs": "More tabs",
     "more": "More"
@@ -642,12 +563,14 @@
   },
   "module_ui": {
     "select_image": "Select a file first.",
-    "open_album": "Open an album first.",
+    "select_files": "Select some files first.",
     "action": "Action",
     "action_failed": "{action} failed: {error}",
     "network_error": "Network error: {action}",
     "log": "Log",
-    "done": "Done."
+    "done": "Done.",
+    "open_scope_first": "Open one first ({scope}).",
+    "leave_scope": "Back to folder browsing"
   },
   "tags": {
     "count_region": "{n} region",
@@ -722,7 +645,8 @@
   "info": {
     "sort_help": "sort:<key> ascending, sort:-<key> descending. Keys:",
     "load_failed": "Could not load the info: {error}",
-    "empty": "Nothing to show."
+    "empty": "Nothing to show.",
+    "no_audit_entries": "No audit entries yet."
   },
   "errors": {
     "file_not_found": "File not found.",
@@ -740,16 +664,7 @@
     "raw_not_found": "raw not found",
     "raw_file_missing": "raw file missing",
     "expected_an_object": "expected an object",
-    "album_name_required": "Album name required.",
-    "an_album_with_that_name_already": "An album with that name already exists.",
-    "only_the_album_owner_can_delete": "Only the album owner can delete it.",
     "both_names_are_required": "Both names are required.",
-    "only_the_album_owner_can_rename": "Only the album owner can rename it.",
-    "album_and_files_are_required": "Album and files are required.",
-    "you_cannot_add_to_this_album": "You cannot add to this album.",
-    "you_cannot_remove_from_this_album": "You cannot remove from this album.",
-    "you_cannot_edit_this_album": "You cannot edit this album.",
-    "no_album_members_given": "No album members given.",
     "no_file_part_in_request": "No file part in request.",
     "folder_path_is_outside_media_directory": "Folder path is outside media directory.",
     "sha256_must_be_64_hex_digits": "sha256 must be 64 hex digits.",
@@ -771,7 +686,6 @@
     "invalid_path": "invalid path",
     "feature_not_permitted": "feature not permitted",
     "unsupported_image_type": "unsupported image type",
-    "no_such_album": "No such album.",
     "could_not_queue_upload": "Could not queue upload.",
     "could_not_stage_upload": "Could not stage upload.",
     "unknown_or_expired_upload_session": "Unknown or expired upload session.",
@@ -797,6 +711,7 @@
     "conversion_failed": "Conversion to {ext} failed.",
     "expected_offset": "Expected offset {received}.",
     "incomplete_upload": "Received {received} of {size} bytes.",
+    "boxes_off": "The Boxes module is off: detected boxes cannot be stored.",
     "no_detection_model": "No detection model: {error}",
     "select_all_ranked": "Select-all is not available for a ranked semantic search (sem:/~); switch it to a filter (about:) to select every match.",
     "sha256_mismatch": "The received file does not match its sha256; it was discarded, send it again.",
@@ -973,7 +888,6 @@
     "settings_vlm": "Settings: AI actions tab",
     "settings_webcomic": "Settings: Webcomics tab",
     "tab_gallery": "Gallery tab",
-    "tab_albums": "Albums tab (read=view, write=create/edit)",
     "tab_review": "Review tab (embeddings, clustering, search)",
     "tab_books": "Books tab (read=view, write=delete)",
     "tab_movies": "Movies tab (read=watch, write=reindex)",
@@ -1020,7 +934,8 @@
     "slideshow": "Slideshow (play the gallery full screen)",
     "stacks": "Stacks (read=view, write=group / merge / split)",
     "meta_png": "PNG text chunks (read=view, write=edit)",
-    "meta_audio": "Audio tags (read=view, write=edit)"
+    "meta_audio": "Audio tags (read=view, write=edit)",
+    "tab_albums": "Albums tab (read=view, write=create/edit)"
   },
   "sections": {
     "server": {
@@ -1041,5 +956,9 @@
     "restarting": "Restarting...",
     "waiting": "The server is restarting; this page reloads when it is back.",
     "gone": "The server did not come back: check its log."
+  },
+  "desktop": {
+    "loaded": "{n} of {total} loaded",
+    "plays_in_system_player": "plays in the system player"
   }
 }

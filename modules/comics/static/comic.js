@@ -208,7 +208,9 @@ async function comicRenderEditor() {
     isFolder ? _comT('source_folder') : 'ComicInfo.xml';
   const note = document.getElementById('comic_meta_note');
   note.classList.toggle('hidden', !comicState.note); note.innerText = comicState.note || '';
-  document.getElementById('comic_meta_save').disabled = !comicState.writable;
+  // a read-only user (comics.edit at read) gets the values but no editable field
+  const writable = comicState.writable && (!window.CIMFeatures || CIMFeatures.canWrite('comics.edit'));
+  document.getElementById('comic_meta_save').disabled = !writable;
   mount.innerHTML = '';
   for (const g of _comicSchema.groups) {
     // Tags come from the tagging module: absent from the values while it is off
@@ -220,7 +222,7 @@ async function comicRenderEditor() {
     sec.innerHTML = `<div class="text-[11px] font-bold text-indigo-200/80 mb-1">${_cEsc(g.title)}</div>
       <div class="grid grid-cols-2 gap-x-3 gap-y-1.5">${rows.map(f => {
         const v = _cEsc(vals[f.name] ?? '');
-        const ro = !f.writable || !comicState.writable;
+        const ro = !f.writable || !writable;
         const cls = 'w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs' + (ro ? ' opacity-60' : '');
         let input;
         if (f.dtype === 'enum') {
@@ -289,7 +291,8 @@ document.addEventListener('keydown', e => {
     document.getElementById('comic_show_empty')?.addEventListener('change', comicRenderEditor);
     if (window.registerControlButton)
       registerControlButton('gallery_tools', {label: _comT('make_comic'), onclick: 'makeComic()', id: 'btn_make_comic',
-        feature: 'comics.make', variant: 'secondary', title: _comT('make_comic_title')});
+        feature: 'comics.make', variant: 'secondary', title: _comT('make_comic_title'),
+        attrs: {'data-write-gate': 'comics.make'}});
   }
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', init);
   else init();

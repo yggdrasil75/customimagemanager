@@ -23,11 +23,12 @@ from . import build_seq as bs
 MANIFEST = {
     "id":          "dedup_train",
     "name":        "Dedup train (build shipped models)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Train the duplicate-detector CNN from this library and your dedup feedback. Off"
                    " by default.",
     "core":        False,
-    "requires":    [],
+    "requires":    ["dedup", "trainer"],
+    "after":       ["dedup_cnn", "dedup_cnn_audio", "dedup_cnn_video", "music"],
     "pip":         [],
     "assets":      ["dedup_train.js"],
     "default_enabled": False,
@@ -252,14 +253,20 @@ def register(host):
         return jsonify({"success": True, "was_running": bs.stop()})
 
     host.add_route("/api/dedup_train/seq/status", api_seq_status, feature="tab.dedup_train")
-    host.add_route("/api/dedup_train/seq/build", api_seq_build, methods=["POST"], feature="tab.dedup_train")
-    host.add_route("/api/dedup_train/seq/stop", api_seq_stop, methods=["POST"], feature="tab.dedup_train")
+    host.add_route("/api/dedup_train/seq/build", api_seq_build, methods=["POST"],
+                   feature="tab.dedup_train", level="write")
+    host.add_route("/api/dedup_train/seq/stop", api_seq_stop, methods=["POST"],
+                   feature="tab.dedup_train", level="write")
 
     host.add_route("/api/dedup_train/status", api_status, feature="tab.dedup_train")
-    host.add_route("/api/dedup_train/bench", api_bench, methods=["POST"], feature="tab.dedup_train")
-    host.add_route("/api/dedup_train/build", api_build, methods=["POST"], feature="tab.dedup_train")
-    host.add_route("/api/dedup_train/activate", api_activate, methods=["POST"], feature="tab.dedup_train")
-    host.add_route("/api/dedup_train/stop", api_stop, methods=["POST"], feature="tab.dedup_train")
+    host.add_route("/api/dedup_train/bench", api_bench, methods=["POST"],
+                   feature="tab.dedup_train", level="write")
+    host.add_route("/api/dedup_train/build", api_build, methods=["POST"],
+                   feature="tab.dedup_train", level="write")
+    host.add_route("/api/dedup_train/activate", api_activate, methods=["POST"],
+                   feature="tab.dedup_train", level="write")
+    host.add_route("/api/dedup_train/stop", api_stop, methods=["POST"],
+                   feature="tab.dedup_train", level="write")
     host.add_asset("dedup_train.js")
     host.register_left_pane("dedup_train_pane.html")
     host.logger.info("dedup_train: registered (Trainer > Dedup sub-tab + build routes)")

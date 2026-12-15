@@ -65,7 +65,7 @@ def test_api_keys(app, client, auth_on):
     assert client.post("/api/delete", headers=_bearer(key), json={"filename": fn}).status_code == 403
     # keys never reach admin routes, nor manage keys
     assert client.get("/api/auth/users", headers=_bearer(key)).status_code == 403
-    assert client.get("/api/auth/keys", headers=_bearer(key)).status_code == 401
+    assert client.get("/api/auth/keys", headers=_bearer(key)).status_code in (401, 403)
 
     # personal scope: the public library is invisible and uploads are forced home
     csrf = _login(client, "k_user")

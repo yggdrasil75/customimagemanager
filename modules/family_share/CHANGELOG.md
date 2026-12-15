@@ -1,0 +1,8 @@
+# family_share changelog
+
+## 1.0.1
+
+- Album rules and album membership of shared and received files go through the albums service; with the albums module off, album rules match nothing.
+- Descriptions and sidecars go through the metadata service without fallbacks.
+- Load order: loads after albums, model_share and tagging when enabled (none of them is required).
+- The device pairing client service is offered only to requesters who may read `settings.family_devices`, the permission its routes need.

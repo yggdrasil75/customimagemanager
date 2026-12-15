@@ -46,7 +46,8 @@ class XMPField:
         return self._one(raw)
 
     def _one(self, raw):
-        for k in (raw, _try_int(raw), str(raw)):
+        """! @brief The enum label of one raw value (the value itself when it has none)."""
+        for k in (raw, iptc_fields.try_int(raw), str(raw)):
             if k in self.values:
                 return self.values[k]
         return raw
@@ -64,13 +65,6 @@ class XMPField:
             d["values"] = {str(k): v for k, v in self.values.items()}
         return d
 
-def _try_int(v):
-    try:
-        if isinstance(v, str) and v.lower().startswith("0x"):
-            return int(v, 16)
-        return int(v)
-    except (TypeError, ValueError):
-        return v
 
 # -- acdsee: read only. Caption -> description, Keywords -> keywords, Rating -> rating;
 # DPP / RPP hold ACDSee's raw settings as XML --
@@ -1064,6 +1058,15 @@ XMP_BASIC_FIELDS = [
     XMPField("Rating",       TYPE_REAL),
 ]
 
+# The RDF syntax namespace every packet uses.
+RDF_URI = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+# Dublin Core.
+DC_URI = "http://purl.org/dc/elements/1.1/"
+# PRISM basic 3.0 (prism:PageCount is written for comics; the rest is read only).
+PRISM_URI = "http://prismstandard.org/namespaces/basic/3.0/"
+# ACDSee's region namespace (acdsee-rs:Regions).
+ACDSEE_RS_URI = "http://ns.acdsee.com/regions/1.0/"
+
 ## @brief The app's own namespace: per-file module data that has no standard home.
 CIM_NS  = "cim"
 CIM_URI = "https://github.com/yggdrasil75/customimagemanager/ns/1.0/"
@@ -1071,6 +1074,10 @@ CIM_FIELDS = [
     XMPField("Data", TYPE_STRING,
              note="JSON object {module_id: value}: per-file module data "
                   "(core.file_data / core.set_file_data). Not edited by hand."),
+    XMPField("Masks", TYPE_STRING, writable=True,
+             note="JSON list of masks kept outside the regions, [{class_name, cx, cy, w, h, "
+                  "mask_svg, polygon?, conf?}]: the `masks` field (segmentation with the boxes "
+                  "module off; boxes adopts them into regions). Not edited by hand."),
 ]
 
 XMP_NAMESPACES = [
@@ -1092,7 +1099,7 @@ XMP_NAMESPACES = [
         "acdsee-rs", "ACDSee Regions",
         "ACD Systems region/face-box metadata. Retrieval-only; converted to our "
         "MWG-RS region store on import (center-point coords map directly).",
-        uri="http://ns.acdsee.com/regions/1.0/",
+        uri=ACDSEE_RS_URI,
         fields=ACDSEE_RS_FIELDS, mapped=True,
     ),
     XMPNamespace(
@@ -1134,7 +1141,7 @@ XMP_NAMESPACES = [
         "Standard descriptive metadata. description feeds our description; "
         "subject is the flat keyword list; creator/date/language are surfaced "
         "(no columns yet to fold them into).",
-        uri="http://purl.org/dc/elements/1.1/",
+        uri=DC_URI,
         fields=DC_FIELDS, mapped=True,
     ),
     XMPNamespace(
@@ -1242,7 +1249,7 @@ XMP_NAMESPACES = [
         "genre column, Keyword copies the keywords, HasAlternative/IsAlternativeOf "
         "feed the alt_of variant links, and PageCount is bidirectional (written "
         "into a comic's cover page, read back for the page count).",
-        uri="http://prismstandard.org/namespaces/basic/3.0/",
+        uri=PRISM_URI,
         fields=PRISM_FIELDS, mapped=True,
     ),
     XMPNamespace(

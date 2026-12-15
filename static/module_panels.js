@@ -358,8 +358,9 @@
     ctx() {
       const c = Object.assign({}, this.extra);
       if (this.withFile && !("filename" in c)) { const f = this.filename || window.currentFile; if (f) c.filename = f; }
-      try { if (typeof galleryModalMode !== "undefined" && galleryModalMode === "album" && currentAlbum) c.album = c.album || currentAlbum; }
-      catch (e) { /* no album globals on this page */ }
+      // the listing scope a module set goes with it too
+      if (typeof galleryScopeArgs === "function")
+        for (const [k, v] of Object.entries(galleryScopeArgs())) if (!(k in c)) c[k] = v;
       return c;
     }
     async refresh() {
@@ -383,6 +384,9 @@
       if (this.compact) {
         // an area strip: short lines and the view's buttons, inline; hidden when it says so
         this.el.classList.toggle("hidden", !!d.hidden);
+        if (this.scopeArg && !!this.reorder !== !!d.reorder)
+          document.querySelectorAll(".gallery-item[data-filename]").forEach(t => { t.draggable = !!d.reorder; });
+        if (this.scopeArg) this.reorder = d.reorder || null;
         el.innerHTML = (d.lines || []).map(l => `<span class="text-[11px] text-gray-400 mr-1">${esc(l)}</span>`).join("")
           + (this.viewStrip ? `<span class="flex-1"></span>` : "") + rowButtons(d.actions, reg);
         el.querySelectorAll("[data-row-act]").forEach(b => b.addEventListener("click", () => this.rowAction(reg[+b.dataset.rowAct], b)));
@@ -428,6 +432,7 @@
       if (a.open) { open(a.open, Object.assign({}, this.ctx(), a.context || {})); return; }
       if (a.context && !a.url) { Object.assign(this.extra, a.context); this.refresh(); return; }
       if (a.file) { if (window.selectFile) selectFile(a.file); return; }
+      if (a.scope) { for (const [arg, v] of Object.entries(a.scope)) setScope(arg, v); return; }
       if (a.fill) {
         const f = this.forms[a.fill];
         if (f) { f.fill(a.values || {}, true); if (f.el.scrollIntoView) f.el.scrollIntoView({ block: "nearest" }); }
@@ -435,6 +440,10 @@
       }
       if (a.confirm && !confirm(a.confirm)) return;
       const body = Object.assign({}, this.ctx(), a.body || {});
+      if (a.needs === "selection") {
+        body.filenames = [...(window.selectedFiles || [])];
+        if (!body.filenames.length) { alert(T("module_ui.select_files")); return; }
+      }
       if (a.ask) { const v = await this.ask(a.ask); if (v === null) return; body[a.ask.field] = v; }
       if (el) el.disabled = true;
       const d = await call(a.url, body);
@@ -458,6 +467,9 @@
     async reply(d, form, a) {
       if (!d.success) { toast(T("module_ui.action_failed", { action: (a && a.label) || "", error: d.error || "" })); this.refresh(); return; }
       if (d.message || d.note) toast(d.message || d.note);
+      if (d.relist && window.loadGallery) loadGallery();
+      // what the action changed may show in the strips too (a file added in a dialog)
+      if (!this.compact) setTimeout(refreshStrips, 0);
       if (d.prompt) {
         const p = d.prompt;
         if (p.message) toast(p.message);
@@ -500,6 +512,7 @@
 
   // -- placements ------------------------------------------------------------------------
   const PANELS = {}, HOSTS = {}, WAITING = {};
+  const SCOPES = {};        // listing scope arg -> {value, panels: its banner's strips}
   const inst = {};
 
   /** @brief The left pane tab of a panel placed on the left. */
@@ -570,6 +583,7 @@
     else if (w.kind === "settings") placeSettings(spec, w.arg || spec.id);
     else if (w.kind === "area") placeArea(spec, w.arg);
     else if (w.kind === "view") placeViewStrip(spec, w.arg);
+    else if (w.kind === "scope") placeScope(spec, w.arg);
     // dialogs mount when opened
   }
 
@@ -599,13 +613,13 @@
 
   /** @brief Open a dialog panel; `context` (an opener's) goes with its requests. */
   /** @brief A drawer panel (place "drawer"): a side panel beside the page, not over it,
-   *  re-read when the open file or album changes; opening it again closes it. */
+   *  re-read when the open file or the listing scope changes; opening it again closes it. */
   const DRAWERS = {};
   function drawer(spec, context) {
     const had = DRAWERS[spec.id], want = Object.assign({}, context || {});
     delete want.filename;
     if (had) {
-      // the same opener closes it; another (the file's comments, the album's) switches it
+      // the same opener closes it; another (another file's or scope's) switches it
       if (JSON.stringify(had.p.extra) === JSON.stringify(want)) { had.root.remove(); delete DRAWERS[spec.id]; return null; }
       had.p.extra = want; had.p.refresh(); return had.p;
     }
@@ -647,7 +661,7 @@
   }
 
   // -- area strips: one Panel per copy of the area in the page (an area can be drawn in
-  // several places), re-read when the file or the album changes
+  // several places), re-read when the file or the listing scope changes
   const STRIPS = [];
   /** @brief Draw a panel into every copy of an area strip. */
   function placeArea(spec, area) {
@@ -657,6 +671,7 @@
     refreshStrips();
   }
   function refreshStrips() {
+    for (const sc of Object.values(SCOPES)) for (const p of sc.panels) if (sc.value) p.refresh();
     for (const spec of STRIPS) {
       document.querySelectorAll(`[data-panel-strip="${q(spec.id)}"]`).forEach(el => {
         if (!el._panel) {
@@ -695,7 +710,7 @@
   /** @brief Re-read the strips of the gallery view now showing, in the grid's scope. */
   function refreshViewStrips() {
     const cur = typeof galleryView !== "undefined" ? galleryView : "grid";
-    // the strip speaks of what the grid lists: it gets the listing's q / folder / album
+    // the strip speaks of what the grid lists: it gets the listing's q / folder / scope
     let scope = {};
     try { if (typeof galleryQuery === "function") scope = galleryQuery(); } catch (e) { /* no gallery */ }
     for (const s of VIEW_STRIPS) {
@@ -706,10 +721,106 @@
       s.p.refresh();
     }
   }
+  /** @brief The banner of listing scope `arg`: its strips, the area <arg>_tools, a close button. */
+  function placeScope(spec, arg) {
+    let sc = SCOPES[arg];
+    if (!sc) {
+      sc = SCOPES[arg] = { value: "", panels: [] };
+      if (window.registerGalleryScope)
+        registerGalleryScope({ arg, value: () => sc.value, missing: () => T("module_ui.open_scope_first", { scope: spec.title }) });
+      if (window.registerControlButton) {
+        registerControlButton("gallery_banners", `<div data-scope-bar="${esc(arg)}" class="hidden flex-wrap items-center gap-2 px-4 py-2 bg-gray-800 border-b border-gray-700 flex-shrink-0 text-xs">`
+          + `<span data-scope-strips class="contents"></span><span class="contents" data-ext-area="${esc(arg)}_tools"></span>`
+          + `<button type="button" data-scope-close class="ml-auto text-gray-400 hover:text-white px-1" title="${esc(T("module_ui.leave_scope"))}">&#10005;</button></div>`);
+        if (window.refreshControlButtons) refreshControlButtons();
+      }
+    }
+    const bar = document.querySelector(`[data-scope-bar="${q(arg)}"]`);
+    if (!bar) return;
+    const close = bar.querySelector("[data-scope-close]");
+    if (close && !close._wired) { close._wired = true; close.addEventListener("click", () => setScope(arg, "")); }
+    const el = document.createElement("span");
+    el.className = "inline-flex flex-wrap items-center gap-1";
+    el.dataset.panelStrip = spec.id;
+    bar.querySelector("[data-scope-strips]").appendChild(el);
+    const p = new Panel(spec, el);
+    p.compact = true; p.scopeArg = arg;
+    el._panel = p;
+    if (!inst[spec.id]) inst[spec.id] = p;
+    sc.panels.push(p);
+    refreshStrips();
+  }
+  /** @brief Set listing scope `arg` or leave it (""): the gallery lists it from
+   *  its first page, with no folder or search of its own; strips and drawers follow. */
+  function setScope(arg, value) {
+    const sc = SCOPES[arg] || (SCOPES[arg] = { value: "", panels: [] });
+    const was = sc.value;
+    sc.value = value || "";
+    if (sc.value) {
+      if (typeof currentFolder !== "undefined") currentFolder = "";
+      if (typeof currentSearch !== "undefined") currentSearch = "";
+      const si = document.getElementById("search_input"); if (si) si.value = "";
+      const fs = document.getElementById("folder_select"); if (fs) fs.value = "";
+      if (window.setPane) setPane("gallery");
+    }
+    const bar = document.querySelector(`[data-scope-bar="${q(arg)}"]`);
+    if (bar) { bar.classList.toggle("hidden", !sc.value); bar.classList.toggle("flex", !!sc.value); }
+    const fp = document.getElementById("folder_picker");
+    if (fp) fp.classList.toggle("hidden", Object.values(SCOPES).some(s => s.value));
+    if (was === sc.value) return;
+    if (window.safeClearSelection) safeClearSelection();
+    if (typeof currentPage !== "undefined") currentPage = 0;
+    if (window.loadGallery) loadGallery();
+    if (window.galleryScopeChanged) galleryScopeChanged(arg);
+  }
+  /** @brief The value of listing scope `arg` now ("" while it is not set). */
+  const scopeValue = arg => (SCOPES[arg] ? SCOPES[arg].value : "");
+
+  // a scope banner whose view says `reorder`: tiles drag onto one another to reorder the
+  // listing; the new order of the loaded page goes to that url
+  let dragSrc = "";
+  const DROP = ["ring-2", "ring-blue-400"];
+  /** @brief The scope banner panel that makes the grid reorderable now, or null. */
+  const reorderer = () => Object.values(SCOPES).flatMap(s => (s.value ? s.panels : [])).find(p => p.reorder) || null;
+  /** @brief `order` after moving `src` onto `dst` (before it moving up, after it moving down). */
+  function movedOrder(order, src, dst) {
+    const from = order.indexOf(src), to = order.indexOf(dst), out = order.slice();
+    if (from < 0 || to < 0 || from === to) return out;
+    out.splice(from, 1);
+    out.splice(to, 0, src);
+    return out;
+  }
+  if (window.registerGalleryTileHook) registerGalleryTileHook((tile, item) => {
+    if (!Object.keys(SCOPES).length) return;
+    const f = item.filename;
+    tile.draggable = !!reorderer();
+    tile.addEventListener("dragstart", e => {
+      if (!reorderer()) return;
+      dragSrc = f;
+      try { e.dataTransfer.setData("text/plain", f); e.dataTransfer.effectAllowed = "move"; } catch (x) { /* old browsers */ }
+    });
+    tile.addEventListener("dragend", () => { dragSrc = ""; tile.classList.remove(...DROP); });
+    tile.addEventListener("dragover", e => { if (dragSrc && dragSrc !== f) { e.preventDefault(); tile.classList.add(...DROP); } });
+    tile.addEventListener("dragleave", () => tile.classList.remove(...DROP));
+    tile.addEventListener("drop", async e => {
+      tile.classList.remove(...DROP);
+      const src = dragSrc, p = reorderer();
+      dragSrc = "";
+      if (!src || src === f || !p) return;
+      e.preventDefault(); e.stopPropagation();
+      const shown = typeof galleryFiles !== "undefined" && Array.isArray(galleryFiles) ? galleryFiles : [];
+      const order = movedOrder(shown.map(x => x.filename), src, f);
+      const d = await call(p.reorder, Object.assign(p.ctx(), { rel_paths: order }));
+      if (!d.success) toast(T("module_ui.action_failed", { action: "", error: d.error || "" }));
+      if (window.loadGallery) loadGallery();
+      refreshStrips();
+    });
+  });
+
   document.addEventListener("cim:gallery-view", refreshViewStrips);
   document.addEventListener("cim:gallery-listed", refreshViewStrips);
   if (window.registerFileMetaHook) registerFileMetaHook(() => { refreshStrips(); refreshDrawers(); });
-  document.addEventListener("cim:album-changed", () => { refreshStrips(); refreshDrawers(); });
+  document.addEventListener("cim:scope-changed", () => { refreshStrips(); refreshDrawers(); });
 
   /** @brief Register a mount point a panel can be drawn into. */
   function registerHost(id, fn) {
@@ -732,7 +843,8 @@
     else fetch("/api/module_ui").then(r => r.json()).then(go).catch(() => {});
   }
 
-  window.CIMPanels = { open, registerHost, refreshStrips, get: id => inst[id], _viewHtml: viewHtml, _condOk: condOk };
+  window.CIMPanels = { open, registerHost, refreshStrips, setScope, scope: scopeValue, get: id => inst[id],
+    _viewHtml: viewHtml, _condOk: condOk, _movedOrder: movedOrder };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
 })();

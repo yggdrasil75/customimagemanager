@@ -8,12 +8,12 @@
 
      Body only: the core wraps this in #controls_pane_book. The file's own
      embedded metadata is shown read-only in the format tab (book_format.html). -->
-  <div id="book_panel" class="flex flex-col gap-3">
+  <div id="book_panel" class="flex flex-col gap-3" data-write-gate="tab.books">
 
     <div class="flex justify-between items-center gap-2">
       <span class="text-sm font-bold text-gray-300">{{ t('books.ui.ed.book') }}</span>
       <div class="flex items-center gap-1">
-        <button onclick="booksFindSimilar()" title="{{ t('books.ui.ed.similar_tip') }}"
+        <button onclick="booksFindSimilar()" data-gate-keep title="{{ t('books.ui.ed.similar_tip') }}"
           class="text-[10px] bg-indigo-700 hover:bg-indigo-600 px-2 py-1 rounded text-white uppercase font-bold">{{ t('books.ui.ed.similar') }}</button>
         <a id="book_download" href="#" download
           class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded uppercase font-bold">{{ t('books.ui.ed.download') }}</a>
@@ -47,9 +47,9 @@
         <div id="book_progress_bar" class="h-full bg-green-600" style="width:0%"></div>
       </div>
       <div class="flex gap-1 mt-1">
-        <button onclick="booksMarkUnread()"
+        <button onclick="booksMarkUnread()" data-gate-keep
           class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('books.ui.ed.mark_unread') }}</button>
-        <button onclick="booksMarkRead()"
+        <button onclick="booksMarkRead()" data-gate-keep
           class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">{{ t('books.ui.ed.mark_finished') }}</button>
       </div>
     </div>
@@ -148,7 +148,7 @@
     <div class="border-t border-gray-800 pt-2">
       <div class="flex justify-between items-center mb-1">
         <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('books.ui.ed.bookmarks') }}</label>
-        <button onclick="addBookmark()"
+        <button onclick="addBookmark()" data-gate-keep
           class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded">+ {{ t('common.add') }}</button>
       </div>
       <div id="book_bookmarks" class="flex flex-col gap-0.5 max-h-40 overflow-y-auto"></div>
@@ -193,12 +193,12 @@
       <button id="comic_cancel" onclick="booksComicCancel()"
         class="hidden w-full bg-red-800 hover:bg-red-700 py-1 rounded text-xs">
         ✕ {{ t('books.ui.ed.cancel_run') }}</button>
-      <button id="comic_transcript_btn" onclick="booksComicTranscript()"
+      <button id="comic_transcript_btn" onclick="booksComicTranscript()" data-gate-keep
         class="hidden w-full bg-gray-700 hover:bg-gray-600 py-1 rounded text-xs">
         📄 {{ t('books.ui.ed.view_transcript') }}</button>
 
       <label class="flex items-center gap-1.5 text-[10px] text-gray-400 cursor-pointer">
-        <input type="checkbox" id="comic_show_panels" onchange="togglePanelOverlay()"
+        <input type="checkbox" id="comic_show_panels" onchange="togglePanelOverlay()" data-gate-keep
           class="accent-sky-500">
         {{ t('books.ui.ed.show_overlay') }}
       </label>

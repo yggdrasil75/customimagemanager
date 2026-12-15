@@ -24,11 +24,12 @@ _net, _ = optional_import("modules.personal_iqa.net", quiet=True)
 MANIFEST = {
     "id":          "iqa_train",
     "name":        "IQA train (pretrain Personal IQA)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Pretrain the Personal IQA scorer sizes from labelled datasets on disk "
                    "(AVA etc.). Project tooling; off by default.",
     "core":        False,
-    "requires":    ["personal_iqa"],
+    "requires":    ["personal_iqa", "rating"],
+    "after":       ["tagging", "trainer"],
     "pip":         ["torch"],
     "assets":      [],
     "default_enabled": False,
@@ -83,7 +84,8 @@ def register(host):
         datasets = bd.parse_dataset_lines(host.config.get("iqa_train_datasets", ""))
         sizes = _sizes()
         try:
-            n = int(host.db().execute("SELECT COUNT(*) FROM ratings WHERE user_stars IS NOT NULL").fetchone()[0])
+            rs = host.get_service("rating")
+            n = len(rs.user_stars()) if rs is not None else 0
             n_scored = len(bd.score_candidates(host, host.db()))
         except Exception:
             n = n_scored = 0

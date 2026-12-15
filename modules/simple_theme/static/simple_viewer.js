@@ -30,7 +30,8 @@
   "use strict";
 
   const S = { owner: null, metaMode: "simple", albumsStrip: false, panes: ["gallery"], peopleCount: 0,
-              metaOpen: false, albums: [], albumsGen: 0, built: false, tagFile: null, tagList: [], tagGen: 0 };
+              metaOpen: false, albums: [], albumsGen: 0, built: false, tagFile: null, tagList: [], tagGen: 0,
+              albumFile: null, albumList: [], albumGen: 0 };
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const $ = id => document.getElementById(id);
@@ -83,7 +84,7 @@
           <div class="text-xs uppercase tracking-wider font-bold text-gray-400 mb-1">${H("tags")}</div>
           <div id="sv_tags" class="flex flex-wrap gap-1.5"></div>
         </div>
-        <div data-feature="tab.albums">
+        <div id="sv_albums_section" data-feature="tab.albums">
           <div class="text-xs uppercase tracking-wider font-bold text-gray-400 mt-3 mb-1">${H("albums")}</div>
           <div id="sv_albums" class="flex flex-wrap gap-1.5"></div>
         </div>
@@ -185,9 +186,9 @@
     wrapGlobal("setMediaMode", r => { syncReading(); return r; });
     wrapGlobal("openPopout", r => { if (active() && popoutIsOpen()) { syncChrome(); refreshMedia(); fillPanels(); } return r; });
     wrapGlobal("closePopout", r => { restoreControlsPane(); refreshMedia(); return r; });
-    wrapGlobal("renderAlbumChips", r => { if (active() && popoutIsOpen()) fillPanels(); return r; });
-    for (const fn of ["openAlbumGallery", "exitAlbumView"])
-      wrapGlobal(fn, r => { if (active() && S.albumsStrip) renderAlbumsStrip(); return r; });
+    document.addEventListener("cim:scope-changed", e => {
+      if (active() && S.albumsStrip && e.detail && e.detail.arg === "album") renderAlbumsStrip();
+    });
     // A viewer, not an editor: no box drawing in simple meta mode.
     if (typeof window.popoutBoxesEditable === "function" && !window.popoutBoxesEditable.__svHooked) {
       const orig = window.popoutBoxesEditable;
@@ -319,6 +320,23 @@
     }).catch(() => {});
     return S.tagList;
   }
+  /** @brief The gallery's album scope: there while the albums module is on (its banner panel). */
+  const albumsOn = () => !!(window.CIMPanels && window._galleryScopes && window._galleryScopes.album);
+  /** @brief A file's albums (POST /api/albums/of), null while the albums module is off;
+   *  fetched once per file, the panels filled again when they arrive. */
+  function albumsOf(file) {
+    if (!albumsOn() || !file) return null;
+    if (S.albumFile === file) return S.albumList;
+    S.albumFile = file; S.albumList = [];
+    const gen = ++S.albumGen;
+    fetch("/api/albums/of", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file }) }).then(r => r.json()).then(d => {
+      if (gen !== S.albumGen || !d || !d.success) return;
+      S.albumList = d.albums || [];
+      if (active() && S.metaMode === "simple") fillPanels();
+    }).catch(() => {});
+    return S.albumList;
+  }
   /** @brief The tagging module saved a change: take the file's new tags. */
   function onTagsChanged(e) {
     const d = e.detail || {};
@@ -362,7 +380,10 @@
       const tags = $("sv_tags");
       const shown = (tl || []).filter(t => t.confirmed).map(t => window.CIMTagging.display(t.tag));
       if (tags) tags.innerHTML = shown.length ? shown.map(t => `<span class="sv-tag">${esc(t)}</span>`).join("") : `<span class="text-gray-500 text-xs">${H("no_tags")}</span>`;
-      const names = (typeof currentFileAlbums !== "undefined" && Array.isArray(currentFileAlbums)) ? currentFileAlbums : [];
+      // the file's albums (none while the albums module is off: the section hides)
+      const inAlbums = albumsOf(window.currentFile);
+      $("sv_albums_section")?.classList.toggle("hidden", inAlbums === null);
+      const names = inAlbums || [];
       const al = $("sv_albums");
       if (al) al.innerHTML = names.length ? names.map(n => `<span class="sv-tag">${esc(n)}</span>`).join("") : `<span class="text-gray-500 text-xs">${H("no_albums")}</span>`;
     }
@@ -418,8 +439,8 @@
   function renderAlbumsStrip() {
     const host = $("sv_albums_strip");
     if (!host) return;
-    if (!S.albums.length || !S.albumsStrip) { host.innerHTML = ""; return; }
-    const cur = (typeof galleryModalMode !== "undefined" && galleryModalMode === "album" && typeof currentAlbum !== "undefined") ? currentAlbum : "";
+    if (!S.albums.length || !S.albumsStrip || !albumsOn()) { host.innerHTML = ""; return; }
+    const cur = CIMPanels.scope("album");
     host.innerHTML = `<div class="sv-strip" data-feature="tab.albums">
         <div class="sv-strip-title">Albums <i>${S.albums.length}</i></div>
         <div class="sv-cards">${S.albums.map(a => `
@@ -430,8 +451,7 @@
         </div></div>`;
     host.querySelectorAll("[data-album]").forEach(b => b.addEventListener("click", () => {
       const name = b.dataset.album;
-      if (cur === name) { if (typeof exitAlbumView === "function") exitAlbumView(); }
-      else if (typeof openAlbumGallery === "function") openAlbumGallery(name);
+      CIMPanels.setScope("album", cur === name ? "" : name);
       renderAlbumsStrip();
     }));
     const f = features(); if (f) f(host);

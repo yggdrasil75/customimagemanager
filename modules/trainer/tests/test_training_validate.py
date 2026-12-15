@@ -1,6 +1,13 @@
 """! @file
-@brief training_validate: duplicate boxes (yours and the model's) and scoring."""
+@brief training_validate: duplicate boxes (yours and the model's, by the boxes module's
+rule) and scoring."""
+from types import SimpleNamespace
+
+from modules.boxes import regions as R
 from modules.trainer import training_validate as tv
+
+# What diff_image uses of the boxes service: its "contain" duplicate rule.
+BX = SimpleNamespace(duplicates=R.split_duplicates, same_object=R.same_object)
 
 
 def b(cls, cx, cy, w, h, **k):
@@ -12,7 +19,7 @@ def test_dups_split_and_scored():
           b("B", .2, .2, .1, .1)]
     pred = [b("A", .5, .5, .2, .2), b("A", .51, .5, .26, .26),  # model boxed A twice
             b("B", .2, .2, .1, .1), b("A", .8, .8, .1, .1)]    # plus one on background
-    d = tv.diff_image(gt, pred)
+    d = tv.diff_image(gt, pred, bx=BX)
     c = d["counts"]
     assert c["dup_gt"] == 1 and c["dup_pred"] == 1 and c["added"] == 1
     assert c["correct"] == 2 and c["dropped"] == 0
@@ -20,10 +27,11 @@ def test_dups_split_and_scored():
     assert s["n_pred"] == 4 and s["precision"] == 0.5 and s["recall"] == 1.0
 
 
-def test_split_dups_keeps_first_and_ignores_other_class():
-    kept, dups = tv.split_dups([b("A", .5, .5, .2, .2), b("B", .5, .5, .2, .2),
-                                b("A", .5, .5, .18, .18)])
-    assert [k["class_name"] for k in kept] == ["A", "B"] and len(dups) == 1
+def test_without_the_boxes_module_no_duplicates_are_told_apart():
+    gt = [b("A", .5, .5, .2, .2), b("A", .505, .5, .24, .24)]
+    pred = [b("A", .5, .5, .2, .2), b("A", .51, .5, .26, .26)]
+    c = tv.diff_image(gt, pred)["counts"]
+    assert c["dup_gt"] == 0 and c["dup_pred"] == 0 and c["correct"] + c["loosened"] + c["shifted"] == 2
 
 
 def test_debug_regions_roundtrip_and_stay_out_of_labels(client, upload):
@@ -86,6 +94,8 @@ def test_validate_debug_runs_and_snap(app, client, upload, monkeypatch, ungated,
         runs = client.get("/api/trainer/runs?set=" + s).get_json()["runs"]
         r = client.post("/api/trainer/validate", json={"set": s, "run": runs[-1]["run"], "store_debug": True}).get_json()
         assert r["success"], r
+        assert r["snap"] is (app.module_registry.is_enabled("boxes"))
+        assert r["tones"] == tc.tv.VERDICT_TONES      # the summary chips' tones
         c = r["summary"]["counts"]
         assert c["dup_gt"] == 1 and c["added"] == 1 and c["tightened"] + c["correct"] == 1
         regs = read_meta(client, wp)["regions"]

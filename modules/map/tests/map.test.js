@@ -52,6 +52,11 @@ test("the minimap shows for a geotagged file and hides for one without GPS", { s
   const box = b.document.getElementById("map_minimap_box");
   assert.ok(box && !box.classList.contains("hidden"));
   assert.ok(b.document.getElementById("editor_panel").contains(box));
+  // right after the editor's module fields (the albums module's strip sits there)
+  const fields = b.document.querySelector('#editor_panel [data-ext-area="editor_fields"]');
+  let anchor = fields;
+  while (anchor && anchor.parentElement !== box.parentElement) anchor = anchor.parentElement;
+  assert.ok(anchor && anchor.nextSibling === box, "placed after editor_fields");
   assert.equal(b.document.getElementById("map_minimap_place").textContent,
                "Raleigh, North Carolina, United States");
   b.run(`CIMMap.updateMinimap("plain.jxl")`);

@@ -39,8 +39,10 @@ form's values (and `filename` in a controls panel) as JSON. The reply:
   view {...}                show a view in a popup (details, a list of failures)
   reconnect                 the server restarts: wait for it
   reload                    the session changed (signed out here): reload the front end
-then the panel's status blocks are re-read; on_done "close" closes a dialog, "clear"
-empties the form, "reload" reloads the gallery.
+  relist                    what the gallery lists changed (an album's order): it lists again
+then the panel's status blocks are re-read, and so are the area and scope strips after
+a success (a file added to an album in a dialog shows in the editor's strip); on_done
+"close" closes a dialog, "clear" empties the form, "reload" reloads the gallery.
 
 A VIEW (a status route's reply; settings sections use the same shape):
   lines [str]    rows [{label, value, tone?}]    list [{text, tone?}]
@@ -50,6 +52,9 @@ A VIEW (a status route's reply; settings sections use the same shape):
   chart {series: [{name, points: [[x, y]]}], x_label?, y_label?}
   progress {done, total, label?}
   log [{at, text}]   pre str | [str]   note str   state str + state_tone   link {url, label}
+  reorder url    (a scope strip's view) tiles of the grid drag onto one another to reorder
+                 it; the front end posts {rel_paths: the loaded files in their new order}
+                 with the panel's context to url and lists again (an album's manual order)
   image {src, alt?, size?}  a picture: a route of the module or a data: URL (a QR code)
   (a reply's form may carry `result`: a view of these keys shown in the form until the
   next one - the new API key, shown once)
@@ -63,7 +68,9 @@ A VIEW (a status route's reply; settings sections use the same shape):
   forms {form id: {values?, fields?, hidden?}}   (values fill only fields the user has not
                  edited; hidden hides the form: an admin-only form for a non-admin)
 Row actions: {label, url?, body?, confirm?, ask?, fill?: form id, values?, variant?}; a
-`fill` action puts `values` into that form instead of posting (Edit).
+`fill` action puts `values` into that form instead of posting (Edit); `scope` sets the
+gallery's listing scope (see row_action); `needs: "selection"` posts the gallery's
+selection as `filenames` too.
 Tones: ok | warn | danger | muted.
 
 Placements (`place`):
@@ -76,30 +83,37 @@ Placements (`place`):
   "drawer"                  opened the same way, but a side panel that leaves the page
                             usable and follows the open file and album (album
                             comments); opening it again closes it
-  "area:<button area>"      a compact strip in a button area (viewer_toggles, album_tools,
-                            editor_actions, ...): its view's "actions" as buttons and its
+  "area:<button area>"      a compact strip in a button area (viewer_toggles, editor_actions,
+                            a listing scope's "<arg>_tools", ...): its view's "actions" as buttons and its
                             lines as short text, re-read when the file or album changes;
                             "hidden": true in the view hides it
+  "scope:<arg>"             the banner of a gallery listing scope (host.register_listing_scope):
+                            a strip above the grid while the
+                            scope is set, then the buttons and strips of the area
+                            "<arg>_tools" and a button that leaves the scope; a row action
+                            scope= sets it
   "view:<gallery view>"     the same strip above the grid while that gallery view
                             (host.add_gallery_view) shows: its totals and its own
                             buttons (the archive's Run policy, the trash's Empty trash);
                             re-read on entering the view and after every listing, with
-                            the listing's q / folder / album / recursive as arguments
+                            the listing's q / folder / scope arguments / recursive
 
-Context: every request of a panel carries what the front end has open - `album` (an
-album is open in the gallery) and, for controls / area panels and dialogs opened from
+Context: every request of a panel carries what the front end has open - each listing
+scope set, under its argument, and, for controls / area panels and dialogs opened from
 them, `filename` - as query parameters of status reads and keys of posted bodies; a
 dialog opened by a row action also gets that action's `context`.
   "in:<host>|<fallback>"    inside a host another front-end part offers (the web
                             trainer's sub-tabs: "in:trainer"), else the fallback
 """
 import json
+import re
 
 FIELD_KINDS = ("text", "textarea", "password", "number", "toggle", "select", "checks", "hidden")
-PLACES = ("left", "controls", "settings", "dialog", "drawer", "area", "view")
-## @brief Button areas a panel strip may sit in (place "area:<name>").
-AREAS = ("header_tools", "editor_actions", "description_tools", "ai_tools", "viewer_toggles",
-         "gallery_bulk", "album_tools")
+PLACES = ("left", "controls", "settings", "dialog", "drawer", "area", "view", "scope")
+## @brief Button areas a panel strip may sit in (place "area:<name>"), besides a listing
+# scope's tool area "<arg>_tools" (its banner draws it).
+AREAS = ("header_tools", "editor_actions", "editor_fields", "description_tools", "ai_tools",
+         "viewer_toggles", "gallery_bulk")
 TONES = ("ok", "warn", "danger", "muted")
 
 
@@ -208,7 +222,8 @@ def arg_list(args, key):
 
 
 def row_action(label, *, url=None, body=None, confirm=None, ask=None, fill=None, values=None,
-               open=None, context=None, file=None, variant="secondary", title=None, key=None):
+               open=None, context=None, file=None, scope=None, needs=None, variant="secondary",
+               title=None, key=None):
     """! @brief A button on a view (its "actions"), a table row or an item, built by a
     status route. Exactly one of:
     @param url      post `body` (plus the panel's context) there; the reply is handled
@@ -217,20 +232,29 @@ def row_action(label, *, url=None, body=None, confirm=None, ask=None, fill=None,
     @param open     open that dialog panel; `context` goes with it ({"scope": "file"})
     @param context  (alone) merge into this panel's context and re-read it (a scope switch)
     @param file     show this file (rel path) in the viewer
+    @param scope    {arg: value}: set the gallery's listing scope and show the gallery
+                    (folder and search cleared); value "" leaves it (open an album)
+    @param needs    "selection" (with url): the gallery's selection goes in the body as
+                    `filenames`; refused while nothing is selected
     @param key      a one-letter shortcut (an area strip's button: "f" favourites the
                     open file) while the strip shows and nobody is typing
     """
     if key is not None and not (isinstance(key, str) and len(key) == 1 and key.isalnum()):
         raise ValueError("row_action: key is one letter or digit")
-    kinds = [k for k, v in (("url", url), ("fill", fill), ("open", open), ("file", file)) if v is not None]
+    if needs not in (None, "selection") or (needs and url is None):
+        raise ValueError('row_action: needs is "selection", with url=')
+    if scope is not None and not (isinstance(scope, dict) and len(scope) == 1):
+        raise ValueError("row_action: scope is {arg: value}")
+    kinds = [k for k, v in (("url", url), ("fill", fill), ("open", open), ("file", file), ("scope", scope))
+             if v is not None]
     if context is not None and open is None:
         kinds.append("context")
     if len(kinds) != 1:
-        raise ValueError("row_action: give exactly one of url= / fill= / open= / context= / file=")
+        raise ValueError("row_action: give exactly one of url= / fill= / open= / context= / file= / scope=")
     out = {"label": label, "variant": variant}
     for k, v in (("url", url), ("body", body), ("confirm", confirm), ("ask", ask), ("title", title),
                  ("fill", fill), ("values", values), ("open", open), ("context", context), ("file", file),
-                 ("key", key.lower() if key else None)):
+                 ("scope", scope), ("needs", needs), ("key", key.lower() if key else None)):
         if v is not None:
             out[k] = v
     return out
@@ -253,8 +277,8 @@ def parse_place(place):
         raise ValueError(f"placement {place!r} takes no argument")
     if kind == "left" and arg not in ("", "tools"):
         raise ValueError(f"placement {place!r}: left or left:tools")
-    if kind == "area" and arg not in AREAS:
-        raise ValueError(f"placement {place!r}: area:<one of {AREAS}>")
-    if kind == "view" and not arg:
-        raise ValueError(f"placement {place!r}: view:<gallery view id>")
+    if kind == "area" and arg not in AREAS and not re.fullmatch(r"[a-z][a-z0-9_]*_tools", arg):
+        raise ValueError(f"placement {place!r}: area:<one of {AREAS} or <scope arg>_tools>")
+    if kind in ("view", "scope") and not arg:
+        raise ValueError(f"placement {place!r}: {kind}:<{'gallery view id' if kind == 'view' else 'scope argument'}>")
     return {"kind": kind, "arg": arg or None, "host": host}

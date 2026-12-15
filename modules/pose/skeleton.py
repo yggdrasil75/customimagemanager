@@ -16,6 +16,8 @@ circular import.
 import numpy as np
 from typing import Optional
 
+import common
+from modules import overlay_kit as ov
 import model_registry  # pins TORCH_HOME (rtmlib weights -> models/) before rtmlib loads
 
 try:
@@ -79,6 +81,42 @@ def topology(n_kp: int):
     return TOPOLOGIES.get(n_kp, ("body", [f"kp{i}" for i in range(n_kp)], []))
 
 
+## @brief Keypoints less visible than this are not drawn (nor the limbs they end).
+DRAW_MIN_VIS = 0.2
+
+
+def _vis(kp):
+    """! @brief A keypoint's visibility / confidence (`v`, default 1), or -1 when unreadable."""
+    try:
+        return float(kp.get("v", 1.0))
+    except (AttributeError, TypeError, ValueError):
+        return -1.0
+
+
+def overlay_items(pose):
+    """! @brief A stored pose dict as core overlay draw items (modules/overlay_kit.py): per
+    person, each limb (an edge of `edges`) a two-point polyline in tone "accent3", then
+    each keypoint a point in tone "accent2"; opacity is the visibility (`v`, capped at 1),
+    and keypoints under DRAW_MIN_VIS are left out with their limbs.
+    @return [draw item] ([] for no pose / no people)."""
+    out = []
+    pose = pose if isinstance(pose, dict) else {}
+    edges = [e for e in pose.get("edges") or [] if isinstance(e, (list, tuple)) and len(e) == 2]
+    for person in pose.get("people") or []:
+        kps = (person.get("keypoints") or []) if isinstance(person, dict) else []
+        shown = {}
+        for i, k in enumerate(kps):
+            v = _vis(k)
+            if v >= DRAW_MIN_VIS and isinstance(k.get("x"), (int, float)) and isinstance(k.get("y"), (int, float)):
+                shown[i] = (float(k["x"]), float(k["y"]), min(1.0, v))
+        for a, b in edges:
+            if a in shown and b in shown:
+                out.append(ov.polyline([shown[a][:2], shown[b][:2]], tone="accent3", line="normal",
+                                       opacity=min(shown[a][2], shown[b][2])))
+        out += [ov.point((x, y), radius=3, tone="accent2", opacity=v) for x, y, v in shown.values()]
+    return out
+
+
 # -- skeleton <-> region linking ----------------------------------------------
 ## @brief Keypoints that say where the body is (the matcher ignores face and hand
 # detail, which would otherwise pull a whole-body skeleton onto a face box).
@@ -96,13 +134,7 @@ def _body_like(region) -> bool:
         and not cls.startswith("text:")
 
 
-def _box_iou(a, b) -> float:
-    ax1, ay1, ax2, ay2 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2, a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-    bx1, by1, bx2, by2 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2, b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    iw, ih = max(0.0, min(ax2, bx2) - max(ax1, bx1)), max(0.0, min(ay2, by2) - max(ay1, by1))
-    inter = iw * ih
-    union = a["w"] * a["h"] + b["w"] * b["h"] - inter
-    return inter / union if union > 0 else 0.0
+_box_iou = common.iou_center
 
 
 def _skeleton_fit(keypoints, region, vis_thresh=0.2):
@@ -388,4 +420,4 @@ def aggregate_tpose(skeletons: list, names: list, edges: list,
                           "v": round(v, 3), "n": support})
     return {"model": "tpose-aggregate", "kind": "tpose",
             "names": list(names[:n_kp]), "edges": edges,
-            "keypoints": keypoints, "support": len(normed)}
+            "keypoints": keypoints, "support": len(normed)}

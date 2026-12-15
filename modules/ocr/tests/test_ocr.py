@@ -44,3 +44,27 @@ def test_real_ocr_reads_document(client, upload, app):
         ok, detail = text_matches(want, j["text"])
         assert ok, (f"{picked_name(app, 'ocr')}: {detail}; "
                     f"read: {' '.join(j['text'].split())[:300]}")
+
+def _ocr_lines(img, *a, **k):
+    return {"text": "", "lines": [{"text": "hello", "conf": .9, "cx": .3, "cy": .2, "w": .2, "h": .05}]}
+
+
+def test_action_target_adds_lines_through_boxes_once(host, upload, fake_model, app, monkeypatch):
+    """! @brief The ocr action target stores its lines as regions through the boxes service,
+    so a re-run folds into the regions it made instead of piling up copies; with the boxes
+    module off it stores no regions but the description and the "text" tag suggestion."""
+    fake_model("ocr", _ocr_lines)
+    fn = upload(seed=403, name="ocr_boxes_on.png")
+    fp = app.get_safe_path(app.MEDIA_DIR, fn)
+    act = host.action_targets["ocr"]
+    for _ in range(2):
+        act(fp, app._to_bgr(app.read_jxl(fp)), app.read_metadata(fp), {})
+    assert [r["class_name"] for r in app.read_metadata(fp)["regions"]] == ["text: hello"]
+    fn2 = upload(seed=404, name="ocr_boxes_off.png")
+    fp2 = app.get_safe_path(app.MEDIA_DIR, fn2)
+    monkeypatch.delitem(host.services, "boxes")
+    assert act(fp2, app._to_bgr(app.read_jxl(fp2)), app.read_metadata(fp2), {}) == []
+    assert app.read_metadata(fp2)["regions"] == []
+    assert "Detected text: hello" in host.get_service("metadata").description.read(fn2)
+    assert {"tag": "general:text", "confirmed": False} in host.get_service("tagging").get(fn2)
+    assert {"tag": "general:text", "confirmed": False} not in host.get_service("tagging").get(fn)

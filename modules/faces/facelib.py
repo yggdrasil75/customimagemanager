@@ -34,6 +34,7 @@ import concurrent.futures as _futures
 
 import numpy as np
 
+import common
 import object_grouping as og
 import model_registry
 from . import registry as facemodels
@@ -263,17 +264,7 @@ def identity_available():
 
 _as_bgr = og.as_bgr   # shared coercion (object_grouping)
 
-def _iou(a, b):
-    """! @brief IoU between two normalised center-form boxes."""
-    ax1, ay1 = a["cx"] - a["w"] / 2, a["cy"] - a["h"] / 2
-    ax2, ay2 = a["cx"] + a["w"] / 2, a["cy"] + a["h"] / 2
-    bx1, by1 = b["cx"] - b["w"] / 2, b["cy"] - b["h"] / 2
-    bx2, by2 = b["cx"] + b["w"] / 2, b["cy"] + b["h"] / 2
-    ix = max(0.0, min(ax2, bx2) - max(ax1, bx1))
-    iy = max(0.0, min(ay2, by2) - max(ay1, by1))
-    inter = ix * iy
-    union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
-    return inter / union if union > 0 else 0.0
+_iou = common.iou_center
 
 def face_shape(f):
     """! @brief 106 2-D landmarks aligned to a canonical frame (eye midpoint at origin,

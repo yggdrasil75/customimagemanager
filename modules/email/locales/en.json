@@ -13,5 +13,8 @@
         }
       }
     }
+  },
+  "msg": {
+    "test_sent": "Test mail sent to {to}"
   }
 }

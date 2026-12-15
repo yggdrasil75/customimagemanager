@@ -21,5 +21,26 @@
         }
       }
     }
+  },
+  "msg": {
+    "test_sent": "Test mail sent to {to}"
+  },
+  "view": {
+    "never": "never",
+    "enabled": "enabled; last check {at}, next {next}",
+    "disabled": "disabled; last check {at}",
+    "alerts": "Alerts",
+    "recipients": "Recipients",
+    "none": "none",
+    "last_error": "Last error: {error}",
+    "all_clear": "No alert is tripped.",
+    "library": "library",
+    "cap": "cap {size}",
+    "no_cap": "no cap",
+    "tier": "tier {name}",
+    "used": "{size} used",
+    "budget": "budget {size}",
+    "free": "{size} free",
+    "of_floor": "of {total}, floor {floor}"
   }
 }

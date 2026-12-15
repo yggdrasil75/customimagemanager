@@ -27,9 +27,9 @@ import common
 # core names bound by _bind(host); declared so linters and readers see them
 _db = state = MEDIA_DIR = get_safe_path = read_jxl = _to_bgr = read_metadata = None
 update_file = access_logger = thread_manager = _background_instances = None
-_fold_background = _detect_obb_or_box = None
+_detect_obb_or_box = None
 _faces = _bodies = _body_on = HOST = None
-_merge_regions = _read_pose_from_xmp = _kpts_in_box = _last_activity = None
+_read_pose_from_xmp = _kpts_in_box = _last_activity = None
 # the person_pipeline module, set by register() (it imports this one, so not the other way)
 _pipeline = None
 
@@ -49,9 +49,9 @@ def _bind(host):
         "get_safe_path": host.safe_path, "read_jxl": c.read_image, "_to_bgr": c.to_bgr,
         "read_metadata": c.read_metadata, "update_file": c.update_file,
         "access_logger": host.logger, "thread_manager": host.thread_manager,
-        "_background_instances": c.background_instances, "_fold_background": c.fold_background,
+        "_background_instances": c.background_instances,
         "_detect_obb_or_box": c.detect_boxes,
-        "_merge_regions": c.merge_regions, "_read_pose_from_xmp": c.read_pose_from_xmp,
+        "_read_pose_from_xmp": c.read_pose_from_xmp,
         "_kpts_in_box": og.kpts_in_box, "_last_activity": c.last_activity,
         "_faces": lambda: host.get_service("faces"),
         "_bodies": lambda: host.get_service("bodies"),
@@ -2548,7 +2548,8 @@ def _face_row(rel, face_id=None, region=None):
 
 def _write_region_name(rel, cx, cy, w, h, name, confirm):
     """! @brief Put a person's name on the face region at (cx, cy) in the file's metadata
-    (the source of truth), adding the face region when the file lacks it.
+    (the source of truth), adding the face region when the file lacks it; while the boxes
+    module is off no region is added (the name stays in the face cache and the records).
     @return True when the file was written."""
     abs_p = get_safe_path(MEDIA_DIR, rel)
     if not abs_p or not os.path.exists(abs_p):
@@ -2561,6 +2562,8 @@ def _write_region_name(rel, cx, cy, w, h, name, confirm):
                                            str(r.get("region_type", "")).lower())]
     hit = (faces or near or [None])[0]
     if hit is None:
+        if HOST.get_service("boxes") is None:
+            return False
         hit = {"class_name": "face", "region_type": "face", "cx": cx, "cy": cy, "w": w, "h": h,
                "confirmed": True, "region_tags": [], "region_description": ""}
         regions.append(hit)

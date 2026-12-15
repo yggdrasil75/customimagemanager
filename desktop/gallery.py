@@ -1,7 +1,8 @@
 """! @file
 @brief The left column (templates/partials/left_pane.html): header, the left tabs
-(Gallery, Albums, module tabs) and the gallery: folder breadcrumb + tree, search
-with quick filters, bulk bar, upload and the masonry grid (static/gallery.js).
+(Gallery, then the modules' declared tabs) and the gallery: folder breadcrumb + tree,
+search with quick filters, the listing scopes' banners (static/module_panels.js
+placeScope), bulk bar, upload and the masonry grid (static/gallery.js).
 
 The grid is drawn, not built from widgets: a drawlist the height of every loaded
 tile, of which only the tiles near the visible band are drawn and only those have
@@ -42,7 +43,10 @@ class GalleryPane:
         self.last_search = ""
         self.folder = ""
         self.include_subfolders = False
-        self.album = ""
+        self.scopes = {}             # listing scope argument -> its value (ui_kit place "scope:<arg>")
+        self.scope_strips = []
+        self.reorder = None          # (url, context) while a scope's banner allows dragging tiles
+        self.drag_from = None
         self.view = "grid"           # "grid" or a module's gallery view (add_gallery_view)
         self.view_ids = {"Gallery": "grid"}
         self.tree = {}
@@ -68,12 +72,6 @@ class GalleryPane:
             with dpg.tab_bar(tag="left_tabs", callback=lambda s, v: self.on_tab(v)):
                 with dpg.tab(label="Gallery", tag="tab_gallery"):
                     self.build_gallery()
-                with dpg.tab(label="Albums", tag="tab_albums"):
-                    with dpg.group(horizontal=True):
-                        dpg.add_input_text(tag="album_new_name", hint="new album", width=160, on_enter=True,
-                                           callback=lambda: self.create_album())
-                        dpg.add_button(label="Create", callback=lambda: self.create_album())
-                    dpg.add_group(tag="albums_list")
 
     def build_gallery(self):
         a = self.app
@@ -93,20 +91,14 @@ class GalleryPane:
             dpg.add_button(label="Filters", tag="quick_btn", small=True)
             with dpg.popup("quick_btn", mousebutton=dpg.mvMouseButton_Left, tag="quick_filters_pop"):
                 dpg.add_group(tag="quick_filters_list")
-        with dpg.group(tag="gallery_album_bar", horizontal=True, show=False):
-            dpg.add_text("", tag="gallery_album_name", color=(250, 204, 21))
-            dpg.add_text("", tag="gallery_album_desc", color=MUTED)
-            dpg.add_group(tag="album_tools", horizontal=True)
-            dpg.add_button(label="x", small=True, callback=lambda: self.set_album(""))
+        dpg.add_group(tag="gallery_scope_bars")     # a banner per listing scope (build_scope_bars)
         with dpg.group(tag="bulk_bar", show=False):
             with dpg.group(horizontal=True):
                 dpg.add_text("", tag="bulk_count", color=(147, 197, 253))
+                dpg.add_group(tag="bulk_primary", horizontal=True)   # module buttons (area bulk_primary)
                 dpg.add_button(label="More", tag="bulk_more_btn")
                 dpg.add_button(label="Clear", callback=lambda: a.set_selection(set()))
             with dpg.popup("bulk_more_btn", mousebutton=dpg.mvMouseButton_Left, tag="bulk_more"):
-                with dpg.group(horizontal=True):
-                    dpg.add_combo(tag="bulk_album", items=[], width=160)
-                    dpg.add_button(label="Add to album", callback=self.bulk_album)
                 dpg.add_button(label="Delete selected", callback=self.bulk_delete)
                 dpg.add_separator()
                 dpg.add_group(tag="gallery_bulk")          # module buttons (area gallery_bulk)
@@ -125,15 +117,14 @@ class GalleryPane:
                 dpg.add_draw_layer(tag="grid_hover")
 
     # -- data ---------------------------------------------------------------------------
-    def refresh_meta(self, folders, albums, sections):
-        """! @brief Folder tree, albums, quick filters and module buttons from a fresh boot read."""
+    def refresh_meta(self, folders, sections):
+        """! @brief Folder tree, quick filters, module buttons and panels from a fresh boot read."""
         self.tree = folders.get("tree") or {}
         if self.folder and self.folder != "/" and layout.folder_node(self.tree, self.folder) is None:
             self.folder = ""
         dpg.set_value("brand_name", self.app.state.get("brand_name") or "CIM")
         self.render_crumbs()
         self.render_tree()
-        self.render_albums(albums)
         dpg.delete_item("quick_filters_list", children_only=True)
         for f in self.app.state.get("search_quick_filters") or []:
             dpg.add_button(label=schema.plain(f.get("label", "?")), parent="quick_filters_list", width=-1,
@@ -146,11 +137,32 @@ class GalleryPane:
         dpg.set_value("gallery_view_combo", next(k for k, v in self.view_ids.items() if v == self.view))
         self.build_view_buttons()
         self.build_view_strips()
-        dpg.delete_item("album_tools", children_only=True)
-        for b in schema.buttons_for(self.app.module_ui, ("album_tools",), needs="album"):
-            self.app.declared_button(b, "album_tools")
-        self.album_strips = panels.build_strips(self.app, "album_tools", "album_tools")
+        self.build_scope_bars()
         self.build_panel_tabs()
+
+    def build_scope_bars(self):
+        """! @brief A banner per listing scope the panels declare (place "scope:<arg>"),
+        shown while that scope is set: its strips, the buttons and strips of the area
+        "<arg>_tools" (buttons needing the scope) and a button that leaves the scope."""
+        ui = self.app.module_ui
+        dpg.delete_item("gallery_scope_bars", children_only=True)
+        self.scope_strips, self.reorder = [], None
+        args = schema.scope_args(ui)
+        self.scopes = {arg: v for arg, v in self.scopes.items() if arg in args}
+        for arg in args:
+            area = arg + "_tools"
+            with dpg.group(horizontal=True, parent="gallery_scope_bars", tag="scope_bar_" + arg,
+                           show=bool(self.scopes.get(arg))):
+                strips = dpg.add_group(horizontal=True)
+                tools = dpg.add_group(horizontal=True)
+                close = dpg.add_button(label="x", small=True, callback=lambda s, a, u=arg: self.set_scope(u, ""))
+                with dpg.tooltip(close):
+                    dpg.add_text(schema.t("module_ui.leave_scope", "Leave"))
+            for b in schema.buttons_for(ui, (area,), needs=arg):
+                self.app.declared_button(b, tools)
+            self.scope_strips += panels.build_scope_strips(self.app, arg, strips) \
+                + panels.build_strips(self.app, area, tools)
+        dpg.configure_item("folder_crumbs", show=not any(self.scopes.values()))
 
     def build_view_buttons(self):
         """! @brief The header's and the bulk bar's module buttons for the view showing
@@ -159,6 +171,9 @@ class GalleryPane:
         dpg.delete_item("header_tools", children_only=True)
         for b in schema.buttons_for(ui, ("header_tools",), view=view):
             self.app.declared_button(b, "header_tools")
+        dpg.delete_item("bulk_primary", children_only=True)
+        for b in schema.buttons_for(ui, ("bulk_primary",), needs="selection", view=view):
+            self.app.declared_button(b, "bulk_primary")
         dpg.delete_item("gallery_bulk", children_only=True)
         for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
             with dpg.group(horizontal=True, parent="gallery_bulk"):
@@ -166,7 +181,7 @@ class GalleryPane:
 
     def set_view(self, vid):
         """! @brief Show the plain listing ("grid") or a module's gallery view: the grid
-        lists that view's route with the same search, folder, album and paging."""
+        lists that view's route with the same search, folder, listing scopes and paging."""
         if vid == self.view:
             return
         self.view = vid
@@ -182,8 +197,9 @@ class GalleryPane:
             if self.view != "grid" else []
 
     def scope(self):
-        """! @brief What the grid lists (search, folder, album): a view strip speaks of it."""
-        out = {k: v for k, v in (("q", self.query), ("folder", self.folder), ("album", self.album)) if v}
+        """! @brief What the grid lists (search, folder, listing scopes): a view strip speaks of it."""
+        out = {k: v for k, v in (("q", self.query), ("folder", self.folder)) if v}
+        out.update({arg: v for arg, v in self.scopes.items() if v})
         if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
             out["recursive"] = 1
         return out
@@ -221,10 +237,10 @@ class GalleryPane:
         gen, page = self.gen, self.next_page
         self.loading = True
         rec = layout.recursive_for(self.tree, self.folder, self.include_subfolders)
-        q, folder, album = self.query, self.folder, self.album
+        q, folder = self.query, self.folder
         searched = q != self.last_search
         self.last_search = q
-        params = {"q": q, "folder": folder, "album": album, "page": page}
+        params = {"q": q, "folder": folder, "page": page, **{k: v for k, v in self.scopes.items() if v}}
         if rec:
             params["recursive"] = 1
         if searched and reset and a.current:
@@ -235,7 +251,7 @@ class GalleryPane:
                 return
             self.loading = False
             if d.get("success") is False:
-                a.notify(d.get("error") or "listing failed", (248, 113, 113))
+                a.notify(d.get("error") or schema.t("gallery.search_failed", "Search failed."), (248, 113, 113))
             new = d.get("files", [])
             self.total = int(d.get("total") or 0)
             self.page_size = int(d.get("page_size") or 200)
@@ -269,7 +285,7 @@ class GalleryPane:
 
     def show_files(self, files):
         """! @brief A button's result list (on_done "show_files") in place of the listing,
-        until the next search, folder or album."""
+        until the next search, folder or listing scope."""
         self.gen += 1                     # a listing still on its way is dropped
         self.loading = False
         self.entries, self.masonry = [], layout.Masonry(self.width or 400)
@@ -307,10 +323,11 @@ class GalleryPane:
             self.dirty = True
 
     def update_info(self):
-        dpg.set_value("file_count", "{} files".format(self.total))
-        dpg.set_value("showing_info", "{} of {} loaded".format(len(self.entries), self.total))
+        dpg.set_value("file_count", schema.tn("gallery.files", self.total, "1 file", "{n} files"))
+        dpg.set_value("showing_info", schema.t("desktop.loaded", "{n} of {total} loaded",
+                                               n=len(self.entries), total=self.total))
 
-    # -- folder, search, album ------------------------------------------------------------
+    # -- folder, search, listing scopes -------------------------------------------------------
     def set_folder(self, path):
         self.folder = path or ""
         dpg.configure_item("folder_tree_pop", show=False)
@@ -369,15 +386,27 @@ class GalleryPane:
         self.query = query
         self.load()
 
-    def set_album(self, name):
-        self.album = name or ""
-        for v in getattr(self, "album_strips", []) + getattr(self.app.viewer, "strips", []):
+    def set_scope(self, arg, value):
+        """! @brief Set listing scope `arg` (a row action's scope= {arg: value}, module_panels.js
+        setScope) or leave it (""): the gallery lists it with no folder or search of its
+        own, its banner shows, the strips and drawers that follow it re-read."""
+        if value:
+            self.scopes[arg] = value
+            self.folder, self.query = "", ""
+            dpg.set_value("search_input", "")
+            self.render_crumbs()
+            dpg.set_value("left_tabs", "tab_gallery")
+        else:
+            self.scopes.pop(arg, None)
+            self.reorder = None
+        if dpg.does_item_exist("scope_bar_" + arg):
+            dpg.configure_item("scope_bar_" + arg, show=bool(value))
+        dpg.configure_item("folder_crumbs", show=not any(self.scopes.values()))
+        for v in self.scope_strips + getattr(self.app.viewer, "strips", []) \
+                + getattr(self.app.controls, "strips", []):
             v.refresh()
         panels.refresh_drawers()
-        info = next((x for x in self.app.albums if x.get("name") == self.album), {})
-        dpg.configure_item("gallery_album_bar", show=bool(self.album))
-        dpg.set_value("gallery_album_name", "Album: " + self.album)
-        dpg.set_value("gallery_album_desc", info.get("description") or "")
+        self.app.set_selection(set())
         self.load()
 
     def on_tab(self, tab):
@@ -385,43 +414,8 @@ class GalleryPane:
         view = getattr(self, "panel_views", {}).get(alias)
         if view is not None:
             view.refresh()
-            return
-        if tab == dpg.get_alias_id("tab_albums") or tab == "tab_albums":
-            self.app.bg(lambda: self.app.client.get("/api/albums"),
-                        lambda d: self.render_albums(d.get("albums", [])))
-
-    def render_albums(self, albums):
-        self.app.albums = albums
-        dpg.configure_item("bulk_album", items=[x["name"] for x in albums])
-        dpg.delete_item("albums_list", children_only=True)
-        for x in albums:
-            with dpg.group(horizontal=True, parent="albums_list"):
-                dpg.add_button(label="{}  ({})".format(x["name"], x.get("count", 0)), width=-1,
-                               callback=lambda s, a, u=x["name"]: self.open_album(u))
-            for note in x.get("notes") or []:       # modules' lines (register_album_enricher)
-                dpg.add_text("  " + note, parent="albums_list", color=MUTED)
-        if not albums:
-            dpg.add_text("No albums yet.", parent="albums_list", color=MUTED)
-
-    def open_album(self, name):
-        dpg.set_value("left_tabs", "tab_gallery")
-        self.set_album(name)
-
-    def create_album(self):
-        name = (dpg.get_value("album_new_name") or "").strip()
-        if not name:
-            return
-        dpg.set_value("album_new_name", "")
-        self.app.post("/api/albums/create", {"name": name}, label="create album",
-                      then=lambda r: self.on_tab("tab_albums"))
 
     # -- bulk ---------------------------------------------------------------------------------
-    def bulk_album(self):
-        a = self.app
-        name = dpg.get_value("bulk_album")
-        if name and a.selected:
-            a.post("/api/albums/add", {"album": name, "files": sorted(a.selected)}, label="add to album")
-
     def bulk_delete(self):
         a = self.app
         names = sorted(a.selected)
@@ -436,13 +430,13 @@ class GalleryPane:
     def select_all_matching(self):
         """! @brief Every file the search matches, every page (gallery.js selectAllMatching)."""
         a = self.app
-        params = {"q": self.query, "folder": self.folder, "album": self.album}
+        params = {"q": self.query, "folder": self.folder, **{k: v for k, v in self.scopes.items() if v}}
         if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
             params["recursive"] = 1
 
         def done(d):
             if d.get("success") is False:
-                a.notify(d.get("error") or "select all failed", (248, 113, 113))
+                a.notify(d.get("error") or schema.t("gallery.select_all_failed", "Select all failed."), (248, 113, 113))
                 return
             a.set_selection(set(d.get("filenames", [])))
         url = self.list_url()
@@ -453,7 +447,7 @@ class GalleryPane:
     def on_selection(self):
         n = len(self.app.selected)
         dpg.configure_item("bulk_bar", show=n > 0)
-        dpg.set_value("bulk_count", "{} selected".format(n))
+        dpg.set_value("bulk_count", schema.t("gallery.selected", "{n} selected", n=n))
         self.dirty = True
 
     # -- the grid -------------------------------------------------------------------------------
@@ -588,6 +582,7 @@ class GalleryPane:
         if i is None or i >= len(self.entries):
             return
         e, a = self.entries[i], self.app
+        self.drag_from = schema.entry_key(e) if self.reorder else None
         how = (self.kinds().get(e.get("kind")) or {}).get("opens")
         if schema.is_container(e) or (how == "folder" and e.get("folder")):
             self.set_folder(e["folder"])
@@ -619,6 +614,24 @@ class GalleryPane:
             if a.selected:
                 a.set_selection(set())
             a.open_file(key)
+
+    def release(self):
+        """! @brief The left button let go: a tile dragged onto another while a scope's
+        banner allows it (a manual order) moves there; the loaded files' new order
+        goes to the banner's reorder route."""
+        src, self.drag_from = self.drag_from, None
+        if not src or not self.reorder or not dpg.is_item_hovered("gallery_draw"):
+            return
+        x, y = dpg.get_drawing_mouse_pos()
+        i = self.masonry.hit(x, y)
+        if i is None or i >= len(self.entries):
+            return
+        dst = schema.entry_key(self.entries[i])
+        if dst == src:
+            return
+        url, ctx = self.reorder
+        order = schema.moved_order([schema.entry_key(e) for e in self.entries], src, dst)
+        self.app.post(url, dict(ctx, rel_paths=order), label="reorder", then=lambda r: self.load())
 
     def scroll_to(self, key):
         """! @brief Keep a tile in view (CIMNav open: scrollIntoView block nearest)."""

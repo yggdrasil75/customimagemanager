@@ -28,11 +28,12 @@ from . import client, actions, book_tools, keywords
 MANIFEST = {
     "id":          "vlm",
     "name":        "Vision LLM (OpenAI-compatible)",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Uses the configured vision-capable chat model for detection, "
                    "classification, tagging, description and quality judgement.",
     "core":        False,
     "requires":    [],
+    "after":       ["boxes", "books", "tagging"],
     "pip":         [],
     "assets":      ["actions.js", "book_tools.js"],
 }
@@ -373,7 +374,7 @@ def register(host):
     host.provide_model("ocr", "vlm", loader=lambda: _ocr,
                        note="Reads text with the chat model. Handles handwriting and context the "
                             "engines miss; boxes are rough or absent.",
-                       settings=_settings("ocr", "Ask for JSON lines with normalised boxes."), **common)
+                       settings=_settings("ocr", "Ask for JSON lines with normalized boxes."), **common)
 
     # The editor's AI picker: the (user-editable) prompt actions, each under
     # its own target (description / tags / regions / segment / flag / body);

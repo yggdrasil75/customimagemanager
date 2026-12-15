@@ -16,17 +16,24 @@ import struct
 import tempfile
 import zlib
 
+try:
+    import tiering              # a tier link's object is what gets rewritten
+except Exception:  # pragma: no cover
+    tiering = None
+
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 TEXT_TYPES = (b"tEXt", b"zTXt", b"iTXt")
 ## @brief Largest decompressed text read from a zTXt / iTXt chunk (a zip bomb guard).
 MAX_TEXT = 64 * 1024 * 1024
 
-def _write_path(path):
+def write_path(path):
     """! @brief The file to rewrite for library file `path`: its tier object when it is a
     tier link. Replacing the link itself would pull the whole file back into media/
-    and strand the object on its tier."""
+    and strand the object on its tier. (The one copy: exif_export and custom_fields use
+    it too.)"""
+    if tiering is None:
+        return path
     try:
-        import tiering
         return tiering.write_target(path)
     except Exception:
         return path
@@ -199,7 +206,7 @@ def write_text(path, patch):
     out = SIGNATURE + b"".join(r for _t, r in kept[:at]) + b"".join(new) + \
         b"".join(r for _t, r in kept[at:])
 
-    path = _write_path(path)            # a tier link: rewrite its object in place
+    path = write_path(path)            # a tier link: rewrite its object in place
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".", suffix=".png.tmp", dir=folder)
     try:

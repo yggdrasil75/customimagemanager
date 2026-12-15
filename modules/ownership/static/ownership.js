@@ -1,10 +1,9 @@
 /* ownership.js - front-end of the ownership & sharing module.
  *
- * Three touch points, all additive:
+ * Touch points, all additive (album privacy is declared in module.py: the badge and
+ * the Share dialog in the albums module's Albums tab):
  *   - upload box: a Public / Private / Personal selector next to the folder field,
  *     posted as the `scope` form field;
- *   - album rows (core fires 'cim:album-row'): owner / visibility badge, a
- *     share button for the owner, rename/delete hidden for everyone else;
  *   - Settings -> Account & sharing (the module's settings tab): your profile
  *     picture and password at the top, then partner sharing of your whole
  *     personal library, and who shared theirs with you;
@@ -101,82 +100,6 @@
     sel.onchange = () => { sel.dataset.touched = '1'; };
   }
 
-  // -- album rows ----------------------------------------------------------
-  document.addEventListener('cim:album-row', ev => {
-    const { text, actions, album: a } = ev.detail;
-    if (!a.owner && !a.unowned) return;          // the ownership module answered nothing
-    const mine = a.level === 'owner';
-    // an album from before ownership: public, and whoever shares it first owns it
-    const label = a.unowned ? '🌐 ' + esc(T('badge.unowned'))
-      : a.visibility === 'public' ? '🌐 ' + esc(T('badge.public'))
-      : mine ? ((a.shares || []).length ? '🔗 ' + esc(_tn('ownership.ui.badge.shared_with', a.shares.length)) : '🔒 ' + esc(T('badge.private')))
-      : `👤 ${esc(a.owner)} | ${esc(T(a.level === 'write' ? 'level.can_edit' : 'badge.view_only'))}`;
-    const title = text.querySelector('div');
-    if (title) title.insertAdjacentHTML('beforeend', ` <span class="text-[10px] text-gray-500 font-normal">${label}</span>`);
-    if (mine) {
-      const sh = document.createElement('button');
-      sh.className = 'text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded';
-      sh.textContent = '🔗'; sh.title = T(a.unowned ? 'share_album_claim' : 'share_album');
-      sh.onclick = e => { e.stopPropagation(); shareAlbumDialog(a); };
-      actions.prepend(sh);
-    } else {
-      actions.querySelectorAll('button').forEach(b => b.classList.add('hidden'));
-    }
-  });
-
-  /** @brief The album owner's share dialog: public toggle + per-user level. */
-  async function shareAlbumDialog(a) {
-    let users = [];
-    try { users = (await fetch('/api/share/users').then(r => r.json())).users || []; } catch (e) {}
-    const cur = Object.fromEntries((a.shares || []).map(s => [s.user_id, s.level]));
-    document.getElementById('album_share_dialog')?.remove();
-    const box = document.createElement('div');
-    box.id = 'album_share_dialog';
-    box.className = 'fixed inset-0 z-50 flex items-center justify-center bg-black/60';
-    box.onclick = e => { if (e.target === box) box.remove(); };
-    const opts = lv => ['', 'read', 'write'].map(v =>
-      `<option value="${v}" ${v === (lv || '') ? 'selected' : ''}>${v === '' ? '-' : esc(T(v === 'read' ? 'level.can_view' : 'level.can_edit'))}</option>`).join('');
-    box.innerHTML =
-      `<div class="bg-gray-800 border border-gray-700 rounded-lg p-4 w-80 max-h-[80vh] flex flex-col gap-3 text-sm">
-        <div class="font-bold">${esc(T('share_title', { name: a.name }))}</div>
-        <label class="flex items-center gap-2 text-xs">
-          <input type="checkbox" id="album_share_public" ${a.visibility === 'public' ? 'checked' : ''}>
-          ${esc(T('share_public'))}
-        </label>
-        <div class="text-xs text-gray-400">${esc(T('share_people'))}</div>
-        <div class="flex-1 overflow-y-auto flex flex-col gap-1">
-          ${users.length ? users.map(u =>
-            `<label class="flex items-center justify-between gap-2 text-xs">
-               <span class="truncate flex items-center gap-2"><img class="cim-avatar" alt="" data-uid="${u.id}"
-                 src="${esc(u.picture_url || avatarUrl(u.id))}">${esc(u.display_name || u.username)}</span>
-               <select data-uid="${u.id}" class="bg-gray-700 rounded px-1 py-0.5 text-xs">${opts(cur[u.id])}</select>
-             </label>`).join('')
-            : `<span class="text-xs text-gray-500 italic">${esc(T('no_accounts'))}</span>`}
-        </div>
-        <div class="flex justify-end gap-2">
-          <button class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded" id="album_share_cancel">${esc(_t('common.cancel'))}</button>
-          <button class="text-xs bg-blue-600 hover:bg-blue-500 px-3 py-1 rounded font-bold" id="album_share_save">${esc(_t('common.save'))}</button>
-        </div>
-      </div>`;
-    box.firstElementChild.onclick = e => e.stopPropagation();
-    document.body.appendChild(box);
-    box.querySelector('#album_share_cancel').onclick = () => box.remove();
-    box.querySelector('#album_share_save').onclick = async () => {
-      const shares = Array.from(box.querySelectorAll('select[data-uid]'))
-        .filter(s => s.value).map(s => ({ user_id: parseInt(s.dataset.uid, 10), level: s.value }));
-      const visibility = box.querySelector('#album_share_public').checked ? 'public' : 'private';
-      try {
-        const d = await fetch('/api/albums/share', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ album: a.name, visibility, shares })
-        }).then(r => r.json());
-        if (!d.success) { alert(d.error || T('share_failed')); return; }
-        box.remove();
-        if (window.loadImageAlbums) loadImageAlbums();
-      } catch (e) { alert(T('share_network')); }
-    };
-  }
-
   // -- Settings -> Account & sharing: profile section --------------------------
   /** @brief Post a profile picture (or its removal) for the signed-in user. */
   async function postPicture(file, remove) {
@@ -200,7 +123,7 @@
          <img class="cim-avatar cim-avatar-lg" alt="" data-uid="${me.id}" src="${esc(me.picture_url || avatarUrl(me.id))}">
          <div class="flex flex-col gap-1 text-xs">
            <div class="text-gray-300">${esc(me.display_name || me.username)}</div>
-           <div class="flex gap-2">
+           <div class="flex gap-2" data-write-gate="account.profile">
              <button type="button" id="cim_profile_upload" class="text-xs bg-blue-600 hover:bg-blue-500 px-2 py-1 rounded">${esc(T('upload_picture'))}</button>
              <button type="button" id="cim_profile_remove" class="text-xs bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded ${me.has_picture ? '' : 'hidden'}">${esc(_t('common.remove'))}</button>
              <input type="file" id="cim_profile_file" accept="image/png,image/jpeg,image/webp,image/heic,.heic" class="hidden">

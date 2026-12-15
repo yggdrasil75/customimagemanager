@@ -166,7 +166,7 @@ def register(host):
                             options=lambda: reg.options("palette", "(module default)"),
                             help="What users get until they pick their own.")
     host.add_config_key("theme_default_scheme", default="auto", validate=clean_scheme, tab="general")
-    host.add_settings_field(key="theme_default_scheme", label="Default colour scheme", kind="select",
+    host.add_settings_field(key="theme_default_scheme", label="Default color scheme", kind="select",
                             section="defaults", options=SCHEME_OPTIONS,
                             help="Light, dark, or automatic from each browser's preference, "
                                  "until users pick their own.")
@@ -210,7 +210,7 @@ def register(host):
     host.add_user_setting("palette", label="Palette", kind="select", feature="theme.choose",
                           default=lambda u: default_palette(u), validate=_valid("palette"),
                           options=lambda: reg.options("palette"), order=11)
-    host.add_user_setting("scheme", label="Colour scheme", kind="select", feature="theme.choose",
+    host.add_user_setting("scheme", label="Color scheme", kind="select", feature="theme.choose",
                           default=lambda u: default_scheme(u),
                           validate=lambda v: clean_scheme(v, blank=""),
                           options=SCHEME_OPTIONS, order=12,

@@ -97,6 +97,22 @@ def test_external_exif_edit_updates_the_mirror(app, host, svc, jpeg):
     assert svc.get(rel)["stars"] is None
 
 
+def test_read_and_write_go_through_the_metadata_service(app, host, svc, jpeg, upload):
+    """The rating is read and written through metadata.read / metadata.write; a stored
+    upload (a JXL: its rating lives in the sidecar) keeps it through a sidecar rebuild,
+    like tags, the description and albums do."""
+    rel = jpeg("m.jpg")
+    md = host.get_service("metadata")
+    assert md.write(rel, {"exif:RatingPercent": 40})["success"]
+    assert svc.read(rel) == 2 and svc.get(rel)["stars"] == 2          # file.metadata_changed
+    assert svc.set(rel, 5)["success"]
+    assert str(md.read(rel, ["exif:Rating"])["exif:Rating"]) == "10"
+    fn = upload(seed=611)
+    assert svc.set(fn, 3)["success"] and svc.read(fn) == 3
+    assert host.core.rebuild_sidecar(fn)["success"]
+    assert svc.read(fn) == 3 and svc.get(fn)["stars"] == 3
+
+
 def test_rename_and_delete_follow_the_file(app, host, svc, jpeg):
     rel = jpeg("c.jpg")
     svc.set(rel, 5)

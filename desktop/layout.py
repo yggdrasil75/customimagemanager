@@ -162,26 +162,6 @@ def fit(w, h, box_w, box_h):
     return (box_w - dw) / 2, (box_h - dh) / 2, dw, dh
 
 
-def region_rect(box, fx, fy, fw, fh):
-    """! @brief Screen rect (x0, y0, x1, y1) of a centre-form normalised box {cx, cy, w, h} drawn
-    over an image placed at (fx, fy, fw, fh) (viewer.js drawCanvas)."""
-    x = (box.get("cx", 0) - box.get("w", 0) / 2) * fw + fx
-    y = (box.get("cy", 0) - box.get("h", 0) / 2) * fh + fy
-    return x, y, x + box.get("w", 0) * fw, y + box.get("h", 0) * fh
-
-
-def region_at(regions, px, py, fx, fy, fw, fh):
-    """! @brief Index of the smallest region containing the point (the innermost box wins), or None."""
-    best, area = None, None
-    for i, b in enumerate(regions or []):
-        x0, y0, x1, y1 = region_rect(b, fx, fy, fw, fh)
-        if x0 <= px <= x1 and y0 <= py <= y1:
-            a = (x1 - x0) * (y1 - y0)
-            if area is None or a < area:
-                best, area = i, a
-    return best
-
-
 def tag_list(tags):
     """! @brief A region's stored region_tags ("?" prefix: unconfirmed) -> [(name, confirmed)]."""
     out = []

@@ -76,6 +76,7 @@
         <input type="checkbox" id="{{ p }}toggle_masks" checked onchange="drawCanvas()" class="accent-indigo-500">
         {{ t('viewer.masks') }}
       </label>
+      <span data-overlay-layers class="flex items-center gap-2 hidden"></span>
       <!-- Display toggles only (the pose skeleton); actions on the file go in the
            Editor tab's editor_actions area. -->
       <span data-ext-area="viewer_toggles" class="contents"></span>

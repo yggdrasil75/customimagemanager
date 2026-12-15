@@ -30,7 +30,7 @@ import model_registry
 MANIFEST = {
     "id":          "faces",
     "name":        "Faces (detect, identify, shape)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Face detection, identity embeddings, gender / age and 3D face shape.",
     "core":        False,
     "requires":    [],
@@ -360,5 +360,5 @@ def register(host):
                         "active_detector": _detector_id(),
                         "active_recognition": facelib.recognition_model(),
                         "model_error": facelib.face_model_error()})
-    host.add_route("/api/face_models", api_face_models)
+    host.add_route("/api/face_models", api_face_models, feature="settings.models")
     host.logger.info("faces module: registered embed.faces / face.shape (+ detect.faces weights)")

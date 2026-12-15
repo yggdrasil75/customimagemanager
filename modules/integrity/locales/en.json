@@ -189,7 +189,11 @@
     "no_fix": "no automatic fix for this; Delete or Dismiss it",
     "ext_unknown": "the content is {fmt}, which has no single extension: rename it yourself",
     "rename_failed": "could not rename it: {error}",
-    "rebuilt_partly": "rebuilt, but a module could not restore its part: {error}"
+    "rebuilt_partly": "rebuilt, but a module could not restore its part: {error}",
+    "no_such_sidecar": "No such sidecar.",
+    "not_in_library": "The file is not in the library.",
+    "has_sidecar": "{name} already has a sidecar.",
+    "pass_running": "An integrity pass is still running; try again shortly."
   },
   "level": {
     "minor": "minor",
@@ -238,7 +242,9 @@
     "clean": "Decodes cleanly now.",
     "unfinished": "The check did not finish: {detail}",
     "confirm_delete": "Delete \"{name}\" permanently?",
-    "deleted": "Deleted."
+    "deleted": "Deleted.",
+    "not_media": "not an indexed image or video",
+    "not_listed": "This file is not in the corrupt list."
   },
   "meta": {
     "title": "Wrong metadata",
@@ -255,6 +261,17 @@
     "fixed_one": "Size tags fixed.",
     "fixed_n": "Fixed {n}.",
     "fixed_some_failed": "Fixed {n}, {failed} failed.",
-    "fixed_some_left": "Fixed {n}, {failed} failed; {left} left - press Fix all again."
+    "fixed_some_left": "Fixed {n}, {failed} failed; {left} left - press Fix all again.",
+    "does_not_decode": "the image does not decode",
+    "did_not_keep": "the format did not keep: {keys}",
+    "not_listed": "This file is not in the wrong-metadata list."
+  },
+  "info": {
+    "open_issues": "Open issues",
+    "last_quick": "Last quick check",
+    "adopted": "Adopted from disk",
+    "adopted_n": "{n} (indexed in place: files put in the media folder outside the app)",
+    "last_deep": "Last deep check",
+    "details": "Details in Settings -> Integrity checks."
   }
 }

@@ -37,11 +37,10 @@ function hasModule(id) {
 
 function makeApi() {
   const calls = [];
-  const routes = {};            // "METHOD /api/x" or "/api/x" → object | fn(url, init)
+  const routes = {};            // "METHOD /api/x" or "/api/x" -> object | fn(url, init)
   const defaults = {
     "/api/state": { classes: ["object"], available_models: [], brand_name: "T", search_quick_filters: [] },
     "/api/folders": { success: true, folders: [{ path: "/", count: 0 }] },
-    "/api/albums": { success: true, albums: [] },
     "/api/list": { success: true, files: [], total: 0, page: 0, page_size: 200 },
     "/api/review_list": { success: true, total: 0, items: [], counts: {} },
     "/api/box_labels": { success: true, labels: [] },
@@ -50,7 +49,7 @@ function makeApi() {
     "/api/modules": { success: true, modules: [], settings_tabs: [] },
     "/api/module_assets": { success: true, assets: [], js: [], css: [] },
     "/api/features": { success: true },
-    "/api/metadata": { success: true, metadata: { tags: [], description: "", regions: [], albums: [] } },
+    "/api/metadata": { success: true, metadata: { tags: [], description: "", regions: [] } },
   };
   Object.assign(defaults, readJson(SNAP, {}));   // real server shapes win
   const api = {

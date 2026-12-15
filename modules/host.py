@@ -13,7 +13,7 @@ import time
 import inspect
 from flask import Response, g, has_request_context, jsonify, request
 
-from . import ui_kit
+from . import overlay_kit, ui_kit
 
 ## @brief The kinds a table can be (see add_table): rebuildable, an index of the
 # files, or data that exists only in the DB.
@@ -83,7 +83,8 @@ class Host:
         self._sweep_cpu = {}  # cap -> running batches on an ungated (CPU) model
         # fn(db, rel_paths) -> {rel_path: {field: value}}, merged into listing rows
         self.file_enrichers = []
-        self.album_enrichers = []
+        # the listing scope a module owns (register_listing_scope): {arg, clause, order, module_id}
+        self.listing_scope = None
         # settings-UI field descriptors (see add_settings_field)
         self.settings_fields = []
         # setting key -> owning tab, for keys saved without a settings field
@@ -113,6 +114,7 @@ class Host:
         self.search_provider_features = {}   # id(fn) -> feature key the results need
         # token prefix -> fn(token, value) -> (sql, params)
         self.search_types = {}
+        self.search_type_features = {}   # token prefix -> feature key it needs (or None)
         # sort name -> ORDER BY expression (or a callable returning one)
         self.sort_keys = {}
         # {"fn": fn(text) -> (sql over files, params), "module_id"}: the gallery's free
@@ -135,11 +137,18 @@ class Host:
                    "client_services": [], "custom_ui": []}
         # the kit modules build panels with (host.kit.form(...)), see modules/ui_kit.py
         self.kit = ui_kit
+        # name -> {"fn", "feature", "layer", "label", "module_id"} (see register_overlay)
+        self.overlays = {}
         # every route added through add_route: {"rule", "endpoint", "module_id"}
         # (the API documentation groups endpoints by the module that owns them)
         self.routes = []
         # the module being registered, so contributions are attributed to it
         self._current_module = None
+        if app is not None:
+            self.add_route("/api/overlay/<path:filename>", self._api_overlay, endpoint="core_overlay",
+                           feature="tab.gallery")
+            self.add_route("/api/overlay", self._api_overlay_live, methods=["POST"],
+                           endpoint="core_overlay_live", feature="tab.gallery")
 
     def add_route(self, rule, view_func, *, feature=None, level="read",
                   action=None, fields=(), admin=False, poll=False, **options):
@@ -158,7 +167,7 @@ class Host:
             @functools.wraps(inner)
             def view_func(*a, **kw):
                 if not self.is_admin():
-                    return jsonify({"success": False, "error": "admin only"}), 403
+                    return jsonify({"success": False, "error": self.core.t("errors.admin_only", None)}), 403
                 return inner(*a, **kw)
             view_func._cim_admin = True       # read by the API documentation
         if feature:
@@ -290,12 +299,15 @@ class Host:
         @param kind      as add_settings_field.
         @param default   value, or fn(user) evaluated per request.
         @param validate  fn(value) -> cleaned value; raise ValueError to reject.
-        @param feature   permission needed at write to change it (read shows it).
+        @param feature   permission needed at write to change it (read shows it); default: the
+                         module's own feature (see _own_feature).
         @param listed    False keeps it out of Settings > User settings: a preference the
                          module edits in its own UI (the slideshow's controls, Media's view)
                          that is still saved per user through /api/user/settings.
         Read it with user_setting(key).
         """
+        feature = self._own_feature(feature)
+        self._ref_feature(feature, f"user setting {key}")
         self.user_settings[key] = {
             "key": key, "label": label, "kind": kind, "default": default,
             "validate": validate, "options": options, "columns": columns,
@@ -330,7 +342,6 @@ class Host:
     def update_file(self, target=None, **kw):
         """! @brief Write file metadata or a per-file DB row (core update_file).
 
-            host.update_file(rel, add={"albums": ["Trips"]})
             host.update_file(rel, remove={"regions": lambda r: r.get("debug")})
             host.update_file(rel, exif={"Rating": 4})
             host.update_file(rel, db={"face_done": 1}, dont_write=True)
@@ -490,6 +501,16 @@ class Host:
         if feature_key:
             self.feature_refs.append((feature_key, self._current_module, where))
 
+    def _own_feature(self, feature):
+        """! @brief The gate of a UI declaration: `feature`, else the one feature the registering
+        module has registered so far (its settings tabs aside), else None. A module that owns
+        one feature gets its UI gated on it without naming it; register it before the UI."""
+        if feature:
+            return feature
+        owned = [k for k, mod in self.core.features.FEATURE_OWNERS.items()
+                 if mod == self._current_module and mod and not k.startswith("settings.")]
+        return owned[0] if len(owned) == 1 else None
+
     def unregistered_features(self):
         """! @brief [(key, module_id, where)] for every gate on a feature nobody registered:
         such a gate refuses every non-admin, which is never what the module meant."""
@@ -526,21 +547,37 @@ class Host:
         @param fn       fn(text, folder, structured) -> [entry], each with its own "kind"
                         and its path in "rel_path" / "filename" / "folder".
         @param feature  the permission the results need at read (e.g. "tab.books"): a
-                        user without it gets none of them. Every entry's path is also
-                        checked against the access policies, whatever fn returns.
+                        user without it gets none of them (default: the module's own
+                        feature, see _own_feature). Every entry's path is also checked
+                        against the access policies, whatever fn returns.
         """
+        feature = self._own_feature(feature)
         self.search_providers.append(fn)
         self._ref_feature(feature, "search provider")
         if feature:
             self.search_provider_features[id(fn)] = feature
 
-    def register_search_type(self, prefix, handler, *, help=None):
+    def register_search_type(self, prefix, handler, *, help=None, feature=None):
         """! @brief Handle a custom search token.
         @param prefix   token prefix with colon, e.g. "exif:".
         @param handler  fn(token, value) -> (sql_clause, params); ("", []) to ignore.
         @param help     one line for Settings > Info.
+        @param feature  the permission searching by it needs at read (default: the module's
+                        own feature). For a requester without it the token goes to the
+                        handler registered for the prefix before this one, else matches
+                        nothing; its help is left out of the catalog.
         """
+        feature = self._own_feature(feature)
+        self._ref_feature(feature, f"search type {prefix}")
+        if feature:
+            inner, prev = handler, self.search_types.get(prefix)
+
+            def handler(tok, value):
+                if self.can(feature):
+                    return inner(tok, value)
+                return prev(tok, value) if prev else ("0", [])
         self.search_types[prefix] = handler
+        self.search_type_features[prefix] = feature
         self.search_help[prefix] = {"help": help or "", "module_id": self._current_module}
 
     def register_text_match(self, fn):
@@ -594,7 +631,8 @@ class Host:
                            pane_id=None, controls_tab=None, group=None, desktop=None):
         """! @brief Add a left-column pane partial and, with `tab_id`, the tab that shows it
         (the page registers it; a module's JS adds behaviour with registerLeftTab({id, onShow})).
-        @param feature      permission gating the tab (default tab.<tab_id>).
+        @param feature      permission gating the tab (default tab.<tab_id>, as the page's
+                            registerLeftTab does; without a tab, the module's own feature).
         @param pane_id      the pane element's id (default <tab_id>_pane).
         @param controls_tab a controls tab shown only while this tab is active.
         @param group        "tools" puts the tab under the bar's More menu always (training
@@ -603,7 +641,8 @@ class Host:
                             draws for this module-drawn pane. Prefer a panel for both front
                             ends (add_panel) over a template; a module that must draw its own
                             web UI still gives the desktop app one."""
-        self.left_panes.append({"template": template, "module_id": self._current_module})
+        feature = feature or (f"tab.{tab_id}" if tab_id else self._own_feature(None))
+        self.left_panes.append({"template": template, "feature": feature, "module_id": self._current_module})
         self._custom_ui("left pane", tab_id or template, desktop)
         self._ref_feature(feature, f"left tab {tab_id}")
         if tab_id:
@@ -617,12 +656,14 @@ class Host:
         and, with `label`, the tab that shows it (the page registers it; a module's JS adds
         behaviour with registerControlsTab({id, onShow})).
         @param template  template in this module's templates/ folder.
-        @param feature   optional data-feature gate on the pane and tab.
+        @param feature   data-feature gate on the pane and tab (default: the module's own
+                         feature, see _own_feature).
         @param mode_tab  shown only while a left tab claims it (controls_tab=).
         @param loader    name of a page global whose .load(filename) fills the pane when
                          the tab shows (the metadata editors: "exifEditor").
         @param desktop   the panel the desktop app draws for it (see register_left_pane).
         """
+        feature = self._own_feature(feature)
         self._custom_ui("controls pane", tab_id, desktop)
         self._ref_feature(feature, f"controls tab {tab_id}")
         self.controls_panes.append({
@@ -668,11 +709,14 @@ class Host:
                    level="write", variant="secondary", title=None, confirm=None, on_done=None,
                    busy=None, options=None, web_call=None, opens=None, desktop=None, views=None):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
-        `viewer_toggles`, `gallery_bulk`, `gallery_tools`, `album_tools`, ...) that POSTs to
+        `viewer_toggles`, `gallery_bulk`, `gallery_tools`, a listing scope's `<arg>_tools`, ...)
+        that POSTs to
         `url` (one of the module's routes, usually) or to a route made here for `run`.
         Every front end draws it from this declaration: the web page and the desktop app.
-        The body carries `filename` (needs "file"), `filenames` ("selection"), `album`
-        ("album") or nothing (None), plus `option` when `options` is set. The reply:
+        The body carries `filename` (needs "file"), `filenames` ("selection"), the
+        listing scope's value under its argument (needs = that argument, see
+        register_listing_scope) or nothing (None), plus `option` when
+        `options` is set. The reply:
         `message` (or `note`) is shown as a toast, `error` as a failure; with on_done
         "apply", `regions`, `description` and `flag` go into the open editor (other
         fields, e.g. `tags`, to the modules listening to `cim:ai-result`); a
@@ -691,12 +735,18 @@ class Host:
         @param busy     the label while running (default: label + "...").
         @param opens    instead of a POST: open the dialog panel with this id (add_panel,
                         place="dialog") in every front end, with what `needs` names
-                        (filename / filenames / album) as the dialog's context.
+                        (filename / filenames / the scope argument) as the dialog's context.
         @param desktop  with web_call: the dialog panel the desktop app opens instead.
         @param views    gallery views the button shows in ("grid" is the plain gallery;
                         add_gallery_view ids); every view when None. The trash bin's
                         Restore shows in the trash view only.
+        @param feature  the permission it needs at `level` (default: the module's own feature,
+                        see _own_feature); front ends are not sent it for a requester without.
+        @param level    "write" (default) for a button that changes something, "read" for one
+                        that only looks (a search, a download); also the level of the route
+                        `run=` makes.
         """
+        feature = self._own_feature(feature)
         self._ref_feature(feature, f"button {uid}")
         if web_call is not None:
             self._custom_ui("button", uid, desktop)
@@ -704,7 +754,7 @@ class Host:
             url = self._ui_route("button", uid, "run", run, feature=feature, level=level)
         self.ui["buttons"].append({
             "area": area, "id": uid, "label": label, "url": url, "needs": needs,
-            "feature": feature, "variant": variant, "title": title, "confirm": confirm,
+            "feature": feature, "level": level, "variant": variant, "title": title, "confirm": confirm,
             "on_done": on_done, "busy": busy, "options": list(options or []),
             "web_call": web_call, "opens": opens or (desktop if web_call else None),
             "views": list(views) if views else None, "module_id": self._current_module})
@@ -720,7 +770,9 @@ class Host:
                         kind and badge fields as for show_files). "Select all" asks every
                         file: offset 0 and a limit past the end.
         @param title    the switcher entry's tooltip.
+        @param feature  the permission it needs at `level` (default: the module's own feature).
         """
+        feature = self._own_feature(feature)
         self._ref_feature(feature, f"gallery view {uid}")
         mod = self._current_module or "core"
         url = f"/api/ui/{mod}/view/{uid}/list"
@@ -798,7 +850,7 @@ class Host:
             url = a.get("url") or self._ui_route("section", uid, "action_" + a["id"], a["run"],
                                                  feature=feature, level=a.get("level", "write"))
             acts.append({k: a.get(k) for k in ("id", "label", "variant", "title", "confirm", "options_from",
-                                               "newline", "lead")} | {"url": url})
+                                               "newline", "lead")} | {"url": url, "level": a.get("level", "write")})
         self.ui["sections"].append({
             "pane": pane, "id": uid, "title": title, "text": text, "poll": poll, "order": order,
             "placement": "top" if placement == "top" else "end",
@@ -811,7 +863,9 @@ class Host:
         """! @brief A panel every front end draws from this declaration: blocks (text, a status
         view, forms with actions) in a place (left tab, controls tab, Settings tab or pane,
         dialog, or a host such as the web trainer's sub-tabs). See modules/ui_kit.py.
-        @param feature  the permission to see it (read) and that run= actions need.
+        @param feature  the permission to see it (read) and that its actions need at their level
+                        (default: the module's own feature, else settings.<tab> for a panel in
+                        a Settings tab).
         @param web      False: only the desktop app draws it (the counterpart of a pane the
                         module draws itself on the web page, see register_left_pane).
         @param order    sorts panels at one place; below 0 in a Settings pane: at its top
@@ -826,6 +880,9 @@ class Host:
             raise ValueError(f"panel {pid!r}: columns is 1, 2 or 3")
         if any(p["id"] == pid for p in self.ui["panels"]):
             raise ValueError(f"panel {pid!r} is already declared")
+        feature = self._own_feature(feature)
+        if not feature and where["kind"] == "settings":
+            feature = f"settings.{where['arg'] or pid}"
         self._ref_feature(feature, f"panel {pid}")
         out = []
         for i, b in enumerate(blocks or ()):
@@ -907,15 +964,88 @@ class Host:
                                        "badge": badge if badge is not None else (label or kind),
                                        "module_id": self._current_module})
 
-    def offer_client_service(self, name, **spec):
+    def offer_client_service(self, name, feature=None, **spec):
         """! @brief Something a front end may do with this server that a module provides
         (the desktop app pairs for the encrypted link through "device_pairing":
-        save_url=, key_url=). Front ends know the service names, never the module."""
-        self.ui["client_services"].append({"name": name, **spec, "module_id": self._current_module})
+        save_url=, key_url=). Front ends know the service names, never the module.
+        @param feature  the permission the service's routes need at read (default: the
+                        module's own feature); a requester without it is not offered it."""
+        feature = self._own_feature(feature)
+        self._ref_feature(feature, f"client service {name}")
+        self.ui["client_services"].append({"name": name, **spec, "feature": feature,
+                                           "module_id": self._current_module})
+
+    def register_overlay(self, name, provider, *, feature=None, layer=0, label=None):
+        """! @brief Draw over pictures: provider(rel, context) -> [draw item]
+        (modules/overlay_kit.py has the item format, the context keys and builders).
+        Every front end draws the combined list of all providers; the first provider
+        offers front ends the "overlay" client service (the core's /api/overlay).
+        @param feature  a requester without read on it gets none of this provider's items
+                        (default: the module's own feature).
+        @param layer    z-order of its items (lower first) unless an item names its own.
+        @param label    what a front end calls the provider's layer when it offers a toggle
+                        (translated from the module's locales: overlays.<name>)."""
+        if not callable(provider):
+            raise ValueError(f"overlay {name}: provider must be callable")
+        feature = self._own_feature(feature)
+        self._ref_feature(feature, f"overlay {name}")
+        self.overlays[name] = {"fn": provider, "feature": feature, "layer": int(layer),
+                               "label": label or name, "module_id": self._current_module}
+        if not any(s["name"] == "overlay" for s in self.ui["client_services"]):
+            self.ui["client_services"].append({"name": "overlay", "url": "/api/overlay", "items": "items",
+                                               "feature": "tab.gallery", "module_id": None})
+
+    def overlay(self, rel, context=None):
+        """! @brief The draw list of every overlay provider the requester may read, in
+        z-order (layer, then registration, then the provider's own order).
+        @return {"items": [item], "providers": [{"name", "label", "layer"}]}."""
+        items, providers = [], []
+        for name, p in self.overlays.items():
+            if p["feature"] and not self.can(p["feature"]):
+                continue
+            try:
+                got = p["fn"](rel, dict(context or {})) or []
+            except Exception as e:  # one failing provider must not blank the others
+                self.logger.error(f"overlay {name}: {e}")
+                continue
+            label = self.core.t(f"{p['module_id']}.overlays.{name}", p["label"]) if p["module_id"] else p["label"]
+            providers.append({"name": name, "label": label, "layer": p["layer"]})
+            items.extend(it for it in (overlay_kit.normalize(r, name, p["layer"]) for r in got) if it)
+        items.sort(key=lambda it: it["layer"])
+        return {"items": items, "providers": providers}
+
+    def _overlay_rel(self, filename):
+        """! @brief The library path of a request's file, or None when it is missing or hidden."""
+        fp = self.safe_path(self.media_dir, filename or "") if filename else None
+        if not fp or not os.path.exists(fp):
+            return None
+        return filename if self.check_path(filename) else None
+
+    def _api_overlay(self, filename):
+        """! @brief What every overlay provider draws over a file, from its saved state.
+        @return {success, items: [draw item], providers: [{name, label, layer}]}."""
+        rel = self._overlay_rel(filename)
+        if rel is None:
+            return jsonify({"success": False, "error": self.core.t("errors.file_not_found", None)}), 404
+        return jsonify({"success": True, **self.overlay(rel)})
+
+    def _api_overlay_live(self):
+        """! @brief What every overlay provider draws for the state a viewer holds (unsaved
+        edits too); the viewer posts it again when it changes.
+        @param filename  the file's rel path (optional).
+        @param context   {regions?, active?, pinned?, decisions?, ...}.
+        @return {success, items: [draw item], providers: [{name, label, layer}]}."""
+        d = request.get_json(silent=True) or {}
+        context = d.get("context") or {}
+        if not isinstance(context, dict):
+            return jsonify({"success": False, "error": self.core.t("errors.expected_an_object", None)}), 400
+        return jsonify({"success": True, **self.overlay(self._overlay_rel(d.get("filename")), context)})
 
     def add_tile_badge(self, field, text, *, title=None, tone="accent", feature=None, when=None):
         """! @brief A badge on every gallery tile whose row has `field` (a file enricher's
-        field) truthy, or equal to `when`. `text` may hold {value}."""
+        field) truthy, or equal to `when`. `text` may hold {value}.
+        @param feature  the permission it needs at read (default: the module's own feature)."""
+        feature = self._own_feature(feature)
         self._ref_feature(feature, f"tile badge {field}")
         self.ui["tile_badges"].append({"field": field, "text": text, "title": title,
                                        "tone": tone, "feature": feature, "when": when,
@@ -1225,12 +1355,10 @@ class Host:
 
             files_clause(column) -> (clauses, params)   limit file rows
             check_path(rel_path, write) -> bool
-            albums_clause(alias) -> (clauses, params)
-            album_level(name) -> "owner" | "write" | "read" | None
-            album_info(name) -> dict                    merged into /api/albums
-            album_event(event, **kw)                    created / deleted / renamed
             upload_folder(folder, form) -> folder
 
+        A policy may carry methods other modules ask for (the albums module asks every
+        policy's albums_clause / album_level / album_info / album_event, see its README).
         The most restrictive answer of all policies wins; outside a request nothing
         is restricted.
         """
@@ -1245,45 +1373,9 @@ class Host:
                 clauses += c; params += p
         return clauses, params
 
-    def albums_clause(self, alias="a"):
-        clauses, params = [], []
-        for pol in self.access_policies:
-            fn = getattr(pol, "albums_clause", None)
-            if fn:
-                c, p = fn(alias)
-                clauses += c; params += p
-        return clauses, params
-
     def check_path(self, rel_path, write=False):
         return all(fn(rel_path, write) for fn in
                    (getattr(pol, "check_path", None) for pol in self.access_policies) if fn)
-
-    _LEVEL_RANK = {None: 0, "read": 1, "write": 2, "owner": 3}
-
-    def album_level(self, name):
-        """! @brief The viewer's level on an album: the lowest any policy gives ("owner" if none)."""
-        level = "owner"
-        for pol in self.access_policies:
-            fn = getattr(pol, "album_level", None)
-            if fn:
-                lv = fn(name)
-                if self._LEVEL_RANK[lv] < self._LEVEL_RANK[level]:
-                    level = lv
-        return level
-
-    def album_info(self, name):
-        out = {}
-        for pol in self.access_policies:
-            fn = getattr(pol, "album_info", None)
-            if fn:
-                out.update(fn(name) or {})
-        return out
-
-    def album_event(self, event, **kw):
-        for pol in self.access_policies:
-            fn = getattr(pol, "album_event", None)
-            if fn:
-                fn(event, **kw)
 
     def upload_folder(self, folder, form):
         for pol in self.access_policies:
@@ -1304,6 +1396,35 @@ class Host:
     def register_gallery_filter(self, clause):
         """! @brief Hide matching rows from the flat gallery (a SQL condition on files)."""
         self.gallery_filters.append(clause)
+
+    def register_listing_scope(self, arg, clause, *, order=None):
+        """! @brief Own the gallery listing's scope argument (the albums module: `album`):
+        /api/list, /api/list_all and core.files_where(q, folder, scope) narrow the files to
+        clause(value), and a listing without its own sort: token is ordered by order(value).
+        While a scope is given, search providers' entries are left out. One module owns it;
+        a later registration replaces the earlier one.
+        @param arg     the request argument the front ends send (`album=`).
+        @param clause  fn(value) -> (sql over files, params).
+        @param order   fn(value) -> (ORDER BY sql over files, params); ('', []) = by path.
+        """
+        self.listing_scope = {"arg": str(arg), "clause": clause, "order": order,
+                              "module_id": self._current_module}
+
+    def scope_arg(self):
+        """! @brief The request argument of the listing scope, or None while no module owns one."""
+        return self.listing_scope["arg"] if self.listing_scope else None
+
+    def scope_clause(self, value):
+        """! @brief (sql, params) narrowing a listing to scope `value`. A value nobody owns
+        (its module off) matches nothing rather than everything."""
+        if not self.listing_scope:
+            return "0", []
+        return self.listing_scope["clause"](value)
+
+    def scope_order(self, value):
+        """! @brief (ORDER BY sql, params) of scope `value`; ('', []) = the default order."""
+        fn = self.listing_scope and self.listing_scope.get("order")
+        return fn(value) if fn else ("", [])
 
     def register_library_section(self, section_id, *, label, kinds, per_user=True, sidecars=(),
                                  gallery="files", gallery_default=False):
@@ -1436,29 +1557,6 @@ class Host:
             for name in table_names(t["ddl"]):
                 out[name] = {"kind": t.get("kind") or "state", "module_id": t["module_id"]}
         return out
-
-    def register_album_enricher(self, fn):
-        """! @brief A line under albums in the album list (both front ends draw an album's
-        `notes`): album_activity's "3 comments, 2 likes".
-        @param fn  fn(names) -> {album name: note text}; one query per call.
-        """
-        self.album_enrichers.append({"fn": fn, "module_id": self._current_module})
-
-    def enrich_album_rows(self, rows):
-        """! @brief Each album row's `notes` from the enabled modules' album enrichers."""
-        if not rows or not self.album_enrichers:
-            return rows
-        names = [r["name"] for r in rows]
-        for e in self.album_enrichers:
-            try:
-                notes = e["fn"](names) or {}
-            except Exception as ex:
-                self.logger.error(f"module '{e['module_id']}' album enricher failed: {ex}")
-                continue
-            for r in rows:
-                if notes.get(r["name"]):
-                    r.setdefault("notes", []).append(str(notes[r["name"]]))
-        return rows
 
     def register_file_enricher(self, fn):
         """! @brief Add per-file fields to gallery / list rows.

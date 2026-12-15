@@ -35,11 +35,11 @@ test("clicking another tab first cancels the pending one", async () => {
   const b = page({ url: "http://t/?tab=faces" });
   pane(b, "faces_pane");
   await b.tick(2);
-  b.run(`setPane("albums")`);
+  b.run(`setPane("review")`);
   b.run(`registerLeftTab({ id: "faces", label: "People" });`);
   await b.tick(5);
-  assert.equal(b.run("currentPane"), "albums");
-  assert.match(b.window.location.search, /tab=albums/);
+  assert.equal(b.run("currentPane"), "review");
+  assert.match(b.window.location.search, /tab=review/);
 });
 
 test("a tab that never registers is dropped from the URL", async () => {

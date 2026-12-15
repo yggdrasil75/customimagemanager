@@ -247,6 +247,7 @@
         <button class="text-red-400 hover:text-red-300 px-1" title="${esc(T('delete_label_tip'))}" data-al-act="delete" data-al-label="${esc(l.label)}">&#10005;</button>
       </div>`).join('');
     box.querySelectorAll('[data-al-act]').forEach(b => b.onclick = () => labelEdit(b.dataset.alAct, b.dataset.alLabel));
+    if (window.applyFeatureVisibility) applyFeatureVisibility(box);
   }
 
   async function labelEdit(action, label) {
@@ -362,7 +363,8 @@
       it.checked = true;
       if (el) { el.classList.remove('st-none', 'st-yellow', 'st-blue'); el.classList.add('st-green'); }
       renderCounts();
-      jpost('/api/trainer/checked', { set: currentSet, rel_path: it.rel_path, checked: true }).catch(() => {});
+      if (!window.CIMFeatures || CIMFeatures.canWrite('ai.trainer'))
+        jpost('/api/trainer/checked', { set: currentSet, rel_path: it.rel_path, checked: true }).catch(() => {});
     }
   }
 
@@ -522,12 +524,11 @@
   // -- validation --------------------------------------------------------------
   // vres[rel_path] = the server's diff for that image; used for confirm/deny.
   let vres = {};
-  const VERDICT_COLOR = {
-    correct: '#22c55e', tightened: '#f59e0b', loosened: '#f59e0b',
-    shifted: '#f59e0b', dropped: '#ef4444', added: '#a855f7',
-    dup_gt: '#38bdf8', dup_pred: '#e879f9',
-  };
-  const VERDICT_LABEL = k => (k in VERDICT_COLOR ? T('verdict.' + k) : k);
+  // Snap removes your duplicate boxes by the boxes module's rule: off while it is off.
+  let snapOn = true;
+  // each verdict's overlay tone (the validate reply's `tones`: training_validate.VERDICT_TONES)
+  let verdictTones = {};
+  const VERDICT_LABEL = k => (k in verdictTones ? T('verdict.' + k) : k);
 
   // -- runs (progression) ------------------------------------------------------
   /** @brief Each Train makes set_<set>_train_<n>; nothing is overwritten. The dropdown
@@ -577,6 +578,7 @@
     if (!d.success) { $('tr_val_summary').innerHTML = `<span class="text-red-400">${d.error || esc(T('validation_failed'))}</span>`; return; }
     if (body.source === 'new' && (d.added_new || []).length) await loadMembers();
 
+    verdictTones = d.tones || {};
     const s = d.summary, c = s.counts;
     const bound = num('tr_val_bound');
     const scored = s.scored !== false && s.f1 != null;
@@ -595,32 +597,36 @@
       chip('correct', c.correct) + chip('tightened', c.tightened) + chip('loosened', c.loosened) +
       chip('shifted', c.shifted) + chip('dropped', c.dropped) + chip('added', c.added) +
       chip('dup_pred', c.dup_pred) + chip('dup_gt', c.dup_gt) +
-      (s.added_wrong_class ? `<span class="tr-chip" style="background:#ec489922;color:#ec4899">${esc(T('wrong_class', { n: s.added_wrong_class }))}</span>` : '') +
+      (s.added_wrong_class ? toneChip('danger', T('wrong_class', { n: s.added_wrong_class })) : '') +
       `</div>`;
     }
 
     vres = {};
+    snapOn = d.snap !== false;
+    const sa = $('tr_val_snapall');
+    if (sa) sa.classList.toggle('hidden', !snapOn);
     $('tr_val_list').innerHTML = (d.images || []).map((im, i) => {
       vres[im.rel_path] = im;
       const cc = im.counts;
       const wc = (im.boxes || []).filter(b => b.confused_with).length;
       const tags = ['dropped', 'added', 'dup_pred', 'dup_gt', 'tightened', 'loosened', 'shifted']
         .filter(k => cc[k]).map(k => chip(k, cc[k])).join('') +
-        (wc ? `<span class="tr-chip" style="background:#ec489922;color:#ec4899">${esc(T('wrong_class', { n: wc }))}</span>` : '');
+        (wc ? toneChip('danger', T('wrong_class', { n: wc })) : '');
       return `<div class="tr-vrow" id="tr_vrow_${i}" onclick="trPickByPath(${_jsArg(im.rel_path)})">
         <img class="tr-vthumb" src="${im.thumb}" loading="lazy">
         <div class="flex-1 min-w-0">
           <div class="truncate text-gray-300">${im.is_new ? '🆕 ' : ''}${im.rel_path}</div>
-          <div>IoU ${fmt(im.mean_iou)} ${tags || `<span class="text-green-400 tr-chip">${esc(T('clean'))}</span>`}</div>
+          <div>IoU ${fmt(im.mean_iou)} ${tags || toneChip('ok', T('clean'))}</div>
         </div>
-        ${im.is_new ? '' : `<button class="text-xs bg-sky-700 hover:bg-sky-600 px-2 py-1 rounded"
+        ${im.is_new || !snapOn ? '' : `<button class="text-xs bg-sky-700 hover:bg-sky-600 px-2 py-1 rounded" data-write-gate="ai.trainer.keep"
           onclick="event.stopPropagation();trSnap(${_jsArg(im.rel_path)})"
           title="${esc(T('snap_tip'))}">${esc(T('snap'))}</button>`}
-        <button class="text-xs bg-green-700 hover:bg-green-600 px-2 py-1 rounded"
+        <button class="text-xs bg-green-700 hover:bg-green-600 px-2 py-1 rounded" data-write-gate="ai.trainer.keep"
           onclick="event.stopPropagation();trAccept(${_jsArg(im.rel_path)})"
           title="${esc(T('accept_tip'))}">${esc(T('accept'))}</button>
       </div>`;
     }).join('') || `<p class="text-gray-500 text-xs">${esc(T('no_validated'))}</p>`;
+    if (window.applyFeatureVisibility) applyFeatureVisibility($('tr_val_list'));
     trRedraw();
     trLoadRuns(d.run);
 
@@ -637,58 +643,30 @@
     }
   }
 
+  /** @brief A summary chip in an overlay tone (trainer.css .tr-tone-<tone>: the theme's
+   *  --cim-overlay-<tone>, as the boxes drawn over the picture). */
+  function toneChip(tone, text) {
+    return `<span class="tr-chip tr-tone-${esc(tone)}">${esc(text)}</span> `;
+  }
   function chip(kind, n) {
     if (!n) return '';
-    return `<span class="tr-chip" style="background:${VERDICT_COLOR[kind]}22;color:${VERDICT_COLOR[kind]}">${esc(VERDICT_LABEL(kind))} ${n}</span> `;
+    return toneChip(verdictTones[kind] || 'muted', `${VERDICT_LABEL(kind)} ${n}`);
   }
   function fmt(x) { return x == null ? '-' : Number(x).toFixed(2); }
 
   // -- GT vs prediction overlay ------------------------------------------------
-  /** @brief Draws the model's boxes from the last validation run on top of the editor's
-   *  own (blue, = your GT) boxes for the open image. Prediction boxes are dashed
-   *  in their verdict colour; a missed GT box gets a thick red outline.
-   */
+  /** @brief Draw the open image again: the core overlay's "trainer" provider draws the
+   *  last validation run's boxes over the editor's own (your GT); its old reply for the
+   *  file is dropped so the new run shows. */
   function trRedraw() {
+    if (window.cimOverlay && window.currentFile) cimOverlay.forget(window.currentFile);
     if (typeof drawCanvas === 'function') drawCanvas();
     if (typeof popoutOpen !== 'undefined' && popoutOpen && typeof drawPopout === 'function') drawPopout();
   }
-  function drawValOverlay(c, dw, dh, scale) {
-    const t = $('tr_val_show');
-    const im = vres[window.currentFile];
-    if (!im || (t && !t.checked)) return;
-    const s = scale || 1;
-    c.save();
-    c.font = `${12 / s}px sans-serif`;
-    const rect = (b, col, dash, lw, label) => {
-      const x = (b.cx - b.w / 2) * dw, y = (b.cy - b.h / 2) * dh;
-      c.strokeStyle = col; c.lineWidth = lw / s; c.setLineDash(dash.map(v => v / s));
-      c.strokeRect(x, y, b.w * dw, b.h * dh); c.setLineDash([]);
-      if (!label) return;
-      const lh = 14 / s, tw = c.measureText(label).width + 6 / s;
-      const ly = y + b.h * dh;                       // label under the box: the editor labels the top
-      c.fillStyle = col; c.fillRect(x, ly, tw, lh);
-      c.fillStyle = '#000'; c.fillText(label, x + 3 / s, ly + lh - 3 / s);
-    };
-    im.boxes.forEach(b => {
-      if (b.verdict === 'dropped') { rect(b.gt, VERDICT_COLOR.dropped, [], 4, T('overlay_missed', { cls: b.class_name })); return; }
-      if (b.verdict === 'dup_gt') { rect(b.gt, VERDICT_COLOR.dup_gt, [3, 3], 3, T('overlay_your_dup', { cls: b.class_name })); return; }
-      if (!b.pred) return;
-      const conf = b.pred.conf != null ? ` ${Number(b.pred.conf).toFixed(2)}` : '';
-      let col = VERDICT_COLOR[b.verdict] || '#fff', label;
-      if (b.verdict === 'dup_pred') {
-        label = T('overlay_dup', { cls: b.class_name, conf });
-      } else if (b.verdict === 'added' && b.confused_with) {
-        col = '#ec4899'; label = `${b.class_name}${conf} != ${b.confused_with}`;
-      } else if (b.verdict === 'added') {
-        label = `+ ${b.class_name}${conf}`;
-      } else {
-        label = `${b.class_name}${conf} IoU ${fmt(b.iou)}`;
-      }
-      rect(b.pred, col, [6, 4], 2, label);
-    });
-    c.restore();
+  /** @brief The Show checkbox: the "trainer" overlay layer on or off in every viewer. */
+  function trShowToggle(on) {
+    if (window.cimOverlay) cimOverlay.toggle('trainer', on);
   }
-  if (window.registerCanvasOverlay) registerCanvasOverlay(drawValOverlay);
 
   /** @brief Clicking a validation row opens that image in the editor for hand-correction. */
   function trPickByPath(rel) {
@@ -753,7 +731,7 @@
 
   async function trSnap(rel, quiet) {
     const im = vres[rel];
-    if (!im || im.is_new) return false;
+    if (!im || im.is_new || !snapOn) return false;
     const regions = snappedRegions(im, snapThr());
     if (!regions) { if (!quiet) markRowDone(rel, T('no_change')); return false; }
     const d = await jpost('/api/trainer/apply_prediction',
@@ -765,6 +743,7 @@
   }
 
   async function trSnapAll() {
+    if (!snapOn) return;
     const rels = Object.keys(vres).filter(r => !vres[r].is_new && snappedRegions(vres[r], snapThr()));
     if (!rels.length) { alert(T('nothing_to_snap')); return; }
     if (!confirm(T('snap_all_confirm', { n: rels.length, iou: snapThr() }))) return;
@@ -1027,7 +1006,7 @@
     trInit, trOnSetChange, trBuildSet, trClearSet, trDeleteSet,
     trLoadFolders, trFolderChange, trRenameSet,
     trAutoLabel, trAutoLabelCancel, trAlPromptInput,
-    trOpen, trPick, trPickByPath, trStartTraining, trChangePage, trRedraw,
+    trOpen, trPick, trPickByPath, trStartTraining, trChangePage, trRedraw, trShowToggle,
     trSnap, trSnapAll, trLoadRuns,
     trValidate, trAccept, onBoxesSaved,
     trSetGallerySafe, trClassChanged,

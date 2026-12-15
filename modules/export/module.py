@@ -5,8 +5,9 @@ POST /api/export {files:[rel,...] | album:name, format:"jpg"|"png"|"original"|"j
 -> one file download, or a .zip when there is more than one item (or format is
 jxl, which always ships the .jxl + its .xmp sidecar).
 
-jpg/png: pixels via the core converter, then the resolved XMP packet is embedded
-with pyexiv2 (our private mm:* blobs are stripped; whatever else exiv2 can't
+jpg/png: pixels via the core converter, then the resolved XMP packet (the metadata
+service's `xmp_packet`: the sidecar's, else the embedded one) is embedded into the
+exported copy with pyexiv2 (our private mm:* blobs are stripped; whatever else exiv2 can't
 take is simply dropped). The pixels come out upright and cropped: a still with a
 crs: crop, or a JXL turned by its sidecar's Orientation, is decoded by the core
 (which applies the orientation) and cut to the crop, so the embedded packet
@@ -30,19 +31,21 @@ from optional_deps import optional_import
 
 pyexiv2, _HAVE_PYEXIV2 = optional_import("pyexiv2")
 PILImage, _HAVE_PIL = optional_import("PIL.Image")
-from modules.metadata import xmp_import  # noqa: E402
 
 MANIFEST = {
     "id":          "export",
     "name":        "Export / Save As",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Export images (and albums) as jpg / png / original / jxl+xmp.",
     "core":        False,
     "requires":    ["metadata"],
+    "after":       ["albums"],      # exporting an album needs it; files export without
     "pip":         [],
 }
 
 FORMATS = ("jpg", "png", "original", "jxl")
+## @brief The permission exporting needs at read (a download makes nothing in the library).
+FEATURE = "export"
 
 ## @brief Properties the exported pixels already apply: an embedded copy would turn /
 # crop them a second time in a viewer that honours them.
@@ -51,12 +54,14 @@ _APPLIED = re.compile(
     r'|<(tiff:Orientation|crs:(?:HasCrop|CropTop|CropLeft|CropBottom|CropRight|CropAngle))>[^<]*</\1>')
 
 
-def _embed_xmp(src, out, log):
-    """! @brief Write the file's resolved XMP into `out`, minus our private mm:* blobs and
-    the orientation / crop the exported pixels already apply."""
-    if not _HAVE_PYEXIV2:
+def _embed_xmp(host, src, out):
+    """! @brief Write the file's resolved XMP (the metadata service's `xmp_packet`) into
+    `out`, an exported copy outside the library, minus our private mm:* blobs and the
+    orientation / crop the exported pixels already apply."""
+    meta = host.get_service("metadata")
+    if not _HAVE_PYEXIV2 or meta is None:
         return
-    _, _, xml = xmp_import.resolve_xmp(src)
+    xml = meta.xmp_packet(src)
     if not xml:
         return
     xml = re.sub(r"<mm:(\w+)>.*?</mm:\1>", "", xml, flags=re.S)
@@ -65,7 +70,7 @@ def _embed_xmp(src, out, log):
         with pyexiv2.Image(out) as img:
             img.modify_raw_xmp(xml)
     except Exception as e:                      # unsupported bits: dropped, not fatal
-        log.warning(f"export: xmp embed into {out}: {e}")
+        host.logger.warning(f"export: xmp embed into {out}: {e}")
 
 
 def _export_adjusted(host, fp, out, fmt):
@@ -117,12 +122,14 @@ def _export_one(host, fp, fmt, tmp):
         err = enc.convert_image(fp, out) if enc is not None else "the encoding module is not loaded"
         if err:
             raise RuntimeError(f"{os.path.basename(fp)}: {err}")
-    _embed_xmp(fp, out, host.logger)
+    _embed_xmp(host, fp, out)
     return [(base + "." + fmt, out)]
 
 
 def register(host):
     core = host.core
+    host.register_feature(FEATURE, "Export / Save As (download copies)", section="library",
+                          section_label="Library maintenance", default="write")
 
     def api_export():
         data = request.get_json(force=True, silent=True) or {}
@@ -138,9 +145,8 @@ def register(host):
         album = album or ""
         files = list(files or [])
         if album:
-            files = [r[0] for r in host.db().execute(
-                "SELECT rel_path FROM album_members WHERE album=? ORDER BY added",
-                (album,)).fetchall()]
+            als = host.get_service("albums")
+            files = als.members(album, sort="added") if als is not None and als.level(album) else []
         if not files:
             return jsonify({"success": False, "error": core.t("export.msg.nothing", None)}), 400
         tmp = tempfile.mkdtemp(prefix="cim-export-")
@@ -150,6 +156,8 @@ def register(host):
                 fp, err = core.resolve_media(rel)
                 if err:
                     return err
+                if not host.check_path(core.rel(fp)):
+                    return jsonify({"success": False, "error": core.t("errors.file_not_found", None)}), 404
                 items.extend(_export_one(host, fp, fmt, tmp))
             if len(items) == 1:
                 name, path = items[0]
@@ -170,7 +178,7 @@ def register(host):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    host.add_route("/api/export", api_export, methods=["POST"])
+    host.add_route("/api/export", api_export, methods=["POST"], feature=FEATURE)
 
     # The export control, declared: [format][Export] on the open image, the
     # selection and the open album. Each button posts {option, filename |
@@ -180,6 +188,9 @@ def register(host):
                        body.get("filenames") or ([body["filename"]] if body.get("filename") else []))
     opts = [{"value": "jpg", "label": "jpg"}, {"value": "png", "label": "png"},
             {"value": "original", "label": "original"}, {"value": "jxl", "label": "jxl+xmp"}]
-    for area, needs in (("viewer_toggles", "file"), ("gallery_bulk", "selection"), ("album_tools", "album")):
+    targets = [("viewer_toggles", "file"), ("gallery_bulk", "selection")]
+    if host.get_service("albums") is not None:
+        targets.append(("album_tools", "album"))
+    for area, needs in targets:
         host.add_button(area, "export_" + needs, "\u2b07 Export", run=_button, needs=needs, variant="ok",
-                        options=opts, title="Download in the picked format (several files: a zip)")
+                        level="read", options=opts, title="Download in the picked format (several files: a zip)")

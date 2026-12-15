@@ -157,9 +157,10 @@
       it.read = true;
     }
     const d = it.data || {};
-    if (d.album && typeof window.openAlbumGallery === 'function') {
+    // the gallery's album scope exists while the albums module is on
+    if (d.album && window.CIMPanels && window._galleryScopes && window._galleryScopes.album) {
       st.panel.hidden = true;
-      window.openAlbumGallery(d.album);
+      window.CIMPanels.setScope('album', d.album);
       return;
     }
     if (it.link) { location.href = it.link; return; }

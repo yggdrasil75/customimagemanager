@@ -36,10 +36,11 @@ from modules.fetch.importing import Importer, Item, deliver, map_meta
 MANIFEST = {
     "id":          "immich_import",
     "name":        "Immich import",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Import a whole Immich library (originals, albums, tags, people, dates, GPS) with an API key.",
     "core":        False,
     "requires":    ["fetch"],
+    "after":       ["albums"],      # album membership (skipped while it is off)
     "pip":         ["requests"],
 }
 
@@ -411,15 +412,14 @@ def register(host):
             imp.update_source(src["id"], config=cfg)
 
     def _sync_albums(ctx, albums):
-        """! @brief Add Immich album membership to photos imported earlier."""
+        als = host.get_service("albums")
+        if als is None:
+            return
         for aid, names in albums.items():
             row = ctx.row(aid)
             if row and row["status"] == "done" and row["rel_path"]:
                 try:
-                    cur = host.core.file_albums(row["rel_path"])
-                    new = cur + [n for n in names if n and n not in cur]
-                    if new != cur:
-                        host.core.set_file_albums(row["rel_path"], new)
+                    als.add_names(row["rel_path"], names)
                 except Exception as e:
                     host.logger.warning(f"immich: album sync for {row['rel_path']}: {e}")
 

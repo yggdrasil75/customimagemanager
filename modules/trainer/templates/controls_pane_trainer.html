@@ -14,9 +14,9 @@
     <div class="tr-field flex-1"><label class="trlbl">{{ t('trainer.ui.ctl.preset') }}</label>
       <select id="tr_preset_select" class="trinp" onchange="trPresetSelect()"></select></div>
     <button onclick="trPresetReload()" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.reload_tip') }}">{{ t('trainer.ui.ctl.reload') }}</button>
-    <button onclick="trPresetOverwrite()" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.overwrite_tip') }}">{{ t('trainer.ui.ctl.overwrite') }}</button>
-    <button onclick="trPresetNew()" class="bg-indigo-700 hover:bg-indigo-600 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.new_tip') }}">{{ t('trainer.ui.ctl.new') }}</button>
-    <button onclick="trPresetDelete()" class="bg-red-800 hover:bg-red-700 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.delete_tip') }}">{{ t('common.delete') }}</button>
+    <button onclick="trPresetOverwrite()" data-write-gate="ai.trainer" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.overwrite_tip') }}">{{ t('trainer.ui.ctl.overwrite') }}</button>
+    <button onclick="trPresetNew()" data-write-gate="ai.trainer" class="bg-indigo-700 hover:bg-indigo-600 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.new_tip') }}">{{ t('trainer.ui.ctl.new') }}</button>
+    <button onclick="trPresetDelete()" data-write-gate="ai.trainer" class="bg-red-800 hover:bg-red-700 px-2 py-1 rounded text-xs" title="{{ t('trainer.ui.ctl.delete_tip') }}">{{ t('common.delete') }}</button>
   </div>
 
   <!-- Box classes to train on. None checked = every class in the set; checking
@@ -116,7 +116,7 @@
     </div>
   </details>
 
-  <button onclick="trStartTraining()"
+  <button onclick="trStartTraining()" data-feature="ai.trainer.run" data-write-gate="ai.trainer.run"
     class="w-full bg-indigo-600 hover:bg-indigo-700 py-2 rounded font-bold text-sm">{{ t('trainer.ui.ctl.start') }}</button>
 
   <details class="text-xs">
@@ -125,7 +125,8 @@
   </details>
 
   <!-- Validation -->
-  <details id="tr_val_section" class="border-t border-gray-700 pt-2">
+  <details id="tr_val_section" class="border-t border-gray-700 pt-2" data-feature="ai.trainer.run"
+           data-write-gate="ai.trainer.run">
     <summary class="text-xs font-bold text-amber-300 cursor-pointer select-none">{{ t('trainer.ui.ctl.validate') }}</summary>
     <div class="space-y-2 mt-2">
       <div class="tr-field"><label class="trlbl">{{ t('trainer.ui.ctl.run') }}</label>
@@ -150,9 +151,9 @@
         class="w-full bg-amber-700 hover:bg-amber-600 py-2 rounded font-bold text-sm">{{ t('trainer.ui.ctl.run_validation') }}</button>
       <div id="tr_val_summary" class="text-xs text-gray-300"></div>
       <label class="trck text-xs" title="{{ t('trainer.ui.ctl.show_tip') }}">
-        <input id="tr_val_show" type="checkbox" class="accent-amber-500" checked onchange="trRedraw()"> {{ t('trainer.ui.ctl.show') }}</label>
+        <input id="tr_val_show" type="checkbox" class="accent-amber-500" checked onchange="trShowToggle(this.checked)"> {{ t('trainer.ui.ctl.show') }}</label>
       <div id="tr_val_list" class="space-y-1 max-h-60 overflow-y-auto"></div>
-      <button onclick="trSnapAll()"
+      <button id="tr_val_snapall" onclick="trSnapAll()" data-write-gate="ai.trainer.keep"
         class="w-full bg-sky-700 hover:bg-sky-600 py-1.5 rounded font-bold text-xs"
         title="{{ t('trainer.ui.ctl.snap_all_tip') }}">{{ t('trainer.ui.ctl.snap_all') }}</button>
       <button id="tr_val_retrain" onclick="trStartTraining()"

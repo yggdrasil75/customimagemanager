@@ -58,7 +58,6 @@
     "share_people": "Share with specific people:",
     "no_accounts": "No other accounts yet.",
     "share_failed": "Could not share album.",
-    "share_network": "Network error sharing album.",
     "picture_failed": "Could not update the picture.",
     "profile": "Profile",
     "upload_picture": "Upload picture",
@@ -315,7 +314,8 @@
       "folder_permissions": "Folder permissions",
       "folder_permissions_tip": "Owner and permissions of the folder shown in the gallery (Owner tab)"
     },
-    "share_album_claim": "Share album (sharing it makes you its owner)"
+    "share_album_claim": "Share album (sharing it makes you its owner)",
+    "share_saved": "Sharing saved."
   },
   "msg": {
     "path_outside": "path must be inside the library",

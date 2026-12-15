@@ -36,12 +36,13 @@ import common
 MANIFEST = {
     "id":          "yolo",
     "name":        "YOLO (Ultralytics)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Ultralytics YOLO models for face/object detection, "
                    "segmentation and pose. Provides the default model for each "
                    "of those capabilities.",
     "core":        False,          # can be disabled; ultralight ships without it
     "requires":    [],
+    "after":       ["faces"],
     "pip":         ["ultralytics"],
     "assets":      [],
 }

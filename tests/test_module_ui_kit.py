@@ -47,7 +47,9 @@ def test_kit_validates_what_it_builds():
     assert ui.field("x", "X", show={"k": True})["show"] == [["k", [True]]]
     assert ui.parse_place("in:trainer|left:tools") == {"kind": "left", "arg": "tools", "host": "trainer"}
     assert ui.parse_place("settings:storage") == {"kind": "settings", "arg": "storage", "host": None}
-    for bad in ("top", "left:other", "dialog:x", "in:trainer", "controls:x"):
+    # a listing scope's tool area is "<arg>_tools", named by no list in the core
+    assert ui.parse_place("area:shelf_tools") == {"kind": "area", "arg": "shelf_tools", "host": None}
+    for bad in ("top", "left:other", "dialog:x", "in:trainer", "controls:x", "area:nowhere", "area:Bad_tools"):
         with pytest.raises(ValueError):
             ui.parse_place(bad)
 
@@ -186,22 +188,51 @@ def test_desktop_places_panels_and_reads_kinds_and_services():
 # -- rules ------------------------------------------------------------------------------
 ## @brief Modules the core ships (modules/loader.py): the desktop app may know these.
 CORE_MODULES = {"auth", "capabilities", "metadata", "encoding", "threading", "theming", "cimlogger"}
+## @brief Modules the desktop app still names because their UI was core when it was drawn.
+# Shrink it: declare the UI (host.add_panel) and take the desktop code out. A module must
+# not be added here.
+DESKTOP_DEBT = set()
 
 
 def test_desktop_code_names_no_non_core_module():
     """The desktop app knows the functions modules add UI through, never a module."""
     mods = {os.path.basename(d) for d in glob.glob(os.path.join(ROOT, "modules", "*"))
-            if os.path.isdir(d) and not os.path.basename(d).startswith("_")} - CORE_MODULES
+            if os.path.isdir(d) and not os.path.basename(d).startswith("_")} - CORE_MODULES - DESKTOP_DEBT
+    # a module's id, its singular ("albums" -> "album": a scope argument) and its tool area
+    names = mods | {m[:-1] for m in mods if m.endswith("s") and not m.endswith("ss")}
     hits = []
     for path in glob.glob(os.path.join(ROOT, "desktop", "*.py")):
         tree = ast.parse(open(path, encoding="utf-8").read())
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 s = node.value
-                for m in mods:
-                    if s == m or re.search(r"/api/%s(/|\b)" % re.escape(m), s):
+                for m in names:
+                    if s == m or s == m + "_tools" or re.search(r"/api/%s(/|\b)" % re.escape(m), s):
                         hits.append(f"{os.path.basename(path)}:{node.lineno}: {s!r}")
     assert not hits, "desktop code names modules:\n" + "\n".join(hits)
+
+
+def _scope_args():
+    """! @brief The listing scope arguments the modules declare (add_panel place "scope:<arg>")."""
+    args = set()
+    for path in glob.glob(os.path.join(ROOT, "modules", "*", "*.py")):
+        args |= set(re.findall(r"""place=["']scope:(\w+)["']""", open(path, encoding="utf-8").read()))
+    return args
+
+
+def test_core_front_ends_name_no_listing_scope():
+    """Listing scopes and their tool areas come from the declared scope panels: neither the
+    core page scripts nor the desktop app quote a scope argument or its "<arg>_tools" area."""
+    args = _scope_args()
+    assert "album" in args, "the albums module declares its scope"
+    words = args | {a + "_tools" for a in args}
+    hits = []
+    for path in glob.glob(os.path.join(ROOT, "static", "*.js")) + glob.glob(os.path.join(ROOT, "desktop", "*.py")):
+        src = open(path, encoding="utf-8").read()
+        for m in re.finditer(r"""(['"`])(\w+)\1""", src):
+            if m.group(2) in words:
+                hits.append(f"{os.path.relpath(path, ROOT)}:{src[:m.start()].count(chr(10)) + 1}: {m.group(0)}")
+    assert not hits, "core front ends name a listing scope:\n" + "\n".join(hits)
 
 
 ## @brief UI a module still draws itself on the web page with no desktop counterpart
@@ -240,10 +271,11 @@ _PANE_CALLS = {"register_left_pane": "left pane", "register_controls_pane": "con
 
 
 def _custom_ui(mod_dir):
-    """! @brief The kinds of self-drawn web UI a module ships, read from its files."""
+    """! @brief The kinds of self-drawn web UI a module ships, read from its files. A script
+    that is the web side of a client service (offer_client_service(..., script=<file>):
+    other front ends get the same through the service's routes) is not self-drawn UI."""
     kinds = set()
-    if glob.glob(os.path.join(mod_dir, "static", "*.js")):
-        kinds.add("script")
+    scripts = {os.path.basename(p) for p in glob.glob(os.path.join(mod_dir, "static", "*.js"))}
     if glob.glob(os.path.join(mod_dir, "templates", "*.html")):
         kinds.add("template")
     for path in glob.glob(os.path.join(mod_dir, "*.py")):
@@ -256,10 +288,15 @@ def _custom_ui(mod_dir):
                 continue
             kw = {k.arg for k in node.keywords}
             name = node.func.attr
+            if name == "offer_client_service":
+                scripts -= {k.value.value for k in node.keywords
+                            if k.arg == "script" and isinstance(k.value, ast.Constant)}
             if name in _PANE_CALLS and "desktop" not in kw:
                 kinds.add(_PANE_CALLS[name])
             if name == "add_button" and "web_call" in kw and "desktop" not in kw:
                 kinds.add("button")
+    if scripts:
+        kinds.add("script")
     return kinds
 
 
@@ -378,3 +415,27 @@ def test_drawer_and_view_places_and_filter_fields():
             ui.parse_place(bad)
     assert ui.field("user_id", "Account", "select", options=[["", "-"]], context=True)["context"] is True
     assert "context" not in ui.field("x", "X")
+
+
+def test_scope_place_row_action_scope_and_selection():
+    """! A listing scope's banner (place "scope:<arg>"), a row action that sets the scope
+    and one that posts the gallery's selection; the desktop reads a banner's reorder route
+    and moves a dragged tile as the web page does."""
+    assert ui.parse_place("scope:album") == {"kind": "scope", "arg": "album", "host": None}
+    with pytest.raises(ValueError):
+        ui.parse_place("scope:")
+    assert ui.parse_place("area:editor_fields")["arg"] == "editor_fields"
+    assert ui.row_action("Open", scope={"album": "Trip"}) == {"label": "Open", "variant": "secondary",
+                                                              "scope": {"album": "Trip"}}
+    assert ui.row_action("Rm", url="/x", needs="selection")["needs"] == "selection"
+    for bad in ({"scope": {"a": 1, "b": 2}}, {"scope": {"album": "x"}, "url": "/x"}, {"needs": "selection"},
+                {"url": "/x", "needs": "file"}):
+        with pytest.raises(ValueError):
+            ui.row_action("x", **bad)
+    v = schema.view_blocks({"lines": ["Album: Trip"], "reorder": "/api/x/order"})
+    assert v["reorder"] == "/api/x/order" and schema.view_blocks({"lines": []})["reorder"] is None
+    assert schema.moved_order(["a", "b", "c", "d"], "a", "c") == ["b", "c", "a", "d"]
+    assert schema.moved_order(["a", "b", "c", "d"], "d", "b") == ["a", "d", "b", "c"]
+    assert schema.moved_order(["a", "b"], "a", "x") == ["a", "b"]
+    mui = {"panels": [{"id": "s", "where": {"kind": "scope", "arg": "album", "host": None}}]}
+    assert [p["id"] for p in schema.panels_at(mui, "scope")] == ["s"]

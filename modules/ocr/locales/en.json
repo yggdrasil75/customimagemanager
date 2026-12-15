@@ -15,5 +15,15 @@
   },
   "pipeline_stages": {
     "ocr": "OCR (read text)"
+  },
+  "msg": {
+    "no_model": "No OCR model available: {reason}",
+    "failed": "OCR failed: {error}",
+    "no_text": "No text found.",
+    "none_picked": "No OCR model picked.",
+    "lines": {
+      "one": "OCR ({engine}): {n} line.",
+      "other": "OCR ({engine}): {n} lines."
+    }
   }
 }

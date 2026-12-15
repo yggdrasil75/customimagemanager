@@ -6,12 +6,14 @@ the gallery's geometry and keys, the local-server launcher against a stand-in se
 and the portable update.
 """
 import io
+import json
 import sys
 import tarfile
 import textwrap
 import threading
 import time
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 from werkzeug.serving import make_server
@@ -22,11 +24,14 @@ import portable
 from desktop import imaging, layout, schema
 from desktop.client import Client, path_url
 from desktop.server import ServerManager, is_local, is_up, launch_steps, port_of
+from modules import overlay_kit as ov
+from modules.pose import skeleton as sk
 from optional_deps import optional_import
 
 dpg, HAVE_DPG = optional_import("dearpygui.dearpygui", quiet=True)
 if HAVE_DPG:
     from desktop import panels as dpanels
+    from desktop import viewer as dviewer
 
 
 
@@ -299,15 +304,111 @@ def test_folders_without_files_show_their_subfolders():
     assert layout.crumbs("trips/2024") == [("All", ""), ("trips", "trips"), ("2024", "trips/2024")]
 
 
+def test_desktop_strings_come_from_the_server_locales(client):
+    """The desktop app's texts are the server's locales (GET /api/i18n, the page's
+    CIM_I18N), the English standing in until they are read; a declared button that needs
+    a listing scope names the scope by its banner's title."""
+    d = client.get("/api/i18n").get_json()
+    assert d["success"] and d["strings"]["module_ui.select_files"] and d["strings"]["desktop.loaded"]
+    try:
+        schema.set_strings({})
+        assert schema.t("module_ui.select_files", "Select some files first.") == "Select some files first."
+        schema.set_strings({"module_ui.select_files": "Erst Dateien waehlen.", "gallery.files.other": "{n} Dateien",
+                            "module_ui.open_scope_first": "Erst {scope} oeffnen."})
+        assert schema.button_body({"needs": "selection"})[1] == "Erst Dateien waehlen."
+        assert schema.tn("gallery.files", 3, "1 file", "{n} files") == "3 Dateien"
+        assert schema.tn("gallery.files", 1, "1 file", "{n} files") == "1 file"
+        ui = {"panels": [{"id": "shelf_bar", "title": "Shelf", "where": {"kind": "scope", "arg": "shelf", "host": None}}]}
+        assert schema.scope_args(ui) == ["shelf"]
+        assert schema.button_body({"needs": "shelf"}, scopes={}, module_ui=ui) == (None, "Erst Shelf oeffnen.")
+        assert schema.button_body({"needs": "shelf"}, scopes={"shelf": "a"}, module_ui=ui) == ({"shelf": "a"}, None)
+        assert schema.panel_context({"x": 1}, "f.jpg", {"shelf": "a", "other": ""}) == \
+            {"x": 1, "filename": "f.jpg", "shelf": "a"}
+    finally:
+        schema.set_strings(d["strings"])
+
+
 def test_viewer_boxes_and_region_tags():
     assert layout.fit(200, 100, 400, 400) == (0, 100, 400, 200)
-    x0, y0, x1, y1 = layout.region_rect({"cx": 0.5, "cy": 0.5, "w": 0.5, "h": 0.5}, 0, 100, 400, 200)
-    assert (x0, y0, x1, y1) == (100, 150, 300, 250)
-    boxes = [{"cx": 0.5, "cy": 0.5, "w": 1, "h": 1}, {"cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}]
-    assert layout.region_at(boxes, 200, 200, 0, 100, 400, 200) == 1     # the inner box wins
     pairs = layout.tag_list(["cat", "?dog"])
     assert pairs == [("cat", True), ("dog", False)] and layout.stored_tags(pairs) == ["cat", "?dog"]
     assert schema.plain("\U0001F4DD Description") == "Description" and schema.plain("\u2b07 Export") == "\u2b07 Export"
+
+class _App:
+    """! @brief What ViewerPane.draw_list reads of the desktop app; bg runs the job at once."""
+
+    def __init__(self, regions):
+        self.module_ui = {"client_services": [{"name": "overlay", "url": "/api/overlay", "items": "items"}]}
+        self.calls = []
+        self.client = SimpleNamespace(
+            get=lambda path, **kw: self.calls.append(("GET", path)) or {"success": True, "items": []},
+            post=lambda path, body: self.calls.append(("POST", body)) or {"success": True, "items": []})
+        self.regions, self.region_idx, self.meta_for, self.regions_saved = regions, -1, None, "[]"
+
+    def bg(self, fn, then=None, fail=None):
+        r = fn()
+        if then:
+            then(r)
+
+
+@pytest.mark.skipif(not HAVE_DPG, reason="dearpygui not installed")
+def test_desktop_viewer_asks_only_when_the_drawing_changes(monkeypatch):
+    """The desktop viewer asks for a file's saved state at once (GET), posts the regions
+    only once they are edited, and never asks again for a selection change."""
+    a = _App([{"cx": .5, "cy": .5, "w": .2, "h": .2, "class_name": "cat"}])
+    v = dviewer.ViewerPane(a)
+    monkeypatch.setattr(v, "set_providers", lambda p: None)
+    v.key = "a b.jpg"
+    v.draw_list()
+    assert a.calls == [("GET", "/api/overlay/a%20b.jpg")]           # before the metadata arrived
+    a.meta_for, a.regions_saved = "a b.jpg", json.dumps(a.regions, sort_keys=True)
+    for idx in (0, -1, 0):
+        a.region_idx = idx
+        v.draw_list()
+    assert len(a.calls) == 1, "the saved regions and the selection ask nothing"
+    a.regions[0]["confirmed"] = False
+    v.draw_list()
+    v.draw_list()
+    assert len(a.calls) == 2 and a.calls[1][0] == "POST"
+    assert a.calls[1][1]["context"] == {"regions": a.regions} and "active" not in a.calls[1][1]["context"]
+    v.forget()
+    del a.regions[0]["confirmed"]
+    v.draw_list()
+    assert a.calls[-1][0] == "GET" and len(a.calls) == 3
+
+
+@pytest.mark.skipif(not HAVE_DPG, reason="dearpygui not installed")
+def test_desktop_viewer_draws_a_pose_skeleton(monkeypatch):
+    """The pose module's overlay provider draws on the desktop with no code of its own:
+    limbs as lines in the theme's accent3, keypoints as dots in accent2 faded by their
+    visibility, a hidden keypoint left out; its layer toggle hides them."""
+    kps = [{"x": .5, "y": .2, "v": .9}, {"x": .5, "y": .6, "v": .5}, {"x": .9, "y": .9, "v": .05}]
+    items = [ov.normalize(i, "pose", 10) for i in
+             sk.overlay_items({"edges": [[0, 1], [1, 2]], "people": [{"keypoints": kps}]})]
+    a = _App([])
+    a.client.get = lambda path, **kw: {"success": True, "items": items,
+                                       "providers": [{"name": "pose", "label": "Skeleton", "layer": 10}]}
+    calls = []
+    fake = SimpleNamespace(
+        delete_item=lambda *a, **k: None, get_value=lambda tag: True, draw_image=lambda *a, **k: None,
+        **{f"draw_{k}": (lambda kind: lambda *a, **kw: calls.append((kind, a, kw)))(k)
+           for k in ("polyline", "polygon", "rectangle", "circle", "ellipse", "text")})
+    monkeypatch.setattr(dviewer, "dpg", fake)
+    v = dviewer.ViewerPane(a)
+    monkeypatch.setattr(v, "set_providers", lambda p: None)
+    v.key, v.tex, v.size, v.box = "p.jpg", "tex", (100, 100), (100, 100)
+    v.draw()
+    lines = [c for c in calls if c[0] == "polyline"]
+    dots = [c for c in calls if c[0] == "circle"]
+    assert len(lines) == 1 and lines[0][1][0] == [(50.0, 20.0), (50.0, 60.0)]
+    assert lines[0][2]["color"] == (*schema.OVERLAY_TONES["accent3"], 128)
+    assert [d[1][0] for d in dots] == [(50.0, 20.0), (50.0, 60.0)]
+    assert [d[2]["fill"] for d in dots] == [(*schema.OVERLAY_TONES["accent2"], 230),
+                                            (*schema.OVERLAY_TONES["accent2"], 128)]
+    calls.clear()
+    v.toggle_layer("pose", False)
+    v.draw()
+    assert calls == [], "the Skeleton layer toggle hides it"
 
 
 # -- the portable release (portable.py) ------------------------------------------------
@@ -536,6 +637,56 @@ def test_window_draws_declared_panels(window):
     d.show_page("fetch_watch")
     assert "fetch_watch" in [p["id"] for p in d.pages if p.get("panels")]
 
+def test_window_draws_the_overlay(window):
+    """The viewer draws the core overlay's draw list (the "overlay" client service) for the
+    regions it holds (edited, not saved: they are posted; the selection is not, it is
+    highlighted here), clicks hit-test its items, and nothing is drawn while no module
+    registers a provider."""
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui.get("client_services") is not None)
+    if not schema.client_service(d.module_ui, "overlay"):
+        pytest.skip("no module registers an overlay provider (the boxes module is off)")
+    d.viewer.key = d.meta_for = "deskui/none.png"
+    d.regions_saved = "[]"
+    d.regions = [{"class_name": "cat", "cx": .5, "cy": .5, "w": .4, "h": .4, "confirmed": False},
+                 {"class_name": "ship", "cx": .2, "cy": .2, "w": .2, "h": .2, "confirmed": True,
+                  "obb": [[.1, .2], [.2, .1], [.3, .2], [.2, .3]]}]
+    d.region_idx = 0
+    mine = lambda: [i for i in d.viewer.draw_list() if i.get("region") is not None]
+    assert _until(d, lambda: mine() and mine()[0].get("tone") == "warn")
+    a, b = mine()
+    assert a["line"] == "normal" and a["hover"] == "cat (?)" and a["shape"] == "rect"
+    assert b["tone"] == "accent" and b["line"] == "normal" and b["shape"] == "polygon"
+    v = d.viewer                                     # drawn: closed polylines, badges with text
+    v.tex, v.size, v.box = dpg.add_static_texture(1, 1, [1, 1, 1, 1], parent="texreg"), (1, 1), (100, 100)
+    dpg.set_value("toggle_regions", True)
+    v.draw()
+    kinds = [dpg.get_item_type(i).split("::")[-1] for i in dpg.get_item_children("media_boxes", 2)]
+    assert "mvDrawPolyline" in kinds and kinds.count("mvDrawText") == 3      # "1?", its hover caption, "2"
+    asked = v._ov_want
+    d.region_idx = 1                                 # selecting another region asks nothing
+    v.draw_list()
+    assert v._ov_want == asked and v._ov_got == asked
+    assert schema.STRINGS.get("viewer.layers_title"), "the server's strings were read"
+    # a toggle per provider the reply listed (pose and trainer register one too), none for one
+    toggles = [k for k in dpg.get_item_children("overlay_layers", 1) if dpg.get_item_type(k).endswith("mvCheckbox")]
+    assert len(toggles) == (len(v.providers) if len(v.providers) > 1 else 0)
+    v.set_providers([{"name": a["provider"], "label": "Boxes"}, {"name": "pose", "label": "Pose"}])
+    checks = [k for k in dpg.get_item_children("overlay_layers", 1) if dpg.get_item_type(k).endswith("mvCheckbox")]
+    assert [dpg.get_item_label(k) for k in checks] == ["Boxes", "Pose"]
+    v.toggle_layer(a["provider"], False)             # a layer toggle
+    v.draw()
+    assert not dpg.get_item_children("media_boxes", 2)
+    v.toggle_layer(a["provider"], True)
+    v.set_providers([{"name": a["provider"], "label": "Boxes"}])
+    assert not dpg.get_item_children("overlay_layers", 1)
+    d.regions[0]["confirmed"] = True                 # an edit: asked again
+    assert _until(d, lambda: mine()[0].get("tone") == "accent")
+    d.module_ui = dict(d.module_ui, client_services=[])
+    assert d.viewer.draw_list() == []
+
+
 def test_window_draws_a_form_in_columns(window):
     """A form declared with columns= (API keys' permissions): its groups dealt into a
     table of that many columns, the head fields and buttons above it, every field still
@@ -627,3 +778,52 @@ def test_window_draws_tile_captions(window):
     assert _until(d, lambda: not d.gallery.dirty)
     texts = [dpg.get_item_configuration(t).get("text") for t in dpg.get_item_children("grid_tiles", 2) or []]
     assert "x.jpg" in texts and any(str(t).startswith("right click: Restore") for t in texts)
+
+
+def test_window_draws_the_albums_panels(window, upload):
+    """The albums module's UI is declared (add_panel), never named here: its left tab,
+    the open album's banner over the grid (a row action's scope= opens the album), the
+    editor's strip and the bulk bar's dialog button are drawn from /api/module_ui."""
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui.get("panels") is not None)
+    tab = schema.panel(d.module_ui, "albums")
+    if tab is None:
+        pytest.skip("the albums module is off")
+    assert not dpg.does_item_exist("tab_albums") and not dpg.does_item_exist("album_pick")
+    rel = upload("desk_alb.png", seed=71, folder="deskalb")
+    view = d.gallery.panel_views["ptab_albums"]
+    st, _g = view.forms["new"]
+    st.fill({"name": "DeskAlb"}, force=True)
+    view.run_action("new", st.spec["actions"][0])
+    titles = lambda: [dpg.get_value(t) for g in [view.status[0][1]]
+                      for t in _texts(g)]
+    assert _until(d, lambda: "DeskAlb" in titles()), "the list read again after Create"
+    d.client.post("/api/albums/add", {"album": "DeskAlb", "files": [rel]})
+    view.row_action({"label": "Open", "scope": {"album": "DeskAlb"}})
+    assert d.gallery.scopes == {"album": "DeskAlb"} and dpg.is_item_shown("scope_bar_album")
+    assert not dpg.is_item_shown("folder_crumbs")
+    bar = d.gallery.scope_strips[0]
+    assert bar.scope_strip and bar.spec["id"] == "album_bar"
+    assert _until(d, lambda: d.gallery.reorder is not None), "the banner's view allows a dragged order"
+    assert _until(d, lambda: [schema.entry_key(e) for e in d.gallery.entries] == [rel])
+    assert any(s.spec["id"] == "album_file" for s in d.controls.strips)
+    assert any(b["id"] == "album_add" for b in schema.buttons_for(d.module_ui, ("bulk_primary",), needs="selection"))
+    d.set_selection({rel})
+    dlg = d.open_button_panel(next(b for b in d.module_ui["buttons"] if b["id"] == "album_add"))
+    assert dlg is not None and dlg.extra == {"filenames": [rel]}
+    body, err = schema.button_body({"needs": "album"}, scopes={}, module_ui=d.module_ui)
+    assert body is None and schema.scope_title(d.module_ui, "album") in err
+    d.gallery.set_scope("album", "")
+    assert not dpg.is_item_shown("scope_bar_album") and d.gallery.reorder is None and d.gallery.scopes == {}
+    d.client.post("/api/albums/delete", {"name": "DeskAlb"})
+
+
+def _texts(item):
+    """! @brief Every text widget's tag under a DearPyGui item."""
+    out = []
+    for k in dpg.get_item_children(item, 1) or []:
+        if dpg.get_item_type(k).endswith("mvText"):
+            out.append(k)
+        out += _texts(k)
+    return out

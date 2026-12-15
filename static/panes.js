@@ -1,10 +1,5 @@
-// panes.js - the left-pane tab controller (Gallery / Albums / Faces / Review /
-// Music / Books).
-//
-// Replaces the old header Images|Music pill pair. The three tabs are:
-//   gallery  - folder browser; opens the gallery modal
-//   albums   - album list; opens the gallery modal filtered to one album
-//
+// panes.js - the left-pane tab controller: the built-in Gallery and Review tabs and
+// the tabs modules register (declared panels and module panes).
 
 let currentPane = 'gallery';
 
@@ -37,10 +32,8 @@ window.addEventListener('popstate', (e) => {
 // Modules add left-pane tabs without a fixed slot: registerLeftTab({id, label,
 // feature, paneId, onShow}) injects a button into the left tab-bar extension
 // area and drives it through setPane generically. Built-in tabs (gallery,
-// albums, review) keep their existing logic; module tabs (books,
-// people, music) register themselves; this
-// only adds new ones. The 6/7 built-ins will migrate onto this as they become
-// modules.
+// review) keep their existing logic; module tabs (books, people,
+// music) register themselves; this only adds new ones.
 window._leftTabs = window._leftTabs || {};   // id -> {label,feature,paneId,onShow}
 
 // A tab is declared in Python (host.register_left_pane(tab_id=, label=...)) and
@@ -94,7 +87,7 @@ function _scheduleLeftTabLayout() {
 }
 window.layoutLeftTabs = _scheduleLeftTabLayout;
 
-/** @brief The bar's tab buttons in page order: Gallery, Albums, the registered
+/** @brief The bar's tab buttons in page order: Gallery, the registered
  *  ones, then Review - which is always last, so it is the first to go under More. */
 function _leftTabButtons() {
   const bar = document.getElementById('left_tabs_bar');
@@ -223,7 +216,7 @@ function _hideRegisteredPanes() {
 }
 
 function _hideAllLeftPanes() {
-  ['gallery_pane','albums_pane','review_pane',
+  ['gallery_pane','review_pane',
    ].forEach(pid =>
     document.getElementById(pid)?.classList.add('hidden'));
   _hideRegisteredPanes();
@@ -233,7 +226,7 @@ function _syncLeftTabChrome(activeId) {
   const on = 'flex-1 px-4 py-2 border-b-2 border-blue-500 text-blue-400 bg-gray-750';
   const off = 'flex-1 px-4 py-2 border-b-2 border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-750';
   // built-in buttons
-  const map = {gallery:'tab_gallery',albums:'tab_albums',
+  const map = {gallery:'tab_gallery',
     review:'tab_review'};
   for (const p in map) { const b=document.getElementById(map[p]); if(b) b.className = (p===activeId?on:off); }
   // registered buttons
@@ -269,23 +262,19 @@ function setPane(pane) {
   currentPane = pane;
   _syncPaneUrl(pane);
 
-  const isAlbums = (pane === 'albums');
   const isGallery = (pane === 'gallery');
   const isReview = (pane === 'review');
 
   // Panes
   document.getElementById('gallery_pane')?.classList.toggle('hidden', !isGallery);
-  document.getElementById('albums_pane')?.classList.toggle('hidden', !isAlbums);
   document.getElementById('review_pane')?.classList.toggle('hidden', !isReview);
 
   // Tab chrome
   const on = 'flex-1 px-4 py-2 border-b-2 border-blue-500 text-blue-400 bg-gray-750';
   const off = 'flex-1 px-4 py-2 border-b-2 border-transparent text-gray-400 hover:text-gray-200 hover:bg-gray-750';
   const g = document.getElementById('tab_gallery');
-  const a = document.getElementById('tab_albums');
   const rv = document.getElementById('tab_review');
   if (g) g.className = isGallery ? on : off;
-  if (a) a.className = isAlbums ? on : off;
   if (rv) rv.className = isReview ? on : off;
   // Registered (module) left tabs are never the active built-in pane here, so
   // ensure their buttons show the inactive style.
@@ -298,11 +287,6 @@ function setPane(pane) {
     if (_fresh && (!l || !l.children.length)) loadReviewPane();
   }
   window._lastPane = pane;
-
-  // The album badge lives inside the Albums tab, so restore it after the
-  // className swap above (which doesn't touch children, but the count may be
-  // stale if albums changed while we were on another tab).
-  if (isAlbums) loadImageAlbums();
 }
 
 // A registered left tab may own a controls tab (the trainer's set editor):
@@ -355,90 +339,11 @@ function safeClearSelection() {
   catch (e) { /* non-fatal */ }
 }
 
-/** @brief Small shared escaper - album names and folder paths are user-controlled. */
+/** @brief Small shared escaper - names and folder paths are user-controlled. */
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => (
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
   ));
-}
-
-// -- Album scoping (no modal) ------------------------------------------------
-// The grid lives inline in the Gallery pane. Albums don't open an overlay; they
-// switch to the Gallery tab and scope that same grid to the album's members, so
-// clicking a tile still loads it into the editor on the right. Browsing an album
-// and marking images up works exactly like browsing a folder.
-//
-// loadGallery() reads these two to decide whether to send ?album=.
-let galleryModalMode = 'gallery';   // 'gallery' | 'album'  (name kept: gallery.js reads it)
-let currentAlbum = '';              // active album when mode === 'album'
-
-function openGalleryModal(folder) {
-  exitAlbumView(false);
-  currentFolder = (folder === undefined || folder === null) ? '' : folder;
-  const sel = document.getElementById('folder_select');
-  if (sel) sel.value = currentFolder;
-  setPane('gallery');
-  currentPage = 0;
-  safeClearSelection();
-  loadGallery();
-}
-
-function openAlbumGallery(album) {
-  galleryModalMode = 'album';
-  currentAlbum = album;
-
-  // An album spans folders, so a folder filter would fight the album filter.
-  currentFolder = '';
-  currentSearch = '';
-  const si = document.getElementById('search_input');
-  if (si) si.value = '';
-  const sel = document.getElementById('folder_select');
-  if (sel) sel.value = '';
-
-  const nm = document.getElementById('gallery_album_name');
-  if (nm) nm.textContent = album;
-  const bar = document.getElementById('gallery_album_bar');
-  if (bar) { bar.classList.remove('hidden'); bar.classList.add('flex'); }
-  // description + sort select (albums.js)
-  if (typeof albumBannerSync === 'function') albumBannerSync(album);
-
-  // The folder picker and comic packer are meaningless inside an album.
-  toggleGalleryChrome(false);
-
-  setPane('gallery');
-  currentPage = 0;
-  safeClearSelection();
-  loadGallery();
-  document.dispatchEvent(new CustomEvent('cim:album-changed', { detail: { album } }));
-}
-
-/** @brief Drop the album filter and go back to normal folder browsing.
- *  reload=false is used when a caller is about to call loadGallery() itself.
- */
-function exitAlbumView(reload = true) {
-  const wasAlbum = (galleryModalMode === 'album');
-  galleryModalMode = 'gallery';
-  currentAlbum = '';
-  if (wasAlbum) document.dispatchEvent(new CustomEvent('cim:album-changed', { detail: { album: '' } }));
-
-  const bar = document.getElementById('gallery_album_bar');
-  if (bar) { bar.classList.add('hidden'); bar.classList.remove('flex'); }
-  toggleGalleryChrome(true);
-
-  if (wasAlbum) {
-    safeClearSelection();
-    // Counts/covers may have changed while the album was open.
-    if (typeof loadImageAlbums === 'function') loadImageAlbums();
-    if (reload) { currentPage = 0; loadGallery(); }
-  }
-}
-
-/** @brief Show/hide the bits of gallery chrome that are meaningless inside an album. */
-function toggleGalleryChrome(show) {
-  ['folder_picker', 'btn_make_comic'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.classList.toggle('hidden', !show);
-  });
 }
 
 // -- media modes: what the centre pane shows ---------------------------------

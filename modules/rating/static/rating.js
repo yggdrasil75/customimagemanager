@@ -55,11 +55,6 @@
     if (node) tile.insertBefore(node, tile.querySelector(".label"));
   }
   if (window.registerGalleryTileHook) registerGalleryTileHook(tileHook);
-  // the album banner's sort choices (sort:rating is this module's sort key)
-  if (typeof registerAlbumSort === "function") {
-    registerAlbumSort("-rating", T("sort_desc"));
-    registerAlbumSort("rating", T("sort_asc"));
-  }
 
   /** @brief Interactive 0..5 star control in the per-image controls pane. */
   window.renderStars = function () {
@@ -79,14 +74,18 @@
     if (hint) hint.textContent = (score === null || score === undefined) ? "unscored" : `${score}/5`;
   };
 
+  /** @brief Whether the requester may change ratings (the stars are spans, which the
+   *  data-write-gate of their control does not reach). */
+  const canRate = () => !window.CIMFeatures || CIMFeatures.canWrite("rating");
+
   window.setStars = async function (v) {
-    if (!window.currentFile) return;
+    if (!window.currentFile || !canRate()) return;
     iqa = v; manual = true; renderStars();
     if (window.ratingSet) await window.ratingSet(window.currentFile, v);
     updateTileStar(window.currentFile, v);
   };
   window.clearStars = async function () {
-    if (!window.currentFile) return;
+    if (!window.currentFile || !canRate()) return;
     iqa = null; manual = false; renderStars();
     if (window.ratingSet) await window.ratingSet(window.currentFile, null);
     updateTileStar(window.currentFile, null);
@@ -190,17 +189,19 @@
       '</div>' +
       '<div class="flex items-center gap-2">' +
       '<div id="meta_stars" class="flex items-center gap-0.5 text-xl leading-none select-none"></div>' +
-      cimButton({label: T("clear"), onclick: "clearStars()", title: T("clear_tip"), variant: "neutral", size: "xs"}) +
-      '<span data-feature="ai.iqa">' +
+      cimButton({label: T("clear"), onclick: "clearStars()", title: T("clear_tip"), variant: "neutral", size: "xs",
+                 attrs: {"data-write-gate": "rating"}}) +
+      '<span data-feature="ai.iqa" data-write-gate="ai.iqa">' +
       cimButton({label: "★ " + T("rate"), onclick: "rateThis()", id: "btn_rate_this", title: T("rate_tip"),
                  variant: "ok", size: "xs"}) + '</span>' +
       '<span id="iqa_brisque_hint" class="text-[10px] text-gray-500"></span>' +
       '</div></div>');
+    const iqaWrite = {"data-write-gate": "ai.iqa"};
     registerControlButton("gallery_bulk", {label: "★ " + T("rate_selected"), onclick: "bulkRate()", feature: "ai.iqa",
-      variant: "ok", cls: "rating-bulk-btn",
+      variant: "ok", cls: "rating-bulk-btn", attrs: iqaWrite,
       title: T("rate_selected_tip")});
     registerControlButton("review_actions", {label: T("rate_library"), onclick: "iqaScan('library')", feature: "ai.iqa",
-      variant: "ok", cls: "rating-scan-btn",
+      variant: "ok", cls: "rating-scan-btn", attrs: iqaWrite,
       title: T("rate_library_tip")});
   }
   if (document.readyState === "loading")

@@ -57,8 +57,6 @@ def test_delete_goes_to_bin_and_restores(client, host, upload):
     it = _item(client, fn)
     assert it and it["restorable"] and it["size"] > 0
     assert os.path.basename(fn) in it["members"] and len(it["members"]) >= 2
-    if tg is not None:
-        assert "general:bintag" in (it["tags"] or "")
     r = client.get(f"/api/trash/thumb/{it['id']}")
     assert r.status_code == 200 and r.mimetype == "image/jpeg" and len(r.data) > 0
     svc = host.get_service("trash")

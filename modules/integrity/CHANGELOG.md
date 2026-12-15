@@ -1,0 +1,10 @@
+# integrity changelog
+
+## 1.1.0
+
+- Fixing wrong size tags writes through core `update_file` (the metadata package is the one writer); the module only reads with pyexiv2. A size tag in a `.xmp` or `.exv` sidecar is corrected there.
+- Error messages and the Info rows are translated.
+- Load order: loads after books, notifications and tagging when enabled (none of them is required).
+- The Info section shows only to requesters who may read `settings.integrity`.
+- The Review pane's file health sections are read-only without write on their feature (`settings.integrity` for the issues, `tab.review` for damaged files and wrong size tags); Delete needs write on `data.delete`.
+- Purging an invalid file raises `file.before_trash` before `file.trash`, so other modules add the files that go along (a motion photo's companion).

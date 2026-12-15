@@ -53,7 +53,7 @@ xs_cluster, _HAVE_CLUSTER = optional_import("xstatic.pkg.leaflet_markercluster")
 MANIFEST = {
     "id":          "map",
     "name":        "Map",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "World map of geotagged photos and videos, offline place names, "
                    "plus gps:/near:/bbox:/location: search.",
     "core":        False,

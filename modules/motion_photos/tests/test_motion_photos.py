@@ -180,24 +180,32 @@ def test_upload_keeps_video_after_jxl(app, client, host, upload):
     assert _row(host, "mp_up/moved/PXL_motion.jxl") is None
 
 
-def test_trash_restore_brings_companion_back(app, client, host, upload):
+@pytest.mark.parametrize("trash_first", [False, True])
+def test_trash_restore_brings_companion_back(app, client, host, upload, monkeypatch, trash_first):
+    """trash_first: every handler of the trash module runs before motion_photos' ones, as
+    when trash loads first; the companion still goes along (it joins in file.before_trash)."""
     if "trash" not in host.table_kinds().get("trash_items", {}).get("module_id", ""):
         pytest.skip("trash module off")
+    if trash_first:
+        for event, fns in list(host.event_hooks.items()):
+            monkeypatch.setitem(host.event_hooks, event, sorted(
+                fns, key=lambda fn: "/trash/" not in getattr(getattr(fn, "__code__", None), "co_filename", "")))
+    name = "bin_motion%d" % trash_first
     vid = synthetic_mp4()
     data, _ = google_motion_jpeg(vid, seed=12)
-    rel = upload._post({"file": (io.BytesIO(data), "bin_motion.jpg"), "mode": "sync", "folder": "mp_bin"},
-                       "bin_motion.jpg")["filename"]
-    comp = os.path.join(app.MEDIA_DIR, "mp_bin", ".bin_motion.motion.mp4")
+    rel = upload._post({"file": (io.BytesIO(data), name + ".jpg"), "mode": "sync", "folder": "mp_bin"},
+                       name + ".jpg")["filename"]
+    comp = os.path.join(app.MEDIA_DIR, "mp_bin", "." + name + ".motion.mp4")
     assert os.path.exists(comp)
     client.post("/api/delete", json={"filename": rel})
     assert not os.path.exists(comp)
     items = client.get("/api/trash/list").get_json()["items"]
     item = [i for i in items if i["rel_path"] == rel][0]
-    assert "bin_motion.motion.mp4" in item["members"]
+    assert name + ".motion.mp4" in item["members"]
     j = client.post("/api/trash/restore", json={"ids": [item["id"]]}).get_json()
     assert j["restored"] and j["restored"][0]["rel_path"] == rel
     assert os.path.exists(comp), "the companion is hidden again next to the restored still"
-    assert not os.path.exists(os.path.join(app.MEDIA_DIR, "mp_bin", "bin_motion.motion.mp4"))
+    assert not os.path.exists(os.path.join(app.MEDIA_DIR, "mp_bin", name + ".motion.mp4"))
     assert _row(host, rel)["kind"] == "companion"
     with open(comp, "rb") as fh:
         assert fh.read() == vid

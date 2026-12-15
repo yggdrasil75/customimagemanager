@@ -44,8 +44,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .dataflow import FLOW_CATALOG, Dataflow, flow_node
 
-from .engine import (SCHEMA, crop_box, match_pose_boxes, _clamp, _crop_rect, _dedup,
-                     _iou_boxes, _map_box_to_full, _known_text)
+from .engine import (SCHEMA, attach_subject_masks, crop_box, match_pose_boxes, _clamp, _crop_rect,
+                     _dedup, _map_box_to_full, _known_text)
 
 GRAPH_SCHEMA = "graph/1"
 
@@ -377,16 +377,7 @@ def run_graph(graph, image_bgr, llm, *, known=None, metadata=None, progress=None
                 boxes = [dict(s["box"], class_name=s.get("label", "subject")) for s in subs if s.get("box")]
                 try: insts = seg_fn(ins.get("image"), boxes) or []
                 except Exception as e: insts = []; report(f"segment failed: {e}")
-                for inst in insts:
-                    if not inst.get("mask_svg"): continue
-                    best, best_iou = None, 0.0
-                    for s in subs:
-                        iou = _iou_boxes(s.get("box") or {}, inst)
-                        if iou > best_iou: best, best_iou = s, iou
-                    if best is not None and best_iou >= 0.5:
-                        best["mask_svg"] = inst["mask_svg"]
-                        if inst.get("polygon"):
-                            best["polygon"] = inst["polygon"]
+                attach_subject_masks(subs, insts)
             return {"subjects": subs}
         if t == "ocr":
             if not ocr_fn:

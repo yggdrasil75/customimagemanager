@@ -38,7 +38,7 @@ from . import movie_import, tv_edit, tv_identify
 MANIFEST = {
     "id":          "tv",
     "name":        "TV",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "TV library with posters, fanart, .nfo metadata and subtitles; TV tab.",
     "core":        False,
     "requires":    ["video_metadata"],

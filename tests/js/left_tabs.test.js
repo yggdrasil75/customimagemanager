@@ -14,14 +14,14 @@ function open(widths, barWidth) {
   b.document.getElementById("left_tabs_more").getBoundingClientRect = () => ({ width: 60 });
   // the registered tabs' buttons are made later; stub as they appear
   b.run(`
-    for (const [id, w] of [["music", 80], ["books", 80], ["map", 60]])
+    for (const [id, w] of [["albums", 90], ["music", 80], ["books", 80], ["map", 60]])
       registerLeftTab({ id, label: id[0].toUpperCase() + id.slice(1), paneId: id + "_pane" });
     registerLeftTab({ id: "trainer", label: "Trainer", group: "tools" });
     registerLeftTab({ id: "iqa_train", label: "IQA train", group: "tools" });
   `);
-  for (const [id, w] of [["music", 80], ["books", 80], ["map", 60], ["trainer", 80], ["iqa_train", 90]])
+  for (const [id, w] of [["albums", 90], ["music", 80], ["books", 80], ["map", 60], ["trainer", 80], ["iqa_train", 90]])
     b.document.querySelector(`[data-ltab="${id}"]`).getBoundingClientRect = () => ({ width: w });
-  for (const id of ["music_pane", "books_pane", "map_pane", "trainer_pane", "iqa_train_pane"]) {
+  for (const id of ["albums_pane", "music_pane", "books_pane", "map_pane", "trainer_pane", "iqa_train_pane"]) {
     const d = b.document.createElement("div"); d.id = id; d.className = "hidden"; b.document.body.appendChild(d);
   }
   return { b, bar };
@@ -30,7 +30,7 @@ const shown = (b, sel) => b.document.querySelector(sel).style.display !== "none"
 const items = b => [...b.document.querySelectorAll("#left_tabs_more_menu [data-ltab-item]")].map(x => x.dataset.ltabItem);
 
 test("tools tabs always sit under More; the rest fit the bar", async () => {
-  const { b } = open({ tab_gallery: 90, tab_albums: 90, tab_review: 90 }, 1000);
+  const { b } = open({ tab_gallery: 90, tab_review: 90 }, 1000);
   await b.run("_layoutLeftTabs()");
   assert.ok(shown(b, "#tab_gallery") && shown(b, '[data-ltab="music"]') && shown(b, '[data-ltab="map"]'));
   assert.ok(!shown(b, '[data-ltab="trainer"]') && !shown(b, '[data-ltab="iqa_train"]'));
@@ -41,7 +41,7 @@ test("tools tabs always sit under More; the rest fit the bar", async () => {
 test("a narrow bar moves the last tabs under More in order, Review last", async () => {
   // gallery, albums, music, books, map, review: 90+90+80+80+60+90 = 490 > 420; with More's 60
   // gallery, albums, music, books fit (340 + 60); map and Review go under More, Review after the tools
-  const { b } = open({ tab_gallery: 90, tab_albums: 90, tab_review: 90 }, 420);
+  const { b } = open({ tab_gallery: 90, tab_review: 90 }, 420);
   await b.run("_layoutLeftTabs()");
   assert.ok(shown(b, "#tab_gallery") && shown(b, '[data-ltab="music"]') && shown(b, '[data-ltab="books"]'));
   assert.ok(!shown(b, '[data-ltab="map"]') && !shown(b, "#tab_review"));
@@ -62,14 +62,14 @@ test("a narrow bar moves the last tabs under More in order, Review last", async 
 });
 
 test("Review is the bar's last tab when everything fits", async () => {
-  const { b } = open({ tab_gallery: 90, tab_albums: 90, tab_review: 90 }, 10000);
+  const { b } = open({ tab_gallery: 90, tab_review: 90 }, 10000);
   await b.run("_layoutLeftTabs()");
   const order = b.run("_leftTabButtons().map(_leftTabId)");
   assert.equal(order[order.length - 1], "review");
 });
 
 test("a feature-hidden tab takes no slot and a wide bar needs no More", async () => {
-  const { b } = open({ tab_gallery: 90, tab_albums: 90, tab_review: 90 }, 10000);
+  const { b } = open({ tab_gallery: 90, tab_review: 90 }, 10000);
   b.run("unregisterLeftTab('trainer'); unregisterLeftTab('iqa_train')");
   b.document.querySelector('[data-ltab="map"]').classList.add("cim-feature-hidden");
   await b.run("_layoutLeftTabs()");

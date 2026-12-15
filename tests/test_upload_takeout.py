@@ -12,8 +12,8 @@ import zipfile
 
 from werkzeug.serving import make_server
 
-from cimtest import png_bytes, read_meta, read_tags
-from modules.google_photos_import.tests.test_google_photos_import import G, LONG, _side, write_takeout
+from cimtest import read_meta, read_tags
+from modules.google_photos_import.tests.test_google_photos_import import LONG, write_takeout
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -149,12 +149,13 @@ def test_takeout_against_live_server(app, client, tmp_path):
         tags = [t["tag"] for t in read_tags(client, beach["rel_path"])]
         # the upload's tags went to the tagging module: a person's name in its namespace
         assert "general:favorite" in tags and "people:Mom" in tags and m["description"] == "first day"
-        assert "Beach trip" in app._file_albums(beach["rel_path"])
+        als = app.module_host.get_service("albums")      # albums are the albums module's
+        assert als is None or "Beach trip" in als.names(beach["rel_path"])
         xmp = open(os.path.join(app.MEDIA_DIR, "google-photos/2019/beach.xmp")).read()
         assert "37,46.272" in xmp and "122,27.402" in xmp
         fam = row("family.png")
         assert "general:archived" in [t["tag"] for t in read_tags(client, fam["rel_path"])]
-        assert "Beach trip" in app._file_albums(fam["rel_path"])
+        assert als is None or "Beach trip" in als.names(fam["rel_path"])
         assert app._db().execute("SELECT COUNT(*) FROM files WHERE rel_path LIKE 'google-photos/%family%'"
                                  ).fetchone()[0] == 1
         assert row(LONG + ".png") is not None

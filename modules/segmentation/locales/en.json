@@ -7,7 +7,16 @@
     "unavailable": "Segmentation unavailable: {error}",
     "failed": "Segment failed: {error}",
     "segmented": "Segmented {n}/{done} image(s){errors}.",
-    "errors": ", {n} errors"
+    "errors": ", {n} errors",
+    "added": {
+      "one": "Segment: {n} region added.",
+      "other": "Segment: {n} regions added."
+    },
+    "stored": {
+      "one": "Segment: {n} mask stored (the boxes module is off).",
+      "other": "Segment: {n} masks stored (the boxes module is off)."
+    },
+    "none": "No objects segmented."
   },
   "buttons": {
     "segment": {

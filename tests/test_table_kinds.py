@@ -9,8 +9,7 @@ import os
 from modules.host import Host, TABLE_KINDS, table_names
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORE_TABLES = {"files": "mirrored", "file_history": "state", "albums": "state",
-               "album_members": "mirrored", "raws": "state", "upload_queue": "state",
+CORE_TABLES = {"files": "mirrored", "file_history": "state", "raws": "state", "upload_queue": "state",
                "user_prefs": "state", "cim_meta": "state"}
 
 

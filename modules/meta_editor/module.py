@@ -37,11 +37,12 @@ from . import geo_rw
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
     "requires":    ["metadata"],
+    "after":       ["map"],
     "pip":         [],
     "assets":      ["meta_editor.js", "meta_editor.css"],
 }

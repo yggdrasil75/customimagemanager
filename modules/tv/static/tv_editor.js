@@ -183,6 +183,7 @@ const tvEditor = (function () {
     $('tv_edit_lock').checked = !!d.locked;
     form.innerHTML = kind === 'show' ? showForm(d) : kind === 'season' ? seasonForm(d) : episodeForm(d);
     bindPeople(kind === 'show' ? T('cast') : T('guests'));
+    if (window.applyFeatureVisibility) applyFeatureVisibility($('tv_editor'));   // read-only at read
     if (kind === 'show') $('tv_ident_q').value = (d.fields && d.fields.title) || '';
     if (typeof setControlsTab === 'function') setControlsTab('tv');
   }

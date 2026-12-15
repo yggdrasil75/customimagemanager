@@ -48,12 +48,25 @@ class _Tags:
         return "SELECT rel_path FROM t_tags WHERE tkey = ?", [self.parse(text)["text"].casefold()]
 
 
+class _Albums:
+    """! @brief The slice of the albums service share_core uses, over a test table."""
+
+    def __init__(self, db):
+        self.db = db
+
+    def names(self, rel):
+        return [r["album"] for r in self.db.execute(
+            "SELECT album FROM album_members WHERE rel_path=? ORDER BY rowid", (rel,)).fetchall()]
+
+    def files_in(self, name, column="rel_path"):
+        return f"{column} IN (SELECT rel_path FROM album_members WHERE album=?)", [name]
+
+
 def _mem_db():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("""
-        CREATE TABLE files (rel_path TEXT PRIMARY KEY, albums TEXT DEFAULT '[]',
-                            sha256 TEXT, description TEXT DEFAULT '');
+        CREATE TABLE files (rel_path TEXT PRIMARY KEY, sha256 TEXT, description TEXT DEFAULT '');
         CREATE TABLE album_members (album TEXT, rel_path TEXT, added REAL, PRIMARY KEY(album, rel_path));
         CREATE TABLE t_tags (rel_path TEXT, tag TEXT, confirmed INTEGER, tkey TEXT);
     """)
@@ -62,8 +75,7 @@ def _mem_db():
 
 
 def _file(db, rel, tags=(), albums=(), sha="s", suggested=()):
-    db.execute("INSERT INTO files(rel_path, albums, sha256) VALUES (?,?,?)",
-               (rel, json.dumps(list(albums)), sha + rel))
+    db.execute("INSERT INTO files(rel_path, sha256) VALUES (?,?)", (rel, sha + rel))
     tg = _Tags(db)
     for t, conf in [(t, 1) for t in tags] + [(t, 0) for t in suggested]:
         text = tg.parse(t)["text"]
@@ -94,9 +106,10 @@ def test_rules_share_and_block():
     _rule(db, "share", "tag", "family", [mom])
     _rule(db, "block", "folder", "work", [])                # everyone
     _rule(db, "block", "tag", "general:sister", [cuz])      # cousins don't get sister's photos
-    tg = _Tags(db)
-    assert not any(k[1] == mom for k in sc.desired(db, {}))          # tagging off: tag rules match nothing
-    want = sc.desired(db, {}, tags=tg)
+    tg, al = _Tags(db), _Albums(db)
+    assert not any(k[1] == mom for k in sc.desired(db, {}, albums=al))   # tagging off: tag rules match nothing
+    assert not any(k[1] == sis for k in sc.desired(db, {}, tags=tg))     # albums off: album rules match nothing
+    want = sc.desired(db, {}, tags=tg, albums=al)
     pairs = {k for k in want}
     assert ("trips/beach/a.jxl", sis) in pairs and ("trips/beach/a.jxl", cuz) in pairs
     assert ("trips/beach/a.jxl", mom) in pairs                       # tag 'family' -> mom
@@ -105,11 +118,11 @@ def test_rules_share_and_block():
     assert ("trips/beach/sis.jxl", mom) in pairs
     assert not any(k[0] == "work/notes.jxl" for k in pairs)          # block for everyone wins
     assert not any(k[0] == "home/couch.jxl" for k in pairs)          # unconfirmed tag ignored
-    assert any(k[0] == "home/couch.jxl" for k in sc.desired(db, {"match_unconfirmed_tags": True}, tags=tg))
+    assert any(k[0] == "home/couch.jxl" for k in sc.desired(db, {"match_unconfirmed_tags": True}, tags=tg, albums=al))
     # only the rule-named album travels
     assert want[("trips/beach/a.jxl", sis)][2] == ["Beach 2026"]
     assert want[("trips/beach/a.jxl", mom)][2] == []
-    assert sc.desired(db, {"share_all_albums": True}, tags=tg)[("trips/beach/a.jxl", mom)][2] == ["Beach 2026"]
+    assert sc.desired(db, {"share_all_albums": True}, tags=tg, albums=al)[("trips/beach/a.jxl", mom)][2] == ["Beach 2026"]
 
 
 def test_folder_rules_recursive_and_root():
@@ -355,7 +368,7 @@ def test_inbound_push_update_revoke(client, app, peer, tmp_path):
         m = read_meta(client, fn)
         assert {"general:family", "general:from:sister"} <= set(_tag_texts(app, fn))
         assert m["description"] == "us at the beach"
-        assert "Beach 2026" in app._file_albums(fn)
+        assert "Beach 2026" in app.module_host.get_service("albums").names(fn)
         row = app._db().execute("SELECT * FROM fs_received WHERE origin_sha='abc123'").fetchone()
         assert row["rel_path"] == fn and row["origin_id"] == "other-instance"
         st = client.get(f"/api/family_share/file?rel_path={fn}").get_json()
@@ -366,7 +379,7 @@ def test_inbound_push_update_revoke(client, app, peer, tmp_path):
                         data=_sealed(peer, inner2))
         assert r.get_json().get("updated")
         assert read_meta(client, fn)["description"] == "better caption"
-        assert set(app._file_albums(fn)) >= {"Beach 2026", "Faves"}
+        assert set(app.module_host.get_service("albums").names(fn)) >= {"Beach 2026", "Faves"}
         # sealed by someone who is not sister (wrong sender key) -> rejected, even with sister's headers
         impostor = dict(peer, priv=fc.generate_private_key())
         r = client.post("/api/family_share/inbound/push", headers=peer["headers"], content_type="multipart/form-data",
@@ -878,7 +891,7 @@ def test_device_reupload_replaces_redacted_copy(client, app, phone, tmp_path):
         assert os.path.basename(new_fn) == "a_1.jxl"                         # same name was taken
         m = read_meta(client, new_fn)
         assert "general:grandma" in _tag_texts(app, new_fn) and m["description"] == "kept caption"
-        assert "Summer" in app._file_albums(new_fn)
+        assert "Summer" in app.module_host.get_service("albums").names(new_fn)
         assert app._db().execute("SELECT COUNT(*) FROM fs_received WHERE origin_sha=?", (old_sha,)).fetchone()[0] == 0
     finally:
         client.post("/api/delete", json={"filename": new_fn})
@@ -902,7 +915,7 @@ def test_received_sidecar_is_taken_exactly_but_local_parts_stay(client, app, pee
         raw = app.xmp_import.resolve_xmp(os.path.join(app.MEDIA_DIR, fn))[0]
         assert raw.get("Xmp.xmp.Label") == "Violet"
         assert app.module_host.get_service("metadata").description.read(fn) == "from the sidecar"
-        assert "Trip" in app._file_albums(fn)
+        assert "Trip" in app.module_host.get_service("albums").names(fn)
         assert "general:from:sister" in _tag_texts(app, fn)
     finally:
         client.post("/api/delete", json={"filename": fn})
