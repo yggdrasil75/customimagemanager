@@ -7,6 +7,7 @@ guarded is not the same as optional: a dep the module is useless without goes in
 module) is the only exception. That is what makes run.sh
 install, and the loader report, every module's deps the same way."""
 import ast
+import re
 import os
 import sys
 
@@ -64,6 +65,23 @@ def _plugins():
     return out
 
 
+def _desktop_app_packages():
+    """! @brief What a desktop-only install brings (requirements-desktop.txt) and the app itself."""
+    out = {"desktop"}
+    for req in ("requirements-desktop.txt",):
+        path = os.path.join(ROOT, req)
+        if not os.path.exists(path):
+            continue
+        for line in open(path, encoding="utf-8"):
+            line = line.split("#")[0].strip()
+            if line and not line.startswith("-"):
+                out.add(loader._import_name(re.split(r"[<>=!~\[; ]", line)[0]).split(".")[0])
+    return out
+
+
+DESKTOP_APP = _desktop_app_packages()
+
+
 @pytest.mark.parametrize("name,folder,entry", _plugins(), ids=[p[0] for p in _plugins()])
 def test_imports_are_declared(name, folder, entry):
     man = loader._manifest_from_source(folder, entry)
@@ -82,8 +100,11 @@ def test_imports_are_declared(name, folder, entry):
             if not f.endswith(".py"):
                 continue
             rel = os.path.relpath(os.path.join(dp, f), folder)
+            # a module's desktop/ code runs in the desktop app (desktop/extensions.py): its
+            # imports come with the app (requirements-desktop.txt), not the server's manifest
+            in_desktop = rel.split(os.sep)[0] == "desktop"
             for pkg, hard in _imports(ast.parse(open(os.path.join(dp, f), encoding="utf-8").read())):
-                if pkg in skip or pkg in required:
+                if pkg in skip or pkg in required or (in_desktop and pkg in DESKTOP_APP):
                     continue
                 if pkg not in optional:
                     undeclared.setdefault(pkg, rel)

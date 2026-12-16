@@ -160,7 +160,9 @@ def test_desktop_plan_heart_skeleton_and_mask():
     assert [o[0] for o in bones] == ["polyline", "circle", "circle"]
     assert bones[1][4][3] == round(255 * .9) and bones[2][4][3] == round(255 * .8)
     m = dov.plan(_norm(mask(None, {}), "seg"), 0, 0, 100, 100)
-    assert [o[0] for o in m] == ["polygon", "polygon", "polyline", "polyline"]     # two rings; no image
+    # two rings, then the raster mask (the desktop draws it as the page does: Masks toggle)
+    assert [o[0] for o in m] == ["polygon", "polygon", "polyline", "polyline", "image"]
+    assert m[-1] == ("image", "data:image/png;base64,AAAA", (0, 0), (100, 100), .4)
     assert dov.plan(_norm(mask(None, {}), "seg"), 0, 0, 100, 100, masks=False) == []
     assert dov.plan(hearts, 0, 0, 100, 100, hidden={"hearts"}) == []
 
