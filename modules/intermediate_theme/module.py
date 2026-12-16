@@ -11,7 +11,7 @@ every photo of that person (person:<id>) and offer "Change person"."""
 MANIFEST = {
     "id":          "intermediate_theme",
     "name":        "Layout: Intermediate",
-    "version":     "1.1.1",
+    "version":     "1.2.0",
     "description": "Timeline, Albums, People, Music and Books tabs on the left; pictures open full "
                    "screen.",
     "core":        False,
@@ -27,6 +27,9 @@ def register(host):
         return
     theming.register("layout", "intermediate", "Intermediate",
                      description="Timeline / Albums / People / Music / Books tabs on the left; pictures "
-                                 "open full screen with the editor and metadata tabs behind Meta.")
+                                 "open full screen with the editor and metadata tabs behind Meta.",
+                     # theme_intermediate.css / .js, for the desktop app
+                     desktop={"columns": "gallery", "meta": "controls", "hide": ["upload", "bulk_bar", "review"],
+                              "left_tabs": ["gallery", "albums", "faces", "music", "books"]})
     host.add_asset("theme_intermediate.js")
     host.add_asset("theme_intermediate.css", kind="css")

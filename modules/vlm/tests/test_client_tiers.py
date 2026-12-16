@@ -208,3 +208,47 @@ def test_gate_keeps_n_in_flight(monkeypatch):
     [t.join() for t in ts]
     assert peak[0] == 3                       # never more than the slots, and all of them used
     assert time.time() - t0 < 12 * 0.05 * 0.6  # ran in parallel, not one after another
+
+def test_output_budget_and_thinking(fake):
+    host, sent, script = fake
+    script["small"] = [_reply("a"), _reply("b"), _reply("c")]
+    client.call("q", IMG, "text")
+    assert sent[-1]["json"]["max_tokens"] == client.DEFAULT_MAX_TOKENS
+    assert "chat_template_kwargs" not in sent[-1]["json"]
+    host.config.update(oai_max_tokens=0, oai_thinking="off")
+    client.call("q", IMG, "text")
+    assert "max_tokens" not in sent[-1]["json"]
+    assert sent[-1]["json"]["chat_template_kwargs"] == {"enable_thinking": False}
+    host.config.update(oai_max_tokens=4096, oai_thinking="on")
+    client.call("q", IMG, "text")
+    assert sent[-1]["json"]["max_tokens"] == 4096
+    assert sent[-1]["json"]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_reasoning_is_not_the_answer(fake):
+    host, sent, script = fake
+    script["small"] = [_reply("<think>is it a cat? yes</think>\n\nyes"), _reply("hmm, a dog</think>no")]
+    assert client.call("cat?", IMG, "bool") is True
+    assert client.call("cat?", IMG, "bool") is False
+    choice = {"message": {"content": "<think>x</think>a cat"}}
+    script["small"] = [choice]
+    msg = client.request([{"role": "user", "content": "q"}])
+    assert msg["content"] == "a cat" and "x" in msg["reasoning_content"]
+
+
+def test_refused_budget_is_retried_without_it(fake, monkeypatch):
+    host, sent, script = fake
+
+    class Refused(Resp):
+        def __init__(self):
+            self.status_code, self.text = 400, "max_tokens must be at most 16384"
+
+        def raise_for_status(self):
+            raise client.requests.HTTPError(response=self)
+
+    def post(url, json=None, headers=None, timeout=None):
+        sent.append({"json": dict(json)})
+        return Refused() if "max_tokens" in json else Resp(_reply("fine"))
+    monkeypatch.setattr(client.requests, "post", post)
+    assert client.call("q", IMG, "text") == "fine"
+    assert ["max_tokens" in s["json"] for s in sent] == [True, False]

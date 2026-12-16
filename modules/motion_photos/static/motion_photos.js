@@ -94,12 +94,13 @@
     return w;
   }
 
-  /** @brief Show the Live button only for a file with motion, marked while it plays. */
+  // The Live button is declared in module.py (host.add_button when="motion"; its click runs
+  // CIMMotion.click()): the core shows it for a file with motion.
+  const BTN = "ui_btn_motion_photos_live";
+  /** @brief Mark the Live button while the clip plays. */
   function syncButton() {
-    const b = $("motion_btn");
-    if (!b) return;
-    b.classList.toggle("hidden", !S.file);
-    b.classList.toggle("motion-playing", S.playing);
+    const b = $(BTN);
+    if (b) b.classList.toggle("motion-playing", S.playing);
   }
 
   /** @brief Play the current file's clip over the still, looping. */
@@ -145,7 +146,7 @@
   /** @brief Press-and-hold on the Live button plays while held. */
   function bindHold() {
     document.addEventListener("pointerdown", e => {
-      if (!e.target.closest || !e.target.closest("#motion_btn") || S.playing) return;
+      if (!e.target.closest || !e.target.closest("#" + BTN) || S.playing) return;
       S.held = false;
       clearTimeout(S.holdTimer);
       S.holdTimer = setTimeout(() => { S.held = true; playViewer(); }, HOLD_MS);
@@ -210,10 +211,6 @@
   function setup() {
     if (typeof registerGalleryTileHook === "function") registerGalleryTileHook(tileHook);
     if (typeof registerFileMetaHook === "function") registerFileMetaHook(onMeta);
-    if (typeof registerControlButton === "function")
-      registerControlButton("viewer_toggles", { label: T("button"), id: "motion_btn", variant: "tertiary",
-        feature: FEATURE, onclick: "CIMMotion.click()", cls: "motion-btn hidden",
-        title: T("button_tip") });
     bindHold();
     window.addEventListener("cim:slideshow", onSlideshow);
     window.addEventListener("cim:user-settings", loadSettings);

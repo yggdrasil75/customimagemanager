@@ -25,11 +25,11 @@ from concurrent.futures import ThreadPoolExecutor
 import dearpygui.dearpygui as dpg
 
 import upload
-from . import imaging, layout, panels, route, schema
+from . import extensions, imaging, layout, panels, route, schema, theme
 from .client import AuthError, Client, SecondFactorRequired
 from .controls import ControlsPane
 from .gallery import GalleryPane
-from .server import ServerManager
+from .server import ServerManager, is_local
 from .viewer import ViewerPane, download_to_temp
 
 DEFAULT_URL = "http://127.0.0.1:8000"
@@ -141,6 +141,20 @@ class Desktop:
         # settings
         self.pages, self.page_id, self.pending, self.user_pending = [], None, {}, {}
         self.status_text = ""
+        # the look (theme.py: the server's palette, scheme and layout) and the modules'
+        # own desktop code (extensions.py)
+        self.look = theme.Look()
+        self.colors = self.look.ui()
+        self.ext = extensions.Registry()
+        self.code_from = None           # extensions.SERVER / LOCAL / None: what the module code ran from
+        self.events = extensions.Events(lambda t: self.notify(t, ERR))
+        self.layout_obj, self.layout_for = None, None   # the active layout's desktop code
+        self.left_tab = "gallery"         # the active left tab's id
+        self.viewing = False              # a file is open over the gallery (layout columns "gallery")
+        self.meta_shown = False           # ... with its controls beside it (Meta)
+        self._labels = []                 # (item, key, english, attr): texts that follow the locale
+        self._msg_seq = 0
+        self._theme_items = {}            # theme tag -> {colour constant: theme colour item}
 
     # -- plumbing ------------------------------------------------------------------
     def bg(self, fn, then=None, fail=None, pool=None):
@@ -196,7 +210,206 @@ class Desktop:
         """! @brief The status bar's message."""
         if dpg.does_item_exist("sb_msg"):
             dpg.set_value("sb_msg", time.strftime("%H:%M:%S ") + str(text))
-            dpg.configure_item("sb_msg", color=color or (220, 220, 220))
+            dpg.configure_item("sb_msg", color=color or self.colors["text"])
+            self._msg_seq += 1
+            mine = self._msg_seq
+            # a message is news, not state: it goes once read (an error stays longer)
+            self.after(30 if color == ERR else 12, lambda: mine == self._msg_seq
+                       and dpg.does_item_exist("sb_msg") and dpg.set_value("sb_msg", ""))
+
+    # -- texts, permissions, the look ---------------------------------------------------
+    def label(self, item, key, english, attr="label"):
+        """! @brief Give `item` the locale's text for `key` (the page's t(key)), now and each
+        time the server's strings are read; `attr`: label, value (a text) or hint."""
+        self._labels.append((item, key, english, attr))
+        self._set_label(item, key, english, attr)
+
+    @staticmethod
+    def _set_label(item, key, english, attr):
+        if not dpg.does_item_exist(item):
+            return
+        text = schema.plain(schema.t(key, english))
+        if attr == "value":
+            dpg.set_value(item, text)
+        else:
+            dpg.configure_item(item, **{attr: text})
+
+    def apply_strings(self):
+        """! @brief Re-apply every registered text (after GET /api/i18n)."""
+        self._labels = [lab for lab in self._labels if dpg.does_item_exist(lab[0])]
+        for lab in self._labels:
+            self._set_label(*lab)
+
+    def may(self, feature, level="read"):
+        """! @brief Whether the signed-in user has `feature` at `level` (the page's
+        CIMFeatures.allowed / data-write-gate); everything while auth is off or for an admin."""
+        u = self.user or {}
+        if not u or not feature:
+            return True
+        v = (u.get("features") or {}).get(feature)
+        if v is False:
+            return False                    # this machine can't run it (features map), even for an admin
+        if u.get("is_admin") or v is None:
+            return True                     # an admin; a feature this server doesn't gate
+        return int(v) >= (2 if level == "write" else 1)
+
+    def button_theme(self, item, variant):
+        """! @brief Colour a button as the page's cim-btn-<variant> (theme.py; refreshed with
+        the look). "run" and "sync" are the AI Tooling's Run and Sync buttons."""
+        if dpg.does_item_exist(item):
+            tag = "btn_theme_" + (variant or "secondary")
+            dpg.bind_item_theme(item, tag if dpg.does_item_exist(tag) else self._variant_theme(variant))
+
+    def _variant_theme(self, variant):
+        tag = "btn_theme_" + (variant or "secondary")
+        look = self.look
+        if variant == "run":                  # bg-indigo-600 hover:bg-indigo-500
+            fill, hover, act, text = look.fill("accent2", 600), look.fill("accent2", 500), \
+                look.fill("accent2", 400), (255, 255, 255)
+        elif variant == "sync":               # bg-gray-700 border-sky-700 text-sky-300
+            fill, hover, act, text = look.c("gray", 700), look.c("gray", 600), look.c("gray", 500), \
+                look.c("accent3", 300)
+        else:
+            fill, hover, act, text = look.variant(variant)
+        cols = [(dpg.mvThemeCol_Button, fill), (dpg.mvThemeCol_ButtonHovered, hover),
+                (dpg.mvThemeCol_ButtonActive, act), (dpg.mvThemeCol_Text, text)]
+        styles = []
+        if variant == "sync":
+            cols.append((dpg.mvThemeCol_Border, look.c("accent3", 700)))
+            styles = [(dpg.mvStyleVar_FrameBorderSize, (1,))]
+        return self._themed(tag, dpg.mvButton, cols, styles)
+
+    def apply_look(self, payload=None):
+        """! @brief Take the server's theming (GET /api/theme) and redraw the window's colours:
+        the palette's ramps, the scheme, and the layout's desktop spec."""
+        if payload is not None:
+            self.look = theme.Look(payload)
+            self.colors = self.look.ui()
+        # the variant themes take the new palette in place (the buttons stay bound to them)
+        for tag in list(self._theme_items):
+            if tag.startswith("btn_theme_"):
+                self._variant_theme(tag[len("btn_theme_"):])
+        self._theme()
+        dpg.set_global_font_scale(float(self.look.layout.get("scale") or 1.0))
+        self.apply_layout()
+
+    def apply_layout(self):
+        """! @brief What the layout leaves out, and its columns (theming desktop spec)."""
+        look = self.look
+        for part, items in (("search_box", ("search_input", "quick_btn")), ("folder", ("folder_crumbs", "folder_tree_btn")),
+                            ("upload", ("btn_upload_files", "btn_upload_folder")),
+                            ("view_switch", ("gallery_view_combo",)),
+                            ("region_toggles", ("toggle_regions", "toggle_masks", "overlay_layers"))):
+            for it in items:
+                if dpg.does_item_exist(it) and look.hidden(part):
+                    dpg.configure_item(it, show=False)
+                elif dpg.does_item_exist(it) and part in ("search_box", "upload", "region_toggles"):
+                    dpg.configure_item(it, show=True)
+        if look.hidden("bulk_bar") and dpg.does_item_exist("bulk_bar"):
+            dpg.configure_item("bulk_bar", show=False)
+        if not look.gallery_only:
+            self.viewing = self.meta_shown = False
+        for b in ("btn_viewer_back", "btn_viewer_meta"):
+            if dpg.does_item_exist(b):
+                dpg.configure_item(b, show=look.gallery_only)
+        self.layout_columns()
+        self.run_layout_code()
+
+    def run_layout_code(self):
+        """! @brief The active layout's own desktop code (its module's desktop/*.py, ext.layout):
+        the old layout's released, the new one applied. Same layout: left as it is."""
+        want = self.look.layout_id if self.look.layout_id in self.ext.layouts else None
+        if want == self.layout_for and (want is None or self.layout_obj is not None):
+            return
+        if self.layout_obj is not None:
+            try:
+                self.layout_obj.release()
+            except Exception as e:
+                self.notify("layout {}: {}".format(self.layout_for, e), ERR)
+        self.layout_obj, self.layout_for = None, want
+        if want is None:
+            return
+        try:
+            self.layout_obj = self.ext.layouts[want][1](self)
+            self.layout_obj.apply()
+        except Exception as e:
+            self.layout_obj = None
+            self.notify("layout {}: {}".format(want, e), ERR)
+
+    def close_viewer(self):
+        """! @brief Back to the gallery (layout columns "gallery")."""
+        self.viewing = self.meta_shown = False
+        self.layout_columns()
+        self.events.emit("viewer_closed")
+
+    def toggle_meta(self):
+        """! @brief Meta: the layout's own (its desktop code's toggle_meta), else the controls
+        beside the open file."""
+        if self.layout_obj is not None and hasattr(self.layout_obj, "toggle_meta"):
+            self.layout_obj.toggle_meta()
+            return
+        self.meta_shown = not self.meta_shown
+        self.layout_columns()
+
+    def ask(self, text, default, on_ok):
+        """! @brief A one-line question (the page's prompt()): on_ok(answer) on OK / Enter."""
+        if dpg.does_item_exist("ask_win"):
+            dpg.delete_item("ask_win")
+        vw, vh = self._viewport_size()
+
+        def ok(*_):
+            v = dpg.get_value("ask_input")
+            dpg.delete_item("ask_win")
+            on_ok(v)
+        with dpg.window(tag="ask_win", label=schema.t("common.ok", "OK"), modal=True, no_resize=True,
+                        width=440, pos=(vw // 2 - 220, vh // 2 - 70)):
+            dpg.add_text(text, wrap=420)
+            dpg.add_input_text(tag="ask_input", default_value=default or "", width=-1, on_enter=True, callback=ok)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label=schema.t("common.ok", "OK"), width=80, callback=ok)
+                dpg.add_button(label=schema.t("common.cancel", "Cancel"), width=80,
+                               callback=lambda: dpg.delete_item("ask_win"))
+        dpg.focus_item("ask_input")
+
+    def texture(self, url, size, then):
+        """! @brief Load a picture from the server (a thumbnail, /api/crop, a module's route) as a
+        texture no larger than `size` px: then(texture, w, h) on the GUI thread. The caller
+        deletes it (dpg.delete_item) when done with it."""
+        c = self.client
+        if c is None:
+            return
+
+        def work():
+            status, data = c.get_bytes(url)
+            im = imaging.decode(data, size) if status == 200 else None
+            return imaging.to_texture(im) if im is not None else None
+
+        def done(r):
+            if r is not None:
+                w, h, buf = r
+                then(dpg.add_static_texture(w, h, buf, parent="texreg"), w, h)
+        self.bg(work, done, lambda e: None, pool=self.thumb_pool)
+
+    def search(self, query):
+        """! @brief Show the gallery listing `query` (the search box's text), over everything open."""
+        if self.viewing:
+            self.close_viewer()
+        self.gallery.select_tab("tab_gallery")
+        dpg.set_value("search_input", query)
+        self.gallery.query = query
+        self.gallery.load()
+
+    def review_count(self):
+        """! @brief The Review tab's count (review.js refreshReviewCount)."""
+        if not self.client or not self.may("tab.review"):
+            return
+        self.bg(lambda: self.client.get("/api/review_list", offset=0, limit=1),
+                lambda d: self.set_review_count(int(d.get("total") or 0)), lambda e: None)
+
+    def set_review_count(self, n):
+        if dpg.does_item_exist("ltab_review"):
+            label = schema.t("tabs.review", "Review")
+            dpg.configure_item("ltab_review", label=label + ("  " + schema.compact_count(n) if n else ""))
 
     def post(self, path, payload, then=None, refresh=False, label=None):
         """! @brief POST in the background; show the reply's message; optionally reload the page."""
@@ -244,6 +457,7 @@ class Desktop:
         self._file_dialogs()
         self.build_main()
         self.build_login()
+        self._theme()
         if not viewport:
             return
         dpg.create_viewport(title="CIM", width=1500, height=950, min_width=900, min_height=600)
@@ -262,27 +476,60 @@ class Desktop:
             f = dpg.add_font(path, 16)     # DearPyGui 2 loads glyph ranges as text needs them
         dpg.bind_font(f)
 
+    def _themed(self, tag, component, colors, styles=()):
+        """! @brief Theme `tag` with `colors` [(dpg colour constant, rgb)], made on first use and
+        updated in place after (a bound theme can't be deleted and made again)."""
+        items = self._theme_items.setdefault(tag, {})
+        if not dpg.does_item_exist(tag):
+            items.clear()
+            with dpg.theme(tag=tag):
+                with dpg.theme_component(component):
+                    for k, v in styles:
+                        dpg.add_theme_style(k, *v)
+                    for k, v in colors:
+                        items[k] = dpg.add_theme_color(k, v)
+            return tag
+        for k, v in colors:
+            if k in items:
+                dpg.set_value(items[k], list(v) + [255] * (4 - len(v)))
+        return tag
+
     def _theme(self):
-        """! @brief The dark theme (close to the web page's) and the gallery tile theme."""
-        with dpg.theme() as t:
-            with dpg.theme_component(dpg.mvAll):
-                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 4)
-                dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, 6)
-                dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 4)
-                dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 6, 6)
-                dpg.add_theme_color(dpg.mvThemeCol_WindowBg, (17, 24, 39))
-                dpg.add_theme_color(dpg.mvThemeCol_ChildBg, (24, 31, 46))
-                dpg.add_theme_color(dpg.mvThemeCol_FrameBg, (31, 41, 55))
-                dpg.add_theme_color(dpg.mvThemeCol_Button, (55, 65, 81))
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (75, 85, 99))
-                dpg.add_theme_color(dpg.mvThemeCol_Header, (37, 99, 235, 120))
-        dpg.bind_theme(t)
-        with dpg.theme(tag="theme_splitter"):
-            with dpg.theme_component(dpg.mvButton):
-                dpg.add_theme_color(dpg.mvThemeCol_Button, (55, 65, 81))
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (96, 165, 250))
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (59, 130, 246))
-                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 0)
+        """! @brief The window's theme from the look (theme.py: the page's colours in the
+        palette and scheme the server chose) and the drag bars'."""
+        col = self.colors
+        self._themed("theme_main", dpg.mvAll, [
+            (dpg.mvThemeCol_WindowBg, col["window"]), (dpg.mvThemeCol_ChildBg, col["window"]),
+            (dpg.mvThemeCol_PopupBg, col["child"]), (dpg.mvThemeCol_MenuBarBg, col["child"]),
+            (dpg.mvThemeCol_FrameBg, col["frame"]), (dpg.mvThemeCol_FrameBgHovered, col["frame_hover"]),
+            (dpg.mvThemeCol_FrameBgActive, col["frame_hover"]),
+            (dpg.mvThemeCol_Button, col["button"]), (dpg.mvThemeCol_ButtonHovered, col["button_hover"]),
+            (dpg.mvThemeCol_ButtonActive, col["button_active"]), (dpg.mvThemeCol_Text, col["text"]),
+            (dpg.mvThemeCol_TextDisabled, col["muted"]), (dpg.mvThemeCol_Border, col["border"]),
+            (dpg.mvThemeCol_Separator, col["border"]), (dpg.mvThemeCol_Header, col["header"]),
+            (dpg.mvThemeCol_HeaderHovered, col["header_hover"]), (dpg.mvThemeCol_HeaderActive, col["header_hover"]),
+            (dpg.mvThemeCol_Tab, col["tab"]), (dpg.mvThemeCol_TabHovered, col["tab_hover"]),
+            (dpg.mvThemeCol_TabActive, col["tab_active"]),
+            (dpg.mvThemeCol_CheckMark, col["check"]), (dpg.mvThemeCol_SliderGrab, col["grab"]),
+            (dpg.mvThemeCol_TitleBgActive, col["child"]), (dpg.mvThemeCol_TitleBg, col["child"]),
+            (dpg.mvThemeCol_ScrollbarBg, col["window"])],
+            styles=[(dpg.mvStyleVar_FrameRounding, (4,)), (dpg.mvStyleVar_WindowRounding, (6,)),
+                    (dpg.mvStyleVar_ChildRounding, (4,)), (dpg.mvStyleVar_TabRounding, (3,)),
+                    (dpg.mvStyleVar_ItemSpacing, (6, 6)), (dpg.mvStyleVar_FramePadding, (8, 4))])
+        dpg.bind_theme("theme_main")
+        self._themed("theme_splitter", dpg.mvButton, [
+            (dpg.mvThemeCol_Button, col["border"]), (dpg.mvThemeCol_ButtonHovered, col["accent_text"]),
+            (dpg.mvThemeCol_ButtonActive, col["accent"])], styles=[(dpg.mvStyleVar_FrameRounding, (0,))])
+        for sp in ("left_splitter", "controls_splitter"):
+            if dpg.does_item_exist(sp):
+                dpg.bind_item_theme(sp, "theme_splitter")
+        # the media stage stays dark in either scheme (gen_palette_light ISLANDS: bg-black)
+        self._themed("theme_stage", dpg.mvChildWindow, [(dpg.mvThemeCol_ChildBg, (0, 0, 0))])
+        if dpg.does_item_exist("canvas_container"):
+            dpg.bind_item_theme("canvas_container", "theme_stage")
+        for item, key in (("ai_tooling_title", "ai_title"), ("brand_name", "title")):
+            if dpg.does_item_exist(item):
+                dpg.configure_item(item, color=col[key])
 
     def _file_dialogs(self):
         """! @brief The upload pickers: files, and a folder."""
@@ -311,6 +558,9 @@ class Desktop:
                 with dpg.menu(label="Server"):
                     dpg.add_menu_item(label="Open the web app", callback=lambda: webbrowser.open(self.api_url))
                     dpg.add_menu_item(label="Pair this app for the encrypted link", callback=self.pair_from_app)
+                    dpg.add_menu_item(label="Run this server's desktop code", check=True, tag="mi_code_trust",
+                                      default_value=self.code_trusted(),
+                                      callback=lambda s, a: self.set_code_trusted(a))
                     dpg.add_menu_item(label="Server log", callback=self.open_log)
                     dpg.add_menu_item(label="Restart local server", callback=self.restart_server)
                     dpg.add_menu_item(label="Keep the local server running on exit", check=True,
@@ -327,8 +577,6 @@ class Desktop:
                 dpg.add_button(tag="controls_splitter", width=SPLIT_W, height=-26)
                 with dpg.child_window(tag="controls_pane", width=360, height=-26, border=False):
                     self.controls.build("controls_pane")
-            for sp in ("left_splitter", "controls_splitter"):
-                dpg.bind_item_theme(sp, "theme_splitter")
             with dpg.group(horizontal=True):
                 dpg.add_text("", tag="sb_msg")
                 dpg.add_spacer(width=30)
@@ -353,6 +601,19 @@ class Desktop:
             self.right_w = 360
         self.left_w = max(260, min(self.left_w, int(vw * 0.6)))
         self.right_w = max(240, min(self.right_w, vw - self.left_w - 200))
+        if self.look.gallery_only:
+            # Simple / Intermediate: the gallery is the window; an open file covers it, with
+            # its controls beside it while Meta is on
+            meta = self.viewing and self.meta_shown
+            for item, on in (("left_pane", not self.viewing), ("left_splitter", False),
+                             ("editor_region", self.viewing), ("controls_splitter", meta), ("controls_pane", meta)):
+                dpg.configure_item(item, show=on)
+            dpg.configure_item("left_pane", width=-1)
+            dpg.configure_item("controls_pane", width=self.right_w)
+            dpg.configure_item("editor_region", width=-(self.right_w + SPLIT_W) if meta else -1)
+            return
+        for item in ("left_pane", "left_splitter", "editor_region", "controls_splitter", "controls_pane"):
+            dpg.configure_item(item, show=True)
         dpg.configure_item("left_pane", width=self.left_w)
         dpg.configure_item("controls_pane", width=self.right_w)
         dpg.configure_item("editor_region", width=-(self.right_w + SPLIT_W))
@@ -380,6 +641,9 @@ class Desktop:
                 save_config(self.cfg)
         self.gallery.tick()
         self.viewer.tick()
+        if self.layout_obj is not None and hasattr(self.layout_obj, "tick"):
+            self.layout_obj.tick()
+        self.events.emit("tick")
 
     def typing(self):
         """! @brief True while a text box has the keyboard (keys are text then, not commands)."""
@@ -401,6 +665,9 @@ class Desktop:
             return
         if key == dpg.mvKey_Escape and self.selected:
             self.set_selection(set())
+            return
+        if key == dpg.mvKey_Escape and self.viewing:
+            self.close_viewer()
             return
         if key == dpg.mvKey_Delete:
             if self.selected:
@@ -668,7 +935,8 @@ class Desktop:
             if note:
                 dpg.add_text(note, wrap=500, color=WARN)
             dpg.add_button(label="OK", width=80, callback=lambda: dpg.delete_item("check_words_win"))
-        self.notify("check words: " + " ".join(ws), WARN)
+        # the words live in this dialog only: none in the status bar, where they outlived
+        # the pairing until another message pushed them out
 
     def _use_link_for(self, url):
         """! @brief This server was paired from here: "auto" uses the link for it from now on
@@ -789,6 +1057,8 @@ class Desktop:
         if self.user:
             who = " | " + (self.user.get("display_name") or self.user.get("username") or "")
         via = ", encrypted link" if self.tunnel is not None else ""
+        if self.client and self.code_policy() is None:
+            via += ", no module code"           # untrusted, or not over the link (extensions.policy)
         dpg.set_value("sb_server", "{} ({}{}){}".format(self.url, self.server.state, via, who))
 
     def restart_server(self):
@@ -853,6 +1123,24 @@ class Desktop:
                 if not isinstance(e, AuthError) else self.fail(e))
 
     # -- the library ---------------------------------------------------------------------
+    def code_trusted(self):
+        """! @brief The user's switch for this server's module desktop code (on unless they
+        turned it off: Server > Run this server's desktop code)."""
+        return bool(self.cfg.get("desktop_code", {}).get(self.url, True))
+
+    def code_policy(self):
+        """! @brief Where module desktop code comes from now (extensions.policy): the
+        server's over the encrypted link, this install's for a server on this machine."""
+        linked = self.tunnel is not None
+        return extensions.policy(linked, not linked and is_local(self.api_url), self.code_trusted())
+
+    def set_code_trusted(self, value):
+        """! @brief Switch this server's module desktop code on or off, then reload."""
+        self.cfg.setdefault("desktop_code", {})[self.url] = bool(value)
+        save_config(self.cfg)
+        self.notify("Module desktop code from this server: {}".format("on" if value else "off"), OK)
+        self.reload_all()
+
     def reload_all(self, *_):
         """! @brief Re-read what the page boots with, then list the gallery from the top."""
         if not self.client:
@@ -860,17 +1148,54 @@ class Desktop:
         c = self.client
 
         def work():
+            def opt(path):
+                try:
+                    return c.get(path)
+                except AuthError:
+                    raise
+                except Exception:
+                    return {}             # a server without the theming module, ...
+            # module desktop code: the server's only over the encrypted link (extensions.policy)
+            where = self.code_policy()
+            code = None
+            if where == extensions.SERVER:
+                code = opt("/api/desktop_code").get("files")
+                where = where if code is not None and self.tunnel is not None else None
             return {"i18n": c.get("/api/i18n"), "state": c.get("/api/state"), "ui": c.get("/api/module_ui"),
                     "modules": c.get("/api/modules"), "folders": c.get("/api/folders", tree=1),
-                    "sections": c.get("/api/sections")}
+                    "sections": c.get("/api/sections"), "theme": opt("/api/theme"),
+                    "code_from": where, "code": code}
 
         def done(d):
             schema.set_strings(d["i18n"].get("strings") if d["i18n"].get("success") else None)
             self.state, self.module_ui = d["state"], d["ui"]
             self.modules = {m["id"]: m for m in d["modules"].get("modules", [])}
+            # the modules' desktop code is registered again: what it listened to goes, and the
+            # layout's code is made again from the fresh registration
+            if self.layout_obj is not None:
+                try:
+                    self.layout_obj.release()
+                except Exception as e:
+                    self.notify("layout {}: {}".format(self.layout_for, e), ERR)
+            self.layout_obj, self.layout_for = None, ""
+            self.events.clear()
+            enabled = [mid for mid, m in self.modules.items() if m.get("enabled")]
+            self.code_from = d["code_from"]
+            if dpg.does_item_exist("mi_code_trust"):
+                dpg.set_value("mi_code_trust", self.code_trusted())
+            if self.code_from is None:
+                self.ext.unload()
+            else:
+                self.ext.load(enabled, self, sources=d["code"] if self.code_from == extensions.SERVER else None)
+            for name, err in self.ext.errors.items():
+                self.notify("{}: {}".format(name, err.strip().splitlines()[-1]), ERR)
+            self.look = theme.Look(d["theme"] if d["theme"].get("success") else None)
+            self.colors = self.look.ui()
+            self.apply_strings()
             self.gallery.refresh_meta(d["folders"], d["sections"].get("sections", []))
             self.viewer.declared()
             self.controls.declared()
+            self.apply_look()
             self.gallery.load()
         self.bg(work, done)
 
@@ -883,14 +1208,26 @@ class Desktop:
         """! @brief Open a file in the viewer and the editor (gallery.js selectFile)."""
         self.controls.flush()
         self.current = key
+        if self.look.gallery_only and not self.viewing:
+            self.viewing = True
+            self.layout_columns()
         self.meta, self.meta_for, self.regions, self.region_idx = {}, None, [], -1
         self.gallery.dirty = True
+        self.sync_when()                   # until the file's metadata is in
         self.gallery.scroll_to(key)
         self.viewer.show(key, self.gallery.entry(key))
         self.reopen(forget=False)
         self.controls.file_opened()
         self.viewer.refresh_strips()
         panels.refresh_drawers()
+        self.events.emit("file_opened", key)
+
+    def sync_when(self):
+        """! @brief The when= buttons follow the open file's metadata (add_button when=)."""
+        meta = self.meta if self.meta_for == self.current else {}
+        for item, field in getattr(self, "_when", []):
+            if dpg.does_item_exist(item):
+                dpg.configure_item(item, show=bool((meta or {}).get(field)))
 
     def reopen(self, forget=True):
         """! @brief Read the open file's metadata again (after a module or bulk action changed it).
@@ -910,6 +1247,8 @@ class Desktop:
             if forget:
                 self.viewer.forget()
             self.controls.load(self.meta)
+            self.sync_when()
+            self.events.emit("meta", key, self.meta)
         self.bg(lambda: self.client.post("/api/metadata", {"action": "read", "filename": key}), done)
 
     def after_delete(self, key):
@@ -921,6 +1260,23 @@ class Desktop:
         self.gallery.load()
         if nxt and nxt != key:
             self.open_file(nxt)
+
+    def play(self, url, name=None):
+        """! @brief Download a clip a module serves (a reply's `play`) and open it in the system's
+        player (a motion photo's Live)."""
+        c = self.client
+
+        def work():
+            status, data = c.get_bytes(url, timeout=600)
+            if status != 200:
+                raise RuntimeError("download failed (HTTP {})".format(status))
+            folder = os.path.join(tempfile.gettempdir(), "cim-desktop")
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, os.path.basename(name or url.rstrip("/").split("/")[-1]) or "clip.mp4")
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+        self.bg(work, lambda p: (open_with_system(p), self.notify("playing " + os.path.basename(p), OK)))
 
     def open_external(self):
         """! @brief Download the original and open it in the system's default app."""
@@ -942,49 +1298,66 @@ class Desktop:
 
     def open_button_panel(self, b):
         """! @brief A declared button with `opens`: its dialog, given what the button needs."""
-        body, err = schema.button_body(b, self.current, sorted(self.selected), self.gallery.scopes,
+        body, err = schema.button_body(b, self.current, sorted(self.selected), dict(self.gallery.scopes, folder=self.gallery.folder),
                                        module_ui=self.module_ui)
         if err:
             self.notify(err, WARN)
             return None
         return self.open_panel(b["opens"], body)
 
-    def declared_button(self, b, parent):
-        """! @brief A host.add_button() button: an optional select, then the button. A
-        web_call button opens the module's own web UI, which has no desktop equivalent:
-        it offers the web app."""
-        if b.get("opens"):
+    def declared_button(self, b, parent, block=False):
+        """! @brief A host.add_button() button in its variant's colour (cimButton): an optional
+        select, then the button; `block` makes it full width (the page's ai_tools size). A
+        web_call button opens the module's own web UI, which has no desktop equivalent: it
+        offers the web app."""
+        if not self.may(b.get("feature"), b.get("level") or "write"):
+            return None                     # what the page hides from the features map
+        width = -1 if block else 0
+        holder = parent
+        if block and b.get("options"):
+            holder = dpg.add_group(horizontal=True, parent=parent)
+        if b.get("tab"):
+            # a left tab to show (the Trainer link)
+            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
+                                 callback=lambda s, a, u=b["tab"]: self.gallery.select_tab("ltab_" + u))
+            tip = b.get("title")
+        elif b.get("opens"):
             # a declared dialog panel (also a web_call button's desktop counterpart)
-            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=parent,
+            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
                                  callback=lambda s, a, u=b: self.open_button_panel(u))
-            if b.get("title"):
-                with dpg.tooltip(btn):
-                    dpg.add_text(b["title"], wrap=360)
-            return
-        if b.get("web_call") and not b.get("url"):
-            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=parent,
+            tip = b.get("title")
+        elif b.get("web_call") and not b.get("url"):
+            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
                                  callback=lambda: webbrowser.open(self.api_url))
+            tip = "{}{}".format(b["title"] + " - " if b.get("title") else "",
+                                schema.t("desktop.opens_in_web", "Opens in the web app."))
+        else:
+            opt = None
+            if b.get("options"):
+                spec = {"options": schema._options(b["options"])}
+                opt = dpg.add_combo([lab for _, lab in spec["options"]], parent=holder, width=110,
+                                    default_value=spec["options"][0][1], user_data=spec)
+            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
+                                 callback=lambda s, a, u=(b, opt): self.run_button(*u, s))
+            tip = b.get("title")
+        if block:
+            dpg.configure_item(btn, height=28)
+        if b.get("when"):                  # shown while that field of the open file is set
+            self._when = [(i, f) for i, f in getattr(self, "_when", []) if dpg.does_item_exist(i)]
+            self._when.append((btn, b["when"]))
+            dpg.configure_item(btn, show=bool((self.meta or {}).get(b["when"])) and self.meta_for == self.current)
+        self.button_theme(btn, b.get("variant") or "secondary")
+        if tip:
             with dpg.tooltip(btn):
-                dpg.add_text("{}Opens in the web app.".format(
-                    b["title"] + " - " if b.get("title") else ""), wrap=360)
-            return
-        opt = None
-        if b.get("options"):
-            spec = {"options": schema._options(b["options"])}
-            opt = dpg.add_combo([lab for _, lab in spec["options"]], parent=parent, width=110,
-                                default_value=spec["options"][0][1], user_data=spec)
-        btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=parent,
-                             callback=lambda s, a, u=(b, opt): self.run_button(*u, s))
-        if b.get("title"):
-            with dpg.tooltip(btn):
-                dpg.add_text(b["title"], wrap=360)
+                dpg.add_text(tip, wrap=360)
+        return btn
 
     def run_button(self, b, opt, sender):
         """! @brief Run a declared button and apply its reply (module_ui.js runButton)."""
         option = None
         if opt is not None:
             option = schema.option_value(dpg.get_item_user_data(opt), dpg.get_value(opt))
-        body, err = schema.button_body(b, self.current, sorted(self.selected), self.gallery.scopes, option,
+        body, err = schema.button_body(b, self.current, sorted(self.selected), dict(self.gallery.scopes, folder=self.gallery.folder), option,
                                        module_ui=self.module_ui)
         if err:
             self.notify("{}: {}".format(b.get("label"), err), WARN)
@@ -1011,6 +1384,12 @@ class Desktop:
                     self.notify("{} failed: {}".format(label, reply.get("error", "")), ERR)
                     return
                 self.notify(reply.get("message") or reply.get("note") or label + ": done", OK)
+                if isinstance(reply.get("tiles"), dict):  # changed rows: those tiles only
+                    for key, fields in reply["tiles"].items():
+                        self.gallery.update_entry(key, **(fields or {}))
+                if reply.get("show_layer"):           # the overlay layer the reply drew on
+                    self.viewer.toggle_layer(reply["show_layer"], True)
+                    self.viewer.forget()
                 on_done = b.get("on_done")
                 if on_done == "apply" and self.current == body.get("filename"):
                     self.controls.apply_ai(reply)          # into the editor, saved with it
@@ -1028,10 +1407,20 @@ class Desktop:
                     dpg.configure_item(sender, label=label, enabled=True)
                 self.fail(e)
             self.bg(work, done, failed)
+        def asked():
+            """! @brief add_button ask=: one value, then the post."""
+            ask = b["ask"]
+
+            def got(v):
+                if str(v or "").strip():
+                    body[ask["field"]] = v
+                    go()
+            self.ask(schema.plain(ask.get("label") or ""), "", got)
+        start = asked if b.get("ask") else go
         if b.get("confirm"):
-            self.confirm(b["confirm"], go)
+            self.confirm(b["confirm"], start)
         else:
-            go()
+            start()
 
     def save_download(self, name, data):
         """! @brief Save a file a route sent back into ~/Downloads (else the temp folder)."""
@@ -1116,6 +1505,20 @@ class Desktop:
                            else self.pages[0]["id"])
         self.bg(work, done)
 
+    def go_tab(self, tab):
+        """! @brief A row action's `tab` (ui_kit.row_action): a left tab, or "settings:<pane>"
+        a Settings page (the window opens on it when it is closed)."""
+        if not tab.startswith("settings:"):
+            if dpg.does_item_exist("settings_win"):
+                dpg.delete_item("settings_win")
+            self.gallery.select_tab("ltab_" + tab)
+            return
+        self.page_id = tab[len("settings:"):]
+        if dpg.does_item_exist("settings_win") and any(p["id"] == self.page_id for p in self.pages):
+            self.show_page(self.page_id)
+        else:
+            self.open_settings()
+
     def _settings_window(self):
         """! @brief The Settings window: page rail, page body, Save."""
         if dpg.does_item_exist("settings_win"):
@@ -1147,7 +1550,7 @@ class Desktop:
         page = next(p for p in self.pages if p["id"] == pid)
         body = "settings_body"
         dpg.delete_item(body, children_only=True)
-        dpg.add_text(page["label"], parent=body, color=(147, 197, 253))
+        dpg.add_text(page["label"], parent=body, color=self.colors["accent_text"])
         dpg.add_separator(parent=body)
         if pid == "__info":
             self._info_page(page, body)
@@ -1200,7 +1603,14 @@ class Desktop:
                                        callback=changed)
                 elif kind == "textarea":
                     dpg.add_input_text(default_value=schema.display_value(value), width=-20, height=110,
-                                       multiline=True, enabled=enabled, callback=changed)
+                                       multiline=True, enabled=enabled, callback=changed, tab_input=True)
+                elif kind == "json":
+                    dpg.add_input_text(default_value=json.dumps(value if value is not None else {}, indent=2),
+                                       width=-20, height=220, multiline=True, enabled=enabled, callback=changed,
+                                       tab_input=True)
+                elif kind in ("date", "time", "datetime"):
+                    panels.date_input(dpg.last_container(), kind, value, lambda v: sink.__setitem__(key, v),
+                                      width=220 if kind == "datetime" else 140, enabled=enabled)
                 elif kind == "int":
                     dpg.add_input_int(default_value=int(value or 0), width=200, enabled=enabled,
                                       callback=changed)
@@ -1221,6 +1631,10 @@ class Desktop:
                                           default_value="", callback=lambda s, a: (
                                               dpg.set_value(inp, schema.option_value(spec, a)),
                                               sink.__setitem__(key, schema.option_value(spec, a))))
+                elif kind == "rows" and not enabled:   # a reader of the tab: the rows as text
+                    cols = spec["columns"]
+                    for r in spec["value"] or []:
+                        dpg.add_text("  " + " | ".join(str(r.get(c["key"], "")) for c in cols), color=MUTED)
                 elif kind == "rows":
                     self.rows_editor(spec, dpg.add_group(), sink)
                 elif kind == "checks":
@@ -1257,12 +1671,23 @@ class Desktop:
                 for i, r in enumerate(rows):
                     with dpg.table_row():
                         for c in cols:
+                            if c.get("options"):        # a dropdown column: [[value, label]]
+                                opts = [(str(o[0]), str(o[1])) for o in c["options"]]
+                                cur = str(r.get(c["key"]) or opts[0][0]) if opts else ""
+                                r.setdefault(c["key"], cur)
+                                dpg.add_combo([lab for _, lab in opts], width=-1,
+                                              default_value=next((lab for v, lab in opts if v == cur), cur),
+                                              callback=lambda s, a, u=(i, c["key"], opts): (
+                                                  rows[u[0]].__setitem__(u[1], next(
+                                                      (v for v, lab in u[2] if lab == a), a)), commit()))
+                                continue
                             dpg.add_input_text(default_value=str(r.get(c["key"], "")), width=-1,
                                                hint=c.get("placeholder", ""),
                                                callback=lambda s, a, u=(i, c["key"]): (
                                                    rows[u[0]].__setitem__(u[1], a), commit()))
                         dpg.add_button(label="x", callback=lambda s, a, u=i: (rows.pop(u), commit(), draw()))
-            dpg.add_button(label="Add row", parent=holder, callback=lambda: (rows.append({}), commit(), draw()))
+            dpg.add_button(label="Add row", parent=holder,
+                           callback=lambda: (rows.append({"id": str(int(time.time() * 1000))}), commit(), draw()))
         draw()
 
     def save_settings(self):

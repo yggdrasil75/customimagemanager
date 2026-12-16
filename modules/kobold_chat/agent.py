@@ -25,6 +25,9 @@ from flask import g, has_request_context
 MAX_CALLS_PER_ROUND = 8
 ## @brief A text file the llama.cpp UI inlined: its own text part, "--- File: name ---" first.
 _TEXT_FILE = re.compile(r"^\s*--- File: (.+?) ---\n(.*)$", re.S)
+## @brief A thinking model's reasoning left in the content (<think>...</think>, or a reply that
+## starts inside a block the template opened): not sent back as the assistant's words.
+_THINK = re.compile(r"^(?:(?!<think>).)*?</think>|<think>.*?(?:</think>|$)", re.S | re.I)
 _DATA_URL = re.compile(r"^data:([\w.+/-]+)(?:;[^,]*)?;base64,(.*)$", re.S)
 ## @brief Extensions for attachment types mimetypes guesses badly.
 _EXTS = {"image/jpeg": ".jpg", "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav",
@@ -67,6 +70,11 @@ def _short(args):
     """! @brief Arguments shortened for a progress line."""
     s = json.dumps(args, ensure_ascii=False)
     return s if len(s) <= 160 else s[:157] + "..."
+
+
+def strip_thinking(text):
+    """! @brief Content without the model's reasoning (see _THINK)."""
+    return _THINK.sub("", str(text or "")).strip()
 
 
 def _ext(mime):
@@ -179,7 +187,7 @@ class Agent:
     def _run_calls(self, calls, messages, content):
         """! @brief Run our tool calls and append the assistant turn + results to messages.
         @return [(name, args, ok)] for the progress lines."""
-        messages.append({"role": "assistant", "content": content or "",
+        messages.append({"role": "assistant", "content": strip_thinking(content),
                          "tool_calls": [{"id": c["id"], "type": "function",
                                          "function": {"name": c["name"], "arguments": c["arguments"]
                                                       if isinstance(c["arguments"], str)
@@ -239,6 +247,8 @@ class Agent:
                     message["reasoning_content"] = "\n".join(trace) + (
                         "\n" + message["reasoning_content"] if message.get("reasoning_content") else "")
                 return data, 200
+            if message.get("reasoning_content"):
+                trace.append(message["reasoning_content"])     # this round's thinking stays visible
             for name, args, ok in self._run_calls(calls, msgs, message.get("content")):
                 trace.append(_progress(name, args, ok))
         return {"error": {"message": "tool loop ended without an answer"}}, 500

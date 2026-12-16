@@ -13,7 +13,8 @@ import re
 import urllib.parse
 
 ## @brief Widget kinds a renderer must draw; anything else the server sends is shown read-only.
-KINDS = ("text", "textarea", "number", "int", "toggle", "select", "combo", "rows", "checks", "readonly")
+KINDS = ("text", "textarea", "json", "number", "int", "toggle", "select", "combo", "rows", "checks", "readonly",
+         "date", "time", "datetime")
 
 ## @brief Status tones (module_ui.js TONE) as RGB.
 TONES = {"ok": (74, 222, 128), "warn": (252, 211, 77), "danger": (248, 113, 113),
@@ -55,6 +56,16 @@ def tn(key, n, one, other, **params):
     """! @brief A count (static/i18n.js _tn): `key + ".one"` when n is 1, else `key + ".other"`,
     {n} filled; `one` / `other` are the English."""
     return t(key + (".one" if n == 1 else ".other"), one if n == 1 else other, n=n, **params)
+
+
+def compact_count(n):
+    """! @brief A count as the page's tab badges write it: 950, 1.1k, 12k, 3.4M."""
+    n = int(n or 0)
+    for div, suf in ((1_000_000, "M"), (1_000, "k")):
+        if n >= div:
+            v = n / div
+            return ("{:.1f}".format(v).rstrip("0").rstrip(".") if v < 10 else str(int(v))) + suf
+    return str(n)
 
 
 def plain(text):
@@ -134,6 +145,8 @@ def coerce(spec, raw):
         return raw
     if kind == "checks":
         return [v for v in (raw or [])]
+    if kind == "json":
+        return json.loads(raw) if isinstance(raw, str) else raw     # ValueError: not JSON
     return "" if raw is None else str(raw)
 
 
@@ -318,6 +331,13 @@ def button_body(button, current=None, selection=(), scopes=None, option=None, mo
         if not selection:
             return None, t("module_ui.select_files", "Select some files first.")
         body["filenames"] = list(selection)
+        if current and current in selection:     # the open file among them (a new stack's cover)
+            body["filename"] = current
+    elif needs == "folder":
+        folder = (scopes or {}).get("folder") or ""
+        if not folder or folder == "/":
+            return None, t("module_ui.open_folder_first", "Open a folder first.")
+        body["folder"] = folder
     elif needs:
         value = (scopes or {}).get(needs)
         if not value:
@@ -413,6 +433,62 @@ def panel(module_ui, pid):
     return next((p for p in (module_ui or {}).get("panels", []) if p["id"] == pid), None)
 
 
+def left_tabs(module_ui, module_order=()):
+    """! @brief The left tabs after Gallery, in the modules' load order as the page's bar has
+    them: panels placed "left" / "left:tools" ({kind: "panel", spec}) and module-drawn panes
+    (register_left_pane with a tab; {kind: "pane", desktop: the panel the module declared for
+    the desktop, else None}). Each: {id, label, kind, group, controls_tab, feature, module_id}."""
+    ui = module_ui or {}
+    rank = {m: i for i, m in enumerate(module_order or ())}
+    out = []
+    for t in ui.get("left_tabs", []):
+        out.append({"id": t["id"], "label": t.get("label") or t["id"], "kind": "pane",
+                    "group": t.get("group"), "controls_tab": t.get("controls_tab"),
+                    "desktop": t.get("desktop"), "feature": t.get("feature"),
+                    "module_id": t.get("module_id")})
+    for p in panels_at(ui, "left"):
+        out.append({"id": p["id"], "label": p.get("title") or p["id"], "kind": "panel", "spec": p,
+                    "group": "tools" if where_on_desktop(p)["arg"] == "tools" else None,
+                    "controls_tab": None, "feature": p.get("feature"), "module_id": p.get("module_id")})
+    n = len(rank)
+    return sorted(out, key=lambda t: rank.get(t.get("module_id"), n))
+
+
+## @brief The controls tabs a picture shows (panes.js IMAGE_ONLY_TABS); a media mode or a
+# claiming left tab hides the metadata ones.
+IMAGE_TABS = ("main", "exif", "iptc", "xmp")
+
+
+def controls_modes(module_ui):
+    """! @brief {tab id: {"mode": bool, "kinds": [entry kinds]}} for every controls tab, a
+    desktop panel standing for a pane (register_controls_pane(desktop=)) under its own id
+    too, so the panel shows exactly when the pane would."""
+    out = {}
+    for t in (module_ui or {}).get("controls_tabs", []):
+        rule = {"mode": bool(t.get("mode_tab")), "kinds": list(t.get("kinds") or ()), "pane": t["id"]}
+        out[t["id"]] = rule
+        if t.get("desktop"):
+            out[t["desktop"]] = rule
+    return out
+
+
+def controls_tab_shown(tab_id, modes, left_claim=None, entry_kind=None):
+    """! @brief Whether controls tab `tab_id` shows (panes.js applyControlsMode and
+    applyMediaModeTabs): a mode tab while the active left tab claims it or the open file is
+    of one of its kinds; the metadata tabs (EXIF / IPTC / XMP) not while a mode tab shows;
+    the Editor and every other tab always.
+    @param left_claim  the controls tab the active left tab claims (its controls_tab), or None.
+    @param entry_kind  the open file's gallery entry kind ("image", "audio", "book", ...)."""
+    rule = modes.get(tab_id)
+    claimed = {r["pane"] for r in modes.values() if r["mode"] and
+               (r["pane"] == left_claim or (entry_kind and entry_kind in r["kinds"]))}
+    if rule and rule["mode"]:
+        return rule["pane"] in claimed
+    if tab_id in IMAGE_TABS[1:]:
+        return not claimed
+    return True
+
+
 def cond_ok(conds, vals):
     """! @brief A field's `show` conditions (module_panels.js condOk): every [key, allowed]
     holds; "!key" means the value is none of them."""
@@ -461,7 +537,7 @@ class FormState:
     def values(self):
         """! @brief What an action posts: the shown fields and the hidden ones."""
         return {f["key"]: self.vals.get(f["key"]) for f in self.fields()
-                if f["kind"] == "hidden" or cond_ok(f.get("show"), self.vals)}
+                if f.get("editable", True) and (f["kind"] == "hidden" or cond_ok(f.get("show"), self.vals))}
 
     def set(self, key, value, user=True):
         """! @brief A value changed. @return True when fields_url must be asked again."""
@@ -621,3 +697,48 @@ def entry_kind(module_ui, e):
 def client_service(module_ui, name):
     """! @brief A service a module offers front ends (host.offer_client_service), or None."""
     return next((x for x in (module_ui or {}).get("client_services", []) if x.get("name") == name), None)
+
+# -- date / time fields (ui_kit kinds date | time | datetime) --------------------------------
+_DATE_RE = re.compile(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})")
+_TIME_RE = re.compile(r"(?:^|[T ])\s*(\d{1,2}):(\d{2})(?::(\d{2}))?")
+
+
+def split_datetime(value):
+    """! @brief "YYYY-MM-DD[THH:MM[:SS]]" / "HH:MM[:SS]" -> ((y, m, d) | None, (h, mi, s) | None)."""
+    v = str(value or "")
+    dm, tm = _DATE_RE.match(v), _TIME_RE.search(v)
+    date = tuple(int(x) for x in dm.groups()) if dm else None
+    time_ = (int(tm.group(1)), int(tm.group(2)), int(tm.group(3) or 0)) if tm else None
+    return date, time_
+
+
+def join_datetime(kind, date=None, time_=None):
+    """! @brief The field value of a date / time / datetime kind from its parts ("" when
+    the part the kind needs is missing)."""
+    d = "{:04d}-{:02d}-{:02d}".format(*date) if date else ""
+    t = "{:02d}:{:02d}:{:02d}".format(*time_) if time_ else ""
+    if kind == "date":
+        return d
+    if kind == "time":
+        return t
+    return (d + "T" + (t or "00:00:00")) if d else ""
+
+
+def normalize_datetime(kind, value):
+    """! @brief A typed value in the kind's form, or None when it is not one ("" stays "")."""
+    if not str(value or "").strip():
+        return ""
+    date, time_ = split_datetime(value)
+    if kind == "time":
+        date = None
+    if (kind in ("date", "datetime") and not date) or (kind == "time" and not time_):
+        return None
+    try:
+        import datetime as _dt
+        if date:
+            _dt.date(*date)
+        if time_:
+            _dt.time(*time_)
+    except ValueError:
+        return None
+    return join_datetime(kind, date, time_)

@@ -612,42 +612,68 @@ function renderGallery(files){
       if(item.cover_url) io.observe(div);
       return;
     }
-    const f=item.filename;
-    const sid=f.replace(/[^a-zA-Z0-9]/g,'_');
-    const div=document.createElement('div');
-    div.className='gallery-item';
-    div.id=`t_${sid}`;
-    div.dataset.filename=f;
-    div.dataset.kind=isVideoFile(f)?'video':'image';
-    // a module's entry may bring its own thumbnail route; a kind declared opens "select"
-    // (host.add_entry_kind: nothing to open, a packed archive entry) only selects
-    const ek=item.kind && ((window.CIM_MODULE_UI||{}).entry_kinds||[]).find(k=>k.kind===item.kind);
-    div.dataset.src=(typeof item.thumb_url==='string' && item.thumb_url.startsWith('/api/')) ? item.thumb_url
-      : `/api/thumb/${encodeURIComponent(f)}${window.CIM_THUMB_V?'?v='+window.CIM_THUMB_V:''}`;
-    if(ek && ek.opens==='select') div.addEventListener('click', e => {
-      if(e.target.closest('[data-tile-act]')) return;
-      if(e.ctrlKey || e.metaKey || (e.shiftKey && lastClickedFile)) return handleGalleryClick(e, f);
-      // plain click: this one alone (again: none), as the trash's own grid did
-      const only=selectedFiles.size===1 && selectedFiles.has(f);
-      selectedFiles.clear(); if(!only) selectedFiles.add(f);
-      lastClickedFile=f; refreshSelectionUI();
-    });
-    else div.addEventListener('click', e => { if(!e.target.closest('[data-tile-act]')) handleGalleryClick(e, f); });
-    div.style.aspectRatio=(item.width&&item.height)?`${item.width}/${item.height}`:'1/1';
-    if(item.hint) div.title=item.hint;      // a module entry's tooltip (a trash item's path)
-    div.innerHTML=`<div class="skeleton"></div>
-      <img alt="">
-      ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':''}
-      <span class="label">${_esc(item.title||f.split('/').pop())}</span>
-      ${_tileCaption(item)}
-      <span class="sel-check hidden absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 border-2 border-white flex items-center justify-center text-[8px] font-bold text-white">✓</span>`;
-    div.querySelectorAll('[data-tile-act]').forEach(btn=>btn.addEventListener('click', ev=>{ ev.stopPropagation(); tileAction(btn); }));
-    if(typeof runGalleryTileHooks==='function') runGalleryTileHooks(div, item);
+    const div=_imageTile(item);
     grid.appendChild(div);
     io.observe(div);
   });
   refreshSelectionUI();
 }
+
+/** @brief An image / video tile from its listing row: the thumbnail, label, caption,
+ *  selection mark and every module's tile hooks (badges). refreshTiles draws it again. */
+function _imageTile(item){
+  const f=item.filename;
+  const sid=f.replace(/[^a-zA-Z0-9]/g,'_');
+  const div=document.createElement('div');
+  div.className='gallery-item';
+  div.id=`t_${sid}`;
+  div.dataset.filename=f;
+  div.dataset.kind=isVideoFile(f)?'video':'image';
+  // a module's entry may bring its own thumbnail route; a kind declared opens "select"
+  // (host.add_entry_kind: nothing to open, a packed archive entry) only selects
+  const ek=item.kind && ((window.CIM_MODULE_UI||{}).entry_kinds||[]).find(k=>k.kind===item.kind);
+  div.dataset.src=(typeof item.thumb_url==='string' && item.thumb_url.startsWith('/api/')) ? item.thumb_url
+    : `/api/thumb/${encodeURIComponent(f)}${window.CIM_THUMB_V?'?v='+window.CIM_THUMB_V:''}`;
+  if(ek && ek.opens==='select') div.addEventListener('click', e => {
+    if(e.target.closest('[data-tile-act]')) return;
+    if(e.ctrlKey || e.metaKey || (e.shiftKey && lastClickedFile)) return handleGalleryClick(e, f);
+    // plain click: this one alone (again: none), as the trash's own grid did
+    const only=selectedFiles.size===1 && selectedFiles.has(f);
+    selectedFiles.clear(); if(!only) selectedFiles.add(f);
+    lastClickedFile=f; refreshSelectionUI();
+  });
+  else div.addEventListener('click', e => { if(!e.target.closest('[data-tile-act]')) handleGalleryClick(e, f); });
+  div.style.aspectRatio=(item.width&&item.height)?`${item.width}/${item.height}`:'1/1';
+  if(item.hint) div.title=item.hint;      // a module entry's tooltip (a trash item's path)
+  div.innerHTML=`<div class="skeleton"></div>
+    <img alt="">
+    ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':''}
+    <span class="label">${_esc(item.title||f.split('/').pop())}</span>
+    ${_tileCaption(item)}
+    <span class="sel-check hidden absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 border-2 border-white flex items-center justify-center text-[8px] font-bold text-white">✓</span>`;
+  div.querySelectorAll('[data-tile-act]').forEach(btn=>btn.addEventListener('click', ev=>{ ev.stopPropagation(); tileAction(btn); }));
+  if(typeof runGalleryTileHooks==='function') runGalleryTileHooks(div, item);
+  return div;
+}
+
+/** @brief Draw some tiles again with changed row fields ({filename: {field: value}}): a
+ *  reply's `tiles` (a rating set, a flag cleared) shows on its tile without listing
+ *  again. A file the grid does not show is skipped. */
+function refreshTiles(changes){
+  const grid=document.getElementById('gallery_grid');
+  for(const [fn, fields] of Object.entries(changes||{})){
+    const item=(galleryFiles||[]).find(x=>x.filename===fn);
+    const old=document.getElementById('t_'+fn.replace(/[^a-zA-Z0-9]/g,'_'));
+    if(!item || !old || !grid || !grid.contains(old)) continue;
+    Object.assign(item, fields||{});
+    const div=_imageTile(item);
+    io.unobserve(old);
+    old.replaceWith(div);
+    io.observe(div);
+  }
+  refreshSelectionUI();
+}
+window.refreshTiles=refreshTiles;
 
 function updatePager(){
   const pages=Math.max(1,Math.ceil(totalFiles/PAGE));

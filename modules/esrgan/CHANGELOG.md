@@ -3,3 +3,8 @@
 ## 1.0.1
 
 - The Upscale buttons (AI tools, gallery bulk bar) need write on `ai.upscale`: a read-only user no longer sees buttons that answer 403.
+
+## 1.1.0
+
+- Upscale and Upscale selected are declared buttons; the desktop app gets a declared Upscale dialog (factor, output, recent jobs with Cancel).
+- Settings -> Upscale's recent jobs are a declared panel; upscale.js no longer draws buttons or the settings box.

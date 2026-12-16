@@ -73,7 +73,8 @@
     },
     "rows": {
       "value": "Value"
-    }
+    },
+    "invalid_json": "Not valid JSON: {error}"
   },
   "modules": {
     "load_failed": "Failed to load modules.",
@@ -570,7 +571,8 @@
     "log": "Log",
     "done": "Done.",
     "open_scope_first": "Open one first ({scope}).",
-    "leave_scope": "Back to folder browsing"
+    "leave_scope": "Back to folder browsing",
+    "open_folder_first": "Open a folder first."
   },
   "tags": {
     "count_region": "{n} region",
@@ -959,6 +961,16 @@
   },
   "desktop": {
     "loaded": "{n} of {total} loaded",
-    "plays_in_system_player": "plays in the system player"
+    "plays_in_system_player": "plays in the system player",
+    "no_desktop_version": "This tab has no desktop version yet.",
+    "open_in_web": "Open it in the web app",
+    "opens_in_web": "Opens in the web app.",
+    "show_in_gallery": "Show",
+    "review_pending": "{n} item(s) pending",
+    "upload_files": "Upload files",
+    "upload_folder": "Upload folder",
+    "filters": "Filters",
+    "delete_selected": "Delete selected",
+    "meta": "Meta"
   }
 }

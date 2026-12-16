@@ -44,6 +44,12 @@
     } else if (b.needs === "selection") {
       body.filenames = [...(window.selectedFiles || [])];
       if (!body.filenames.length) { alert(_t("module_ui.select_files")); return null; }
+      // the open file, when it is one of them (a new stack's cover)
+      if (window.currentFile && body.filenames.includes(window.currentFile)) body.filename = window.currentFile;
+    } else if (b.needs === "folder") {
+      // the folder the gallery shows (gallery.js currentFolder)
+      body.folder = (typeof currentFolder !== "undefined" && currentFolder !== "/") ? (currentFolder || "") : "";
+      if (!body.folder) { alert(_t("module_ui.open_folder_first")); return null; }
     } else if (b.needs) {
       const sc = (window._galleryScopes || {})[b.needs];
       body[b.needs] = (typeof galleryScopeArgs === "function" && galleryScopeArgs()[b.needs]) || "";
@@ -68,6 +74,11 @@
       if (sel) body.option = sel.value;
     }
     if (b.confirm && !confirm(b.confirm)) return;
+    if (b.ask) {                                // one value asked first (add_button ask=)
+      const v = prompt(b.ask.label, "");
+      if (v === null || !String(v).trim()) return;
+      body[b.ask.field] = v;
+    }
     const og = el ? el.textContent : "";
     if (el) { el.disabled = true; el.textContent = b.busy || (b.label + "..."); }
     try {
@@ -75,6 +86,14 @@
       if (!d.success) { alert(_t("module_ui.action_failed", { action: b.label || _t("module_ui.action"), error: d.error || "" })); return; }
       if (b.on_done === "apply" && window.applyAiResult) applyAiResult(d);
       if (d.message || d.note) showToast(d.message || d.note);
+      if (d.tiles && window.refreshTiles) refreshTiles(d.tiles);   // changed rows: those tiles only
+      // an overlay layer the reply drew on (a skeleton just estimated): shown, and the file's
+      // drawing asked again
+      if (d.show_layer && window.cimOverlay) {
+        cimOverlay.toggle(d.show_layer, true);
+        if (window.currentFile && cimOverlay.forget) cimOverlay.forget(window.currentFile);
+        if (typeof drawCanvas === "function") drawCanvas();
+      }
       if (b.on_done === "refile" && window.currentFile && window.selectFile) selectFile(window.currentFile);
       if (b.on_done === "reload") {
         if (window.loadGallery) loadGallery();
@@ -106,12 +125,16 @@
   function buttons(list) {
     if (!window.registerControlButton) return;
     for (const b of list) {
+      if (b.web === false) continue;            // drawn by other front ends only (add_button web=False)
       const id = "ui_btn_" + b.module_id + "_" + b.id;
       window._cimUiButtons[id] = b;
       // web_call: the module's own web UI opens (a dialog of its JS); opens: a declared
       // dialog panel (module_panels.js); else the button posts
-      const spec = { label: b.label, id, onclick: b.web_call || (b.opens ? `cimUiOpen('${id}')` : `cimUiRun('${id}', this)`),
-        feature: b.feature || undefined, variant: b.variant || "secondary", title: b.title || undefined };
+      const spec = { label: b.label, id, onclick: b.web_call || (b.tab ? `setPane(${JSON.stringify(b.tab)})`
+                     : b.opens ? `cimUiOpen('${id}')` : `cimUiRun('${id}', this)`),
+        feature: b.feature || undefined, variant: b.variant || "secondary", title: b.title || undefined,
+        // when=: shown only while that field of the open file's metadata is set (syncWhen)
+        attrs: b.when ? { "data-ui-when": b.when } : undefined, hidden: !!b.when };
       // views: only in those gallery views (gallery.js shows / hides [data-gviews])
       const gv = b.views && b.views.length ? ` data-gviews="${esc(b.views.join(" "))}"` : "";
       if (b.options && b.options.length) {
@@ -127,6 +150,17 @@
       }
     }
     if (window.applyGalleryViewButtons) applyGalleryViewButtons();
+    if (window.registerFileMetaHook && !buttons._whenHooked) {
+      buttons._whenHooked = true;
+      registerFileMetaHook(meta => syncWhen(meta));
+    }
+  }
+  /** @brief Show the when= buttons whose field the open file's metadata has set. */
+  function syncWhen(meta) {
+    document.querySelectorAll("[data-ui-when]").forEach(el => {
+      const v = meta ? meta[el.getAttribute("data-ui-when")] : null;
+      el.style.display = v ? "" : "none";
+    });
   }
 
   /** @brief host.add_gallery_view: a mode of the gallery's view switcher whose files a

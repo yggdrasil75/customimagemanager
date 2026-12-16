@@ -1,7 +1,7 @@
 /** @file
  *  @brief meta_editor front-end: location editor, bulk dates, rotate, crop.
  *
- *  Viewer toggles: rotate left / right, Crop (a draggable rectangle over the
+ *  Rotate is a declared button (module.py). Viewer toggles: Crop (a draggable rectangle over the
  *  image with aspect presets, Apply / Reset), an "Original" toggle that shows
  *  the uncropped frame, and Location (lat / lon fields, paste "lat, lon" or a
  *  map link, Clear; a pick-on-map popup when Leaflet is available).
@@ -78,32 +78,6 @@
     else toast(_tn('meta_editor.ui.updated', j.done, { label }));
     if (onDone) onDone(j.versions || {});
   }
-
-  /** @brief Save a pending autosave first, so it cannot write stale regions over a turn. */
-  async function flushAutosave() {
-    try {
-      if (typeof autosaveTO !== 'undefined' && autosaveTO && typeof saveMetadata === 'function') {
-        clearTimeout(autosaveTO); autosaveTO = null;
-        await saveMetadata();
-      }
-    } catch (e) { /* the turn still goes ahead */ }
-  }
-
-  // -- rotate --------------------------------------------------------------
-  /** @brief Turn the open file or the selection a quarter turn ('left' / 'right'). */
-  window.metaRotate = async function (scope, direction) {
-    const files = targets(scope);
-    if (!files.length) return toast(_t('errors.nothing_selected'));
-    if (files.includes(window.currentFile)) await flushAutosave();
-    try {
-      const j = await post('rotate', { filenames: files, direction });
-      await settle(j, T('rotate'), versions => {
-        for (const [rel, v] of Object.entries(versions)) bumpTile(rel, v, true);
-        if (window.currentFile && files.includes(window.currentFile) && typeof selectFile === 'function')
-          selectFile(window.currentFile, { keepCentre: true });
-      });
-    } catch (e) { toast(T('rotate') + ': ' + e.message); }
-  };
 
   // -- modal ----------------------------------------------------------------
   let modal = null;
@@ -508,18 +482,12 @@
   });
 
   // -- buttons ---------------------------------------------------------------
-  const WRITE = { 'data-write-gate': FEATURE };   // every one of them edits: hidden at read
+  // Rotate, Crop, Location and Date... are declared in module.py (host.add_button); Crop,
+  // Location and Date run this file's dialogs (web_call). The "Original" toggle, which
+  // switches how this page's viewer shows a crop, is drawn here.
   if (window.registerControlButton) {
-    registerControlButton('viewer_toggles', { label: '↺', title: T('btn.rotate_left'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('current','left')" });
-    registerControlButton('viewer_toggles', { label: '↻', title: T('btn.rotate_right'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('current','right')" });
-    registerControlButton('viewer_toggles', { label: T('btn.crop'), title: T('btn.crop_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: 'metaCropStart()' });
     registerControlButton('viewer_toggles',
       `<label class="me-original-wrap inline-flex items-center gap-1 text-xs text-gray-500" title="${esc(T('btn.original_title'))}">` +
       `<input type="checkbox" class="me-original" disabled onchange="metaShowOriginal(this.checked)"> ${esc(T('btn.original'))}</label>`);
-    registerControlButton('viewer_toggles', { label: T('location'), title: T('btn.location_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaLocation('current')" });
-    registerControlButton('gallery_bulk', { label: '↺', title: T('btn.rotate_sel_left'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('selection','left')" });
-    registerControlButton('gallery_bulk', { label: '↻', title: T('btn.rotate_sel_right'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaRotate('selection','right')" });
-    registerControlButton('gallery_bulk', { label: T('btn.date'), title: T('btn.date_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaDates('selection')" });
-    registerControlButton('gallery_bulk', { label: T('btn.location_sel'), title: T('btn.location_sel_title'), variant: 'secondary', feature: FEATURE, attrs: WRITE, onclick: "metaLocation('selection')" });
   }
 })();

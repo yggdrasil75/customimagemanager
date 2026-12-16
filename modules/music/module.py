@@ -53,7 +53,7 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.1",
+    "version":     "2.1.2",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
@@ -143,7 +143,7 @@ def register(host):
     # centre (swapped in by the media-mode registry), the tag editor as a
     # controls tab.
     host.register_centre_pane("music_player.html")
-    host.register_controls_pane("music", "music_editor.html", label="Track", mode_tab=True)
+    host.register_controls_pane("music", "music_editor.html", label="Track", mode_tab=True, kinds=("audio",))
 
     # progress shared with the UI
     state = {"indexing": False, "indexed": 0, "total": 0,

@@ -3959,8 +3959,12 @@ def api_modules():
         fields.append(_tr_entry({"key": f["key"], "label": f["label"], "kind": f["kind"],
                        "pane": f["pane"], "tab": f["tab"], "options": opts,
                        "help": f["help"], "admin_only": f["admin_only"],
-                       "section": f.get("section"), "columns": f.get("columns"),
-                       "module_id": f["module_id"], "value": state.get(f["key"])},
+                       "section": f.get("section"),
+                       "columns": f["columns"]() if callable(f.get("columns")) else f.get("columns"),
+                       "module_id": f["module_id"], "value": state.get(f["key"]),
+                       # a reader of the tab sees the value, a front end draws it disabled
+                       # (the save of it is refused anyway: _settings_denied on update)
+                       "editable": not _settings_denied([f["key"]], "write")},
                        f"{_module_ns(f['module_id'])}fields.{f['key']}."))
     mods = [dict(m, name=_tr(f"{m['id']}.module.name", m["name"]),
                  description=_tr(f"{m['id']}.module.description", m["description"]))
@@ -8243,6 +8247,8 @@ def _tr_ui(kind, e) -> dict:
             e[k] = tr(b + k, e.get(k))
         e["options"] = [dict(o, label=tr(f"{b}options.{_kid(o.get('value'))}", o.get("label")))
                         if isinstance(o, dict) else o for o in e.get("options") or []]
+        if e.get("ask"):
+            e["ask"] = dict(e["ask"], label=tr(b + "ask", e["ask"].get("label")))
     elif kind == "sections":
         s = f"sections.{_kid(e['id'])}."
         for k in ("title", "text"):
@@ -8328,6 +8334,14 @@ def _module_ui() -> dict:
                 e = dict(e, blocks=blocks)
             elif k == "sections":
                 e = dict(e, actions=[a for a in e["actions"] if may(e["feature"], a.get("level"))])
+            elif k == "buttons" and callable(e.get("options")):
+                # options worked out for this request (the vision LLM's actions)
+                try:
+                    opts = e["options"]() or []
+                except Exception as ex:
+                    access_logger.error(f"button {e.get('id')} options: {ex}")
+                    opts = []
+                e = dict(e, options=[o if isinstance(o, dict) else {"value": o[0], "label": o[1]} for o in opts])
             rows.append(_tr_ui(k, e))
         out[k] = rows
     return out
@@ -8335,6 +8349,27 @@ def _module_ui() -> dict:
 @app.route("/api/module_ui")
 def api_module_ui():
     return jsonify(_module_ui())
+
+@app.route("/api/desktop_code")
+def api_desktop_code():
+    """! @brief The enabled modules' desktop code (modules/<id>/desktop/*.py): the desktop
+    app's counterpart of their static/*.js. The app runs it only when it reached this
+    server over the end-to-end encrypted link and the user has not switched this server's
+    code off (desktop/extensions.py); each file carries its sha256."""
+    out = []
+    folders = {**module_registry.core_folders(), **module_registry.folders()}
+    for mid, folder in sorted(folders.items()):
+        d = os.path.join(folder, "desktop")
+        if not module_registry.is_enabled(mid) or not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".py") or name.startswith("_"):
+                continue
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                src = f.read()
+            out.append({"module": mid, "name": name, "source": src,
+                        "sha256": hashlib.sha256(src.encode("utf-8")).hexdigest()})
+    return jsonify({"success": True, "files": out})
 
 @app.context_processor
 def _inject_page_assets():

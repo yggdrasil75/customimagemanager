@@ -28,7 +28,7 @@ from . import client, actions, book_tools, keywords
 MANIFEST = {
     "id":          "vlm",
     "name":        "Vision LLM (OpenAI-compatible)",
-    "version":     "1.2.1",
+    "version":     "1.3.0",
     "description": "Uses the configured vision-capable chat model for detection, "
                    "classification, tagging, description and quality judgement.",
     "core":        False,
@@ -87,6 +87,23 @@ def register(host):
     host.add_settings_field(key="oai_concurrency", label="Parallel background requests",
                             kind="number", pane="module",
                             help="Match the server's parallel slots (llama-server -np N).")
+    # Output budget and thinking. A thinking model spends its reasoning out of the same
+    # max_tokens as the answer (Qwen3: a few hundred to ~32k tokens), so a small cap
+    # cuts it off before it answers.
+    host.add_config_key("oai_max_tokens", default=client.DEFAULT_MAX_TOKENS,
+                        validate=lambda v: max(0, min(1048576, int(v or 0))))
+    host.add_settings_field(key="oai_max_tokens", label="Max output tokens", kind="number",
+                            pane="module",
+                            help="Reasoning counts too: thinking models need 16k-32k. 0 = the server's default. "
+                                 "A server that refuses the number is asked again without it.")
+    host.add_config_key("oai_thinking", default="auto",
+                        validate=lambda v: v if v in client.THINKING_MODES else "auto")
+    host.add_settings_field(key="oai_thinking", label="Thinking", kind="select", pane="module",
+                            options=[{"value": "auto", "label": "Model default"},
+                                     {"value": "on", "label": "On (enable_thinking)"},
+                                     {"value": "off", "label": "Off (enable_thinking: false)"}],
+                            help="For hybrid models (Qwen3...): sent as chat_template_kwargs. "
+                                 "The reasoning is never read as the answer.")
     # Confirming model: the main model answers, this one checks (OK or a fix).
     host.add_config_key("oai_verify_mode", default="off",
                         validate=lambda v: v if v in client.VERIFY_MODES else "off")
@@ -122,6 +139,11 @@ def register(host):
                             options=[{"value": "auto", "label": "Auto (booru when the prompt asks for booru tags)"},
                                      {"value": "plain", "label": "Natural tags"},
                                      {"value": "booru", "label": "Booru tags"}])
+    host.add_config_key("vlm_tag_hierarchy", default=True)
+    host.add_settings_field(key="vlm_tag_hierarchy", label="Hierarchical AI tags", kind="toggle",
+                            pane="module",
+                            help="Tell the model it may answer with namespaced tags (character:garfield, "
+                                 "location:usa|ohio) from the tagging module's namespaces.")
     host.add_settings_field(key="vlm_tag_max_words", label="Most words in an AI tag",
                             kind="number", pane="module",
                             help="Longer answers are dropped as sentences (booru tags: at least 5). "
@@ -147,6 +169,16 @@ def register(host):
                         validate=lambda v: v if isinstance(v, list) else actions.DEFAULT_ACTIONS)
     host.add_config_key("oai_actions_offered", default=[],
                         validate=lambda v: [str(x) for x in v] if isinstance(v, list) else [])
+    # the actions editor in the module's settings tab: a declared rows field (a dropdown
+    # column for the target), labels in the requester's language
+    _vt = lambda k: host.core.t("vlm.ui." + k, None)
+    host.add_settings_field(
+        key="oai_actions", label=_vt("actions"), kind="rows", pane="module", help=_vt("actions_hint"),
+        columns=lambda: [
+            {"key": "name", "label": _vt("name")},
+            {"key": "target", "label": host.core.t("vlm.ui.target_label", "Target"),
+             "options": [[t, _vt("target." + t)] for t in ("description", "tags", "regions", "segment", "flag", "body")]},
+            {"key": "prompt", "label": _vt("prompt"), "optional": True}])
 
     def _offer_new_actions():
         # at startup: the saved settings are only in host.config once every module registered
@@ -167,6 +199,19 @@ def register(host):
     host.add_route("/api/ai_actions", lambda: jsonify(
         {"success": True, "actions": host.config.get("oai_actions", [])}),
         endpoint="vlm_ai_actions", feature="ai.llm")
+    # -- Run AI on the selection, for every front end: the select of the configured actions
+    #    is worked out per request (the comic reader's own copy stays in actions.js) --------
+    T = lambda k, **p: host.core.t("vlm.ui." + k, None, **p)
+
+    def run_bulk(body):
+        """! @brief The chosen action (the button's select) on the selection: /api/bulk_llm."""
+        if not (body or {}).get("option"):
+            return {"success": False, "error": T("no_action")}
+        return actions.bulk_llm_body({"filenames": body.get("filenames") or [], "action_id": body["option"]})
+    host.add_button("gallery_bulk", "vlm_run", T("run_ai"), run=run_bulk, needs="selection", feature="ai.llm",
+                    variant="warn", title=T("bulk_run_tip"), on_done="reload",
+                    options=lambda: [{"value": a["id"], "label": a.get("name") or a["id"]}
+                                     for a in host.config.get("oai_actions", []) or [] if a.get("id")])
     host.add_asset("actions.js")
     host.add_asset("book_tools.js")
     # The actions editor is custom UI: give the module a settings tab and let

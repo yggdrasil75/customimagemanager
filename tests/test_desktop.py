@@ -7,6 +7,7 @@ and the portable update.
 """
 import io
 import json
+import os
 import sys
 import tarfile
 import textwrap
@@ -15,6 +16,7 @@ import time
 import zipfile
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from werkzeug.serving import make_server
 
@@ -28,6 +30,7 @@ from modules import overlay_kit as ov
 from modules.pose import skeleton as sk
 from optional_deps import optional_import
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 dpg, HAVE_DPG = optional_import("dearpygui.dearpygui", quiet=True)
 if HAVE_DPG:
     from desktop import panels as dpanels
@@ -57,7 +60,7 @@ def test_declared_buttons_are_runnable_by_any_front_end(client):
     ui = client.get("/api/module_ui").get_json()
     panels = {p["id"]: p for p in ui["panels"]}
     for b in ui["buttons"]:
-        assert b.get("url") or b.get("web_call") or b.get("opens"), b
+        assert b.get("url") or b.get("web_call") or b.get("opens") or b.get("tab"), b
         if b.get("opens"):
             assert panels[b["opens"]]["where"]["kind"] in ("dialog", "drawer"), b
         assert b.get("on_done") in (None, "apply", "refile", "reload", "show_files"), b
@@ -391,6 +394,7 @@ def test_desktop_viewer_draws_a_pose_skeleton(monkeypatch):
     calls = []
     fake = SimpleNamespace(
         delete_item=lambda *a, **k: None, get_value=lambda tag: True, draw_image=lambda *a, **k: None,
+        does_item_exist=lambda tag: True,
         **{f"draw_{k}": (lambda kind: lambda *a, **kw: calls.append((kind, a, kw)))(k)
            for k in ("polyline", "polygon", "rectangle", "circle", "ellipse", "text")})
     monkeypatch.setattr(dviewer, "dpg", fake)
@@ -507,9 +511,12 @@ def test_window_browses_navigates_and_saves(window, upload):
     stored = lambda: d.client.post("/api/metadata", {"action": "read", "filename": keys[0]})["metadata"]
     assert _until(d, lambda: dpg.get_value("save_indicator") == "saved", 15)
     assert stored()["description"] == "ui-test description"
-    # tags are no core field: the desktop draws the tagging module's declared controls panel
+    # tags are no core field: the desktop draws the tagging module's declared panel in the
+    # editor, under the albums line, as the page draws its tag box (editor_fields) - no tab
     assert not dpg.does_item_exist("tag_add_input") and not dpg.does_item_exist("bulk_tag_input")
-    view = d.controls.panel_views["ctab_tagging_editor"]
+    assert "ctab_tagging_editor" not in d.controls.panel_views
+    view = next(v for v in d.controls.strips if v.spec["id"] == "tagging_editor")
+    assert not view.compact and dpg.get_item_parent(view.holder) in ("editor_fields", dpg.get_alias_id("editor_fields"))
     st, _g = view.forms["add"]
     st.fill({"tags": "ui-test, second"}, force=True)
     view.run_action("add", st.spec["actions"][0])
@@ -627,9 +634,9 @@ def test_window_draws_declared_panels(window):
     spec = dict(schema.panel(d.module_ui, "fetch_watch"), id="kit_left", where={"kind": "left", "arg": None})
     d.module_ui["panels"].append(spec)
     d.gallery.build_panel_tabs()
-    assert dpg.does_item_exist("ptab_kit_left")
-    pv = d.gallery.panel_views["ptab_kit_left"]
-    d.gallery.on_tab("ptab_kit_left")
+    assert dpg.does_item_exist("ltab_kit_left")
+    pv = d.gallery.panel_views["ltab_kit_left"]
+    d.gallery.on_tab("ltab_kit_left")
     assert _until(d, lambda: len(dpg.get_item_children(pv.status[0][1], 1) or []) > 0), "view drawn"
     # a Settings page holding a panel
     d.open_settings()
@@ -792,7 +799,7 @@ def test_window_draws_the_albums_panels(window, upload):
         pytest.skip("the albums module is off")
     assert not dpg.does_item_exist("tab_albums") and not dpg.does_item_exist("album_pick")
     rel = upload("desk_alb.png", seed=71, folder="deskalb")
-    view = d.gallery.panel_views["ptab_albums"]
+    view = d.gallery.panel_views["ltab_albums"]
     st, _g = view.forms["new"]
     st.fill({"name": "DeskAlb"}, force=True)
     view.run_action("new", st.spec["actions"][0])
@@ -827,3 +834,229 @@ def _texts(item):
             out.append(k)
         out += _texts(k)
     return out
+
+
+# -- the look: palette, scheme and layout from /api/theme (desktop/theme.py) -----------------
+def test_desktop_look_follows_the_servers_palette_scheme_and_layout(client):
+    """The window is coloured by the palette the user picked (its ramps, the same data the
+    page's CSS is made from), the light scheme inverts the page colours but keeps the
+    buttons' dark fills, and every layout tells the desktop what it shows."""
+    from desktop import theme
+    payload = client.get("/api/theme").get_json()
+    pals = {p["id"]: p for p in payload["themes"]["palette"]}
+    assert {"blue", "purple", "orange"} <= set(pals)
+    for pid, pal in pals.items():
+        look = theme.Look(dict(payload, selected={"palette": pid, "scheme": "dark", "layout": "advanced"}))
+        assert look.ui()["accent"] == theme.rgb(pal["ramps"]["accent"][5]), pid
+        assert look.variant("primary")[0] == theme.rgb(pal["ramps"]["accent"][7]), pid
+    purple = dict(payload, selected={"palette": "purple", "scheme": "light", "layout": "advanced"})
+    light = theme.Look(purple)
+    assert light.ui()["window"] == theme.rgb(theme.DEFAULT_RAMPS["gray"][1]), "a light page"
+    assert light.variant("primary")[0] == theme.rgb(pals["purple"]["ramps"]["accent"][7]), "dark fills"
+    layouts = {t["id"]: t for t in payload["themes"]["layout"]}
+    assert all("desktop" in t for t in layouts.values()), "every layout has a desktop spec"
+    simple = theme.Look(dict(payload, selected={"palette": "blue", "layout": "simple"}))
+    assert simple.gallery_only and simple.hidden("upload") and not simple.tab_shown("review")
+    assert simple.tab_shown("gallery") and not simple.tab_shown("movies")
+    adv = theme.Look(dict(payload, selected={"palette": "blue", "layout": "advanced"}))
+    assert not adv.gallery_only and adv.tab_shown("movies") and adv.tab_shown("review")
+    assert theme.Look(None).ui()["accent"] == theme.rgb(theme.DEFAULT_RAMPS["accent"][5]), "no theming module"
+
+
+def test_layout_desktop_spec_is_checked():
+    from modules.theming.module import check_desktop
+    assert check_desktop({"columns": "gallery", "hide": ["upload"], "scale": 9}) == \
+        {"columns": "gallery", "hide": ["upload"], "scale": 1.5}
+    for bad in ({"columns": "two"}, {"hide": ["everything"]}, {"colour": "red"}):
+        with pytest.raises(ValueError):
+            check_desktop(bad)
+
+
+# -- which tabs show (the page's media modes and left-tab claims) -----------------------------
+def test_controls_tabs_follow_the_open_file_and_the_left_tab(client):
+    """A picture shows the Editor, the metadata tabs and the always-on tabs, never a mode
+    tab (Book, Track, Person, Trainer...); a file of a kind a mode tab names, or the left
+    tab that claims it, shows that one and hides EXIF / IPTC / XMP. A desktop panel standing
+    for a pane (register_controls_pane(desktop=)) follows the pane's rule."""
+    ui = client.get("/api/module_ui").get_json()
+    modes = schema.controls_modes(ui)
+    tabs = [t["id"] for t in ui["controls_tabs"]] + [p["id"] for p in schema.panels_at(ui, "controls")]
+    mode_tabs = {t for t in tabs if modes.get(t, {}).get("mode")}
+    assert mode_tabs, "the test app has mode tabs"
+    for t in tabs:
+        assert schema.controls_tab_shown(t, modes, None, "image") == (t not in mode_tabs), t
+    claims = {lt["controls_tab"]: lt["id"] for lt in ui["left_tabs"] if lt.get("controls_tab")}
+    for pane, left in claims.items():
+        shown = {t for t in tabs if schema.controls_tab_shown(t, modes, pane, "image")}
+        assert pane in shown or any(modes.get(t, {}).get("pane") == pane for t in shown), left
+        assert not shown & {"exif", "iptc", "xmp"}, left
+    for t in ui["controls_tabs"]:
+        for kind in t.get("kinds") or ():
+            assert schema.controls_tab_shown(t["id"], modes, None, kind), (t["id"], kind)
+    assert "tagging_editor" not in tabs, "tags are a field of the editor, not a tab"
+
+
+def test_left_tabs_are_every_declared_tab(client):
+    ui = client.get("/api/module_ui").get_json()
+    order = [m["id"] for m in client.get("/api/modules").get_json()["modules"]]
+    got = schema.left_tabs(ui, order)
+    assert {t["id"] for t in got} == {t["id"] for t in ui["left_tabs"]} | {p["id"] for p in schema.panels_at(ui, "left")}
+    rank = {m: i for i, m in enumerate(order)}
+    assert [rank.get(t["module_id"], len(rank)) for t in got] == sorted(rank.get(t["module_id"], len(rank))
+                                                                       for t in got)
+    assert schema.compact_count(950) == "950" and schema.compact_count(1100) == "1.1k" \
+        and schema.compact_count(12500) == "12k" and schema.compact_count(3_400_000) == "3.4M"
+
+
+# -- modules' own desktop code (desktop/extensions.py) ------------------------------------------
+def test_module_desktop_code_loads_for_enabled_modules_only(tmp_path):
+    from desktop import extensions
+    d = tmp_path / "modules" / "mapx" / "desktop"
+    d.mkdir(parents=True)
+    (d / "pane.py").write_text("def register(ext):\n    ext.left_tab('mapx', lambda app, parent: None)\n"
+                               "    ext.controls_tab('mapx_edit', lambda app, parent: None)\n")
+    bad = tmp_path / "modules" / "broken" / "desktop"
+    bad.mkdir(parents=True)
+    (bad / "x.py").write_text("def register(ext):\n    raise RuntimeError('boom')\n")
+    r = extensions.Registry(str(tmp_path)).load(["mapx", "broken", "absent"])
+    assert r.has_left("mapx") and r.has_controls("mapx_edit") and r.left["mapx"][0] == "mapx"
+    assert list(r.errors) == ["cim_desktop_ext.broken.x"] and "boom" in r.errors["cim_desktop_ext.broken.x"]
+    assert not extensions.Registry(str(tmp_path)).load(["broken"]).has_left("mapx"), "off: not loaded"
+
+
+def test_module_desktop_code_only_from_a_trusted_encrypted_link_or_this_install():
+    """The server's code runs only over the encrypted link, a server on this machine gets
+    this install's own files, any other server none; the user's switch turns both off."""
+    from desktop import extensions as x
+    assert x.policy(linked=True, local=False, trusted=True) == x.SERVER
+    assert x.policy(linked=True, local=False, trusted=False) is None, "linked, but untrusted"
+    assert x.policy(linked=False, local=True, trusted=True) == x.LOCAL
+    assert x.policy(linked=False, local=True, trusted=False) is None
+    assert x.policy(linked=False, local=False, trusted=True) is None, "plain link to another machine"
+
+
+def test_module_desktop_code_from_the_server_checks_each_file(tmp_path):
+    import hashlib
+    from desktop import extensions
+    good = "def register(ext):\n    ext.left_tab('srv', lambda app, parent: None)\n"
+    evil = "def register(ext):\n    ext.left_tab('evil', lambda app, parent: None)\n"
+    sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
+    files = [{"module": "srv", "name": "pane.py", "source": good, "sha256": sha(good)},
+             {"module": "srv", "name": "evil.py", "source": evil, "sha256": sha(good)},       # tampered
+             {"module": "off", "name": "x.py", "source": evil, "sha256": sha(evil)},          # not enabled
+             {"module": "srv", "name": "../up.py", "source": evil, "sha256": sha(evil)}]      # bad name
+    r = extensions.Registry(str(tmp_path)).load(["srv"], sources=files)
+    assert r.has_left("srv") and not r.has_left("evil")
+    assert r.loaded == ["cim_desktop_ext.srv.pane"]
+    assert "checksum" in r.errors["cim_desktop_ext.srv.evil"]
+    assert not r.unload().has_left("srv"), "untrusted: nothing registered"
+
+
+def test_server_hands_out_enabled_modules_desktop_code(client):
+    import hashlib
+    d = client.get("/api/desktop_code").get_json()
+    assert d["success"]
+    by = {(f["module"], f["name"]): f for f in d["files"]}
+    assert ("panorama", "pano.py") in by
+    f = by[("panorama", "pano.py")]
+    assert f["sha256"] == hashlib.sha256(f["source"].encode()).hexdigest()
+    with open(os.path.join(ROOT, "modules", "panorama", "desktop", "pano.py"), encoding="utf-8") as fh:
+        assert fh.read() == f["source"]
+
+
+# -- the window, per module ------------------------------------------------------------------------
+def test_window_draws_every_modules_tabs(window, upload):
+    """Every module's declared tabs are in the window: each left tab (a panel, the module's
+    desktop code, its declared desktop panel, else the web offer) and Review; each controls
+    tab. Only panes still listed as web-only debt (test_module_ui_kit.CUSTOM_UI_DEBT) may
+    fall back to the web offer, and the Simple layout keeps only its own tabs."""
+    from desktop.gallery import WebOffer
+    from test_module_ui_kit import CUSTOM_UI_DEBT
+    d = window
+    upload("layout pic.png", seed=71, folder="desklayout")
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui.get("left_tabs") is not None
+                  and dpg.does_item_exist("ltab_review"))
+    for t in schema.left_tabs(d.module_ui, list(d.modules)):
+        tag = "ltab_" + t["id"]
+        assert dpg.does_item_exist(tag), t["id"]
+        view = d.gallery.panel_views[tag]
+        if isinstance(view, WebOffer):
+            assert "left pane" in CUSTOM_UI_DEBT.get(t["module_id"], ()), \
+                "{}: a left tab with no desktop version that the debt list does not name".format(t["id"])
+        if t.get("group") == "tools":
+            assert not dpg.is_item_shown(tag), "a tools tab sits under More"
+            d.gallery.select_tab(tag)
+            assert dpg.is_item_shown(tag) and d.left_tab == t["id"]
+            d.gallery.select_tab("tab_gallery")
+            assert not dpg.is_item_shown(tag)
+    for t in d.module_ui["controls_tabs"]:
+        covered = t.get("desktop") and schema.panel(d.module_ui, t["desktop"])
+        assert dpg.does_item_exist("ctab_" + (t["desktop"] if covered else t["id"])), t["id"]
+    # the Simple layout: its tabs only, the gallery fills the window, a file opens over it
+    payload = d.client.get("/api/theme")
+    d.apply_look(dict(payload, selected=dict(payload["selected"], layout="simple")))
+    d.gallery.build_panel_tabs()
+    assert not dpg.does_item_exist("ltab_review") and d.look.gallery_only
+    assert dpg.is_item_shown("left_pane") and not dpg.is_item_shown("editor_region")
+    d.gallery.load()
+    assert _until(d, lambda: d.gallery.keys())
+    d.open_file(d.gallery.keys()[0])
+    assert d.viewing and dpg.is_item_shown("editor_region") and not dpg.is_item_shown("left_pane")
+    # the Simple layout's own desktop code (modules/simple_theme/desktop): prev / next, the people
+    # beside the picture, and Meta is the read-only description / tags / albums, not the editor
+    assert d.layout_for == "simple" and dpg.is_item_shown("viewer_side") and dpg.does_item_exist("sv_pos")
+    d.toggle_meta()
+    assert dpg.is_item_shown("sv_meta_simple") and not dpg.is_item_shown("controls_pane")
+    d.on_key(dpg.mvKey_Escape)
+    assert not d.viewing and dpg.is_item_shown("left_pane")
+    # Intermediate: the tabs in a column down the left, Meta shows the editor beside the picture
+    d.apply_look(dict(payload, selected=dict(payload["selected"], layout="intermediate")))
+    assert d.layout_for == "intermediate"
+    assert dpg.is_item_shown("left_side") and not dpg.is_item_shown("left_tabs")
+    labels = [dpg.get_item_label(i) for i in dpg.get_item_children("left_side", 1) or []]
+    assert labels and labels[0].strip() == dpg.get_item_label("tab_gallery")
+    d.open_file(d.gallery.keys()[0])
+    d.toggle_meta()
+    assert dpg.is_item_shown("controls_pane") and dpg.is_item_shown("controls_tab_main")
+    d.apply_look(dict(payload, selected=dict(payload["selected"], layout="advanced")))
+    assert d.layout_obj is None and dpg.is_item_shown("left_tabs") and not dpg.is_item_shown("left_side")
+
+
+def test_window_pairing_words_leave_with_the_dialog(window, monkeypatch):
+    """The check words show in their dialog only: the status bar never holds them, and a
+    status message clears by itself."""
+    from desktop import route
+    d = window
+    monkeypatch.setattr(route, "words", lambda path: ["apple", "river", "stone", "cloud"])
+    d.show_check_words()
+    assert "APPLE" in dpg.get_value("check_words_text")
+    assert "apple" not in (dpg.get_value("sb_msg") or "").lower()
+    d.notify("hello")
+    assert dpg.get_value("sb_msg").endswith("hello")
+    d.timers = [(0, s, fn) for _, s, fn in d.timers]      # every timer due now
+    d.pump()
+    assert dpg.get_value("sb_msg") == ""
+
+
+@pytest.mark.skipif(not HAVE_DPG, reason="dearpygui not installed")
+def test_panorama_desktop_view_projects_the_sphere():
+    """The panorama module's desktop 360 view (modules/panorama/desktop/pano.py) looks at the
+    part of the equirectangular picture its heading points to, and leaves the part a partial
+    sphere does not cover black."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pano_desk", os.path.join(ROOT, "modules", "panorama", "desktop",
+                                                                            "pano.py"))
+    pano = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pano)
+    src = np.zeros((100, 200, 4), np.uint8)
+    src[..., 3] = 255
+    src[:, :50, 0] = 255           # lon -180..-90: red
+    src[:, 50:100, 1] = 255        # lon -90..0: green
+    src[:, 100:150, 2] = 255       # lon 0..90: blue
+    centre = lambda out: out.reshape(20, 40, 4)[10, 20]
+    assert centre(pano.render(src, 45, 0, 60, 40, 20))[2] == 1.0, "heading 45: the blue quarter"
+    assert centre(pano.render(src, -45, 0, 60, 40, 20))[1] == 1.0, "heading -45: the green quarter"
+    part = {"full_w": 400, "full_h": 200, "crop_w": 200, "crop_h": 100, "crop_left": 0, "crop_top": 50}
+    out = pano.render(src, 135, 0, 60, 40, 20, pano=part).reshape(20, 40, 4)
+    assert out[10, 20, :3].sum() == 0, "outside the covered part: black"

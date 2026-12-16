@@ -15,7 +15,7 @@ from . import training_select as ts
 MANIFEST = {
     "id":          "trainer",
     "name":        "Trainer",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Build image sets, edit boxes, validate, and train YOLO / Mayaku "
                    "models locally or on a remote worker.",
     "core":        False,
@@ -90,6 +90,8 @@ def register(host):
     host.add_asset("trainer.css", kind="css")
     host.register_left_pane("trainer_pane.html", tab_id="trainer", label="Trainer", feature="tab.trainer",
                             controls_tab="trainer", group="tools")
+    host.add_button("ai_tooling_links", "trainer_tab", host.core.t("trainer.ui.tab", "Trainer"), tab="trainer", needs=None, feature="tab.trainer",
+                    level="read", variant="neutral")
     host.register_controls_pane("trainer", "controls_pane_trainer.html", feature="tab.trainer",
                                 label="Trainer", mode_tab=True)
     def _file_deleted(rel_path):

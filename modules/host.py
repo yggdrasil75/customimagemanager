@@ -278,12 +278,17 @@ class Host:
                            tab=None, options=None, help=None, admin_only=False,
                            section=None, columns=None):
         """! @brief Add a settings field bound to a config key.
-        @param kind     text | number | toggle | select | rows.
+        @param kind     text | number | toggle | select | rows | textarea | json (a structured
+                        value edited as JSON text: the pipeline tree) | date | time | datetime
+                        ("YYYY-MM-DD", "HH:MM:SS", "YYYY-MM-DDTHH:MM:SS"; each front end
+                        draws its picker).
         @param pane     pane id ("general" or a module pane).
         @param tab      settings tab; defaults to the module's own tab, else General.
         @param options  select choices [{value, label}] or a callable returning them.
         @param section  a named spot inside the pane (General: "defaults", "system").
-        @param columns  for "rows": [{key, label, placeholder?}].
+        @param columns  for "rows": [{key, label, placeholder?, optional?, options?}] (options
+                        [[value, label]]: that column is a dropdown), or a callable
+                        returning them (labels in the requester's language).
         Saving needs write on the tab's permission.
         """
         self.settings_fields.append({
@@ -648,10 +653,11 @@ class Host:
         if tab_id:
             self.ui["left_tabs"].append({"id": tab_id, "label": label or tab_id, "feature": feature,
                                          "pane_id": pane_id, "controls_tab": controls_tab,
-                                         "group": group, "module_id": self._current_module})
+                                         "group": group, "desktop": desktop,
+                                         "module_id": self._current_module})
 
     def register_controls_pane(self, tab_id, template, *, feature=None, label=None,
-                               mode_tab=False, loader=None, desktop=None):
+                               mode_tab=False, loader=None, desktop=None, kinds=()):
         """! @brief Add a controls-pane partial, rendered server-side as #controls_pane_<tab_id>,
         and, with `label`, the tab that shows it (the page registers it; a module's JS adds
         behaviour with registerControlsTab({id, onShow})).
@@ -660,8 +666,12 @@ class Host:
                          feature, see _own_feature).
         @param mode_tab  shown only while a left tab claims it (controls_tab=).
         @param loader    name of a page global whose .load(filename) fills the pane when
-                         the tab shows (the metadata editors: "exifEditor").
+                         the tab shows (a module script's editor object).
         @param desktop   the panel the desktop app draws for it (see register_left_pane).
+        @param kinds     the gallery entry kinds ("audio", "book", ...) whose open file shows
+                         this mode tab. This is the one declaration of it: the page's media
+                         mode of the same id lands here (registerMediaMode names no tab), and
+                         front ends without media modes (the desktop app) go by the kinds.
         """
         feature = self._own_feature(feature)
         self._custom_ui("controls pane", tab_id, desktop)
@@ -672,7 +682,8 @@ class Host:
         if label:
             self.ui["controls_tabs"].append({"id": tab_id, "label": label, "feature": feature,
                                              "mode_tab": bool(mode_tab), "loader": loader,
-                                             "module_id": self._current_module})
+                                             "kinds": [str(k) for k in kinds or ()],
+                                             "desktop": desktop, "module_id": self._current_module})
 
     # -- Declared UI ------------------------------------------------------------
     # Widgets a module describes in Python and the core renders (static/module_ui.js):
@@ -707,13 +718,16 @@ class Host:
 
     def add_button(self, area, uid, label, *, url=None, run=None, needs="file", feature=None,
                    level="write", variant="secondary", title=None, confirm=None, on_done=None,
-                   busy=None, options=None, web_call=None, opens=None, desktop=None, views=None):
+                   busy=None, options=None, web_call=None, opens=None, desktop=None, views=None, tab=None,
+                   when=None, ask=None, web=True):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
         `viewer_toggles`, `gallery_bulk`, `gallery_tools`, a listing scope's `<arg>_tools`, ...)
         that POSTs to
         `url` (one of the module's routes, usually) or to a route made here for `run`.
         Every front end draws it from this declaration: the web page and the desktop app.
-        The body carries `filename` (needs "file"), `filenames` ("selection"), the
+        The body carries `filename` (needs "file"), `filenames` ("selection", with `filename`
+        too when the open file is one of them), `folder` (the
+        folder the gallery shows: "folder"), the
         listing scope's value under its argument (needs = that argument, see
         register_listing_scope) or nothing (None), plus `option` when
         `options` is set. The reply:
@@ -723,7 +737,16 @@ class Host:
         `job` (from run_bulk) is followed to its end; a send_file() response is
         downloaded.
         @param run      fn(body) -> dict | str | None | Response, when no route exists yet.
-        @param options  [{"value", "label"}]: a select next to the button; its value is `option`.
+        @param options  [{"value", "label"}], or fn() -> that list, worked out for each request
+                        (the vision LLM's actions): a select next to the button; its value is
+                        `option`.
+        @param when     a field of the open file's metadata (/api/metadata, enrichers
+                        included: "pose", "motion", "stack", "pano"): the button shows only
+                        while it is set (Remove skeleton, Live, Stack).
+        @param ask      {"label", "field", "placeholder"?}: ask for one value first; it goes
+                        in the body under `field` (the desktop's Tag... on the selection).
+        @param web      False: only front ends other than the page draw it (the page has a
+                        control of its own for it: the bulk bar's tag box).
         @param on_done  "apply" (editor fields), "refile" (reload the open file),
                         "reload" (the gallery), "show_files" (the reply's `files`, gallery
                         entries, replace the gallery listing) or None.
@@ -736,7 +759,12 @@ class Host:
         @param opens    instead of a POST: open the dialog panel with this id (add_panel,
                         place="dialog") in every front end, with what `needs` names
                         (filename / filenames / the scope argument) as the dialog's context.
-        @param desktop  with web_call: the dialog panel the desktop app opens instead.
+        @param desktop  with web_call: the dialog panel the desktop app opens instead. A
+                        web_call with url / run instead: the page runs its call, the other
+                        front ends post (Live: the page plays the clip over the picture, the
+                        desktop app gets the clip to play).
+        @param tab      instead of a POST: show that left tab (a register_left_pane tab id or a
+                        left panel's id) in every front end (the AI Tooling's Trainer link).
         @param views    gallery views the button shows in ("grid" is the plain gallery;
                         add_gallery_view ids); every view when None. The trash bin's
                         Restore shows in the trash view only.
@@ -750,13 +778,16 @@ class Host:
         self._ref_feature(feature, f"button {uid}")
         if web_call is not None:
             self._custom_ui("button", uid, desktop)
-        if url is None and web_call is None and opens is None:
+        if run is not None or (url is None and web_call is None and opens is None and tab is None):
             url = self._ui_route("button", uid, "run", run, feature=feature, level=level)
+        if ask is not None and not (isinstance(ask, dict) and ask.get("field") and ask.get("label")):
+            raise ValueError(f"button {uid}: ask is {{label, field}}")
         self.ui["buttons"].append({
             "area": area, "id": uid, "label": label, "url": url, "needs": needs,
             "feature": feature, "level": level, "variant": variant, "title": title, "confirm": confirm,
-            "on_done": on_done, "busy": busy, "options": list(options or []),
-            "web_call": web_call, "opens": opens or (desktop if web_call else None),
+            "on_done": on_done, "busy": busy, "options": options if callable(options) else list(options or []),
+            "when": when, "ask": dict(ask) if ask else None, "web": bool(web),
+            "web_call": web_call, "opens": opens or (desktop if web_call else None), "tab": tab,
             "views": list(views) if views else None, "module_id": self._current_module})
 
     def add_gallery_view(self, uid, label, list_fn, *, feature=None, title=None, level="read"):
@@ -859,7 +890,7 @@ class Host:
 
     # -- panels: declared UI made of blocks (modules/ui_kit.py) ----------------
     def add_panel(self, pid, title, *, place, blocks, feature=None, level="read", icon="",
-                  order=100, admin_only=False, group="modules", web=True, columns=1):
+                  order=100, admin_only=False, group="modules", web=True, columns=1, block=False):
         """! @brief A panel every front end draws from this declaration: blocks (text, a status
         view, forms with actions) in a place (left tab, controls tab, Settings tab or pane,
         dialog, or a host such as the web trainer's sub-tabs). See modules/ui_kit.py.
@@ -872,6 +903,9 @@ class Host:
                         (quotas' usage line above the user settings).
         @param columns  2 or 3: the blocks side by side on a wide screen, split evenly in
                         their order (Stats: Jobs beside Server).
+        @param block    (place "area:...") drawn whole under its title, a block of the column,
+                        rather than one inline row (Smart Tag's analysis); a panel with a form
+                        always is.
         Callables in the blocks (status(fn), action(run=fn), form(fields_url=fn)) get
         routes under /api/ui/<module>/panel/<id>/..., gated on `feature`.
         """
@@ -891,7 +925,7 @@ class Host:
             self.add_settings_tab(pid, title, icon=icon, admin_only=admin_only, group=group)
         self.ui["panels"].append({"id": pid, "title": title, "place": place, "where": where,
                                   "blocks": out, "feature": feature, "level": level, "icon": icon,
-                                  "order": order, "web": bool(web), "columns": columns,
+                                  "order": order, "web": bool(web), "columns": columns, "block": bool(block),
                                   "module_id": self._current_module})
         return pid
 

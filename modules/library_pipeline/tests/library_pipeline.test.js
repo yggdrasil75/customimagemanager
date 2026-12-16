@@ -52,9 +52,10 @@ test("the plan panel (under the library task pipeline) previews and applies", { 
 test("Review and bulk-bar buttons run it; a pending plan is a Review section", { skip }, async () => {
   const b = page({ modules: ["library_pipeline"] });
   await b.tick(20);
+  // declared in module.py: the page's button runs runLibrary() / runSelection() (web_call)
   const btns = b.window._extButtons || {};
-  assert.ok((btns.review_actions || []).some(h => /lp_btn_review/.test(h)), "Review action");
-  assert.ok((btns.gallery_bulk || []).some(h => /lp_btn_bulk/.test(h)), "bulk-bar action");
+  assert.ok((btns.review_actions || []).some(h => /ui_btn_library_pipeline_lp_review/.test(h)), "Review action");
+  assert.ok((btns.gallery_bulk || []).some(h => /ui_btn_library_pipeline_lp_bulk/.test(h)), "bulk-bar action");
   b.api.on("POST /api/library_pipeline/run", { success: true, run_id: 7 });
   b.api.on("/api/library_pipeline/status", { success: true, llm: false, auto: "off", allow_moves: false,
     state: { running: false, run_id: 7 }, run: PLAN });

@@ -34,14 +34,14 @@ from . import skeleton as _pose_core   # COCO topology + wholebody/tpose
 MANIFEST = {
     "id":          "pose",
     "name":        "Pose (skeleton)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Body and whole-body pose estimation, drawn on the canvas and runnable in bulk.",
     "core":        False,          # ultralight ships without it
     "requires":    [],             # soft-needs a 'pose' provider; degrades if none
     "after":       ["boxes"],
     "pip":         [],  # hosts the pose sweep; its own RTMPose provider needs rtmlib, other providers ship their deps
     "pip_optional": ["rtmlib"],
-    "assets":      ["pose.js"],    # buttons
+    "assets":      [],             # its buttons are declared (host.add_button / add_panel)
 }
 
 
@@ -78,7 +78,6 @@ def _estimate(host, img_bgr, detect=None):
 
 
 def register(host):
-    host.add_asset("pose.js")
 
     # Pose owns its auth feature (was hard-coded in core features.py). read =
     # see the pose controls; write = run/store/remove a skeleton. Viewer gets
@@ -245,7 +244,8 @@ def register(host):
             return jsonify({"success": True, "pose": pose_data,
                             "note": pose_data.get("note",
                                     tr("msg.no_people"))})
-        return jsonify({"success": True, "pose": pose_data})
+        return jsonify({"success": True, "pose": pose_data, "show_layer": "pose",
+                        "message": core.t("pose.ui.detected", None, n=len(pose_data["people"]))})
 
     # -- POST /api/bulk_pose ----------------------------------------------
     def bulk_pose():
@@ -271,8 +271,10 @@ def register(host):
                 errors.append(fn)
                 host.logger.error(f"bulk_pose {fn}: {e}")
         host.set_status("Ready.")
-        return jsonify({"success": True, "done": done, "posed": posed,
-                        "errors": errors})
+        return jsonify({"success": True, "done": done, "posed": posed, "errors": errors,
+                        "message": core.t("pose.ui.bulk_done", None, posed=posed, done=done,
+                                          errors=core.t("pose.ui.bulk_errors", None, n=len(errors))
+                                          if errors else "")})
 
     # -- POST /api/pose_remove --------------------------------------------
     def api_pose_remove():
@@ -288,7 +290,7 @@ def register(host):
             for r in meta["regions"]:
                 r = dict(r); r.pop("pose", None); regions.append(r)
             core.update_file(fp, set={"regions": regions}, remove={"pose": True}, meta=meta)
-            return jsonify({"success": True, "cleared": "image"})
+            return jsonify({"success": True, "cleared": "image", "message": core.t("pose.ui.removed", None)})
         try:
             ri = int(ri)
         except Exception:
@@ -310,6 +312,17 @@ def register(host):
     host.add_route("/api/bulk_pose", bulk_pose, methods=["POST"], feature="ai.pose", level="write")
     host.add_route("/api/pose_remove", api_pose_remove, methods=["POST"], feature="ai.pose",
                    level="write", action="pose_remove", fields=("filename",))
+
+    # -- the buttons, declared for every front end ------------------------------
+    T = lambda k: core.t("pose.ui." + k, None)
+    host.add_button("ai_tools", "pose", T("pose"), url="/api/pose", needs="file", feature="ai.pose",
+                    variant="tertiary", busy=T("posing"), on_done="refile")
+    host.add_button("gallery_bulk", "pose_bulk", T("pose"), url="/api/bulk_pose", needs="selection",
+                    feature="ai.pose", variant="tertiary", busy=T("posing"), title=T("bulk_tip"), on_done="reload")
+
+    host.add_button("ai_tools", "pose_remove", "\U0001F5D1 " + T("remove"), url="/api/pose_remove", needs="file",
+                    feature="ai.pose", variant="danger", when="pose", confirm=T("remove_confirm"),
+                    title=T("remove_tip"), on_done="refile")
 
     host.logger.info("pose module: registered /api/pose, /api/bulk_pose, "
                      "/api/pose_remove")

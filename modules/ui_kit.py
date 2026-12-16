@@ -24,7 +24,11 @@ Blocks:
                        {fields, values?, note?}), asked again when a `depends` key changes
 
 Fields: field(key, label, kind) with kind text | textarea | password | number | toggle
-| select | checks (several of options) | hidden; `options` [(value, label)], or
+| select | checks (several of options) | date | time | datetime | hidden; editable=False
+shows the value in its place and never posts it (as a settings field's `editable`: a
+camera-recorded tag); a date is
+"YYYY-MM-DD", a time "HH:MM:SS", a datetime "YYYY-MM-DDTHH:MM:SS" (each front end draws
+its own picker: the page the browser's, the desktop app a calendar / clock); `options` [(value, label)], or
 `options_from` (a key of the view's "options" map, filled by the status route);
 `show` [[key, [values]]] hides it unless every condition holds ("!key": none of them).
 
@@ -40,6 +44,13 @@ form's values (and `filename` in a controls panel) as JSON. The reply:
   reconnect                 the server restarts: wait for it
   reload                    the session changed (signed out here): reload the front end
   relist                    what the gallery lists changed (an album's order): it lists again
+  refile                    what the open file holds changed (a skeleton removed): it is read again
+  tiles {filename: {field: value}}  rows the gallery shows changed (a rating set): those
+                            tiles are drawn again with the new fields (badges included),
+                            nothing is listed again
+  show_layer                an overlay provider whose layer the front ends show again (Pose)
+  play, name?               a clip to play (a route of the module): the page opens it, the
+                            desktop app hands it to the system's player
 then the panel's status blocks are re-read, and so are the area and scope strips after
 a success (a file added to an album in a dialog shows in the editor's strip); on_done
 "close" closes a dialog, "clear" empties the form, "reload" reloads the gallery.
@@ -69,8 +80,8 @@ A VIEW (a status route's reply; settings sections use the same shape):
                  edited; hidden hides the form: an admin-only form for a non-admin)
 Row actions: {label, url?, body?, confirm?, ask?, fill?: form id, values?, variant?}; a
 `fill` action puts `values` into that form instead of posting (Edit); `scope` sets the
-gallery's listing scope (see row_action); `needs: "selection"` posts the gallery's
-selection as `filenames` too.
+gallery's listing scope (see row_action); `tab` shows a left tab or a Settings pane;
+`needs: "selection"` posts the gallery's selection as `filenames` too.
 Tones: ok | warn | danger | muted.
 
 Placements (`place`):
@@ -108,12 +119,13 @@ dialog opened by a row action also gets that action's `context`.
 import json
 import re
 
-FIELD_KINDS = ("text", "textarea", "password", "number", "toggle", "select", "checks", "hidden")
+FIELD_KINDS = ("text", "textarea", "password", "number", "toggle", "select", "checks", "date", "time",
+               "datetime", "hidden")
 PLACES = ("left", "controls", "settings", "dialog", "drawer", "area", "view", "scope")
 ## @brief Button areas a panel strip may sit in (place "area:<name>"), besides a listing
 # scope's tool area "<arg>_tools" (its banner draws it).
-AREAS = ("header_tools", "editor_actions", "editor_fields", "description_tools", "ai_tools",
-         "viewer_toggles", "gallery_bulk")
+AREAS = ("header_tools", "editor_actions", "editor_fields", "description_tools", "description_fields",
+         "ai_tools", "ai_tooling_links", "viewer_toggles", "gallery_bulk", "review_actions")
 TONES = ("ok", "warn", "danger", "muted")
 
 
@@ -152,7 +164,7 @@ def status(url, *, id="status", poll=None):
 
 def field(key, label, kind="text", *, default=None, help=None, placeholder=None, options=None,
           options_from=None, show=None, group=None, min=None, max=None, step=None, rows=None,
-          context=False):
+          context=False, editable=True):
     """! @brief One input of a form (see the file comment for the kinds).
     @param context  a filter: its value goes into the panel's context (every status GET
                     gets it as an argument) and the views are read again when it changes
@@ -166,6 +178,8 @@ def field(key, label, kind="text", *, default=None, help=None, placeholder=None,
            "show": _conds(show), "group": group}
     if context:
         out["context"] = True
+    if not editable:
+        out["editable"] = False       # shown, never posted (the settings fields' flag)
     for k, v in (("min", min), ("max", max), ("step", step), ("rows", rows)):
         if v is not None:
             out[k] = v
@@ -222,7 +236,7 @@ def arg_list(args, key):
 
 
 def row_action(label, *, url=None, body=None, confirm=None, ask=None, fill=None, values=None,
-               open=None, context=None, file=None, scope=None, needs=None, variant="secondary",
+               open=None, context=None, file=None, scope=None, tab=None, needs=None, variant="secondary",
                title=None, key=None):
     """! @brief A button on a view (its "actions"), a table row or an item, built by a
     status route. Exactly one of:
@@ -234,6 +248,8 @@ def row_action(label, *, url=None, body=None, confirm=None, ask=None, fill=None,
     @param file     show this file (rel path) in the viewer
     @param scope    {arg: value}: set the gallery's listing scope and show the gallery
                     (folder and search cleared); value "" leaves it (open an album)
+    @param tab      show a left tab ("review"), or "settings:<pane>" a Settings pane (a
+                    module's tab id, "storage", ...: the Settings window opens on it)
     @param needs    "selection" (with url): the gallery's selection goes in the body as
                     `filenames`; refused while nothing is selected
     @param key      a one-letter shortcut (an area strip's button: "f" favourites the
@@ -245,16 +261,18 @@ def row_action(label, *, url=None, body=None, confirm=None, ask=None, fill=None,
         raise ValueError('row_action: needs is "selection", with url=')
     if scope is not None and not (isinstance(scope, dict) and len(scope) == 1):
         raise ValueError("row_action: scope is {arg: value}")
-    kinds = [k for k, v in (("url", url), ("fill", fill), ("open", open), ("file", file), ("scope", scope))
-             if v is not None]
+    if tab is not None and not (isinstance(tab, str) and tab):
+        raise ValueError("row_action: tab is a left tab id or settings:<pane>")
+    kinds = [k for k, v in (("url", url), ("fill", fill), ("open", open), ("file", file), ("scope", scope),
+                            ("tab", tab)) if v is not None]
     if context is not None and open is None:
         kinds.append("context")
     if len(kinds) != 1:
-        raise ValueError("row_action: give exactly one of url= / fill= / open= / context= / file= / scope=")
+        raise ValueError("row_action: give exactly one of url= / fill= / open= / context= / file= / scope= / tab=")
     out = {"label": label, "variant": variant}
     for k, v in (("url", url), ("body", body), ("confirm", confirm), ("ask", ask), ("title", title),
                  ("fill", fill), ("values", values), ("open", open), ("context", context), ("file", file),
-                 ("scope", scope), ("needs", needs), ("key", key.lower() if key else None)):
+                 ("scope", scope), ("tab", tab), ("needs", needs), ("key", key.lower() if key else None)):
         if v is not None:
             out[k] = v
     return out

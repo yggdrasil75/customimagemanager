@@ -76,7 +76,7 @@
       '    <button type="button" id="stacks_close" class="text-gray-400 hover:text-white text-lg leading-none" title="' + esc(_t("common.close")) + '">&times;</button>' +
       '  </div>' +
       '  <div id="stacks_grid" class="cim-stacks-grid flex-1 overflow-auto p-3"></div>' +
-      '  <div class="border-t border-gray-700 px-3 py-2 flex flex-wrap items-center gap-2" data-write-gate="' + FEATURE + '">' +
+      '  <div class="border-t border-gray-700 px-3 py-2 flex flex-wrap items-center gap-2" data-write-gate="stacks">' +
       cimButton({ label: T("set_cover"), id: "stacks_btn_cover", variant: "secondary",
         title: T("set_cover_title") }) +
       cimButton({ label: T("remove_selected"), id: "stacks_btn_remove", variant: "warn",
@@ -240,48 +240,15 @@
     if (typeof selectFile === "function" && d.filename) selectFile(d.filename);
   }
 
-  // -- bulk bar, review pane --------------------------------------------------------
-  /** @brief Stack the gallery selection by hand. */
-  async function stackSelected() {
-    const files = (typeof selectedFiles !== "undefined") ? [...selectedFiles] : [];
-    if (files.length < 2) { toast(T("select_two")); return; }
-    const cover = files.includes(window.currentFile) ? window.currentFile : files[0];
-    const d = await api("/api/stacks/create", { filenames: files, cover });
-    if (!d.success) { toast(d.error || T("stack_failed")); return; }
-    toast(T("stacked", { n: files.length }));
-    if (typeof clearSelection === "function") clearSelection();
-    reloadGrid();
-  }
-
-  /** @brief Rescan the library: raw pairs, and bursts when burst stacking is on. */
-  async function rescan() {
-    const d = await api("/api/stacks/rescan", { raw: true, burst: true });
-    toast(d.success ? T("rescan_started") : (d.error || T("rescan_failed")));
-  }
-
-  // -- viewer: the open file's stack, split an animation -------------------------------
-  /** @brief Show the viewer's Stack / Split buttons for the open file. */
-  function syncViewerButtons() {
-    const open = document.querySelectorAll(".stacks-open-btn");
-    const split = document.querySelectorAll(".stacks-split-btn");
-    const st = viewerInfo && viewerInfo.stack;
-    open.forEach((b) => {
-      b.style.display = st ? "" : "none";
-      if (st) b.textContent = T("stack_n", { n: st.count });
-    });
-    split.forEach((b) => { b.style.display = (viewerInfo && viewerInfo.animated) ? "" : "none"; });
-  }
-
+  // -- viewer: the open file's stack (the declared Stack button opens it) ---------------
   /** @brief Look up the stack and animation state of the file in the viewer. */
 
   async function refreshViewer(filename) {
     viewerInfo = null;
-    syncViewerButtons();
     if (!filename) return;
     const d = await api(`/api/stacks/of?filename=${encodeURIComponent(filename)}`);
     if (window.currentFile !== filename || !d.success) return;
     viewerInfo = { stack: d.stack, animated: !!d.animated };
-    syncViewerButtons();
   }
 
   /** @brief Open the stack of the file in the viewer. */
@@ -290,44 +257,12 @@
     if (viewerInfo && viewerInfo.stack) openStack(viewerInfo.stack.id);
   }
 
-  /** @brief Split the animation in the viewer into a stack of stills. */
-
-  async function splitCurrent() {
-    const f = window.currentFile;
-    if (!f) return;
-    toast(T("splitting"));
-    const d = await api("/api/stacks/split", { filename: f });
-    if (!d.success) { toast(d.error || T("split_failed")); return; }
-    toast(T("split_done", { n: d.files.length }));
-    reloadGrid();
-    if (d.stack) openStack(d.stack.id);
-  }
-
-  window.CIMStacks = { openStack, closeStack, stackSelected, rescan, openViewerStack, splitCurrent,
-    refreshViewer, decorateTile };
+  window.CIMStacks = { openStack, closeStack, openViewerStack, refreshViewer, decorateTile };
 
   if (window.registerFileMetaHook) registerFileMetaHook((_meta, filename) => refreshViewer(filename || window.currentFile));
 
-  /** @brief Register the bulk-bar, review-pane and viewer buttons. */
-
-  function buildButtons() {
-    if (!window.registerControlButton) return;
-    const write = { "data-write-gate": FEATURE };
-    registerControlButton("gallery_bulk", { label: T("btn.stack_selected"), onclick: "CIMStacks.stackSelected()",
-      feature: FEATURE, variant: "secondary", cls: "stacks-bulk-btn", attrs: write,
-      title: T("btn.stack_selected_title") });
-    registerControlButton("review_actions", { label: T("btn.rescan"), onclick: "CIMStacks.rescan()",
-      feature: FEATURE, variant: "secondary", cls: "stacks-rescan-btn", attrs: write,
-      title: T("btn.rescan_title") });
-    registerControlButton("viewer_toggles", { label: T("btn.stack"), onclick: "CIMStacks.openViewerStack()",
-      feature: FEATURE, variant: "secondary", cls: "stacks-open-btn", hidden: true,
-      title: T("btn.stack_title") });
-    registerControlButton("viewer_toggles", { label: T("btn.split"), onclick: "CIMStacks.splitCurrent()",
-      feature: FEATURE, variant: "tertiary", cls: "stacks-split-btn", hidden: true, attrs: write,
-      title: T("btn.split_title") });
-  }
-  if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", buildButtons);
-  else buildButtons();
+  // Stack selected, Rescan stacks and the viewer's Stack / Split are declared in module.py
+  // (host.add_button); Stack runs openViewerStack here (web_call).
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && current) closeStack();
   });

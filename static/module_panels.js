@@ -64,7 +64,8 @@
     fields() { return this.spec.fields.concat(this.dyn); }
     values() {
       const out = {};
-      for (const f of this.fields()) if (condOk(f.show, this.vals) || f.kind === "hidden") out[f.key] = this.vals[f.key];
+      for (const f of this.fields())
+        if (f.editable !== false && (condOk(f.show, this.vals) || f.kind === "hidden")) out[f.key] = this.vals[f.key];
       return out;
     }
     set(key, v, user, ask = true) {
@@ -121,6 +122,10 @@
     control(f) {
       const v = this.vals[f.key];
       const k = esc(f.key);
+      if (f.editable === false && f.kind !== "hidden") {   // shown, never posted (an option shows its label)
+        const shown = (f.kind === "select" && (this.opts(f).find(([o]) => String(o) === String(v)) || [])[1]) || v;
+        return `<span data-ro="${k}" class="text-xs text-gray-300 break-all flex-1">${esc(shown === "" || shown == null ? "-" : shown)}</span>`;
+      }
       const ph = f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : "";
       switch (f.kind) {
         case "textarea":
@@ -138,8 +143,11 @@
         case "hidden":
           return "";
         default: {
-          const type = f.kind === "password" ? "password" : f.kind === "number" ? "number" : "text";
-          const extra = ["min", "max", "step"].filter(a => f[a] != null).map(a => ` ${a}="${esc(f[a])}"`).join("");
+          // date / time / datetime: the browser's own pickers ("YYYY-MM-DD", "HH:MM:SS")
+          const type = { password: "password", number: "number", date: "date", time: "time",
+                         datetime: "datetime-local" }[f.kind] || "text";
+          let extra = ["min", "max", "step"].filter(a => f[a] != null).map(a => ` ${a}="${esc(f[a])}"`).join("");
+          if ((f.kind === "time" || f.kind === "datetime") && f.step == null) extra += ` step="1"`;   // seconds too
           return `<input type="${type}" data-k="${k}" value="${f.kind === "password" ? "" : esc(v)}" class="${INPUT} flex-1"${ph}${extra}>`;
         }
       }
@@ -366,6 +374,13 @@
     async refresh() {
       clearTimeout(this.timer);
       let again = null;
+      // a panel that follows the open file: edits not saved belong to the file they were
+      // made on, so another file's view fills every field again
+      const file = this.withFile ? (this.ctx().filename || "") : null;
+      if (file !== this.lastFile) {
+        if (this.lastFile !== undefined) for (const f of Object.values(this.forms || {})) f.touched = new Set();
+        this.lastFile = file;
+      }
       for (const s of this.status) {
         const qs = Object.entries(this.ctx()).filter(([, v]) => v !== undefined && v !== null && v !== "")
           // a list in the context (the selection a dialog was opened for) goes as JSON (ui_kit.arg_list)
@@ -392,6 +407,8 @@
         el.querySelectorAll("[data-row-act]").forEach(b => b.addEventListener("click", () => this.rowAction(reg[+b.dataset.rowAct], b)));
         return;
       }
+      const block = this.el.closest("[data-panel-block]");    // a block strip: title and all
+      if (block) block.classList.toggle("hidden", !!d.hidden);
       el.innerHTML = (d.state ? `<div class="${TONE[d.state_tone] || "text-gray-400"} mb-1">${esc(d.state)}</div>` : "")
         + (d.actions && d.actions.length ? `<div class="flex flex-wrap gap-1 mb-1">${rowButtons(d.actions, reg)}</div>` : "")
         + viewHtml(d, reg);
@@ -433,6 +450,7 @@
       if (a.context && !a.url) { Object.assign(this.extra, a.context); this.refresh(); return; }
       if (a.file) { if (window.selectFile) selectFile(a.file); return; }
       if (a.scope) { for (const [arg, v] of Object.entries(a.scope)) setScope(arg, v); return; }
+      if (a.tab) { goTab(a.tab); return; }
       if (a.fill) {
         const f = this.forms[a.fill];
         if (f) { f.fill(a.values || {}, true); if (f.el.scrollIntoView) f.el.scrollIntoView({ block: "nearest" }); }
@@ -468,6 +486,10 @@
       if (!d.success) { toast(T("module_ui.action_failed", { action: (a && a.label) || "", error: d.error || "" })); this.refresh(); return; }
       if (d.message || d.note) toast(d.message || d.note);
       if (d.relist && window.loadGallery) loadGallery();
+      else if (d.tiles && window.refreshTiles) refreshTiles(d.tiles);   // changed rows: those tiles only
+      // what the action wrote to the open file (a skeleton removed): read it again
+      if (d.refile && window.currentFile && typeof selectFile === "function") selectFile(window.currentFile);
+      if (d.play) window.open(d.play, "_blank");      // a clip to play
       // what the action changed may show in the strips too (a file added in a dialog)
       if (!this.compact) setTimeout(refreshStrips, 0);
       if (d.prompt) {
@@ -663,11 +685,19 @@
   // -- area strips: one Panel per copy of the area in the page (an area can be drawn in
   // several places), re-read when the file or the listing scope changes
   const STRIPS = [];
+  /** @brief A strip with a form (the date row under the description), or one declared
+   *  block=True, is a block of its column under its title, drawn whole; the others are one
+   *  inline row. */
+  const fullStrip = spec => !!spec.block || (spec.blocks || []).some(b => b.type === "form");
   /** @brief Draw a panel into every copy of an area strip. */
   function placeArea(spec, area) {
     STRIPS.push(spec);
     if (window.registerControlButton)
-      registerControlButton(area, `<span data-panel-strip="${esc(spec.id)}" class="inline-flex items-center gap-1"></span>`);
+      registerControlButton(area, fullStrip(spec)
+        ? `<div class="w-full" data-panel-block="${esc(spec.id)}">`
+          + `<label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">${esc(spec.title || "")}</label>`
+          + `<div data-panel-strip="${esc(spec.id)}"></div></div>`
+        : `<span data-panel-strip="${esc(spec.id)}" class="inline-flex items-center gap-1"></span>`);
     refreshStrips();
   }
   function refreshStrips() {
@@ -676,7 +706,7 @@
       document.querySelectorAll(`[data-panel-strip="${q(spec.id)}"]`).forEach(el => {
         if (!el._panel) {
           const p = new Panel(spec, el);
-          p.withFile = true; p.compact = true;
+          p.withFile = true; p.compact = !fullStrip(spec);
           el._panel = p;
           if (!inst[spec.id]) inst[spec.id] = p;
         }
@@ -749,6 +779,22 @@
     if (!inst[spec.id]) inst[spec.id] = p;
     sc.panels.push(p);
     refreshStrips();
+  }
+  /** @brief A row action's `tab`: a left tab ("review"), or "settings:<pane>" a Settings
+   *  pane (a module's tab id or a core pane), opening Settings on it when it is closed. */
+  async function goTab(tab) {
+    if (!tab.startsWith("settings:")) {
+      if (window.closeSettings) closeSettings();
+      if (window.setPane) setPane(tab);
+      return;
+    }
+    const pane = tab.slice(9);
+    const modal = document.getElementById("settings_modal");
+    if (modal && modal.classList.contains("hidden") && window.openSettings) await openSettings();
+    const key = document.querySelector(`[data-settings-pane="module_${q(pane)}"]`) ? "module_" + pane : pane;
+    if (window.settingsTab) settingsTab(key);
+    // what a click on the tab sends: module panes and declared panels draw on it
+    document.dispatchEvent(new CustomEvent("module-settings-tab", { detail: pane }));
   }
   /** @brief Set listing scope `arg` or leave it (""): the gallery lists it from
    *  its first page, with no folder or search of its own; strips and drawers follow. */

@@ -15,6 +15,7 @@ Video and audio do not play here; they show their poster and open in the
 system's player.
 """
 
+import base64
 import json
 import os
 import tempfile
@@ -48,19 +49,43 @@ class ViewerPane:
         a = self.app
         with dpg.group(parent=parent):
             with dpg.group(horizontal=True):
+                # the Simple / Intermediate layouts: the file opens over the gallery
+                dpg.add_button(label="Back", tag="btn_viewer_back", show=False, callback=lambda: a.close_viewer())
+                dpg.add_button(label="Meta", tag="btn_viewer_meta", show=False, callback=lambda: a.toggle_meta())
+                dpg.add_group(tag="viewer_nav", horizontal=True)    # a layout's prev / next
                 dpg.add_text("No file selected", tag="selected_filename")
                 dpg.add_text("", tag="save_indicator", color=MUTED)
-            with dpg.child_window(tag="canvas_container", border=False, height=-34, no_scrollbar=True):
-                with dpg.drawlist(tag="media_draw", width=10, height=10):
-                    dpg.add_draw_layer(tag="media_image")
-                    dpg.add_draw_layer(tag="media_boxes")
+            a.label("btn_viewer_back", "common.back", "Back")
+            a.label("btn_viewer_meta", "desktop.meta", "Meta")
+            with dpg.group(horizontal=True, tag="viewer_row"):
+                with dpg.child_window(tag="canvas_container", border=False, height=-64, no_scrollbar=True):
+                    with dpg.drawlist(tag="media_draw", width=10, height=10):
+                        dpg.add_draw_layer(tag="media_image")
+                        dpg.add_draw_layer(tag="media_boxes")
+                # a layout's side panel beside the picture (the shared viewer's people / Meta)
+                dpg.add_child_window(tag="viewer_side", width=300, height=-64, show=False)
             with dpg.group(horizontal=True):
-                dpg.add_checkbox(label="Boxes", tag="toggle_regions", default_value=True,
+                dpg.add_checkbox(label="Regions", tag="toggle_regions", default_value=True,
                                  callback=lambda: self.redraw())
+                a.label("toggle_regions", "viewer.regions", "Regions")
+                # the core's toggle for every provider's "mask" items (the page's toggle_masks)
+                dpg.add_checkbox(label="Masks", tag="toggle_masks", default_value=True,
+                                 callback=lambda: self.redraw())
+                a.label("toggle_masks", "viewer.masks", "Masks")
+                with dpg.tooltip("toggle_masks"):
+                    dpg.add_text("Show segmentation masks", tag="toggle_masks_tip")
+                a.label("toggle_masks_tip", "viewer.masks_title", "Show segmentation masks", attr="value")
                 dpg.add_group(tag="overlay_layers", horizontal=True)
-                dpg.add_group(tag="viewer_toggles", horizontal=True)
                 dpg.add_button(label="Open in system viewer", tag="btn_open_external", callback=a.open_external)
                 dpg.add_text("", tag="viewer_note", color=MUTED)
+            # the modules' buttons on a row of their own (the page wraps its toolbar)
+            dpg.add_group(tag="viewer_toggles", horizontal=True)
+
+    def set_side(self, width):
+        """! @brief Show the side panel `width` px wide beside the picture (0 hides it)."""
+        dpg.configure_item("viewer_side", show=width > 0, width=max(1, int(width)))
+        dpg.configure_item("canvas_container", width=-(int(width) + 8) if width > 0 else -1)
+        self.dirty = True
 
     def declared(self):
         dpg.delete_item("viewer_toggles", children_only=True)
@@ -142,10 +167,16 @@ class ViewerPane:
             return
         self.items = self.draw_list()
         sel = self.app.region_idx
-        for op in overlay.plan(self.items, fx, fy, fw, fh, hidden=self.hidden,
+        masks = not dpg.does_item_exist("toggle_masks") or dpg.get_value("toggle_masks")
+        for op in overlay.plan(self.items, fx, fy, fw, fh, hidden=self.hidden, masks=masks,
                                highlight=[{"region": sel}] if sel is not None and sel >= 0 else []):
             kind, args = op[0], op[1:]
-            if kind == "polyline":
+            if kind == "image":
+                tex = self.mask_texture(args[0])
+                if tex:
+                    dpg.draw_image(tex, args[1], args[2], color=(255, 255, 255, int(255 * args[3])),
+                                   parent="media_boxes")
+            elif kind == "polyline":
                 dpg.draw_polyline(args[0], color=args[1], thickness=args[2], parent="media_boxes")
             elif kind == "polygon":
                 dpg.draw_polygon(args[0], color=(0, 0, 0, 0), fill=args[1], parent="media_boxes")
@@ -160,10 +191,38 @@ class ViewerPane:
             elif kind == "text":
                 dpg.draw_text(args[0], args[1], size=args[2], color=args[3], parent="media_boxes")
 
+    def mask_texture(self, src):
+        """! @brief A raster mask's texture (an overlay image item's src: a module route or a
+        data: URL), loaded once per file; None until it is in (the viewer redraws then)."""
+        cache = self.__dict__.setdefault("_masks", {})
+        if src in cache:
+            return cache[src]
+        cache[src] = None
+        if src.startswith("data:"):
+            try:
+                im = imaging.decode(base64.b64decode(src.split(",", 1)[1]), 2048)
+                w, h, buf = imaging.to_texture(im)
+                cache[src] = dpg.add_static_texture(w, h, buf, parent="texreg")
+            except Exception:
+                pass
+            return cache[src]
+
+        def got(tex, w, h, key=self.key):
+            if self.key != key:
+                dpg.delete_item(tex)
+                return
+            cache[src] = tex
+            self.dirty = True
+        self.app.texture(src, 2048, got)
+        return None
+
     def forget(self):
         """! @brief Drop the draw list: the next draw asks again (another file, or the open
         one read again after an action changed it)."""
         self._ov, self._ov_want, self._ov_got = None, None, None
+        for tex in (self.__dict__.pop("_masks", None) or {}).values():
+            if tex and dpg.does_item_exist(tex):
+                dpg.delete_item(tex)
 
     def overlay_context(self):
         """! @brief What the providers draw from: the regions once they differ from the

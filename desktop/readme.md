@@ -38,7 +38,8 @@ password entered become the first admin, as on the web login page.
 The same three columns as the web page, resized by dragging the bars between them:
 
 - **Left** (`gallery.py`, templates/partials/left_pane.html): the header, the
-  left tabs (Gallery, then the modules' declared tabs) and the gallery.
+  left tabs (Gallery, the modules' tabs in their load order, then Review with its
+  count; "tools" tabs under More) and the gallery.
   - Folder breadcrumb with the folder tree and "Include subfolders". A folder
     with no files of its own shows its subfolders' files.
   - Search, with the quick filters.
@@ -56,11 +57,27 @@ The same three columns as the web page, resized by dragging the bars between the
   - regions (rename, confirm, delete, region tags and description);
   - the description, saved a moment after the last edit (tags are the tagging
     module's: its declared Tags panel, with the suggested ones to confirm);
-  - the AI picker, the modules' AI tools, and Reconcile.
+  - AI Tooling: the picker, Run on this file, the modules' AI tools (full-width, in
+    their variant colours) and their strips, Sync.
+
+  The other tabs show as the page shows them: a mode tab (`mode_tab=True`) only while
+  the left tab that claims it is active or the open file is of one of its `kinds`, and
+  then without EXIF / IPTC / XMP (`schema.controls_tab_shown`).
+
+## The look
+
+`theme.py` reads `GET /api/theme`: the palette's ramps colour the window and the declared
+buttons (`cim-btn-<variant>`: primary, secondary, tertiary, ok, warn, danger, neutral),
+the light scheme inverts the page colours as `gen_palette_light.py` does (button fills stay
+dark, as on the page), and the layout's desktop spec (`theming.register(..., desktop=)`,
+modules/theming/module.py `DESKTOP_KEYS`) says what the layout's CSS and script do on the
+page: `columns: "gallery"` (Simple, Intermediate) fills the window with the gallery and
+opens a file over it with Back and Meta; `left_tabs`, `hide`, `meta` and `scale` do the rest.
 
 Texts come from the server's locales (`GET /api/i18n`, read with the declared UI after
-signing in; `schema.t(key, english)`), so the window follows the user's language. The
-sign-in window and most widget labels built at start are still English.
+signing in; `schema.t(key, english)`), with the page's keys, so the window follows the
+user's language. Labels built before the strings arrive register with `app.label(item,
+key, english)` and are re-applied after each read. The sign-in window is still English.
 
 Keys, as on the page: Left / Right / Home / End move through the gallery (past
 the last loaded file the next page loads), Delete deletes the selection or the
@@ -90,7 +107,36 @@ draw each kind of declaration:
 | `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, a listing scope's `<arg>_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
 | `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |
 | `host.offer_client_service` | what the window can do with the server: `device_pairing` (Server > Pair this app) |
-| `register_controls_pane` (tab) | a controls tab: the panel the module names with `desktop=`, else an offer to open the web app |
+| `register_controls_pane` (tab) | a controls tab: the panel the module names with `desktop=`, its desktop code, else an offer to open the web app; `mode_tab` / `kinds` decide when it shows |
+| `register_left_pane` (tab) | a left tab: the panel named with `desktop=`, the module's desktop code, else an offer to open the web app on it (`?tab=<id>`) |
+
+A pane that needs real drawing code (a map, a reader, a player) can ship it as the
+module's own desktop code, the window's counterpart of its `static/*.js`:
+`modules/<id>/desktop/*.py`, each with `register(ext)` calling `ext.left_tab(tab_id,
+build)`, `ext.controls_tab(tab_id, build)` or `ext.centre(kind, build)`; `build(app,
+parent)` draws into `parent` and may return an object with `refresh()`. It loads for the
+modules the server has enabled, and where it comes from is a security decision
+(`extensions.policy`):
+
+| How the window reached the server | Module desktop code that runs |
+|---|---|
+| the end-to-end encrypted link (`route.py`) | the server's own (`/api/desktop_code`, each file checked against its sha256) |
+| a server on this machine, without the link | this install's own `modules/<id>/desktop/*.py` |
+| any other server (plain HTTP, or HTTPS to another machine) | none |
+
+Server > Run this server's desktop code switches it off per server ("linked, but
+untrusted"); it is on by default. With no module code the window still draws every
+declared panel and button, and a pane that needs code offers to open the web app. The
+status bar says "no module code" while none runs.
+
+A layout's own desktop code registers with `ext.layout(layout_id, Layout)`: `Layout(app)`
+has `apply()` and `release()` (and may have `toggle_meta()`, `tick()`), and reshapes the
+window through its slots - `left_side` (beside the left tabs' content: Intermediate's
+tab column), `gallery_top` (above the grid: Simple's albums strip), `viewer_nav` and
+`viewer_side` (beside the picture: the shared viewer's people and Meta) - and the events
+on `app.events` (file_opened, meta, listed, left_tab, tabs, viewer_closed,
+people_changed, tick). Desktop code of different modules shares objects with
+`ext.provide(name, obj)` / `ext.service(name)` (the People helpers, Simple's viewer).
 
 A module that draws a pane of its own on the web page (a template and script: the music
 player, the map) names the panel this app draws instead (`desktop=`); the ones that
@@ -103,7 +149,9 @@ predate that rule still say "no desktop version yet" and offer the web app
 |---|---|---|
 | `client.py` | session (cookie + CSRF, or API key), JSON / bytes helpers, bulk job follow-up | no |
 | `server.py` | find, start, stop the local server | no |
-| `schema.py` | API payloads -> widget and status specs, panel form state and view blocks | no |
+| `schema.py` | API payloads -> widget and status specs, panel form state and view blocks, left tabs, controls tab rules | no |
+| `theme.py` | `/api/theme` -> the window's colours, button variants and the layout's desktop spec | no |
+| `extensions.py` | loads modules' own desktop code (`modules/<id>/desktop/*.py`) | no |
 | `panels.py` | declared panels drawn: blocks, views, forms, actions, dialogs | yes |
 | `layout.py` | masonry, visible tiles, hit tests, arrow-key order, region boxes | no |
 | `overlay.py` | the core image overlay's draw items (any module's) -> draw operations in the theme's tones (`schema.OVERLAY_TONES`) | no |

@@ -75,7 +75,7 @@ function _saveSort() { try { localStorage.setItem('cim.music.sort', JSON.stringi
 // shows (core registry in panes.js). The Track tab and Music left tab are
 // declared in module.py.
 if (window.registerMediaMode)
-  registerMediaMode({ id: 'music', centreId: 'music_player', controlsTab: 'music' });
+  registerMediaMode({ id: 'music', centreId: 'music_player' });   // lands on its declared 'music' tab
 
 /* ==========================================================================
  * HELPERS

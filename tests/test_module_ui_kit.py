@@ -250,14 +250,13 @@ CUSTOM_UI_DEBT = {
     "integrity": {"script"}, "intermediate_theme": {"script"},
     "kobold_chat": {"script"}, "library_pipeline": {"script"},
     "map": {"script", "template", "left pane"}, "memories": {"script"}, "meta_editor": {"script"},
-    "metadata": {"script", "template", "controls pane"}, "metasrc": {"script"},
+    "metasrc": {"script"},
     "motion_photos": {"script"}, "movies": {"script", "template", "left pane"},
     "music": {"script", "template", "left pane", "centre pane", "controls pane"},
     "notifications": {"script"}, "ownership": {"script", "template", "controls pane"},
     "panorama": {"script", "template", "centre pane"},
     "people": {"script", "template", "left pane", "controls pane", "centre pane"},
-    "pipeline": {"script"}, "pipeline_graph": {"script"}, "pose": {"script"},
-    "rating": {"script"},
+    "pipeline": {"script"}, "pipeline_graph": {"script"},
     "reorganize": {"script"}, "revisions": {"script", "template", "controls pane"},
     "search": {"script"}, "shared_links": {"template"},
     "simple_theme": {"script"}, "slideshow": {"script"}, "slideshow_cast": {"script", "template"},
@@ -275,14 +274,22 @@ def _custom_ui(mod_dir):
     that is the web side of a client service (offer_client_service(..., script=<file>):
     other front ends get the same through the service's routes) is not self-drawn UI."""
     kinds = set()
-    scripts = {os.path.basename(p) for p in glob.glob(os.path.join(mod_dir, "static", "*.js"))}
-    if glob.glob(os.path.join(mod_dir, "templates", "*.html")):
-        kinds.add("template")
+    # only what the module loads: the scripts and templates its Python names (MANIFEST
+    # assets, add_asset, a pane's template); a file left on disk draws nothing
+    named, trees = set(), []
     for path in glob.glob(os.path.join(mod_dir, "*.py")):
         try:
-            tree = ast.parse(open(path, encoding="utf-8").read())
+            trees.append(ast.parse(open(path, encoding="utf-8").read()))
         except SyntaxError:
             continue
+        named |= {n.value for n in ast.walk(trees[-1]) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    pages = "".join(open(p, encoding="utf-8").read() for p in glob.glob(os.path.join(mod_dir, "templates", "*.html")))
+    scripts = {n for n in (os.path.basename(p) for p in glob.glob(os.path.join(mod_dir, "static", "*.js")))
+               if any(n in x for x in named) or n in pages}   # (a URL to it, or a page template's tag)
+    if any(any(t in x for x in named) for t in
+           (os.path.basename(p) for p in glob.glob(os.path.join(mod_dir, "templates", "*.html")))):
+        kinds.add("template")
+    for tree in trees:
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
@@ -293,7 +300,8 @@ def _custom_ui(mod_dir):
                             if k.arg == "script" and isinstance(k.value, ast.Constant)}
             if name in _PANE_CALLS and "desktop" not in kw:
                 kinds.add(_PANE_CALLS[name])
-            if name == "add_button" and "web_call" in kw and "desktop" not in kw:
+            # a web_call with url= / run= runs for the other front ends: not web-only
+            if name == "add_button" and "web_call" in kw and not kw & {"desktop", "url", "run"}:
                 kinds.add("button")
     if scripts:
         kinds.add("script")
@@ -439,3 +447,74 @@ def test_scope_place_row_action_scope_and_selection():
     assert schema.moved_order(["a", "b"], "a", "x") == ["a", "b"]
     mui = {"panels": [{"id": "s", "where": {"kind": "scope", "arg": "album", "host": None}}]}
     assert [p["id"] for p in schema.panels_at(mui, "scope")] == ["s"]
+
+
+def test_row_action_tab_and_settings_field_kinds(client):
+    """A view's row action can show a left tab or a Settings pane; a json settings field
+    round-trips its value through the desktop's coerce; a rows column with options is a
+    dropdown and the columns are resolved per request."""
+    assert ui.row_action("Review", tab="review") == {"label": "Review", "variant": "secondary", "tab": "review"}
+    assert ui.row_action("Backups", tab="settings:backup")["tab"] == "settings:backup"
+    with pytest.raises(ValueError):
+        ui.row_action("x", tab="review", url="/api/x")
+    spec = schema.field_spec({"key": "pipeline_tree", "kind": "json", "value": {"start": "a"}})
+    assert spec["kind"] == "json" and schema.coerce(spec, '{"start": "b"}') == {"start": "b"}
+    with pytest.raises(ValueError):
+        schema.coerce(spec, "{not json")
+    fields = {f["key"]: f for f in client.get("/api/modules").get_json()["settings_fields"]}
+    if "pipeline_tree" in fields:
+        assert fields["pipeline_tree"]["kind"] == "json" and isinstance(fields["pipeline_tree"]["value"], dict)
+    if "oai_actions" in fields:
+        cols = {c["key"]: c for c in fields["oai_actions"]["columns"]}
+        assert set(cols) == {"name", "target", "prompt"}
+        assert ["tags", cols["target"]["options"][1][1]] == cols["target"]["options"][1]
+
+
+def test_declared_settings_panels_answer(client):
+    """Settings drawn from declarations (Integrity, Upscale, Reorganize) answer their views."""
+    ui_ = client.get("/api/module_ui").get_json()
+    panels = {p["id"]: p for p in ui_.get("panels", [])}
+    for pid in ("integrity_tools", "reorganize_pane", "upscale_recent"):
+        if pid not in panels:
+            continue
+        for b in panels[pid]["blocks"]:
+            if b.get("type") == "status":
+                d = client.get(b["url"]).get_json()
+                v = d.get("view", d)
+                assert any(k in v for k in ("lines", "list", "note", "items")), (pid, v)
+    if "integrity_tools" in panels:
+        url = next(b["url"] for b in panels["integrity_tools"]["blocks"] if b.get("type") == "status")
+        acts = (client.get(url).get_json().get("view") or client.get(url).get_json())["actions"]
+        assert any(a.get("tab") == "review" for a in acts)
+
+
+def test_date_time_kinds_and_read_only_fields():
+    """Date / time / datetime are core field kinds (each front end draws its picker), and
+    editable=False shows a field in its place without posting it (a camera's EXIF tag)."""
+    for kind in ("date", "time", "datetime"):
+        assert ui.field("d", "Day", kind)["kind"] == kind
+    ro = ui.field("make", "Make", editable=False)
+    assert ro["editable"] is False and "editable" not in ui.field("x", "X")
+    st = schema.FormState(ui.form("f", [ro, ui.field("artist", "Artist"), ui.field("when", "When", "datetime")]))
+    st.fill({"make": "Canon", "artist": "me", "when": "2019-07-04T15:30:00"}, force=True)
+    assert st.values() == {"artist": "me", "when": "2019-07-04T15:30:00"}, "a read-only field is not posted"
+    # the desktop's picker values
+    assert schema.normalize_datetime("date", "2019-7-4") == "2019-07-04"
+    assert schema.normalize_datetime("time", "9:05") == "09:05:00"
+    assert schema.normalize_datetime("datetime", "2019-07-04 15:30") == "2019-07-04T15:30:00"
+    assert schema.normalize_datetime("date", "2019-02-30") is None
+    assert schema.normalize_datetime("time", "") == ""
+    assert schema.join_datetime("datetime", (2019, 7, 4), (15, 30, 0)) == "2019-07-04T15:30:00"
+    assert schema.split_datetime("2019-07-04T15:30:05") == ((2019, 7, 4), (15, 30, 5))
+
+
+def test_tiles_reply_is_documented_and_drawn_by_both_front_ends():
+    assert "tiles {filename: {field: value}}" in ui.__doc__
+    root = os.path.join(os.path.dirname(__file__), "..")
+    for path, needle in (("static/module_panels.js", "refreshTiles(d.tiles)"),
+                         ("static/module_ui.js", "refreshTiles(d.tiles)"),
+                         ("static/gallery.js", "function refreshTiles"),
+                         ("desktop/panels.py", 'd.get("tiles")'),
+                         ("desktop/app.py", 'reply.get("tiles")')):
+        with open(os.path.join(root, path), encoding="utf-8") as f:
+            assert needle in f.read(), path

@@ -5,9 +5,8 @@
  * absent while the module is off. This file provides:
  *   - the tile badge (a gallery tile hook) and the per-image star control;
  *   - window.ratingSet: write one user rating;
- *   - bulkRate: rate the current selection (gallery bulk bar);
- *   - iqaScan: rate the whole library (review pane button);
- *   - injected buttons in the gallery bulk area and the review pane. */
+ *   - the star control injected in the AI tools area.
+ * Rate selected / Rate library are declared buttons (module.py). */
 (function () {
   /** @brief This module's UI text (modules/rating/locales, under "rating.ui."); H escapes it. */
   const T = (k, p) => _t("rating.ui." + k, p);
@@ -130,53 +129,6 @@
     } catch (e) { /* non-fatal: the star UI already updated optimistically */ }
   };
 
-  /** @brief Rate the whole library. */
-  async function iqaScan(scope) {
-    const tgt = document.querySelector(".rating-scan-btn");
-    const orig = tgt ? tgt.innerHTML : "";
-    if (tgt) { tgt.disabled = true; tgt.innerHTML = H("rating"); }
-    try {
-      const d = await fetch("/api/iqa_scan", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      }).then((r) => r.json());
-      if (!d.success) { alert(T("scan_failed", { error: d.error || "" })); }
-      else {
-        const note = d.note ? " " + d.note : "";
-        const st = document.getElementById("status_text");
-        if (st) st.innerText = T("scored", { scored: d.scored, total: d.total }) + note;
-        loadGallery();
-        if (window.currentFile) selectFile(window.currentFile);
-      }
-    } catch (e) { alert(T("scan_network")); }
-    finally { document.querySelectorAll(".rating-scan-btn").forEach((b) => { b.disabled = false; b.innerHTML = orig; }); }
-  }
-  window.iqaScan = iqaScan;
-
-  /** @brief Rate the current selection. */
-  async function bulkRate() {
-    const files = [...(selectedFiles || [])];
-    if (!files.length) return;
-    const btn = document.querySelector(".rating-bulk-btn");
-    const orig = btn ? btn.innerHTML : ""; if (btn) { btn.disabled = true; btn.innerHTML = H("rating"); }
-    try {
-      const d = await fetch("/api/iqa_scan", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filenames: files }),
-      }).then((r) => r.json());
-      if (!d.success) { alert(T("bulk_failed", { error: d.error || "" })); }
-      else {
-        const note = d.note ? " " + d.note : "";
-        const st = document.getElementById("status_text");
-        if (st) st.innerText = T("scored", { scored: d.scored, total: d.total }) + note;
-        loadGallery();
-        if (window.currentFile && files.includes(window.currentFile)) selectFile(window.currentFile);
-      }
-    } catch (e) { alert(T("bulk_network")); }
-    finally { document.querySelectorAll(".rating-bulk-btn").forEach((b) => { b.disabled = false; b.innerHTML = orig; }); }
-  }
-  window.bulkRate = bulkRate;
-
   /** @brief Inject buttons into the general extension areas. */
   function buildButtons() {
     if (!window.registerControlButton) return;
@@ -196,13 +148,7 @@
                  variant: "ok", size: "xs"}) + '</span>' +
       '<span id="iqa_brisque_hint" class="text-[10px] text-gray-500"></span>' +
       '</div></div>');
-    const iqaWrite = {"data-write-gate": "ai.iqa"};
-    registerControlButton("gallery_bulk", {label: "★ " + T("rate_selected"), onclick: "bulkRate()", feature: "ai.iqa",
-      variant: "ok", cls: "rating-bulk-btn", attrs: iqaWrite,
-      title: T("rate_selected_tip")});
-    registerControlButton("review_actions", {label: T("rate_library"), onclick: "iqaScan('library')", feature: "ai.iqa",
-      variant: "ok", cls: "rating-scan-btn", attrs: iqaWrite,
-      title: T("rate_library_tip")});
+    // Rate selected and Rate library are declared in module.py (host.add_button)
   }
   if (document.readyState === "loading")
     window.addEventListener("DOMContentLoaded", buildButtons);

@@ -7,7 +7,7 @@ the fallback when nothing else applies."""
 MANIFEST = {
     "id":          "advanced_theme",
     "name":        "Layout: Advanced",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Everything, side by side: gallery, viewer, editor and metadata tabs.",
     "core":        False,
     "requires":    ["theming"],
@@ -22,4 +22,4 @@ def register(host):
         return
     theming.register("layout", "advanced", "Advanced",
                      description="Everything, side by side: gallery, viewer, editor and metadata tabs.",
-                     default=True, roles=["admin"])
+                     default=True, roles=["admin"], desktop={"columns": "all"})

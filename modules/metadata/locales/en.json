@@ -71,7 +71,8 @@
         "nothing_to_show": "No namespaces to show. Toggle \"Show unmapped namespaces\".",
         "none_found": "(no XMP found)",
         "read_error": "Failed to read XMP: {error}"
-      }
+      },
+      "nothing_changed": "Nothing changed."
     },
     "date": {
       "no_zone": "No time zone",
@@ -91,7 +92,9 @@
       "pick_field": "Choose at least one field to write.",
       "not_saved": "Date not saved: {error}",
       "error": "error",
-      "set_to": "Date set to {when}"
+      "set_to": "Date set to {when}",
+      "date": "Date",
+      "time": "Time"
     }
   },
   "fields": {

@@ -9,3 +9,7 @@
 - The validation summary chips take the overlay tones of their verdicts (`VERDICT_TONES`, sent with the validate reply) through the theme's `--cim-overlay-<tone>` CSS variables instead of fixed colors, so a theme recolors them without editing the module.
 - Set building, auto-label, the set's rename / delete / clear, Start training, Validate, Snap / Accept and the preset buttons need write on their feature; a reader no longer marks opened images checked.
 - Removed the unused `templates/training.html` and `static/training.js`.
+
+## 1.0.2
+
+- The AI Tooling Trainer link is a declared button (`tab="trainer"`); trainer.js no longer registers it.

@@ -4,6 +4,7 @@ import threading
 
 from flask import request, jsonify
 
+from modules import ui_kit as ui
 from modules.model_broker import NoProviderError
 from . import quality_heuristic, service
 from . import stars as S
@@ -11,14 +12,14 @@ from . import stars as S
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.2.0",
+    "version":     "1.3.0",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
     "requires":    ["metadata"],  # soft-needs an 'iqa' provider; degrades if none
     "after":       ["albums"],    # offers its sort as an album order while albums is on
     "pip":         [],
-    "assets":      ["rating.js", "rating.css"],
+    "assets":      [],
 }
 
 ## @property FEATURE
@@ -91,6 +92,16 @@ def _migrate_legacy(db, log):
     if n:
         log.info(f"rating: folded {n} legacy rating(s) from the files table")
 
+
+
+def star_text(score):
+    """! @brief A rating's tile text: full stars, a half, "|" for an estimate under half a
+    star; None when unrated."""
+    if score is None:
+        return None
+    full = int(float(score))
+    half = float(score) - full >= 0.5
+    return ("\u2605" * full + ("\u00bd" if half else "")) or "|"
 
 def register(host):
     """! @brief Wire the rating module into the app."""
@@ -263,14 +274,22 @@ def register(host):
         als.register_sort("-rating", "rating.ui.sort_desc")
         als.register_sort("rating", "rating.ui.sort_asc")
 
+    def _row(rec):
+        """! @brief A rating record as row fields: rating (your stars), rating_user, rating_iqa
+        (the estimate), effective_rating (yours, else the estimate), and the tile badge's
+        stars in rating_stars_user (yours: amber) or rating_stars_est (the estimate: muted)."""
+        eff, mine = rec["effective"], bool(rec["user"])
+        text = star_text(eff)
+        return {"rating": rec["stars"], "rating_user": rec["user"], "rating_iqa": rec["iqa"],
+                "effective_rating": eff,
+                "rating_stars_user": text if mine else None, "rating_stars_est": None if mine else text}
+
     def _enricher(db, rel_paths):
-        """! @brief rating (your stars), rating_user, rating_iqa (the estimate) and
-        effective_rating (yours, else the estimate) on listing and metadata rows."""
+        """! @brief The rating row fields (_row) on listing and metadata rows."""
         out = {}
         try:
             for rel, rec in svc.get_many(rel_paths).items():
-                out[rel] = {"rating": rec["stars"], "rating_user": rec["user"],
-                            "rating_iqa": rec["iqa"], "effective_rating": rec["effective"]}
+                out[rel] = _row(rec)
         except Exception as e:
             host.logger.error(f"rating enricher: {e}")
         return out
@@ -363,16 +382,19 @@ def register(host):
             S.clamp(body.get("stars"))
         except (TypeError, ValueError):
             return jsonify({"success": False, "error": tr("msg.bad_stars")})
-        res = svc.set(core.rel(fp), body.get("stars"))
+        rel = core.rel(fp)
+        res = svc.set(rel, body.get("stars"))
         if not res.get("success"):
             return jsonify({"success": False, "error": res.get("error")})
-        return jsonify({"success": True, "stars": res["stars"]})
+        rec = svc.get_many([rel]).get(rel)
+        # tiles: the file's tile shows the new stars at once (ui_kit reply)
+        return jsonify({"success": True, "stars": res["stars"], "tiles": {rel: _row(rec)} if rec else {}})
 
     def iqa_scan():
         body = request.json or {}
         folder = (body.get("folder") or "").strip()
         force = bool(body.get("force"))
-        filenames = body.get("filenames") or []
+        filenames = body.get("filenames") or ([body["filename"]] if body.get("filename") else [])
         db = host.db()
         try:
             detect = host.request_model("iqa")
@@ -431,7 +453,10 @@ def register(host):
             host.set_status(f"[IQA] {i+1}/{total} scored...")
         db.commit()
         host.set_status(f"IQA scan complete - scored {scored} image(s).")
-        return jsonify({"success": True, "scored": scored, "total": total})
+        # a few files (Rate on the open one): their tiles show the new stars (ui_kit reply)
+        tiles = {rel: _row(rec) for rel, rec in svc.get_many(filenames).items()} if total <= 50 else {}
+        return jsonify({"success": True, "scored": scored, "total": total, "tiles": tiles,
+                        "message": core.t("rating.ui.scored", None, scored=scored, total=total)})
 
     def quality_sweep():
         """! @brief Score image quality with the picked IQA model and flag junk for
@@ -506,6 +531,43 @@ def register(host):
                    endpoint="rating_iqa_set")   # the old name, kept for scripts
     host.add_route("/api/iqa_scan", iqa_scan, methods=["POST"], feature="ai.iqa", level="write")
 
-    for name in MANIFEST["assets"]:
-        host.add_asset(name)
+    # -- Rate selected / Rate library, the stars of the open file and of every tile: declared,
+    #    so the page and the desktop app draw the same (no script of the module's own) -------
+    T = lambda k, **p: core.t("rating.ui." + k, None, **p)
+
+    def stars_strip():
+        """! @brief QUALITY: the open file's stars (yours, else the estimate) as buttons that
+        set them (keys 1-5), Clear, and Rate (score it now)."""
+        fn = request.args.get("filename") or ""
+        fp = host.safe_path(host.media_dir, fn)
+        if not fp or not os.path.exists(fp):
+            return {"view": {"hidden": True}}
+        rec = svc.get_many([core.rel(fp)]).get(core.rel(fp)) or {}
+        score = rec.get("effective")
+        acts = []
+        if host.can(FEATURE, "write"):
+            for i in range(1, 6):
+                on = score is not None and score >= i - 0.001
+                acts.append(ui.row_action("\u2605" if on else "\u2606", url="/api/rating/set", body={"stars": i},
+                                          key=str(i), title=T("stars" if i > 1 else "star", n=i),
+                                          variant="warn" if on else "neutral"))
+            acts.append(ui.row_action(T("clear"), url="/api/rating/set", body={"stars": None}, title=T("clear_tip")))
+        if host.can("ai.iqa", "write"):
+            acts.append(ui.row_action("\u2605 " + T("rate"), url="/api/iqa_scan", body={"force": True},
+                                      variant="ok", title=T("rate_tip")))
+        lines = [T("quality").upper(), "{}/5".format(score) if score is not None else "unscored"]
+        if rec.get("user"):
+            lines.append(T("manual"))
+        return {"view": {"lines": lines, "actions": acts}}
+    host.add_panel("rating_stars", T("quality"), place="area:ai_tools", feature=FEATURE,
+                   blocks=[ui.status(stars_strip)])
+    # the tile badge: your stars amber, the estimate muted ("|" an estimate below half a star)
+    host.add_tile_badge("rating_stars_user", "{value}", title=T("yours_badge"), tone="warn", feature=FEATURE)
+    host.add_tile_badge("rating_stars_est", "{value}", title=T("estimated_badge"), tone="muted", feature=FEATURE)
+    host.add_button("gallery_bulk", "rate_selected", "\u2605 " + T("rate_selected"), url="/api/iqa_scan",
+                    needs="selection", feature="ai.iqa", variant="ok", busy=T("rating"),
+                    title=T("rate_selected_tip"), on_done="reload")
+    host.add_button("review_actions", "rate_library", T("rate_library"), url="/api/iqa_scan", needs=None,
+                    feature="ai.iqa", variant="ok", busy=T("rating"), title=T("rate_library_tip"),
+                    on_done="reload")
     host.logger.info("rating module: service, feature, ratings table, search and iqa endpoints registered")

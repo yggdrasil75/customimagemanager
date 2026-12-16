@@ -18,3 +18,8 @@
 - The declared field `masks` (`cim:Masks`, JSON): masks with no region to hold them, written by segmentation while the boxes module is off and adopted into regions by boxes.
 - The description feature actions' access errors and the album salvage error no longer fail with a NameError.
 - Removed the unused `static/metadata_tabs.js` (the EXIF / IPTC / XMP tabs are registered with `register_controls_pane`).
+
+## 0.9.3
+
+- The EXIF, IPTC and XMP tabs are declared panels (editors.py), so the desktop app has them too (it only offered the web app before). EXIF edits writable tags in the kind their type asks for (enums as dropdowns, dates with the core date-time picker) and Save writes only what changed; camera-recorded tags show read-only in place. exif_editor / iptc_editor / xmp_editor (.js, .css, templates) are no longer loaded.
+- Date taken is declared for both front ends (the row under the description and its editor, with the core date and time pickers); metadata_dates.js is no longer loaded.

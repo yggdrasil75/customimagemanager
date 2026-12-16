@@ -42,7 +42,7 @@ function _fmtBytes(n) {
 // read-only), shown only when the open book has any.
 let _bookFmtAvailable = false;
 // the Book / Format controls tabs and the Books left tab are declared in module.py
-registerMediaMode({ id: 'book', centreId: 'book_reader', controlsTab: 'book',
+registerMediaMode({ id: 'book', centreId: 'book_reader',
                     tabs: () => _bookFmtAvailable ? ['book_fmt'] : [] });
 
 /* ==========================================================================

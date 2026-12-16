@@ -67,6 +67,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from flask import request, jsonify
 
+from modules import ui_kit as ui
+
 from optional_deps import optional_import
 
 pyexiv2, _HAVE_EXIV = optional_import("pyexiv2", quiet=True)
@@ -74,7 +76,7 @@ pyexiv2, _HAVE_EXIV = optional_import("pyexiv2", quiet=True)
 MANIFEST = {
     "id":          "metasrc",
     "name":        "Metadata sources",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Look up photo / music / book metadata from external sources "
                    "(Open Library, MusicBrainz, Danbooru, ...). Source modules "
                    "register into this one.",
@@ -470,14 +472,18 @@ def register(host):
         return jsonify({"success": True, "sources": listing})
 
     def api_search():
-        d = request.get_json(force=True, silent=True) or {}
+        out, status = _search(request.get_json(force=True, silent=True) or {})
+        return jsonify(out), status
+
+    def _search(d):
+        """! @brief api_search on a body -> (reply dict, HTTP status) (the Lookup dialog runs it too)."""
         kind, rel = d.get("kind"), d.get("rel_path") or ""
         if kind not in KINDS:
-            return jsonify({"success": False, "error": "bad kind"}), 400
+            return {"success": False, "error": "bad kind"}, 400
         try:
             query = _query(kind, rel, d.get("q"))
         except Exception as e:
-            return jsonify({"success": False, "error": core.t("metasrc.ui.read_failed", None, error=e)}), 400
+            return {"success": False, "error": core.t("metasrc.ui.read_failed", None, error=e)}, 400
         srcs = [s for s in reg.for_kind(kind) if reg.available(s)
                 and (not d.get("source") or s["id"] == d["source"])]
         def _one(s):
@@ -498,8 +504,8 @@ def register(host):
                     errors.append(err)
         for c in cands:      # the workers have no request: label them here
             c["source_label"] = _source_label(c.get("source"), c.get("source_label"))
-        return jsonify({"success": True, "query": query["q"], "current": query["current"],
-                        "candidates": cands, "errors": errors})
+        return {"success": True, "query": query["q"], "current": query["current"],
+                "candidates": cands, "errors": errors}, 200
 
     def api_apply():
         d = request.get_json(force=True, silent=True) or {}
@@ -522,7 +528,7 @@ def register(host):
             ok, err = _write(kind, rel, to_write)
             if not ok:
                 return jsonify({"success": False, "error": err or "write failed"}), 500
-        out = {"success": True, "written": to_write}
+        out = {"success": True, "written": to_write, "refile": True}
         try:
             res = apply_tags(tagger, rel, tags)
         except PermissionError as e:              # FeatureDenied / the file's policies
@@ -535,7 +541,62 @@ def register(host):
                 log.warning(f"metasrc: tags for {rel}: {res.get('error')}")
         core.audit("metasrc_apply", f"kind={kind} file={rel!r} source={d.get('source')!r} "
                                     f"fields={sorted(to_write)}")
+        out["message"] = out.get("tags_error") or (core.t("metasrc.ui.applied", None, fields=", ".join(sorted(to_write)),
+                                                          source=src["label"] if src else "")
+                                                   if to_write else core.t("metasrc.ui.nothing", None))
         return jsonify(out)
+
+    # -- Lookup for the open picture: the button for every front end, the desktop's dialog
+    #    (the page's dialog and the book and music panes' Lookups are metasrc.js's) -----------
+    T = lambda k, **p: core.t("metasrc.ui." + k, None, **p)
+
+    def lookup_view():
+        srcs = [s for s in reg.listing().get("photo", [])]
+        opts = [["", T("all_sources")]] + [[s["id"], _source_label(s["id"], s["label"]) +
+                                            ("" if s.get("available") else T("not_configured"))] for s in srcs]
+        lines = [request.args.get("filename") or T("open_first")]
+        if not any(s.get("available") for s in srcs):
+            lines.append(T("no_sources"))
+        return {"view": {"lines": lines, "options": {"sources": opts},
+                         "disabled": [] if any(s.get("available") for s in srcs) else ["search"]}}
+
+    def preview(f):
+        parts = []
+        for k, v in (f or {}).items():
+            if v in (None, "", []):
+                continue
+            v = ", ".join(map(str, v[:12])) if isinstance(v, list) else v
+            parts.append(f"{k}: {v}")
+        return " | ".join(parts)[:400]
+
+    def lookup_search(body):
+        rel = (body or {}).get("filename") or ""
+        out, _status = _search({"kind": "photo", "rel_path": rel, "q": body.get("q"), "source": body.get("source")})
+        if not out.get("success"):
+            return out
+        items = [{"title": c.get("title") or "", "badge": c.get("source_label"), "image": c.get("thumb"),
+                  "lines": [x for x in (c.get("subtitle"), preview(c.get("fields"))) if x],
+                  "actions": [ui.row_action(T("use"), url="/api/metasrc/apply", variant="ok",
+                                            body={"kind": "photo", "rel_path": rel, "source": c.get("source"),
+                                                  "id": c.get("id"), "fields": c.get("fields"),
+                                                  "overwrite": bool(body.get("overwrite"))})]}
+                 for c in out["candidates"]]
+        view = {"items": items, "list": [{"text": e, "tone": "warn"} for e in out.get("errors") or []]}
+        if not items:
+            view["note"] = T("no_matches")
+        return {"success": True, "form": {"id": "search", "values": {"q": out.get("query") or ""}, "result": view}}
+    # the desktop app's Lookup dialog (the page opens its own: metasrc.js)
+    host.add_panel("metasrc_lookup", T("title"), place="dialog", feature="metasrc", web=False, blocks=[
+        ui.status(lookup_view, id="file"),
+        ui.form("search", [ui.field("q", T("search"), placeholder=T("search_ph")),
+                           ui.field("source", "", "select", options_from="sources", default=""),
+                           ui.field("overwrite", T("overwrite"), "toggle", help=T("overwrite_title"))],
+                actions=[ui.action("search", T("search"), run=lookup_search, level="read", variant="primary",
+                                   busy=T("searching"))]),
+    ])
+    host.add_button("description_tools", "metasrc_lookup", "\U0001F50E " + T("lookup"), needs="file",
+                    feature="metasrc", level="read", variant="neutral", title=T("photo_title"),
+                    web_call="metasrcOpen('photo')", desktop="metasrc_lookup")
 
     host.add_route("/api/metasrc/sources", api_sources, feature="metasrc")
     host.add_route("/api/metasrc/search", api_search, methods=["POST"], feature="metasrc")

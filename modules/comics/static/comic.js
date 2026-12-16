@@ -284,15 +284,11 @@ document.addEventListener('keydown', e => {
       // Archives are also books: their Book tab (books module) rides along.
       // Folder comics are pages in the library: the image tabs edit the page
       // showing in the reader (showComicPage loads it with keepCentre).
-      registerMediaMode({ id: 'comic', centreId: 'comic_pane', controlsTab: 'comic',
+      registerMediaMode({ id: 'comic', centreId: 'comic_pane',
                           tabs: () => comicState.kind === 'archive' && window.booksShowFor ? ['book']
                               : comicState.kind === 'folder' ? ['main', 'exif', 'iptc', 'xmp'] : [] });
     if (window.registerControlsTab) registerControlsTab({ id: 'comic', onShow: comicRenderEditor });   // the tab itself: module.py
     document.getElementById('comic_show_empty')?.addEventListener('change', comicRenderEditor);
-    if (window.registerControlButton)
-      registerControlButton('gallery_tools', {label: _comT('make_comic'), onclick: 'makeComic()', id: 'btn_make_comic',
-        feature: 'comics.make', variant: 'secondary', title: _comT('make_comic_title'),
-        attrs: {'data-write-gate': 'comics.make'}});
   }
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', init);
   else init();

@@ -60,6 +60,8 @@ SIGNED_IN_ROUTES = {
     "/api/metadata/fields/write": "checks each key's feature in the view",
     "/api/module_assets": "the module scripts the page loads",
     "/api/module_ui": "the declared UI, filtered to what the caller may use",
+    "/api/desktop_code": "the enabled modules' desktop code: the same files as their served "
+                         "static/*.js counterparts, nothing private (the desktop app decides whether to run it)",
     "/api/modules": "module list; settings tabs and fields only of tabs the caller may read",
     "/api/sections": "the library sections (page tabs, upload.py --dest)",
     "/api/state": "page bootstrap, no secrets",
@@ -365,9 +367,9 @@ def test_gated_search_token_passes_on_or_matches_nothing():
 ## @brief (script, route feature) pairs whose write controls are not behind a write gate of
 ## that feature in the script itself, and why that is safe.
 _SETTINGS_PANE = "drawn in its Settings pane, which carries data-write-gate and is re-gated on every change (tiers.js)"
+_DECLARED = "opened only by its declared button (module.py), which a reader is never sent"
 SCRIPT_WRITE_GATE_EXEMPT = {
     ("modules/encoding/static/media_settings.js", "settings.media"): _SETTINGS_PANE,
-    ("modules/integrity/static/integrity.js", "settings.integrity"): _SETTINGS_PANE,
     ("modules/library_pipeline/static/library_pipeline.js", "settings.pipeline"): _SETTINGS_PANE,
     ("modules/pipeline/static/pipelines.js", "settings.pipeline"): _SETTINGS_PANE,
     ("modules/pipeline_graph/static/pipeline_graph.js", "settings.pipeline"): _SETTINGS_PANE,
@@ -377,6 +379,11 @@ SCRIPT_WRITE_GATE_EXEMPT = {
     ("modules/ownership/static/ownership.js", "data.upload"): "adds the scope to the core uploader's own posts; "
                                                               "draws no upload control",
     ("modules/vlm/static/book_tools.js", "ai.llm"): "registerBookTool (books.js) write-gates every tool on its feature",
+    # the buttons that open these are declared in Python now (host.add_button): the server
+    # leaves them out of a reader's /api/module_ui (test_declared_write_buttons_reach_writers_only)
+    ("modules/meta_editor/static/meta_editor.js", "annot.meta"): _DECLARED,
+    ("modules/comics/static/comic.js", "comics.make"): _DECLARED,
+    ("modules/reorganize/static/reorganize.js", "reorganize"): _DECLARED,
 }
 
 _JS_STR = r"""(['"`])((?:\\.|(?!\1).)*)\1"""
@@ -441,10 +448,12 @@ def test_module_scripts_gate_their_write_controls(app):
     answer 403. Exemptions are listed above with the reason."""
     routes = _write_routes(app)
     bad = []
+    # the scripts the page loads (a file no module loads any more is not on the page)
+    served = {os.path.normcase(os.path.abspath(a["path"])) for a in app._module_assets_list()}
     for path in sorted(glob.glob(os.path.join(ROOT, "modules", "*", "static", "*.js"))):
         rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
         mod = rel.split("/")[1]
-        if not _loaded(app, mod):
+        if not _loaded(app, mod) or os.path.normcase(os.path.abspath(path)) not in served:
             continue
         src = open(path, encoding="utf-8").read()
         gates = _script_write_gates(src)
@@ -489,3 +498,45 @@ def test_core_write_buttons_are_write_gated():
         for call, feature in buttons:
             tag = re.search(r"<button[^>]*onclick=\"%s\"[^>]*>" % re.escape(call), src)
             assert tag and f'data-write-gate="{feature}"' in tag.group(0), (name, call)
+
+def test_declared_write_buttons_reach_writers_only(app, client):
+    """! @brief The buttons that moved from module scripts to declarations (pose, rating,
+    stacks, meta_editor, Smart Tag) are gated by the server: a reader's /api/module_ui
+    has none of the ones that write, so neither front end draws a button that answers 403
+    (the page's data-write-gate did this when the scripts drew them)."""
+    want = {"pose": ("ai.pose", {"pose", "pose_bulk"}), "rating": ("ai.iqa", {"rate_selected", "rate_library"}),
+            "stacks": ("stacks", {"stack_selected", "stacks_rescan"}),
+            "meta_editor": ("annot.meta", {"rotate_left", "rotate_sel_right"}),
+            "pipeline": ("ai.smarttag", {"smart_tag", "smart_tag_bulk"})}
+    checked = 0
+    for mod, (feature, ids) in want.items():
+        if not _loaded(app, mod):
+            continue
+        checked += 1
+        for level, present in (("read", False), ("write", True)):
+            with signed_in_as(app, _user({feature: level})):
+                got = {b["id"] for b in client.get("/api/module_ui").get_json()["buttons"]
+                       if b.get("module_id") == mod}
+            assert (ids <= got) is present and (not (ids & got)) is (not present), (mod, level, got)
+    if not checked:
+        pytest.skip("none of the modules is loaded")
+
+
+def test_settings_fields_say_whether_the_requester_may_change_them(app, client):
+    """A reader of a Settings tab sees its fields disabled on both front ends: /api/modules
+    marks each field `editable` for the requester (the save of it is refused anyway)."""
+    from cimtest import signed_in_as
+    from desktop import schema
+    key = "reorganize_dry_run_default"
+    if not any(f["key"] == key for f in client.get("/api/modules").get_json()["settings_fields"]):
+        pytest.skip("reorganize module off")
+    field = lambda: next(f for f in client.get("/api/modules").get_json()["settings_fields"] if f["key"] == key)
+    assert field()["editable"] is True, "an admin"
+    reader = {"id": 94, "username": "settings_reader", "is_admin": False,
+              "features": {"settings.reorganize": 1, "reorganize": 1}}
+    with signed_in_as(app, reader):
+        f = field()
+        assert f["editable"] is False
+        assert schema.field_spec(f)["editable"] is False, "the desktop draws it disabled"
+        r = client.post("/api/update_settings", json={key: not f["value"]})
+        assert r.status_code == 403 and key in r.get_json()["denied"], "and its save is refused"

@@ -6,3 +6,7 @@
 - Load order: loads after boxes when enabled (none of them is required).
 - The skeleton is drawn by the core image overlay (the `pose` provider, gated on `ai.pose`): limbs as segments, keypoints as dots faded by their visibility, in theme tones; the desktop app draws it too. The viewers' Skeleton layer toggle replaces the module's own checkbox, and pose.js no longer draws on the canvas.
 - Pose, Remove skeleton and the bulk Pose button need write on `ai.pose` (Remove named the unregistered `ai.pose_remove`).
+
+## 1.1.0
+
+- Pose, Pose selected and Remove pose are declared buttons (Remove only while the file has a skeleton: `when="pose"`); the reply shows the pose layer again on every front end. pose.js is no longer loaded.

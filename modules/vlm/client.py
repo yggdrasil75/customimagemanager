@@ -9,6 +9,7 @@ import base64
 import contextlib
 import json
 import random
+import re
 import threading
 import time
 
@@ -212,14 +213,56 @@ def verify_configured():
     return bool(chat_url(endpoint) and model)
 
 
-def request(messages, tools=None, tool_choice=None, timeout=600, endpoint=None, *,
-            tier="main", max_tokens=1000, extra=None, full=False):
+## @brief Default output budget: a thinking model (Qwen3, QwQ, DeepSeek-R1...) reasons for
+## a few hundred to ~32k tokens before it answers, and all of it counts.
+DEFAULT_MAX_TOKENS = 1024
+THINKING_MODES = ("auto", "on", "off")
+_THINK_BLOCK = re.compile(r"<(think|thinking|reasoning)>.*?(?:</\1>|$)", re.S | re.I)
+_THINK_CLOSE = re.compile(r"</(?:think|thinking|reasoning)>", re.I)
+## @brief Phrases of a 4xx that is about the output budget (vLLM / OpenAI refuse a
+## max_tokens over the context or the model's own cap).
+_BUDGET_ERR = re.compile(r"max_tokens|max_completion_tokens|context length|maximum context|"
+                         r"too large|n_predict", re.I)
+
+
+def max_tokens_setting():
+    """! @brief oai_max_tokens: the output budget per call (0 = leave it to the server)."""
+    return max(0, _int(_cfg().get("oai_max_tokens", DEFAULT_MAX_TOKENS), DEFAULT_MAX_TOKENS))
+
+
+def thinking_extra(mode=None):
+    """! @brief The payload keys for oai_thinking: "on"/"off" switch the chat template's
+    enable_thinking (Qwen3 and the other hybrid models; llama.cpp, vLLM, SGLang and
+    koboldcpp --jinja pass chat_template_kwargs to the template), "auto" sends nothing."""
+    mode = mode or _cfg().get("oai_thinking", "auto")
+    if mode not in ("on", "off"):
+        return {}
+    return {"chat_template_kwargs": {"enable_thinking": mode == "on"}}
+
+
+def strip_thinking(text):
+    """! @brief The answer without the model's reasoning: <think>...</think> blocks go,
+    and so does everything before a lone </think> (the template opened the block in
+    the prompt, so the reply starts inside it). An unclosed block is all reasoning."""
+    text = str(text or "")
+    close = list(_THINK_CLOSE.finditer(text))
+    if close and not re.search(r"<(think|thinking|reasoning)>", text[:close[0].start()], re.I):
+        text = text[close[0].end():]
+    return _THINK_BLOCK.sub("", text).strip()
+
+
+def request(messages, tools=None, tool_choice=None, timeout=3600, endpoint=None, *,
+            tier="main", max_tokens=None, extra=None, full=False):
     """! @brief Low-level OpenAI-compatible chat call. Returns the message dict or raises.
     `endpoint` overrides the configured one (used to spread load across several
     model instances during a parallel pipeline run). `tier` picks the answering
-    ("main") or the confirming ("verify") model. `extra` is merged into the
-    payload; `full=True` returns the whole choice (message, finish_reason,
-    logprobs) instead of the message."""
+    ("main") or the confirming ("verify") model. `max_tokens` defaults to the
+    oai_max_tokens setting (0 = not sent); a server that refuses the budget
+    (over its context or the model's cap) is asked again without it. The
+    oai_thinking switch is added, then `extra` is merged into the payload.
+    `full=True` returns the whole choice (message, finish_reason, logprobs)
+    instead of the message. The message's content never holds <think> blocks:
+    they move to reasoning_content when the server left them in."""
     t_endpoint, model, key, limit = _tier(tier)
     endpoint = chat_url(endpoint or t_endpoint)
     if not endpoint or not model:
@@ -227,15 +270,36 @@ def request(messages, tools=None, tool_choice=None, timeout=600, endpoint=None, 
     hdrs = {"Content-Type": "application/json"}
     if key:
         hdrs["Authorization"] = f"Bearer {key}"
-    payload = {"model": model, "max_tokens": max_tokens, "messages": messages}
+    if max_tokens is None:
+        max_tokens = max_tokens_setting()
+    payload = {"model": model, "messages": messages}
+    if max_tokens:
+        payload["max_tokens"] = int(max_tokens)
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice
+    payload.update(thinking_extra())
     if extra:
         payload.update(extra)
-    r = _post(endpoint, headers=hdrs, json=payload, timeout=timeout,
-              gate=v1_base(endpoint) + "|" + model, limit=limit)
+    gate = v1_base(endpoint) + "|" + model
+    try:
+        r = _post(endpoint, headers=hdrs, json=payload, timeout=timeout, gate=gate, limit=limit)
+    except requests.HTTPError as e:
+        resp = e.response
+        body = (resp.text or "") if resp is not None else ""
+        if "max_tokens" not in payload or resp is None or resp.status_code not in (400, 413, 422) \
+                or not _BUDGET_ERR.search(body):
+            raise
+        _log("server refused max_tokens=%s, asking again without it: %s" % (payload["max_tokens"], body[:200]))
+        payload.pop("max_tokens")
+        r = _post(endpoint, headers=hdrs, json=payload, timeout=timeout, gate=gate, limit=limit)
     choice = r.json()["choices"][0]
+    msg = choice.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, str) and re.search(r"</?(think|thinking|reasoning)>", content, re.I):
+        msg.setdefault("reasoning_content", content)
+        msg["content"] = strip_thinking(content)
+        choice["message"] = msg
     return choice if full else choice["message"]
 
 BOX_TOOL = [{"type": "function", "function": {
@@ -310,6 +374,34 @@ def tag_max_words():
         return 2
 
 
+def tag_namespaces():
+    """! @brief The tagging module's namespaces (what a "ns:" prefix may name), or None
+    while tagging is off (then any one-word prefix counts)."""
+    tg = HOST.get_service("tagging") if HOST is not None and hasattr(HOST, "get_service") else None
+    try:
+        return list(tg.namespaces()) if tg is not None else None
+    except Exception:
+        return None
+
+
+## @brief Namespaces the model is not invited to fill: "general" is the default, and naming
+## the people in a picture is left to the user (faces, people module).
+_HINT_SKIP = {"general", "people"}
+
+
+def tag_hint():
+    """! @brief The line added to a tag prompt so the model knows tags may be hierarchical
+    (vlm_tag_hierarchy; only while the tagging module is on)."""
+    if not (HOST.config if HOST else {}).get("vlm_tag_hierarchy", True):
+        return ""
+    ns = [n for n in (tag_namespaces() or []) if str(n).casefold() not in _HINT_SKIP]
+    if not ns:
+        return ""
+    return ("\n\nTags may carry a namespace and levels: prefix a tag with its namespace when one fits "
+            "(character:garfield, copyright:garfield, location:usa|ohio; \"|\" separates levels, "
+            "broadest first). Namespaces: " + ", ".join(ns) + ". Leave other tags without a prefix.")
+
+
 def tag_style(prompt=""):
     """! @brief "booru" or "plain" for a tag prompt (vlm_tag_style; "auto" = booru
     when the prompt asks for booru tags)."""
@@ -342,7 +434,7 @@ def parse(want, msg, choices=None, prompt=""):
         else:
             if style == "booru" and max_words:
                 max_words = max(max_words, keywords.BOORU_MAX_WORDS)
-            tags, _ = keywords.clean(raw, max_words=max_words, style=style)
+            tags, _ = keywords.clean(raw, max_words=max_words, style=style, namespaces=tag_namespaces())
         if text and not tags:
             flags.append("empty")
         if any(len(t.split()) > 6 for t in raw):
@@ -419,7 +511,7 @@ def _is_ok(text):
     return t == "OK" or t == "OKAY"
 
 
-def verify(prompt, url, want, choices, draft, flags=None, timeout=600):
+def verify(prompt, url, want, choices, draft, flags=None, timeout=3600):
     """! @brief Ask the confirming model about a draft answer. It replies OK (a few
     tokens: the draft stands) or the corrected answer, parsed like the draft.
     Any failure keeps the draft, so a down verify server never fails a run."""
@@ -472,6 +564,8 @@ def call(prompt, image_bgr, want="text", choices=None, endpoint=None, verify_mod
     probability under it), the confirming model checks the answer and replies
     OK or a correction. The image is encoded once and sent first both times."""
     url = encode_image(image_bgr) if image_bgr is not None else None
+    if want == "tags":
+        prompt = (prompt or "") + tag_hint()
     messages = _messages(prompt, url)
     cfg = _cfg()
     mode = verify_mode if verify_mode in VERIFY_MODES else cfg.get("oai_verify_mode", "off")

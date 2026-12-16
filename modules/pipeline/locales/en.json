@@ -141,7 +141,8 @@
       "add_node": "+ node",
       "no_nodes": "No nodes yet - add one, or switch to JSON view.",
       "visual": "Visual editor"
-    }
+    },
+    "bulk_confirm_sel": "Run the Smart Tag pipeline on the selected images? This makes many AI calls and can take a while."
   },
   "msg": {
     "llm_not_configured": "LLM not configured.",

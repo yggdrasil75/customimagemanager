@@ -119,9 +119,17 @@
   /** @brief One settings widget. save(key, value) receives every change (module
    *  settings and User settings both buffer it for the modal's Save).
    *  compact = inline label + small input on one line, help as a tooltip.
-   *  Kinds: text | number | toggle | select | combo | textarea | rows.
+   *  Kinds: text | number | toggle | select | combo | textarea | json | date | time | datetime | rows.
    */
+  /** @brief A settings field's widget; a field the server marks not editable for the
+   *  requester (a reader of the tab: /api/modules `editable`) is drawn disabled. */
   function fieldEl(f, save, compact) {
+    const el = buildField(f, save, compact);
+    if (f.editable === false)
+      el.querySelectorAll("input, select, textarea, button").forEach(x => { x.disabled = true; });
+    return el;
+  }
+  function buildField(f, save, compact) {
     save = save || saveSetting;
     const wrap = document.createElement(compact ? "label" : (f.kind === "rows" ? "div" : "label"));
     wrap.className = compact ? "settings-compact-field" : "block text-xs text-gray-300";
@@ -195,6 +203,29 @@
     } else if (f.kind === "toggle") {
       input = document.createElement("input");
       input.type = "checkbox"; input.checked = !!f.value;
+    } else if (f.kind === "json") {
+      // a structured value as JSON text: saved once it parses, an error line until then
+      input = document.createElement("textarea");
+      input.rows = 10;
+      input.className = "w-full bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs font-mono";
+      input.value = JSON.stringify(f.value == null ? {} : f.value, null, 2);
+      const err = document.createElement("div");
+      err.className = "text-[10px] text-red-400 mt-1 hidden";
+      const parse = () => {
+        try { const v = JSON.parse(input.value.trim() || "{}"); err.classList.add("hidden"); save(f.key, v); }
+        catch (e) { err.textContent = _t("settings.invalid_json", { error: e.message }); err.classList.remove("hidden"); }
+      };
+      let timer = null;
+      input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(parse, 600); });
+      input.addEventListener("change", parse);
+      wrap.appendChild(input);
+      wrap.appendChild(err);
+      if (f.help && !compact) {
+        const h = document.createElement("div");
+        h.className = "text-[10px] text-gray-500 mt-1"; h.textContent = f.help;
+        wrap.appendChild(h);
+      }
+      return wrap;
     } else if (f.kind === "textarea") {
       input = document.createElement("textarea");
       input.rows = 4;
@@ -209,7 +240,9 @@
       }
     } else {
       input = document.createElement("input");
-      input.type = f.kind === "number" ? "number" : "text";
+      // date / time / datetime: the browser's pickers, values "YYYY-MM-DD" / "HH:MM:SS"
+      input.type = { number: "number", date: "date", time: "time", datetime: "datetime-local" }[f.kind] || "text";
+      if (f.kind === "time" || f.kind === "datetime") input.step = "1";
       input.className = "w-full bg-gray-900 border border-gray-700 rounded px-2 py-1";
       input.value = f.value == null ? "" : f.value;
     }
@@ -249,11 +282,18 @@
         const row = document.createElement("div");
         row.className = "grid gap-2 items-center mb-1.5 settings-row"; row.style.cssText = grid;
         for (const c of cols) {
-          const inp = document.createElement("input");
+          // a column with options is a dropdown ([[value, label]]), the others text
+          const inp = document.createElement(c.options ? "select" : "input");
           inp.className = "bg-gray-900 text-white text-xs p-1 rounded border border-gray-600";
-          inp.value = r[c.key] ?? ""; inp.placeholder = c.placeholder || "";
+          if (c.options) {
+            for (const [v, l] of c.options) {
+              const o = document.createElement("option"); o.value = v; o.textContent = l; inp.appendChild(o);
+            }
+            if (r[c.key] == null || r[c.key] === "") r[c.key] = c.options.length ? c.options[0][0] : "";
+          } else inp.placeholder = c.placeholder || "";
+          inp.value = r[c.key] ?? "";
           inp.dataset.col = c.key;
-          inp.addEventListener("input", () => { r[c.key] = inp.value; emit(); });
+          inp.addEventListener(c.options ? "change" : "input", () => { r[c.key] = inp.value; emit(); });
           row.appendChild(inp);
         }
         const del = document.createElement("button");

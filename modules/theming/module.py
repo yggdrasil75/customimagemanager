@@ -50,6 +50,44 @@ _SHADES = (50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950)
 _RAMP_ROLES = ("accent", "accent2", "accent3", "danger", "ok", "warn")
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+## @brief What a layout may tell the desktop app (theming.register(..., desktop=)): the window
+# has no stylesheet to key off body[data-layout], so a layout says as data what its CSS and
+# script do on the page. Every key is optional; a layout without it is the full window.
+#   columns     "all" (gallery | viewer | controls side by side) or "gallery" (the gallery
+#               fills the window; a file opens over it, with Back and Meta)
+#   left_tabs   the left tab ids shown ("gallery", "review", a module's), None for every tab
+#   hide        parts left out: search_box, folder, upload, bulk_bar, view_switch, region_toggles,
+#               review, more
+#   meta        what Meta shows in "gallery" columns: "controls" (every controls tab) or
+#               "editor" (the Editor tab only)
+#   scale       the font size factor (1.0 .. 1.5)
+DESKTOP_KEYS = {"columns": ("all", "gallery"), "meta": ("controls", "editor")}
+DESKTOP_HIDE = {"search_box", "folder", "upload", "bulk_bar", "view_switch", "region_toggles",
+                "review", "more"}
+
+
+def check_desktop(spec):
+    """! @brief A layout's desktop spec checked (see DESKTOP_KEYS / DESKTOP_HIDE).
+    @throws ValueError for an unknown key or value."""
+    out = {}
+    for k, v in (spec or {}).items():
+        if k in DESKTOP_KEYS:
+            if v not in DESKTOP_KEYS[k]:
+                raise ValueError(f"layout desktop {k!r}: one of {DESKTOP_KEYS[k]}")
+            out[k] = v
+        elif k == "left_tabs":
+            out[k] = None if v is None else [str(x) for x in v]
+        elif k == "hide":
+            bad = set(v or ()) - DESKTOP_HIDE
+            if bad:
+                raise ValueError(f"layout desktop hide: unknown {sorted(bad)} (of {sorted(DESKTOP_HIDE)})")
+            out[k] = sorted(set(v or ()))
+        elif k == "scale":
+            out[k] = max(1.0, min(1.5, float(v)))
+        else:
+            raise ValueError(f"layout desktop: unknown key {k!r}")
+    return out
+
 
 def _check_ramps(ramps):
     """! @brief {role: [11 hex colours]} checked (roles of the contract, #rrggbb)."""
@@ -71,7 +109,8 @@ class ThemeRegistry:
         self._host = host
         self._themes = {k: {} for k in KINDS}  # kind -> id -> spec
 
-    def register(self, kind, theme_id, label, *, description="", default=False, roles=(), ramps=None):
+    def register(self, kind, theme_id, label, *, description="", default=False, roles=(), ramps=None,
+                 desktop=None):
         """! @brief Register a theme.
         @param kind      "layout" or "palette".
         @param theme_id  the body attribute value (lowercase letters, digits, _ -).
@@ -82,6 +121,9 @@ class ThemeRegistry:
                          The core makes the page's CSS from them (dark ramps, and the light
                          scheme's inverted ones) and gives them to every front end in
                          /api/theme; the palette module ships no stylesheet.
+        @param desktop   a layout's counterpart for the desktop app, as data (DESKTOP_KEYS):
+                         what its stylesheet and script do on the page, the window does from
+                         this. A palette needs none: its ramps colour the window too.
         """
         if kind not in KINDS:
             raise ValueError(f"theme kind must be one of {KINDS}")
@@ -92,6 +134,10 @@ class ThemeRegistry:
             if kind != "palette":
                 raise ValueError("only a palette has ramps")
             ramps = _check_ramps(ramps)
+        if desktop is not None:
+            if kind != "layout":
+                raise ValueError("only a layout has a desktop spec")
+            desktop = check_desktop(desktop)
         self._themes[kind][theme_id] = {
             "id": theme_id, "label": label or theme_id, "description": description or "",
             "default": bool(default), "roles": [str(r) for r in roles or ()],
@@ -99,6 +145,8 @@ class ThemeRegistry:
         }
         if ramps:
             self._themes[kind][theme_id]["ramps"] = ramps
+        if desktop is not None:
+            self._themes[kind][theme_id]["desktop"] = desktop
         return theme_id
 
     def palette_css(self):

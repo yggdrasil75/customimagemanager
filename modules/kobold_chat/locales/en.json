@@ -10,6 +10,27 @@
     },
     "kobold_chat_prompt": {
       "label": "Extra instructions"
+    },
+    "kobold_chat_upstream": {
+      "label": "Model server",
+      "help": "Blank = the Kobold tab's server while it runs, else the AI endpoint's server. Or a URL: http://host:5001 (koboldcpp), http://host:8080 (llama-server)."
+    },
+    "kobold_chat_key": {
+      "label": "Model server API key",
+      "help": "Only for the URL above (the AI endpoint's own key is used for it)."
+    },
+    "kobold_chat_max_tokens": {
+      "label": "Minimum response tokens",
+      "help": "A page asking for fewer gets this many (thinking models reason for up to ~32k tokens before they answer). 0 = what the page asks."
+    },
+    "kobold_chat_thinking": {
+      "label": "Thinking",
+      "options": {
+        "auto": "Model default",
+        "on": "On (enable_thinking)",
+        "off": "Off (enable_thinking: false)"
+      },
+      "help": "Sent as chat_template_kwargs unless the page sets it."
     }
   },
   "ui": {
@@ -31,8 +52,9 @@
     "title": "Chat unavailable",
     "heading": "The chat server is not running",
     "back": "Back to the library",
-    "admin_can_start": "An admin can start it in Settings -> Kobold.",
-    "starting_or_stopped": "The model server is starting or stopped."
+    "admin_can_start": "An admin can start it in Settings -> Kobold, or point the chat at another server (Library chat settings, or the AI endpoint).",
+    "starting_or_stopped": "The model server is starting, stopped or unreachable.",
+    "lite_needs_kobold": "KoboldAI Lite is part of koboldcpp, and this model server is not koboldcpp. Use /chat/ instead."
   },
   "msg": {
     "invalid_json": "invalid JSON body",

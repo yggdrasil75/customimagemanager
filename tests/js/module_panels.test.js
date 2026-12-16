@@ -285,3 +285,55 @@ test("a listing scope's banner (place scope:<arg>): a row action sets the scope,
   assert.equal(b.run(`CIMPanels.scope("coll")`), "");
   assert.ok(bar.classList.contains("hidden"));
 });
+
+test("an editor strip opens a dialog for the open file: pickers, read-only fields, save, one tile redrawn", async () => {
+  // what the metadata module's Date taken and EXIF tabs rest on, with a synthetic module
+  const b = page({});
+  const strip = { id: "dt_row", title: "When", place: "area:description_fields",
+    where: { kind: "area", arg: "description_fields", host: null }, feature: null, web: true, module_id: "t", order: 1,
+    blocks: [{ type: "status", id: "row", url: "/api/t/row", poll: null }] };
+  const dlg = { id: "dt", title: "When", place: "dialog", where: { kind: "dialog", arg: null, host: null }, feature: null,
+    web: true, module_id: "t", order: 2, blocks: [
+      { type: "status", id: "now", url: "/api/t/now", poll: null },
+      { type: "form", id: "edit", title: null, fields_url: null, depends: [], fields: [
+        F("date", "Date", "date"), F("time", "Time", "time"), F("at", "At", "datetime"),
+        F("make", "Make", "text", { editable: false }),
+        F("mode", "Mode", "select", { options: [["a", "Keep"], ["b", "Move"]], editable: false })],
+        actions: [{ id: "save", label: "Save", url: "/api/t/dsave", on_done: "close" }] }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], panels: [strip, dlg],
+    tile_badges: [{ field: "when_badge", text: "{value}", title: null, tone: "warn", feature: null, when: null, module_id: "t" }] });
+  b.api.on("/api/list", { success: true, files: [], total: 0, page: 0, page_size: 200 });
+  b.api.on("/api/t/row", c => ({ success: true, hidden: !c.query.filename, lines: ["When: 2019-07-04"],
+    actions: [{ label: "Edit", open: "dt" }] }));
+  b.api.on("/api/t/now", { success: true, lines: ["now"], forms: { edit: { values: {
+    date: "2019-07-04", time: "15:30:00", at: "2019-07-04T15:30:00", make: "Canon", mode: "b" } } } });
+  b.api.on("POST /api/t/dsave", { success: true, message: "saved", tiles: { "x.jpg": { when_badge: "2019" } } });
+  await b.tick(60);
+  b.run(`renderGallery([{filename:"x.jpg",kind:"image",width:10,height:10,when_badge:"2018"}])`);
+  const row = b.document.querySelector('[data-ext-area="description_fields"] [data-panel-strip="dt_row"]');
+  assert.ok(row, "the strip in its area");
+  b.run(`window.currentFile = "x.jpg"; runFileMetaHooks({}, "x.jpg")`);
+  await b.tick(40);
+  assert.equal(b.api.last("/api/t/row").query.filename, "x.jpg", "a strip sends the open file");
+  [...row.querySelectorAll("[data-row-act]")].find(x => x.textContent === "Edit").click();
+  await b.tick(40);
+  const date = b.document.querySelector('input[data-k="date"]');
+  const box = date.closest(".fixed");
+  assert.equal(date.type, "date", "the browser's date picker");
+  assert.equal(box.querySelector('input[data-k="time"]').type, "time");
+  assert.equal(box.querySelector('input[data-k="time"]').step, "1", "seconds too");
+  assert.equal(box.querySelector('input[data-k="at"]').type, "datetime-local");
+  assert.equal(date.value, "2019-07-04");
+  assert.equal(box.querySelector('[data-ro="make"]').textContent, "Canon", "editable=false: shown, no input");
+  assert.equal(box.querySelector('[data-ro="mode"]').textContent, "Move", "a read-only option shows its label");
+  assert.equal(box.querySelector('[data-k="make"]'), null);
+  date.value = "2020-01-02"; date.dispatchEvent(new b.window.Event("change"));
+  [...box.querySelectorAll("[data-act]")].find(x => x.dataset.act === "save").click();
+  await b.tick(40);
+  const sent = b.api.last("/api/t/dsave", "POST").body;
+  assert.equal(sent.date, "2020-01-02");
+  assert.equal(sent.filename, "x.jpg", "the dialog an editor strip opened posts the open file");
+  assert.ok(!("make" in sent) && !("mode" in sent), "read-only fields are not posted");
+  const badge = b.document.getElementById("t_x_jpg").querySelector(".cim-tile-badge");
+  assert.equal(badge.textContent, "2019", "reply tiles: that tile drawn again");
+});

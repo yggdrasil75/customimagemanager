@@ -5,3 +5,8 @@
 - Album grouping and the albums of merged / split files come from the albums service (none while it is off).
 - Load order: loads after albums, dedup and tagging when enabled (none of them is required).
 - Stack selected, Rescan stacks and Split need write on `stacks` (the stack window's actions already did).
+
+## 1.1.0
+
+- Stack selected, Rescan, Open stack (only for a stacked file) and Split (only for an animated file) are declared buttons with messages; the desktop app gets a declared stack window.
+- stacks.js no longer draws those buttons.

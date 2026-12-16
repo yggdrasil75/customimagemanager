@@ -36,6 +36,8 @@ from types import SimpleNamespace
 
 from flask import jsonify, request
 
+from modules import ui_kit as ui
+
 from . import exif_import, xmp_import
 
 ## @brief EXIF date field -> its offset field.
@@ -304,6 +306,106 @@ def register(host):
             return jsonify({"success": False, "error": str(e)}), 400
         return jsonify(out), (200 if out.get("success") else 500)
 
+    # -- the "Date taken" row under the description and its editor, declared for every front
+    #    end (the page's own metadata_dates.js is gone) ---------------------------------------
+    def ui_tr(key, default, **params):
+        return host.core.t("metadata.ui.date." + key, default, **params)
+
+    field_labels = {"DateTimeOriginal": "EXIF DateTimeOriginal (+ OffsetTimeOriginal)",
+                    "CreateDate": "EXIF DateTimeDigitized (+ OffsetTimeDigitized)",
+                    "photoshop:DateCreated": "XMP photoshop:DateCreated",
+                    "exif:DateTimeOriginal": "XMP exif:DateTimeOriginal", "xmp:CreateDate": "XMP xmp:CreateDate"}
+    zones = [["", ui_tr("no_zone", "No time zone")]] + [
+        [fmt_offset(m), "UTC" + fmt_offset(m)] for m in range(-12 * 60, 14 * 60 + 1, 15)]
+
+    def _open_file():
+        fp, err = core.resolve_media((request.args.get("filename") or "").strip())
+        return (None, None) if err else (core.rel(fp), fp)
+
+    def date_line(rel, fp):
+        d = read_date(fp)
+        if d.get("datetime"):
+            return "{} {}".format(d["datetime"].replace("T", " "), d.get("offset") or ui_tr("no_zone_lc", "no time zone")) \
+                + (" ({})".format(d["source"]) if d.get("source") else ""), d
+        b = buckets(rel)
+        day = b.get("d_original") or b.get("d_capture") or b.get("d_actual") or b.get("d_digitized")
+        return ("{} {}".format(day, ui_tr("date_only", "(date only, no time stored)")) if day
+                else ui_tr("unknown", "Unknown")), dict(d, day=day)
+
+    def row_view():
+        rel, fp = _open_file()
+        if not rel:
+            return {"view": {"hidden": True}}
+        line, _d = date_line(rel, fp)
+        acts = [ui.row_action(host.core.t("common.edit", "Edit"), open="metadata_date",
+                              title=ui_tr("edit_title", "Change the date, time or time zone"))] \
+            if host.can("meta.exif", "write") else []
+        return {"view": {"lines": ["{}: {}".format(ui_tr("label", "Date taken"), line)], "actions": acts}}
+
+    def edit_view():
+        rel, fp = _open_file()
+        if not rel:
+            return {"view": {"lines": []}}
+        line, d = date_line(rel, fp)
+        iso = d.get("datetime") or ((d.get("day") + "T12:00:00") if d.get("day") else "")
+        day, _, time = iso.partition("T")
+        present = set(d.get("fields_present") or [])
+        return {"view": {"lines": [line],
+                         "options": {"fields": [[f, field_labels.get(f, f)] for f in ALL_FIELDS]},
+                         "forms": {"edit": {"values": {
+                             "date": day, "time": time[:8], "zone": d.get("offset") or "", "tz_mode": "keep_local",
+                             "from_offset": d.get("offset") or "",
+                             "fields": [f for f in ALL_FIELDS if f in present or f in DEFAULT_FIELDS]}}}}}
+
+    def save(body):
+        rel = (body or {}).get("filename") or ""
+        fp = host.safe_path(host.media_dir, rel)
+        if not fp:
+            return {"success": False, "error": "invalid path"}
+        rel = core.rel(fp)
+        if not host.check_path(rel, write=True):
+            return {"success": False, "error": tr("msg.no_write_access")}
+        day, time = str(body.get("date") or "").strip(), str(body.get("time") or "").strip() or "00:00:00"
+        if not day:
+            return {"success": False, "error": ui_tr("pick_date", "Pick a date first.")}
+        if len(time) == 5:
+            time += ":00"
+        fields = body.get("fields") or []
+        if not fields:
+            return {"success": False, "error": ui_tr("pick_field", "Choose at least one field to write.")}
+        mode = body.get("tz_mode") or "keep_local"
+        try:
+            out = set_date(rel, "{}T{}".format(day, time), body.get("zone") or None, fields=fields, tz_mode=mode,
+                           from_offset=(body.get("from_offset") or None) if mode == "keep_instant" else None)
+        except DateError as e:
+            return {"success": False, "error": host.core.t(f"metadata.msg.date.{e.code}", str(e), **e.params)}
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
+        if not out.get("success"):
+            return out
+        # refile: the row, the EXIF / XMP tabs and the gallery's date order read the new date
+        return {"success": True, "refile": True,
+                "message": ui_tr("set_to", "Date set to {when}", when=out["datetime"].replace("T", " ")
+                                 + (" " + out["offset"] if out.get("offset") else ""))}
+
+    host.add_panel("metadata_date_row", ui_tr("label", "Date taken"), place="area:description_fields",
+                   feature="meta.exif", blocks=[ui.status(row_view, id="row")])
+    host.add_panel("metadata_date", ui_tr("label", "Date taken"), place="dialog", feature="meta.exif",
+                   blocks=[
+        ui.status(edit_view, id="now"),
+        ui.form("edit", [
+            ui.field("date", ui_tr("date", "Date"), "date"),
+            ui.field("time", ui_tr("time", "Time"), "time"),
+            ui.field("zone", ui_tr("zone_title", "Time zone (offset from UTC)"), "select", options=zones),
+            ui.field("tz_mode", ui_tr("mode_title", "When the time zone changes"), "select",
+                     options=[["keep_local", ui_tr("keep_local", "Keep the local time, change the zone")],
+                              ["keep_instant", ui_tr("keep_instant", "Keep the instant, move the clock")]]),
+            ui.field("fields", ui_tr("fields", "Fields to write"), "checks", options_from="fields"),
+            ui.field("from_offset", "", "hidden"),
+        ], actions=[ui.action("save", host.core.t("common.save", "Save"), run=save, variant="primary",
+                              on_done="close")]),
+    ])
+
     host.add_route("/api/metadata/date", api_date_get, methods=["GET"],
                    endpoint="meta_date_get", feature="meta.exif")
     host.add_route("/api/metadata/date", api_date_set, methods=["POST"],
@@ -312,5 +414,4 @@ def register(host):
     host.provide_service("metadata", SimpleNamespace(set_date=set_date, read_date=read_date,
                                                      date_fields=ALL_FIELDS,
                                                      default_date_fields=DEFAULT_FIELDS))
-    host.add_asset("metadata_dates.js", kind="js", module_id="metadata")
     return set_date

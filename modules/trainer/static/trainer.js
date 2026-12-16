@@ -1019,10 +1019,7 @@
 (function () {
   function init() {
     if (window.registerLeftTab) registerLeftTab({ id: "trainer", onShow: trInit });   // the tabs themselves: module.py
-    if (window.registerControlButton) {
-      registerControlButton("ai_tooling_links", {label: _t("trainer.ui.tab"), onclick: "setPane('trainer')",
-        feature: "tab.trainer", variant: "neutral"});
-    }
+    // the AI Tooling's Trainer link is declared in module.py (add_button tab="trainer")
   }
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", init);
   else init();

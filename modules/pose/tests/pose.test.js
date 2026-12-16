@@ -1,10 +1,8 @@
 // The pose skeleton on the web page: drawn by the core overlay (the module's "pose"
-// provider), never by a canvas hook of the module's own; Pose shows the layer again and
-// asks the file's overlay anew.
-const fs = require("fs"), path = require("path");
+// provider); the module ships no script: Pose, Remove skeleton and the bulk Pose are
+// declared buttons (module.py), and Pose's reply shows the Skeleton layer again and asks
+// the file's overlay anew (show_layer).
 const { page, test, assert } = require("cim");
-
-const POSE_JS = fs.readFileSync(path.join(__dirname, "..", "static", "pose.js"), "utf8");
 const SERVICE = `window.CIM_MODULE_UI = { client_services: [{ name: "overlay", url: "/api/overlay", items: "items" }] };`;
 const PROVIDERS = [{ name: "boxes", label: "Boxes", layer: 0 }, { name: "pose", label: "Skeleton", layer: 10 }];
 const ITEMS = [
@@ -16,11 +14,10 @@ const ITEMS = [
     opacity: .8, provider: "pose", layer: 10 },
 ];
 
-/** @brief The page with pose.js, a recording canvas and a fresh 200 x 100 main viewer. */
+/** @brief The page, a recording canvas and a fresh 200 x 100 main viewer. */
 function boot() {
   const b = page();
   b.run(SERVICE);
-  b.run(POSE_JS, "pose.js");
   b.run(`(function(){
     const log = [];
     window.__log = log;
@@ -43,15 +40,6 @@ function boot() {
   return b;
 }
 
-test("pose.js registers no canvas overlay and no Skeleton checkbox of its own", () => {
-  const b = page();
-  const before = b.val("window.canvasOverlays.length");
-  b.run(POSE_JS, "pose.js");
-  assert.equal(b.val("window.canvasOverlays.length"), before);
-  assert.doesNotMatch(POSE_JS, /registerCanvasOverlay|getContext|strokeStyle|#[0-9a-f]{6}/i);
-  assert.equal(b.document.getElementById("toggle_skeleton"), null);
-});
-
 test("the viewer draws the skeleton from the overlay reply in the theme's tones", async () => {
   const b = boot();
   b.run(`window.currentFile = "x.jxl"; __viewer.drawCanvas();`);
@@ -69,15 +57,14 @@ test("the viewer draws the skeleton from the overlay reply in the theme's tones"
   assert.equal(b.val("__log").filter(e => e[0] === "arc").length, 0);
 });
 
-test("Pose shows the Skeleton layer and asks the file's overlay again", async () => {
+test("the declared Pose shows the Skeleton layer and asks the file's overlay again", async () => {
   const b = boot();
-  b.api.on("POST /api/pose", { success: true, pose: { people: [{ keypoints: [] }] } });
+  b.api.on("POST /api/pose", { success: true, show_layer: "pose", pose: { people: [{ keypoints: [] }] } });
   b.run(`window.currentFile = "x.jxl"; __viewer.drawCanvas();`);
   await b.tick(60);
-  b.run(`if (!document.getElementById('btn_pose')) { const x = document.createElement('button');
-    x.id = 'btn_pose'; document.body.appendChild(x); }
-    cimOverlay.toggle("pose", false);`);
-  await b.run(`runPose()`);
+  b.run(`cimOverlay.toggle("pose", false);
+    window._cimUiButtons.ui_btn_pose_pose = { id: "pose", url: "/api/pose", needs: "file", label: "Pose" };
+    cimUiRun("ui_btn_pose_pose")`);
   await b.tick(60);
   assert.equal(b.val(`cimOverlay.hidden.has("pose")`), false);
   assert.equal(b.api.find("/api/overlay/x.jxl", "GET").length, 2, "the stored skeleton is asked again");

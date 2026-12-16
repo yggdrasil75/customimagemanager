@@ -28,7 +28,9 @@
     "rate_library": "Rate library",
     "rate_library_tip": "Score image quality (NR-IQA) for the whole library - model is set in Settings",
     "sort_desc": "Rating, highest first",
-    "sort_asc": "Rating, lowest first"
+    "sort_asc": "Rating, lowest first",
+    "yours_badge": "Your rating",
+    "estimated_badge": "Quality, estimated by the AI"
   },
   "msg": {
     "bad_stars": "Invalid stars value.",

@@ -306,7 +306,7 @@
       async save(graph) {
         const r = await fetch('/api/pipelines/graph/save', { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: p.id, graph }) }).then(x => x.json()).catch(() => ({ success: false }));
-        if (r.success && p.id === 'default') { const ta = $('cfg_pipeline'); if (ta) ta.value = JSON.stringify(graph, null, 2); }
+        if (r.success && p.id === 'default') { const ta = rawField(); if (ta) ta.value = JSON.stringify(graph, null, 2); }
         return { ok: !!r.success, error: r.error };
       },
       panel: window.CIMPipelines ? (el, api) => window.CIMPipelines.panel(el, api, p.id) : null,
@@ -425,7 +425,7 @@
       <p id="plg_banner" class="hidden text-[10px] text-amber-300 mb-1">${esc(T('converted'))}</p>
       <div id="plg_wrap"><div id="plg_canvas"></div><div id="plg_inspector"></div><div id="plg_panel" class="hidden"></div></div>`;
     host.prepend(wrap);
-    const ta = host.querySelector('#cfg_pipeline'); const rawBox = ta && ta.closest('div');
+    const rawBox = host.querySelector('[data-settings-field="pipeline_tree"]');   // pipeline's declared JSON field
     if (rawBox && rawBox !== host) {
       const d = document.createElement('details'); d.className = 'mt-2'; d.id = 'plg_raw';
       d.innerHTML = `<summary class="text-[10px] text-gray-500 cursor-pointer">${esc(T('raw_json'))}</summary>`;
@@ -440,6 +440,9 @@
     $('plg_save').onclick = save;
     reloadSources().then(load).catch(e => { $('plg_inspector').innerHTML = `<p class="text-xs text-red-400">${esc(e.message)}</p>`; });
   }
+
+  /** @brief The pipeline module's declared JSON field (Settings -> Pipeline), if shown. */
+  function rawField() { return document.querySelector('[data-settings-field="pipeline_tree"] textarea'); }
 
   document.addEventListener('module-settings-tab', ev => {
     if (ev.detail !== 'pipeline') return;

@@ -107,6 +107,13 @@ class PanelView:
         """! @brief Re-read every status view (and keep polling while one is busy / live)."""
         if not self.alive() or not self.app.client:
             return
+        # a panel that follows the open file: edits not saved belong to the file they were
+        # made on, so another file's view fills every field again
+        file = (self.context().get("filename") or "") if self.with_file else None
+        if file != getattr(self, "last_file", file):
+            for st, _g in self.forms.values():
+                st.touched = set()
+        self.last_file = file
         c, qs = self.app.client, schema.context_query(self.context())
         for b, g in self.status:
             url = b["url"] + (("&" if "?" in b["url"] else "?") + qs if qs else "")
@@ -129,9 +136,13 @@ class PanelView:
                     dpg.add_text(blk[1], parent=g, color=MUTED)
             self.keys = {a["key"]: a for a in v["actions"] if a.get("key")}
             for a in v["actions"]:
-                dpg.add_button(label=schema.plain(a.get("label", "?")), parent=g, small=True,
-                               callback=lambda s, x, u=a: self.row_action(u))
+                btn = dpg.add_button(label=schema.plain(a.get("label", "?")), parent=g, small=True,
+                                     callback=lambda s, x, u=a: self.row_action(u))
+                if a.get("variant"):           # as the page's cim-btn-<variant> (lit stars amber)
+                    self.app.button_theme(btn, a["variant"])
             return
+        if getattr(self, "holder", None) and dpg.does_item_exist(self.holder):
+            dpg.configure_item(self.holder, show=not v["hidden"])   # a block strip, title and all
         if v["state"]:
             dpg.add_text(v["state"], parent=g, color=tone(v["state_tone"]))
         if v["actions"]:
@@ -273,14 +284,24 @@ class PanelView:
             if compact and f.get("help"):
                 with dpg.tooltip(box):
                     dpg.add_text(f["help"], wrap=360)
-            if kind == "toggle":
+            if f.get("editable") is False:           # shown, never posted (an option shows its label)
+                shown = next((lab for v, lab in st.options_of(f) if str(v) == str(val)), val) \
+                    if kind == "select" else val
+                dpg.add_text(label, color=MUTED)
+                dpg.add_text(schema.display_value(shown) if shown not in (None, "") else "-",
+                             wrap=max(120, self.width - 140))
+            elif kind == "toggle":
                 dpg.add_checkbox(label=label, default_value=bool(val), callback=changed)
             else:
                 dpg.add_text(label, color=MUTED)
                 if kind == "textarea":
+                    # tab_input: a pasted cookies.txt or TSV keeps its tabs (ImGui drops them otherwise)
                     dpg.add_input_text(default_value=schema.display_value(val), multiline=True, width=-20,
                                        height=18 * int(f.get("rows") or 3) + 8, hint=f.get("placeholder") or "",
-                                       callback=changed, on_enter=False)
+                                       callback=changed, on_enter=False, tab_input=True)
+                elif kind in ("date", "time", "datetime"):
+                    date_input(box, kind, val, lambda v: self.changed(fid, key, v),
+                               width=w(220 if kind == "datetime" else 140))
                 elif kind == "number":
                     try:
                         num = float(val if val not in (None, "") else 0)
@@ -310,8 +331,13 @@ class PanelView:
                     dpg.add_input_text(default_value="" if kind == "password" else schema.display_value(val),
                                        password=kind == "password", width=w(480), hint=f.get("placeholder") or "",
                                        callback=changed)
+            # as on the page: a wide field's help under it, the others' on hover
             if f.get("help") and not compact:
-                dpg.add_text(f["help"], wrap=self.width, color=MUTED)
+                if kind in ("textarea", "checks"):
+                    dpg.add_text(f["help"], wrap=self.width, color=MUTED)
+                else:
+                    with dpg.tooltip(box):
+                        dpg.add_text(f["help"], wrap=360)
 
     def changed(self, fid, key, value):
         """! @brief A field changed: store the value, then refresh dependent fields."""
@@ -386,6 +412,9 @@ class PanelView:
             for arg, value in a["scope"].items():
                 self.app.gallery.set_scope(arg, value)
             return
+        if a.get("tab"):
+            self.app.go_tab(a["tab"])
+            return
         if a.get("fill"):
             entry = self.forms.get(a["fill"])
             if entry:
@@ -452,6 +481,13 @@ class PanelView:
             self.app.notify(d.get("message") or d.get("note"), OK)
         if self.view_strip or d.get("relist"):     # what the grid lists changed: it lists again
             self.app.gallery.load()
+        elif isinstance(d.get("tiles"), dict):     # changed rows: those tiles only
+            for key, fields in d["tiles"].items():
+                self.app.gallery.update_entry(key, **(fields or {}))
+        if d.get("refile") and self.app.current:   # what the open file holds changed
+            self.app.reopen()
+        if d.get("play"):                           # a clip: the system's player plays it
+            self.app.play(d["play"], d.get("name"))
         if not self.compact:           # what the action changed may show in the strips too
             refresh_strips(self)
         p = d.get("prompt")
@@ -490,6 +526,62 @@ class PanelView:
             self.close()
             return
         self.refresh()
+
+
+def date_input(parent, kind, value, on_change, width=200, enabled=True):
+    """! @brief A date / time / datetime field (ui_kit kinds): a text box in the kind's form
+    ("YYYY-MM-DD", "HH:MM:SS", "YYYY-MM-DDTHH:MM:SS") and a button that opens the calendar
+    or the clock. on_change(value) gets a valid value or "" (a typed value that is not one
+    is shown in red and not passed on)."""
+    with dpg.group(horizontal=True, parent=parent):
+        hint = {"date": "YYYY-MM-DD", "time": "HH:MM:SS"}.get(kind, "YYYY-MM-DD HH:MM:SS")
+        box = dpg.add_input_text(default_value=str(value or "").replace("T", " "), width=width, hint=hint,
+                                 enabled=enabled)
+        bad = dpg.add_text("", color=(239, 68, 68))
+
+        def typed(_s, a):
+            v = schema.normalize_datetime(kind, a)
+            dpg.set_value(bad, "?" if v is None else "")
+            if v is not None:
+                on_change(v)
+        dpg.configure_item(box, callback=typed)
+
+        def pick():
+            """! @brief The calendar and / or clock, set into the box on OK."""
+            date, time_ = schema.split_datetime(dpg.get_value(box).replace(" ", "T"))
+            import datetime as _dt
+            now = _dt.datetime.now()
+            date = date or (now.year, now.month, now.day)
+            time_ = time_ or (now.hour, now.minute, 0)
+            win = dpg.add_window(label=hint, modal=True, no_collapse=True, autosize=True,
+                                 pos=dpg.get_mouse_pos(local=False))
+            dp = tp = None
+            if kind in ("date", "datetime"):
+                dp = dpg.add_date_picker(parent=win, level=dpg.mvDatePickerLevel_Day, default_value={
+                    "month_day": date[2], "month": date[1] - 1, "year": date[0] - 1900})
+            if kind in ("time", "datetime"):
+                tp = dpg.add_time_picker(parent=win, hour24=True, default_value={
+                    "hour": time_[0], "min": time_[1], "sec": time_[2]})
+
+            def ok():
+                d = t = None
+                if dp is not None:
+                    v = dpg.get_value(dp)
+                    d = (v["year"] + 1900, v["month"] + 1, v["month_day"])
+                if tp is not None:
+                    v = dpg.get_value(tp)
+                    t = (v["hour"], v["min"], v["sec"])
+                val = schema.join_datetime(kind, d, t)
+                dpg.set_value(box, val.replace("T", " "))
+                dpg.set_value(bad, "")
+                on_change(val)
+                dpg.delete_item(win)
+            with dpg.group(horizontal=True, parent=win):
+                dpg.add_button(label=schema.t("common.ok", "OK"), callback=ok)
+                dpg.add_button(label=schema.t("common.cancel", "Cancel"), callback=lambda: dpg.delete_item(win))
+        if enabled:
+            dpg.add_button(label="\u2026", small=True, callback=pick)
+    return box
 
 
 def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
@@ -759,8 +851,17 @@ def build_strips(app, area, parent):
     @return their PanelViews (refresh them when the file or a listing scope changes)."""
     views = []
     for spec in schema.panels_at(app.module_ui, "area"):
-        if (spec.get("where") or {}).get("arg") == area:
-            v = PanelView(app, spec, parent, with_file=True, compact=True, width=400)
+        if (spec.get("where") or {}).get("arg") == area and app.may(spec.get("feature")):
+            # a strip with a form (the tag box in editor_fields) is a block of the column,
+            # under its title, as the page draws it; the others are one row
+            full = spec.get("block") or any(b.get("type") == "form" for b in spec.get("blocks") or ())
+            holder = parent
+            if full:
+                holder = dpg.add_group(parent=parent)
+                dpg.add_text(schema.plain(spec.get("title") or spec["id"]), parent=holder,
+                             color=app.colors["text"])
+            v = PanelView(app, spec, holder, with_file=True, compact=not full, width=400)
+            v.holder = holder if full else None
             v.refresh()
             views.append(v)
     return views

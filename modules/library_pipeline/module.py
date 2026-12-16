@@ -48,7 +48,7 @@ from .library import Library
 MANIFEST = {
     "id":          "library_pipeline",
     "name":        "Library pipeline (automatic albums)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Groups trips, events, places and people, names them with the LLM, and creates "
                    "albums, tags and folders from them.",
     "core":        False,
@@ -522,6 +522,23 @@ def register(host):
         if rid is None:
             return jsonify({"success": False, "error": tr("msg.running")}), 409
         return jsonify({"success": True, "run_id": rid})
+
+    # the bulk bar's and the Review pane's buttons, declared for every front end (the plan
+    # itself is reviewed in the page's Review pane: library_pipeline.js)
+    def plan_run(body):
+        files = (body or {}).get("filenames")
+        rid = runner.start("preview", None, list(files) if files else None)
+        if rid is None:
+            return {"success": False, "error": tr("msg.running")}
+        return {"success": True, "run_id": rid,
+                "message": host.core.t("library_pipeline.ui.planning_files", None, n=len(files)) if files
+                else host.core.t("library_pipeline.ui.planning_library", None)}
+    LT = lambda k: host.core.t("library_pipeline.ui." + k, None)
+    host.add_button("review_actions", "lp_review", LT("title"), run=plan_run, needs=None, feature="settings.pipeline",
+                    title=LT("run_library_tip"), web_call="CIMLibraryPipeline.runLibrary()")
+    host.add_button("gallery_bulk", "lp_bulk", LT("auto_albums"), run=plan_run, needs="selection",
+                    feature="settings.pipeline", title=LT("auto_albums_tip"),
+                    web_call="CIMLibraryPipeline.runSelection()")
 
     def api_apply():
         d = request.get_json(silent=True) or {}

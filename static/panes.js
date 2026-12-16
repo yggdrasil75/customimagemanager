@@ -355,13 +355,22 @@ window._mediaModes = window._mediaModes || {};
 const IMAGE_ONLY_TABS = ['main', 'exif', 'iptc', 'xmp'];
 
 function registerMediaMode(spec) {
-  // {id, centreId, controlsTab, tabs}: controlsTab is the tab the mode lands
-  // on; tabs (array, or a function of current state) are the other controls
-  // tabs it keeps visible - another module's mode tab ('book') or the image
-  // tabs ('main','exif','iptc','xmp') when the mode's content is images.
+  // {id, centreId, controlsTab, tabs}: the mode lands on the module's declared mode tab
+  // of the same id (host.register_controls_pane(id, mode_tab=True, kinds=...): the one
+  // declaration every front end reads), or on controlsTab when it names another ('main');
+  // tabs (array, or a function of current state) are the other controls tabs it keeps
+  // visible - another module's mode tab ('book') or the image tabs ('main','exif',
+  // 'iptc','xmp') when the mode's content is images.
   window._mediaModes[spec.id] = spec;
 }
 window.registerMediaMode = registerMediaMode;
+
+/** @brief The controls tab a media mode lands on (see registerMediaMode). */
+function modeTabOf(m) {
+  if (!m) return null;
+  if (m.controlsTab) return m.controlsTab;
+  return document.querySelector(`.controls-tab[data-tab="${m.id}"][data-mode-tab]`) ? m.id : null;
+}
 
 /** @brief Which controls tabs the current media mode shows. Modules call this after
  *  changing the state their `tabs` function reads (a different comic kind, a
@@ -371,12 +380,12 @@ function applyMediaModeTabs() {
   const isImage = (mediaMode === 'image');
   const cur = window._mediaModes[mediaMode];
   const extra = cur ? ((typeof cur.tabs === 'function' ? cur.tabs() : cur.tabs) || []) : [];
-  const allModeTabs = Object.values(window._mediaModes).map(m => m.controlsTab).filter(Boolean);
+  const allModeTabs = Object.values(window._mediaModes).map(modeTabOf).filter(Boolean);
   document.querySelectorAll('.controls-tab').forEach(btn => {
     const t = btn.dataset.tab;
     if (!IMAGE_ONLY_TABS.includes(t) && !allModeTabs.includes(t) && !btn.hasAttribute('data-mode-tab')) return;
     const show = (isImage && IMAGE_ONLY_TABS.includes(t)) ||
-                 (cur && (t === cur.controlsTab || extra.includes(t)));
+                 (cur && (t === modeTabOf(cur) || extra.includes(t)));
     btn.classList.toggle('hidden', !show);
   });
 }
@@ -396,6 +405,6 @@ function setMediaMode(mode) {
     el.classList.toggle('hidden', el.dataset.media !== mode));
   const cur = window._mediaModes[mode];
   if (typeof setControlsTab === 'function')
-    setControlsTab(cur && cur.controlsTab ? cur.controlsTab : 'main');
+    setControlsTab(modeTabOf(cur) || 'main');
 }
 window.setMediaMode = setMediaMode;

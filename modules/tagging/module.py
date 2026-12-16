@@ -29,7 +29,7 @@ from . import tags as T
 MANIFEST = {
     "id":          "tagging",
     "name":        "Tags",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Tags with namespaces and hierarchies, kept in each file's mwg-kw keyword tree: "
                    "the tag box, bulk tagging, suggestions, tag search, the tag browser and Settings -> Tags.",
     "core":        False,
@@ -332,6 +332,14 @@ def register(host):
         host.add_route(f"/api/tagging/{name}", file_action(name), methods=["POST"], feature=FEATURE,
                        level="write", endpoint=f"tagging_file_{name}")
     host.add_route("/api/tagging/bulk", api_bulk, methods=["POST"], feature=FEATURE, level="write")
+
+    # the selection's tags for front ends without the page's bulk-bar box (tagging.js): a
+    # button each, asking for the tags
+    for kind in ("add", "remove"):
+        host.add_button("gallery_bulk", f"tagging_bulk_{kind}", tr(f"ui.bulk_{kind}"), url="/api/tagging/bulk",
+                        needs="selection", feature=FEATURE, web=False, on_done="reload",
+                        variant="primary" if kind == "add" else "danger",
+                        ask={"label": tr(f"ui.bulk_{kind}_placeholder"), "field": kind})
     host.add_route("/api/tagging/suggest", api_suggest, feature=FEATURE)
     host.add_route("/api/tagging/parse", api_parse, feature=FEATURE)
     browser.register(host, svc, tr)
@@ -363,7 +371,8 @@ def register(host):
                                ui.row_action(tr("panel.reject_all"), url="/api/tagging/reject", body={})]
         return jsonify({"success": True, "view": view})
     host.add_route("/api/tagging/panel", api_panel, feature=FEATURE)
-    host.add_panel("tagging_editor", "Tags", place="controls", feature=FEATURE, web=False, blocks=[
+    # the desktop counterpart of the tag box the page puts in the editor (editor_fields)
+    host.add_panel("tagging_editor", "Tags", place="area:editor_fields", feature=FEATURE, web=False, blocks=[
         ui.status("/api/tagging/panel", id="tags"),
         ui.form("add", [ui.field("tags", "Add tags", placeholder="cat, character:reimu, location:usa|nc")],
                 actions=[ui.action("add", "Add", url="/api/tagging/add", variant="primary", on_done="clear")]),

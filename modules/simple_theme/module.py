@@ -14,7 +14,7 @@ activates it in "simple" meta mode (theme_simple.js).
 MANIFEST = {
     "id":          "simple_theme",
     "name":        "Layout: Simple",
-    "version":     "1.1.1",
+    "version":     "1.2.0",
     "description": "Timeline and albums fill the screen; pictures open full screen.",
     "core":        False,
     "requires":    ["theming", "timeline"],
@@ -32,7 +32,12 @@ def register(host):
     theming.register("layout", "simple", "Simple",
                      description="Timeline and albums fill the screen; pictures open full screen "
                                  "with people, Meta and prev / next.",
-                     roles=["viewer"])
+                     roles=["viewer"],
+                     # theme_simple.css / .js, for the desktop app
+                     desktop={"columns": "gallery", "meta": "editor", "scale": 1.15,
+                              "left_tabs": ["gallery", "books"],
+                              "hide": ["search_box", "folder", "upload", "bulk_bar", "view_switch",
+                                       "region_toggles", "review", "more"]})
     host.add_asset("simple_viewer.js")
     host.add_asset("simple_viewer.css", kind="css")
     host.add_asset("theme_simple.js")

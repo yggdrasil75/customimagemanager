@@ -220,21 +220,9 @@
     return st.running ? 1 : left;
   }
 
-  function registerButtons() {
-    if (typeof registerControlButton !== "function") return;
-    registerControlButton("review_actions", {
-      label: T("title"), id: "lp_btn_review", variant: "secondary", feature: "settings.pipeline",
-      onclick: "CIMLibraryPipeline.runLibrary()",
-      title: T("run_library_tip") });
-    registerControlButton("gallery_bulk", {
-      label: T("auto_albums"), id: "lp_btn_bulk", variant: "secondary", feature: "settings.pipeline",
-      onclick: "CIMLibraryPipeline.runSelection()",
-      title: T("auto_albums_tip") });
-  }
+  // the Review and bulk-bar buttons are declared in module.py (web_call runLibrary / runSelection)
   if (window.registerReviewSection) window.registerReviewSection(reviewSection);
   else (window._reviewSections = window._reviewSections || []).push(reviewSection);
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", registerButtons);
-  else registerButtons();
 
   window.CIMLibraryPipeline = { refresh, mountPanel, open, runLibrary, runSelection, reviewSection };
 })();

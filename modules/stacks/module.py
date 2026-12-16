@@ -66,12 +66,14 @@ import numpy as np
 from flask import jsonify, request
 from PIL import Image, ImageOps
 
+from modules import ui_kit as ui
+
 from . import stacks_core as sc
 
 MANIFEST = {
     "id":          "stacks",
     "name":        "Stacks",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Stacks raws with their JPEGs and burst shots into one tile; merge and split "
                    "stacks.",
     "core":        False,
@@ -773,6 +775,14 @@ def register(host):
                     f"SELECT s.cover, s.id, s.kind, COUNT(m.rel_path) FROM stacks s "
                     f"JOIN stack_members m ON m.stack_id=s.id WHERE s.cover IN ({ph}) GROUP BY s.id", chunk):
                 out[r[0]] = {"stack": {"id": r[1], "kind": r[2], "count": r[3]}}
+        if len(rel_paths) == 1:
+            # the open file (its metadata read): an animation offers Split (add_button when=)
+            fp = host.safe_path(host.media_dir, rel_paths[0])
+            try:
+                if fp and host.media.jxl_anim_info(fp).get("animated"):
+                    out.setdefault(rel_paths[0], {})["animated"] = True
+            except Exception:
+                pass
         return out
 
     host.register_file_enricher(_enrich)
@@ -916,9 +926,12 @@ def register(host):
         rels = list(dict.fromkeys(rels))
         if len(rels) < 2:
             return _bad(tr("msg.two_files"))
-        cover = _rel_of(d.get("cover")) if d.get("cover") else None
+        # the cover: the one asked for, else the open file when it is one of them (the button)
+        cover = _rel_of(d.get("cover") or (d.get("filename") if d.get("filename") in (d.get("filenames") or []) else ""))
+        cover = cover if cover in rels else None
         sid = _create("manual", rels, cover=cover, auto=False)
-        return jsonify({"success": True, "stack": _payload(sid)})
+        return jsonify({"success": True, "stack": _payload(sid), "message": host.core.t("stacks.ui.stacked", None,
+                                                                                        n=len(rels))})
 
     def api_cover(sid):
         """! @brief POST /api/stacks/<id>/cover: pick the tile the gallery shows."""
@@ -931,7 +944,8 @@ def register(host):
         host.update_file(table="stacks", key={"id": sid}, set={"cover": rel, "auto": 0},
                          dont_write=True, commit=False)
         _normalize(sid)
-        return jsonify({"success": True, "stack": _payload(sid)})
+        return jsonify({"success": True, "stack": _payload(sid), "relist": True,
+                        "message": host.core.t("stacks.ui.cover_set", None)})
 
     def api_remove(sid):
         """! @brief POST /api/stacks/<id>/remove: take files out of a stack."""
@@ -942,14 +956,15 @@ def register(host):
         if not rels:
             return _bad(tr("msg.none_in_stack"))
         _detach(rels, optout=True)
-        return jsonify({"success": True, "stack": _payload(sid)})
+        return jsonify({"success": True, "stack": _payload(sid), "relist": True,
+                        "message": host.core.t("stacks.ui.removed", None, n=len(rels))})
 
     def api_unstack(sid):
         """! @brief POST /api/stacks/<id>/unstack: dissolve a stack."""
         if _stack_row(sid) is None:
             return _bad(tr("msg.no_such_stack"), 404)
         _detach(_members(sid), optout=True)
-        return jsonify({"success": True})
+        return jsonify({"success": True, "relist": True, "message": host.core.t("stacks.ui.unstacked", None)})
 
     def api_merge(sid):
         """! @brief POST /api/stacks/<id>/merge: store the stack as one animation."""
@@ -1070,8 +1085,9 @@ def register(host):
         sid = _create("split", made, cover=made[0] if made else None, auto=False) if len(made) >= 2 else None
         removed = bool(d.get("remove_source")) and sid is not None and bool(core.delete_file(rel))
         return jsonify({"success": sid is not None, "stack": _payload(sid) if sid else None,
-                        "files": made, "errors": errors, "removed_source": removed,
-                        **({} if sid else {"error": tr("msg.few_frames")})})
+                        "files": made, "errors": errors, "removed_source": removed, "relist": bool(sid),
+                        **({"message": host.core.t("stacks.ui.split_done", None, n=len(made))} if sid
+                           else {"error": tr("msg.few_frames")})})
 
     def api_rescan():
         """! @brief POST /api/stacks/rescan: raw pairing and / or burst stacking, queued or inline (wait)."""
@@ -1094,7 +1110,67 @@ def register(host):
         _job["want_raw"] = _job["want_raw"] or raw
         _job["want_burst"] = _job["want_burst"] or burst
         host.thread_manager.wake()
-        return jsonify({"success": True, "queued": {"raw": raw, "burst": burst}})
+        return jsonify({"success": True, "queued": {"raw": raw, "burst": burst},
+                        "message": host.core.t("stacks.ui.rescan_started", None)})
+
+    # -- the stack window and the buttons, declared for every front end ------------------------
+    T = lambda k, **p: host.core.t("stacks.ui." + k, None, **p)
+
+    def _sid_of(src):
+        """! @brief The stack a window is for: its `stack`, else the open file's (the Stack button)."""
+        rel = _rel_of(src.get("filename") or "") if src.get("filename") else None
+        return src.get("stack") or (_stack_of(rel) if rel else None) or ""
+
+    def window_view():
+        sid = _sid_of(request.args)
+        p = _payload(sid) if sid else None
+        if not p:
+            return {"view": {"lines": [T("load_failed")], "disabled": ["merge", "unstack"]}}
+        write = host.can("stacks", "write")
+        items = []
+        for m in p["members"]:
+            acts = [ui.row_action(T("open"), file=m["filename"])]
+            if write and not m["cover"]:
+                acts.append(ui.row_action(T("set_cover"), url=f"/api/stacks/{sid}/cover", body={"filename": m["filename"]}))
+            if write:
+                acts.append(ui.row_action(core.t("common.remove", "Remove"), url=f"/api/stacks/{sid}/remove",
+                                          body={"filenames": [m["filename"]]}, variant="warn"))
+            raw = m.get("raw") or {}
+            items.append({"title": os.path.basename(m["filename"]), "badge": "cover" if m["cover"] else
+                          ("RAW" if raw else None), "image": "/api/thumb/" + m["filename"],
+                          "lines": [raw["orig_name"]] if raw.get("orig_name") else [], "actions": acts})
+        kind = T("kind." + p["kind"])
+        return {"view": {"state": T("window_title", kind=kind, n=len(p["members"])), "items": items,
+                         "actions": [ui.row_action(T("unstack"), url=f"/api/stacks/{sid}/unstack", variant="danger",
+                                                   title=T("unstack_title"))] if write else []}}
+
+    def merge_run(body):
+        sid = _sid_of(body or {})
+        r = api_merge(sid)
+        d = (r[0] if isinstance(r, tuple) else r).get_json()
+        if d.get("success"):
+            d.update(relist=True, message=T("stored", name=d.get("filename"), n=d.get("frames")))
+        return d
+    # the desktop app's stack window (the page has its own: stacks.js)
+    host.add_panel("stacks_window", T("btn.stack"), place="dialog", feature="stacks", web=False, blocks=[
+        ui.status(window_view, id="members"),
+        ui.form("merge", [ui.field("format", T("animation"), "select", default="jxl",
+                                   options=[["jxl", "JXL"], ["gif", "GIF"], ["webp", "WebP"], ["apng", "APNG"]]),
+                          ui.field("delay_ms", T("delay_title"), default="auto"),
+                          ui.field("remove_members", T("remove_members"), "toggle", help=T("remove_members_title"))],
+                actions=[ui.action("merge", T("merge"), run=merge_run, variant="primary", title=T("merge_title"),
+                                   busy=T("merging"), on_done="close")]),
+    ])
+    host.add_button("gallery_bulk", "stack_selected", T("btn.stack_selected"), url="/api/stacks/create",
+                    needs="selection", feature="stacks", title=T("btn.stack_selected_title"), on_done="reload")
+    host.add_button("review_actions", "stacks_rescan", T("btn.rescan"), url="/api/stacks/rescan", needs=None,
+                    feature="stacks", title=T("btn.rescan_title"))
+    host.add_button("viewer_toggles", "stack_open", T("btn.stack"), needs="file", feature="stacks", level="read",
+                    when="stack", title=T("btn.stack_title"), web_call="CIMStacks.openViewerStack()",
+                    desktop="stacks_window")
+    host.add_button("viewer_toggles", "stack_split", T("btn.split"), url="/api/stacks/split", needs="file",
+                    feature="stacks", variant="tertiary", when="animated", busy=T("splitting"),
+                    title=T("btn.split_title"), on_done="reload")
 
     host.add_route("/api/stacks/of", api_of, feature="stacks")
     host.add_route("/api/stacks/status", api_status, feature="stacks")

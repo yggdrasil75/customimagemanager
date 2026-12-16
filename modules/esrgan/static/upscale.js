@@ -1,12 +1,10 @@
 /* upscale.js - the Upscale module (modules/esrgan).
  * An "Upscale" button in the viewer's AI tools and the gallery bulk bar opens a
  * small dialog (factor, output); jobs run on the server and show in a progress
- * panel until they finish. Settings -> Upscale gains the weight files (stock and
- * custom, upload / delete) and the recent jobs. */
+ * panel until they finish. */
 (function () {
   "use strict";
   const FEATURE = "ai.upscale";
-  const TAB = "upscale";
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -152,46 +150,10 @@
     if (changed && typeof loadGallery === "function") loadGallery();
   }
 
-  // -- settings tab ---------------------------------------------------------
-  function buildSettings() {
-    const pane = $("settings_pane_module_" + TAB);
-    if (!pane) return;
-    let box = $("ups_tools");
-    if (!box) {
-      box = document.createElement("div");
-      box.id = "ups_tools";
-      box.className = "mt-4 border-t border-gray-700 pt-3 text-xs text-gray-300";
-      // the model, its weights and run settings are on the Upscale card in Settings -> Models
-      box.innerHTML = `
-        <p class="text-[11px] text-gray-500 mb-2">${esc(T("settings_note"))}</p>
-        <div class="font-semibold text-sm mb-1">${esc(T("recent"))}</div>
-        <div id="ups_recent"></div>`;
-      pane.appendChild(box);
-    }
-    refreshSettings();
-  }
-
-  async function refreshSettings() {
-    const j = await getJSON("/api/upscale/jobs");
-    if (j.success && $("ups_recent")) {
-      $("ups_recent").innerHTML = (j.jobs || []).length
-        ? `<ul>${j.jobs.slice(0, 15).map(x => `<li>${esc(x.rel)} - ${esc(st(x.status))}${x.result && x.result !== x.rel ? " -> " + esc(x.result) : ""}${x.error ? ": " + esc(x.error) : ""}</li>`).join("")}</ul>`
-        : `<span class="text-gray-500">${esc(T("none"))}</span>`;
-    }
-  }
-
-  document.addEventListener("module-settings-tab", ev => { if (ev.detail === TAB) buildSettings(); });
+  // Settings -> Upscale (the recent jobs) is declared in module.py (host.add_panel)
 
   // -- buttons --------------------------------------------------------------
-  function buildButtons() {
-    if (!window.registerControlButton) return;
-    const write = { "data-write-gate": FEATURE };   // both queue upscale jobs
-    registerControlButton("ai_tools", { label: T("upscale"), onclick: "CIMUpscale.open()", id: "btn_upscale",
-      feature: FEATURE, variant: "secondary", attrs: write, title: T("btn_title") });
-    registerControlButton("gallery_bulk", { label: T("bulk"), onclick: "CIMUpscale.open('selection')",
-      feature: FEATURE, variant: "secondary", cls: "ups-bulk-btn", attrs: write, title: T("bulk_title") });
-  }
+  // The Upscale buttons are declared in module.py (host.add_button, web_call CIMUpscale.open).
+
   window.CIMUpscale = { open, poll };
-  if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", buildButtons);
-  else buildButtons();
 })();

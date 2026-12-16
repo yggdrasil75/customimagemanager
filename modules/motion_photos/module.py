@@ -27,7 +27,7 @@ from . import detect
 MANIFEST = {
     "id":          "motion_photos",
     "name":        "Motion & live photos",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Plays motion photos and Live Photos, keeps their video through conversion and "
                    "hides it from the gallery.",
     "core":        False,
@@ -523,6 +523,22 @@ def register(host):
         """! @brief The front end's knobs."""
         return jsonify({"success": True,
                         "hover_play": _truthy(host.config.get("motion_hover_play", False))})
+
+    # -- Live, while the open picture has a clip: the page plays it over the picture (press and
+    #    hold: motion_photos.js), the other front ends get the clip to play (`play`) ---------
+    T = lambda k: host.core.t("motion_photos.ui." + k, None)
+
+    def api_play():
+        rel = str((request.get_json(silent=True) or {}).get("filename") or "").replace("\\", "/").strip("/")
+        row, _fp = clip_of(rel)
+        if row is None:
+            return jsonify({"success": False, "error": "no motion"}), 404
+        return jsonify({"success": True, "play": "/api/motion/" + rel,
+                        "name": os.path.splitext(os.path.basename(rel))[0] + "_live.mp4"})
+    host.add_route("/api/motion_photos/play", api_play, methods=["POST"], feature=FEATURE)
+    host.add_button("viewer_toggles", "live", T("button"), needs="file", feature=FEATURE, level="read",
+                    variant="tertiary", when="motion", title=T("button_tip"),
+                    web_call="CIMMotion.click()", url="/api/motion_photos/play")
 
     host.add_route("/api/motion/<path:rel>", api_motion, feature=FEATURE)
     host.add_route("/api/motion_photos/info/<path:rel>", api_info, feature=FEATURE)

@@ -40,10 +40,11 @@ test("hover plays the clip when motion_hover_play is on", { skip }, async () => 
 
 test("the viewer's Live button follows the file and toggles the clip", { skip }, async () => {
   const b = await boot(false);
+  await b.tick(20);                                   // the declared Live (module.py) arrives with module_ui
   b.run(`runFileMetaHooks({motion: true}, "m.jxl")`);
-  const btn = b.document.getElementById("motion_btn");
+  const btn = b.document.getElementById("ui_btn_motion_photos_live");
   if (!btn) return;                                   // the layout has no viewer_toggles area
-  assert.ok(!btn.classList.contains("hidden"));
+  assert.equal(btn.style.display, "", "shown for a file with motion (when=)");
   b.run(`CIMMotion.click()`);
   const layer = b.document.getElementById("motion_viewer");
   if (layer) {
@@ -55,5 +56,5 @@ test("the viewer's Live button follows the file and toggles the clip", { skip },
     assert.ok(layer.classList.contains("hidden"));
   }
   b.run(`runFileMetaHooks({}, "p.jxl")`);
-  assert.ok(btn.classList.contains("hidden"));
+  assert.equal(btn.style.display, "none");
 });

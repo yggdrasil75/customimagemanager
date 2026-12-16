@@ -67,7 +67,8 @@
       "stack_title": "Open the stack this file belongs to",
       "split": "Split to stack",
       "split_title": "Store every frame of this animation as a still and stack them"
-    }
+    },
+    "open": "Open"
   },
   "msg": {
     "no_such_stack": "no such stack",

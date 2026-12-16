@@ -1,9 +1,13 @@
 """! @file
-@brief Reverse proxy from /chat/ and /chatk/ to the local koboldcpp server.
+@brief Reverse proxy from /chat/ and /chatk/ to the model server.
 ======================================================================
 Both koboldcpp pages build every URL relative to where they are served, so
 mounting them under a prefix of this app is enough: the llama.cpp web UI
 (koboldcpp's /lcpp/) at /chat/, KoboldAI Lite (koboldcpp's /) at /chatk/.
+
+The server need not be koboldcpp: a llama.cpp llama-server serves the same web
+UI at its root, so /chat/ maps to "/" there (kind "generic"). KoboldAI Lite is
+koboldcpp's own, so /chatk/ needs koboldcpp.
 
 What the proxy changes on the way:
 
@@ -15,10 +19,12 @@ What the proxy changes on the way:
   (shared save slots, multiplayer, web search, admin) as absent;
 - endpoints that would act outside the user's permissions are refused:
   koboldcpp's own MCP bridge and CORS proxy (server-side fetches of any URL),
-  shared save slots, multiplayer, web search, shutdown, admin and model
-  (un)loading - the last two stay open to admins.
+  shared save slots, multiplayer, web search, shutdown, llama-server's /slots
+  (every user's prompts), admin, LoRA switching and model (un)loading - the
+  last three stay open to admins.
 
-The browser's cookies and Authorization header are never forwarded.
+The browser's cookies and Authorization header are never forwarded; the
+server's own API key (a setting) is sent instead when there is one.
 """
 import gzip
 import hashlib
@@ -36,12 +42,15 @@ _FORWARD_RESP = ("content-type", "content-encoding", "content-length", "cache-co
 _HEAD = re.compile(rb"<head[^>]*>", re.I)
 
 ## @brief Per UI: where it lives upstream, what is refused, what only admins may use.
+## "upstream" is the path on koboldcpp, "generic" the path on any other server
+## (llama-server), None where that server has no such page.
 UIS = {
-    "lcpp": {"upstream": "/lcpp/",
+    "lcpp": {"upstream": "/lcpp/", "generic": "/",
              "deny": ("mcp", "cors-proxy", "tools", "api/extra/shutdown", "api/admin/",
-                      "api/extra/data/", "api/extra/multiplayer", "api/extra/websearch", "websearch"),
-             "admin": ("models/load", "models/unload", "api/admin/")},
-    "lite": {"upstream": "/",
+                      "api/extra/data/", "api/extra/multiplayer", "api/extra/websearch", "websearch",
+                      "slots"),
+             "admin": ("models/load", "models/unload", "api/admin/", "lora-adapters")},
+    "lite": {"upstream": "/", "generic": None,
              "deny": ("mcp", "cors-proxy", "lcpp", "api/extra/shutdown", "api/admin/",
                       "api/extra/data/", "api/extra/multiplayer", "api/extra/websearch",
                       "websearch", "api/extra/preloadstory"),
@@ -55,15 +64,21 @@ def _matches(sub, prefixes):
     return any(s == q or s.startswith(q + "/") for q in (p.strip("/") for p in prefixes))
 
 
+class Unsupported(Exception):
+    """! @brief The server has no such page (KoboldAI Lite on a llama-server)."""
+
+
 class Proxy:
     """! @brief Forwarding for one UI.
     @param ui        "lcpp" or "lite"
     @param prefix    the app path it is mounted at ("/chat")
-    @param base_url  fn() -> "http://127.0.0.1:5001"
+    @param base_url  fn() -> "http://127.0.0.1:5001" (the server's root)
     @param is_admin  fn() -> bool for the requester
+    @param key       fn() -> the server's API key ("" = none)
+    @param kind      fn() -> "kobold" (koboldcpp's layout) or "generic" (llama-server)
     """
 
-    def __init__(self, ui, prefix, base_url, is_admin, shim_tags):
+    def __init__(self, ui, prefix, base_url, is_admin, shim_tags, key=None, kind=None):
         """! @brief Remember the mount and its rules; patched pages are cached here."""
         self.ui = ui
         self.spec = UIS[ui]
@@ -71,6 +86,8 @@ class Proxy:
         self.base_url = base_url
         self.is_admin = is_admin
         self.shim_tags = shim_tags
+        self.key = key or (lambda: "")
+        self.kind = kind or (lambda: "kobold")
         self._html = {}  # sha1 of koboldcpp's page -> (plain, gzipped) patched page
         self._lock = threading.Lock()
 
@@ -85,19 +102,31 @@ class Proxy:
             return "not available through the library chat"
         return None
 
+    def upstream(self):
+        """! @brief This UI's path on the server; raises Unsupported when it has none."""
+        up = self.spec["upstream"] if self.kind() == "kobold" else self.spec["generic"]
+        if up is None:
+            raise Unsupported(self.ui)
+        return up
+
     def url(self, sub):
-        """! @brief koboldcpp's URL for a sub-path of this UI."""
-        return self.base_url() + self.spec["upstream"] + sub.lstrip("/")
+        """! @brief The server's URL for a sub-path of this UI."""
+        return self.base_url().rstrip("/") + self.upstream() + sub.lstrip("/")
 
     def _headers(self):
-        """! @brief The browser headers koboldcpp may see (never cookies or Authorization)."""
+        """! @brief The browser headers the server may see (never cookies or Authorization)."""
         return {k: v for k, v in request.headers.items() if k.lower() in _FORWARD_REQ}
 
     def send(self, method, sub, *, json_body=None, data=None, stream=False, params=None, headers=None):
-        """! @brief One request to koboldcpp (raises requests.RequestException when it is down)."""
-        h = self._headers() if headers is None else headers
+        """! @brief One request to the server (raises requests.RequestException when it is down).
+        The read timeout is long: a thinking model may reason for many minutes before a
+        non-streamed answer's first byte."""
+        h = dict(self._headers() if headers is None else headers)
+        key = (self.key() or "").strip()
+        if key:
+            h["Authorization"] = f"Bearer {key}"
         return requests.request(method, self.url(sub), params=params, json=json_body, data=data,
-                                headers=h, stream=stream, timeout=(5, 900), allow_redirects=False)
+                                headers=h, stream=stream, timeout=(5, 3600), allow_redirects=False)
 
     def forward(self, sub):
         """! @brief Pass the current request through, streaming the reply back unchanged."""
@@ -108,7 +137,7 @@ class Proxy:
         out = {k: v for k, v in r.headers.items() if k.lower() in _FORWARD_RESP}
         if r.is_redirect:
             loc = r.headers.get("location", "")
-            up = self.spec["upstream"]
+            up = self.upstream()
             if loc.startswith(up):
                 out["Location"] = self.prefix + "/" + loc[len(up):]
             elif loc.startswith("/"):
@@ -136,7 +165,7 @@ class Proxy:
             hit = self._html.get(key)
             if hit is None:
                 html = raw
-                if self.ui == "lcpp":
+                if self.ui == "lcpp" and self.kind() == "kobold":
                     # the SvelteKit bootstrap names its asset root; point it at our mount
                     html = re.sub(rb'assets:\s*"/lcpp"', b'assets: "' + self.prefix.encode() + b'"', html)
                 m = _HEAD.search(html)

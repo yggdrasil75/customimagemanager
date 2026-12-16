@@ -198,7 +198,10 @@ def register(host, k):
                              "hidden": list(body.get("hidden") or []), "opts": body.get("opts") or ""})
         if not out.get("success"):
             return out
-        return {"message": T("ui.saved", "Saved {site}.", site=site), "form": site_form(site)}
+        msg = T("ui.saved", "Saved {site}.", site=site)
+        if out.get("cookies"):
+            msg += " " + T("ui.cookies_read", "gallery-dl reads {n} cookie(s) from it.", n=out["cookies"])
+        return {"message": msg, "form": site_form(site)}
 
     def api_site_form():
         """! @brief POST the site form's fields for a site."""

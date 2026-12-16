@@ -58,13 +58,10 @@ def register(host):
                           section="metadata_tabs", section_label="Metadata editors",
                           default="read", role_defaults={"viewer": "read", "uploader": "block"})
 
-    for name in ("exif_editor", "iptc_editor", "xmp_editor"):
-        host.add_asset(f"{name}.css", kind="css", module_id="metadata")
-        host.add_asset(f"{name}.js", kind="js", module_id="metadata")
-    # the three controls tabs: each pane's editor object loads the open file when its tab shows
-    host.register_controls_pane("exif", "exif_editor.html", feature="meta.exif", label="EXIF", loader="exifEditor")
-    host.register_controls_pane("iptc", "iptc_editor.html", feature="meta.iptc", label="IPTC", loader="iptcEditor")
-    host.register_controls_pane("xmp",  "xmp_editor.html",  feature="meta.xmp",  label="XMP",  loader="xmpEditor")
+    # the three controls tabs, declared: the page and the desktop app both draw them (editors.py)
+    from . import editors
+    editors.register(host, {"exif": exif_import.read_exif, "iptc": iptc_import.read_iptc,
+                            "xmp": xmp_import.read_xmp})
 
     m = host.core
 

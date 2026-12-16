@@ -54,32 +54,29 @@ test("unstack posts and reloads the grid", { skip }, async () => {
   assert.ok(b.api.last("/api/list"));
 });
 
+// Stack selected, Rescan, Stack and Split are declared buttons (module.py).
 test("stack selected sends the selection, cover = the open file", { skip }, async () => {
   const b = await boot();
   b.api.on("POST /api/stacks/create", { success: true, stack: STACK });
   b.api.on("/api/list", { success: true, files: [], total: 0, page: 0, page_size: 200 });
+  await b.tick(20);
   b.run(`selectedFiles.clear(); selectedFiles.add("x.jxl"); selectedFiles.add("y.jxl"); window.currentFile="y.jxl";
-         CIMStacks.stackSelected();`);
+         cimUiRun("ui_btn_stacks_stack_selected")`);
   await b.tick(20);
   const body = b.api.last("/api/stacks/create", "POST").body;
-  assert.deepEqual(body.filenames, ["x.jxl", "y.jxl"]);
-  assert.equal(body.cover, "y.jxl");
+  assert.deepEqual(JSON.parse(JSON.stringify(body.filenames)), ["x.jxl", "y.jxl"]);
+  assert.equal(body.filename, "y.jxl", "the open file: the cover");
 });
 
-test("viewer buttons follow the open file's stack and animation", { skip }, async () => {
+test("the viewer's Stack and Split follow the open file's stack and animation", { skip }, async () => {
   const b = await boot();
-  b.api.on("/api/stacks/of", c => (c.query.filename === "anim.jxl"
-    ? { success: true, stack: null, animated: true }
-    : { success: true, stack: STACK, animated: false }));
-  b.run(`window.currentFile="a.jxl"; CIMStacks.refreshViewer("a.jxl")`);
   await b.tick(20);
-  const open = $(b, ".stacks-open-btn"), split = $(b, ".stacks-split-btn");
-  assert.ok(open && split);
+  const open = $(b, "#ui_btn_stacks_stack_open"), split = $(b, "#ui_btn_stacks_stack_split");
+  assert.ok(open && split, "declared");
+  b.run(`runFileMetaHooks({stack: {id: "s1", kind: "raw", count: 2}}, "a.jxl")`);
   assert.equal(open.style.display, "");
-  assert.equal(open.textContent, "Stack (2)");
   assert.equal(split.style.display, "none");
-  b.run(`window.currentFile="anim.jxl"; CIMStacks.refreshViewer("anim.jxl")`);
-  await b.tick(20);
+  b.run(`runFileMetaHooks({animated: true}, "anim.jxl")`);
   assert.equal(open.style.display, "none");
   assert.equal(split.style.display, "");
 });

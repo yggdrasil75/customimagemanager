@@ -121,36 +121,6 @@
                      window.CIMAuth.user.features) || {};
       return canWrite(feats, key);
     },
-    // Force a metadata editor read-only when the user lacks WRITE on the tab.
-    enforceEditor: function (type) {
-      const key = 'meta.' + type;                  // write on the base feature
-      if (this.canWrite(key)) return;              // editing permitted
-      const rootId = type + '-editor';             // exif-editor / iptc-editor / xmp-editor
-      const applyOnce = () => {
-        const root = document.getElementById(rootId);
-        if (!root) return false;
-        const fields = root.querySelectorAll('input, select, textarea');
-        fields.forEach(el => {
-          if (el.tagName === 'SELECT' || el.type === 'checkbox' || el.type === 'radio') {
-            el.disabled = true;
-          } else {
-            el.readOnly = true;
-          }
-        });
-        const save = document.getElementById(type + '-save');
-        if (save) save.classList.add(HIDDEN_CLASS);
-        return fields.length > 0;
-      };
-      // Editors render asynchronously (load() fetches then builds the DOM), so
-      // retry a few times until the fields exist rather than firing once and
-      // possibly missing them. Harmless if it re-runs after fields appear.
-      let tries = 0;
-      const tick = () => {
-        const done = applyOnce();
-        if (!done && ++tries < 20) setTimeout(tick, 50);
-      };
-      tick();
-    }
   };
 
   function run() {

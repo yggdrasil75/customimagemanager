@@ -26,8 +26,9 @@ LITE_HTML = b"<!doctype html><html><HEAD><title>Lite</title></HEAD><body>lite</b
 class FakeKobold:
     """! @brief A scripted koboldcpp: records chat requests, answers from `replies`."""
 
-    def __init__(self):
-        """! @brief Start the server on a free port."""
+    def __init__(self, generic=False):
+        """! @brief Start the server on a free port. `generic`: a llama-server instead (web UI
+        at its root, no /api/extra/version, no KoboldAI Lite)."""
         self.requests, self.replies, self.hits = [], [], []
         fake = self
 
@@ -48,6 +49,12 @@ class FakeKobold:
             def do_GET(self):
                 """! @brief The pages, the version probe and /props."""
                 fake.hits.append(("GET", self.path, dict(self.headers)))
+                if generic:
+                    if self.path == "/":
+                        return self._send(200, LCPP_HTML.replace(b'"/lcpp"', b'""'), "text/html")
+                    if self.path == "/props":
+                        return self._send(200, b'{"n_ctx": 8192}')
+                    return self._send(404, b'{"error":"nope"}')
                 if self.path == "/lcpp/":
                     return self._send(200, LCPP_HTML, "text/html")
                 if self.path == "/":
@@ -495,3 +502,66 @@ def test_tag_proposal_is_applied_through_tagging(app, client, kobold, accounts, 
         assert j["success"] and j["action"]["status"] == "done", j
     assert tg.get(rel) == [{"tag": "general:kcdusk", "confirmed": True},
                            {"tag": "location:pt|porto", "confirmed": True}]
+
+
+@pytest.fixture
+def llama_server(host, monkeypatch):
+    """! @brief A llama-server-like fake, the Kobold tab's server stopped."""
+    fake = FakeKobold(generic=True)
+    svc = host.get_service("kobold")
+    if svc is not None:
+        monkeypatch.setitem(svc, "running", lambda: False)
+    yield fake
+    fake.server.shutdown()
+
+
+def test_chat_passes_through_to_another_server(client, host, llama_server, monkeypatch):
+    """Kobold tab stopped: the chat uses the AI endpoint's server, with its key."""
+    monkeypatch.setitem(host.config, "kobold_chat_upstream", "")
+    monkeypatch.setitem(host.config, "oai_endpoint", llama_server.url + "/v1/chat/completions")
+    monkeypatch.setitem(host.config, "oai_key", "sk-test")
+    r = client.get("/chat/")
+    assert r.status_code == 200 and b"/chat/_cim/session.js" in r.get_data()
+    assert ("GET", "/") in [(m, p) for m, p, _h in llama_server.hits]
+    llama_server.replies = [{"content": "hi"}]
+    j = client.post("/chat/v1/chat/completions", json={"messages": [{"role": "user", "content": "x"}]}).get_json()
+    assert j["choices"][0]["message"]["content"] == "hi"
+    post = [h for m, p, h in llama_server.hits if m == "POST"][0]
+    assert post.get("Authorization") == "Bearer sk-test"
+    assert [p for m, p, _h in llama_server.hits if m == "POST"] == ["/v1/chat/completions"]
+    # KoboldAI Lite is koboldcpp's: not on a llama-server
+    r = client.get("/chatk/")
+    assert r.status_code == 404 and b"koboldcpp" in r.get_data()
+    # its /slots shows every user's prompts
+    assert client.get("/chat/slots").status_code == 404
+
+
+def test_upstream_setting_wins(client, host, llama_server, monkeypatch):
+    monkeypatch.setitem(host.config, "oai_endpoint", "http://127.0.0.1:9/v1")
+    monkeypatch.setitem(host.config, "kobold_chat_upstream", llama_server.url + "/v1")
+    monkeypatch.setitem(host.config, "kobold_chat_key", "own")
+    llama_server.replies = [{"content": "ok"}]
+    client.post("/chat/v1/chat/completions", json={"messages": [{"role": "user", "content": "x"}]})
+    assert [h for m, p, h in llama_server.hits if m == "POST"][0].get("Authorization") == "Bearer own"
+
+
+def test_response_budget_and_thinking(client, kobold, host, monkeypatch):
+    monkeypatch.setitem(host.config, "kobold_chat_max_tokens", 1024)
+    monkeypatch.setitem(host.config, "kobold_chat_thinking", "on")
+    kobold.replies = [{"content": "a"}, {"content": "b"}, {"content": "c"}]
+    for mt in (1000, -1, 65536):
+        client.post("/chat/v1/chat/completions",
+                    json={"max_tokens": mt, "messages": [{"role": "user", "content": "x"}]})
+    assert [b["max_tokens"] for b in kobold.requests] == [1024, -1, 65536]
+    assert all(b["chat_template_kwargs"] == {"enable_thinking": True} for b in kobold.requests)
+    client.post("/chat/v1/chat/completions", json={"chat_template_kwargs": {"enable_thinking": False},
+                                                   "messages": [{"role": "user", "content": "x"}]})
+    assert kobold.requests[-1]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_reasoning_is_not_sent_back_as_the_answer():
+    from modules.kobold_chat.agent import strip_thinking
+    assert strip_thinking("<think>let me search</think>\nSearching.") == "Searching."
+    assert strip_thinking("opened by the template</think>ok") == "ok"
+    assert strip_thinking("<think>cut off") == ""
+    assert strip_thinking("plain") == "plain"

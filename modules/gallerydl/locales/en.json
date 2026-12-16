@@ -10,7 +10,8 @@
     "no_gallery_dl_extractor_matches_that_url": "No gallery-dl extractor matches that URL.",
     "no_url": "no url",
     "site_required": "site required",
-    "url_required": "url required"
+    "url_required": "url required",
+    "bad_cookies": "Cookies not saved: {err}."
   },
   "ui": {
     "sites": "Sites",
@@ -46,6 +47,7 @@
     "checking": "Checking fields...",
     "fields_failed": "Could not read fields.",
     "new_fields": "{n} new field(s); {total} known.",
-    "forget_confirm": "Forget everything about {site} (fields, mapping, login, options)?"
+    "forget_confirm": "Forget everything about {site} (fields, mapping, login, options)?",
+    "cookies_read": "gallery-dl reads {n} cookie(s) from it."
   }
 }

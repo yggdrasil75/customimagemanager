@@ -208,13 +208,5 @@
     await load(rel);
   };
 
-  function register() {
-    if (window.registerControlButton) {
-      registerControlButton("viewer_toggles", { label: T("title"), onclick: "videoTracksOpen()", variant: "neutral",
-        feature: "data.move", title: T("button_tip") });
-    }
-  }
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && S.el) close(); });
-  if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", register);
-  else register();
 })();

@@ -32,12 +32,14 @@ from flask import jsonify, request
 
 import common
 
+from modules import ui_kit as ui
+
 from . import geo_rw
 
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
@@ -546,6 +548,173 @@ def register(host):
     host.register_file_enricher(enrich)
     host.on("file.deleted", _on_deleted)
     host.on("file.renamed", _on_renamed)
+
+    # -- declared UI: the buttons every front end draws, the desktop's dialogs ------------
+    def _declared(label, body, fn):
+        """! @brief Run fn(rel, abs) -> error or None over the button's file / selection
+        through the core's bulk runner (its job is followed by every front end)."""
+        got, err = _items(body or {})
+        if err:
+            return err
+        items, errors = got
+
+        def work(item, job):
+            e = fn(*item)
+            if e:
+                job["errors"].append(f"{item[0]}: {e}")
+                return False
+            return True
+        return core.bulk_reply(core.run_bulk(label, items, work, audit_action="meta_" + label.lower(),
+                                             errors=[f"{k}: {v}" for k, v in errors.items()]))
+
+    def rotate_run(direction):
+        op = _TURNS[direction]
+        return lambda body: _declared("Rotate", body, lambda rel, fp: turn(rel, fp, op))
+
+    def location_run(body):
+        b = body or {}
+        if b.get("clear"):
+            pos = None
+        elif str(b.get("text") or "").strip():
+            pos = geo_rw.parse(str(b["text"]))
+            if pos is None:
+                return {"success": False, "error": tr("msg.no_coords")}
+        else:
+            try:
+                pos = (float(b.get("lat")), float(b.get("lon")))
+            except (TypeError, ValueError):
+                return {"success": False, "error": tr("msg.latlon_required")}
+            if not geo_rw.valid(*pos):
+                return {"success": False, "error": tr("msg.latlon_range")}
+        return _declared("Location", b, lambda rel, fp: write_location(rel, fp, pos))
+
+    def location_view():
+        names = ui.arg_list(request.args, "filenames") or [request.args.get("filename") or ""]
+        names = [n for n in names if n]
+        if len(names) != 1:
+            return {"view": {"lines": [ui_tr("location_of", "Location of {n} files", n=len(names))]}}
+        fp = host.safe_path(host.media_dir, names[0])
+        pos = _location(fp) if fp and os.path.isfile(fp) else {"lat": None, "lon": None}
+        cur = f"{pos['lat']}, {pos['lon']}" if pos["lat"] is not None else ui_tr("none", "none")
+        return {"view": {"lines": [ui_tr("current", "Current:") + " " + cur],
+                         "forms": {"where": {"values": {"lat": pos["lat"] if pos["lat"] is not None else "",
+                                                        "lon": pos["lon"] if pos["lon"] is not None else ""}}}}}
+
+    def dates_run(body):
+        b = body or {}
+        offset = parse_offset(b.get("offset"))
+        if offset is None:
+            return {"success": False, "error": tr("msg.offset_format")}
+        if b.get("mode") == "shift":
+            secs = (-1 if b.get("sign") == "-" else 1) * sum(
+                float(b.get(k) or 0) * m for k, m in (("days", 86400), ("hours", 3600), ("minutes", 60), ("seconds", 1)))
+            if not secs:
+                return {"success": False, "error": tr("msg.shift_zero")}
+            delta = timedelta(seconds=secs)
+
+            def shift(rel, fp):
+                cur, cur_off = original_date(rel, fp)
+                if cur is None:
+                    return "no original date to shift"
+                return write_date(rel, fp, cur + delta, offset or cur_off)
+            return _declared("Shift dates", b, shift)
+        dt = parse_datetime(b.get("datetime"))
+        if dt is None:
+            return {"success": False, "error": tr("msg.datetime_format")}
+        return _declared("Set date", b, lambda rel, fp: write_date(rel, fp, dt, offset))
+
+    def crop_view():
+        fp = host.safe_path(host.media_dir, request.args.get("filename") or "")
+        if not fp or not os.path.isfile(fp):
+            return {"view": {"lines": []}}
+        c = core.image_adjust(fp)["crop"] or {"left": 0, "top": 0, "right": 1, "bottom": 1}
+        pct = {k: round(float(c[k]) * 100, 2) for k in ("left", "top", "right", "bottom")}
+        return {"view": {"lines": ["{left}% .. {right}% across, {top}% .. {bottom}% down".format(**pct)],
+                         "forms": {"crop": {"values": pct}}}}
+
+    def crop_run(reset):
+        def run(body):
+            b = body or {}
+            if reset:
+                crop = None
+            else:
+                try:
+                    raw = {k: float(b.get(k)) / 100 for k in ("left", "top", "right", "bottom")}
+                except (TypeError, ValueError):
+                    return {"success": False, "error": tr("msg.crop_shape")}
+                if not all(-1e-6 <= v <= 1 + 1e-6 for v in raw.values()):
+                    return {"success": False, "error": tr("msg.crop_edges")}
+                if raw["right"] - raw["left"] < 1e-3 or raw["bottom"] - raw["top"] < 1e-3:
+                    return {"success": False, "error": tr("msg.crop_empty")}
+                crop = common.clean_crop(raw)
+            return _declared("Crop", b, lambda rel, fp: write_crop(rel, fp, crop))
+        return run
+
+    def ui_tr(key, default, **params):
+        return host.core.t("meta_editor.ui." + key, default, **params)
+
+    pct = dict(min=0, max=100, step=0.5)
+    host.add_panel("meta_location", ui_tr("location", "Location"), place="dialog", feature=FEATURE, web=False,
+                   blocks=[ui.status(location_view, id="now"),
+                           ui.form("where", [ui.field("lat", ui_tr("latitude", "Latitude"), placeholder="48.8584"),
+                                             ui.field("lon", ui_tr("longitude", "Longitude"), placeholder="2.2945"),
+                                             ui.field("text", ui_tr("paste_hint", "Paste a position or map link"))],
+                                   actions=[ui.action("save", core.t("common.save", "Save"), run=location_run,
+                                                      variant="primary", on_done="close"),
+                                            ui.action("clear", ui_tr("clear_location", "Clear location"),
+                                                      run=lambda b: location_run(dict(b or {}, clear=True)),
+                                                      variant="danger", on_done="close",
+                                                      confirm=ui_tr("clear_location", "Clear location") + "?")])])
+    host.add_panel("meta_dates", ui_tr("date_taken", "Date taken"), place="dialog", feature=FEATURE, web=False,
+                   blocks=[ui.text(ui_tr("dates_hint", "Writes DateTimeOriginal (and its offset) into each file.")),
+                           ui.form("dates", [
+                               ui.field("mode", "", "select", default="set",
+                                        options=[["set", ui_tr("set_to", "Set to")],
+                                                 ["shift", ui_tr("shift_by", "Shift each by")]]),
+                               ui.field("datetime", ui_tr("date_time", "Date and time"),
+                                        placeholder="2024-07-01 14:30:00", show=[["mode", ["set"]]]),
+                               ui.field("offset", ui_tr("utc_offset", "UTC offset"), placeholder="+02:00"),
+                               ui.field("sign", "", "select", default="+", options=[["+", "+"], ["-", "-"]],
+                                        show=[["mode", ["shift"]]]),
+                               ui.field("days", ui_tr("days", "Days"), "number", default=0, min=0,
+                                        show=[["mode", ["shift"]]]),
+                               ui.field("hours", ui_tr("hours", "Hours"), "number", default=0, min=0,
+                                        show=[["mode", ["shift"]]]),
+                               ui.field("minutes", ui_tr("minutes", "Minutes"), "number", default=0, min=0,
+                                        show=[["mode", ["shift"]]]),
+                               ui.field("seconds", ui_tr("seconds", "Seconds"), "number", default=0, min=0,
+                                        show=[["mode", ["shift"]]]),
+                           ], actions=[ui.action("apply", core.t("common.apply", "Apply"), run=dates_run,
+                                                 variant="primary", on_done="close")])])
+    host.add_panel("meta_crop", ui_tr("btn.crop", "Crop"), place="dialog", feature=FEATURE, web=False, blocks=[
+        ui.status(crop_view, id="now"),
+        ui.form("crop", [ui.field("left", "Left %", "number", **pct), ui.field("top", "Top %", "number", **pct),
+                         ui.field("right", "Right %", "number", **pct),
+                         ui.field("bottom", "Bottom %", "number", **pct)],
+                actions=[ui.action("apply", core.t("common.apply", "Apply"), run=crop_run(False), variant="primary",
+                                   on_done="close"),
+                         ui.action("reset", ui_tr("reset", "Reset"), run=crop_run(True), on_done="close",
+                                   title=ui_tr("reset_title", "Remove the crop"))])])
+
+    # the buttons (meta_editor.js keeps the web's own dialogs: the Leaflet map, the crop drawn on
+    # the picture; the desktop app opens the panels above)
+    for area, needs, side, label, key in (("viewer_toggles", "file", "left", "\u21ba", "rotate_left"),
+                                          ("viewer_toggles", "file", "right", "\u21bb", "rotate_right"),
+                                          ("gallery_bulk", "selection", "left", "\u21ba", "rotate_sel_left"),
+                                          ("gallery_bulk", "selection", "right", "\u21bb", "rotate_sel_right")):
+        host.add_button(area, key, label, run=rotate_run(side), needs=needs, feature=FEATURE,
+                        title=ui_tr("btn." + key, key), on_done="refile" if needs == "file" else "reload")
+    host.add_button("viewer_toggles", "crop", ui_tr("btn.crop", "Crop"), needs="file", feature=FEATURE,
+                    title=ui_tr("btn.crop_title", "Crop"), web_call="metaCropStart()", desktop="meta_crop")
+    host.add_button("viewer_toggles", "location", ui_tr("location", "Location"), needs="file", feature=FEATURE,
+                    title=ui_tr("btn.location_title", "Where this was taken"),
+                    web_call="metaLocation('current')", desktop="meta_location")
+    host.add_button("gallery_bulk", "date", ui_tr("btn.date", "Date..."), needs="selection", feature=FEATURE,
+                    title=ui_tr("btn.date_title", "Set or shift the date taken"),
+                    web_call="metaDates('selection')", desktop="meta_dates")
+    host.add_button("gallery_bulk", "location_sel", ui_tr("btn.location_sel", "Location..."), needs="selection",
+                    feature=FEATURE, title=ui_tr("btn.location_sel_title", "Set or clear the location"),
+                    web_call="metaLocation('selection')", desktop="meta_location")
 
     host.add_route("/api/meta_editor/info", api_info, feature=FEATURE)
     host.add_route("/api/meta_editor/job/<job_id>", api_job, feature=FEATURE)

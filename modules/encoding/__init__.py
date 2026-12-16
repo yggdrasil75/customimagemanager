@@ -16,11 +16,14 @@ demux.py stores videos as separate raw streams when "Store as separate streams"
 is on (new uploads; existing videos with a job), and rebuilds them for playing,
 downloading and publishing. Core module, registered by manager.py before the plugins.
 """
+import json
 import os
 import re
 from types import SimpleNamespace
 
 from flask import jsonify, request
+
+from modules import ui_kit as ui
 
 from . import convert, demux, playback, probe, schema, song_art
 from .jobs import Jobs, REENCODE_KINDS
@@ -30,7 +33,7 @@ from .settings import _state, needs_av_work, thumb_params, values
 MANIFEST = {
     "id":          "encoding",
     "name":        "Encoding",
-    "version":     "2.0.1",
+    "version":     "2.0.2",
     "description": "Storage format, codecs, quality and thumbnails per media kind (Settings -> Media).",
     "core":        True,
     "requires":    [],
@@ -368,6 +371,86 @@ def register(host):
                    level="write", admin=True, action="thumbs_regenerate")
     host.add_route("/api/encoding/streams", api_streams, methods=["POST"], feature="settings.media",
                    level="write", admin=True, action="media_streams", fields=("action", "dry_run"))
+    # -- Tracks: the button for every front end; the desktop app's editor of a split video's
+    #    tracks (the page keeps video_tracks.js's dialog, which can also upload a track) ------
+    TT = lambda k, **p: host.core.t("encoding.ui.tracks." + k, None, **p)
+
+    def _file_arg(src):
+        rel = str(src.get("filename") or "")
+        ap = host.safe_path(host.media_dir, rel)
+        return (rel, ap) if ap and os.path.isfile(ap) else (None, None)
+
+    def tracks_view():
+        rel, ap = _file_arg(request.args)
+        if not rel or not host.media.is_video(ap):
+            return {"view": {"lines": [TT("open_first")], "forms": {"tracks": {"hidden": True}}}}
+        if not demux.is_demuxed(ap):
+            lines = [TT("one_file"), TT("split_note")]
+            if not demux.available():
+                lines.append(TT("needs_mkvtoolnix"))
+            if dm.public(rel):
+                lines.append(TT("public_folder"))
+            return {"view": {"lines": lines, "disabled": ["save", "join"] + ([] if demux.available() else ["split"]),
+                             "forms": {"tracks": {"values": {"split": "0"}}}}}
+        try:
+            t = dm.tracks(rel)
+        except demux.DemuxError as e:
+            return {"success": False, "error": str(e)}
+        fields, values = [], {"split": "1", "title": t.get("title") or "",
+                              "files": json.dumps([x["file"] for x in t["tracks"]])}
+        for i, x in enumerate(t["tracks"]):
+            g = "{} {}: {}".format(i + 1, x.get("label") or "", x["file"])
+            fields += [ui.field(f"keep_{i}", g, "toggle", default=True, help=TT("remove")),
+                       ui.field(f"language_{i}", TT("col.language"), placeholder="en", help=TT("language_tip")),
+                       ui.field(f"name_{i}", TT("col.name"), placeholder=TT("name_ph")),
+                       ui.field(f"default_{i}", TT("default"), "toggle", help=TT("default_tip")),
+                       ui.field(f"forced_{i}", TT("forced"), "toggle", help=TT("forced_tip"))]
+            values.update({f"keep_{i}": True, f"language_{i}": x.get("language") or "und",
+                           f"name_{i}": x.get("name") or "", f"default_{i}": bool(x.get("default")),
+                           f"forced_{i}": bool(x.get("forced"))})
+        return {"view": {"lines": [TT("picture") + " " + os.path.basename(rel)] +
+                         ([] if t["tracks"] else [TT("no_tracks")]), "disabled": ["split"],
+                         "forms": {"tracks": {"fields": fields, "values": values}}}}
+
+    def tracks_save(body):
+        rel, _ap = _file_arg(body)
+        if not rel:
+            return {"success": False, "error": TT("open_first")}
+        files = json.loads(body.get("files") or "[]")
+        keep = [{"file": f, "language": body.get(f"language_{i}") or "und", "name": body.get(f"name_{i}") or "",
+                 "default": bool(body.get(f"default_{i}")), "forced": bool(body.get(f"forced_{i}"))}
+                for i, f in enumerate(files) if body.get(f"keep_{i}", True)]
+        try:
+            dm.set_tracks(rel, keep, body.get("title"))
+        except demux.DemuxError as e:
+            return {"success": False, "error": str(e)}
+        pb.drop(rel)
+        return {"success": True, "message": TT("saved")}
+
+    def tracks_split(action):
+        def run(body):
+            rel, _ap = _file_arg(body)
+            if not rel:
+                return {"success": False, "error": TT("open_first")}
+            try:
+                new_rel = dm.demux_rel(rel) if action == "demux" else dm.mux_rel(rel)
+            except demux.DemuxError as e:
+                return {"success": False, "error": TT("stays_one", error=e) if action == "demux" else str(e)}
+            return {"success": True, "relist": True, "refile": True,
+                    "message": TT("joined", rel=new_rel) if action == "mux" else TT("splitting")}
+        return run
+    host.add_panel("video_tracks", TT("title"), place="dialog", feature="data.move", web=False, blocks=[
+        ui.status(tracks_view, id="now"),
+        ui.form("tracks", [ui.field("split", "", "hidden"), ui.field("files", "", "hidden"),
+                           ui.field("title", TT("title_label"), show=[["split", ["1"]]])],
+                actions=[ui.action("save", host.core.t("common.save", "Save"), run=tracks_save, variant="primary"),
+                         ui.action("split", TT("split"), run=tracks_split("demux"), confirm=TT("split_confirm")),
+                         ui.action("join", TT("join"), run=tracks_split("mux"), confirm=TT("join_confirm"),
+                                   on_done="close")]),
+    ])
+    host.add_button("viewer_toggles", "video_tracks", TT("title"), needs="file", feature="data.move",
+                    variant="neutral", title=TT("button_tip"), web_call="videoTracksOpen()", desktop="video_tracks")
+
     host.add_route("/api/encoding/streams/tracks", api_tracks, feature="tab.gallery")
     host.add_route("/api/encoding/streams/tracks/save", api_tracks_save, methods=["POST"], feature="data.move",
                    level="write", action="video_tracks", fields=("rel",))

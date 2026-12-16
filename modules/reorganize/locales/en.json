@@ -79,6 +79,8 @@
     "library_template": "Library: {library}",
     "library_off": "empty: this library is left alone",
     "libraries_help": "Each library has its own template, relative to its folder (music/ or users/<name>/music/), so its files never leave it. An empty template leaves that library alone.",
-    "scope_one_library": "library: {library}"
+    "scope_one_library": "library: {library}",
+    "title": "Reorganize",
+    "libraries": "Libraries"
   }
 }

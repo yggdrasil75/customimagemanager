@@ -9,3 +9,8 @@
 - The no-model note is translated.
 - The `rating:` / `-rating:` / `is:rated` search tokens need read on `rating`; `/api/iqa_models` needs read on `ai.iqa`.
 - The stars and Clear need write on `rating`, Rate / Rate selected / Rate library write on `ai.iqa`: a reader sees the rating but cannot change it.
+
+## 1.3.0
+
+- Rate selected and Rate library are declared buttons; the scan of the open file takes `filename` and answers with a message. The desktop app gets a stars strip.
+- No script of its own any more: the tile badge is a declared tile badge (your stars amber, the estimate muted) fed by rating_stars_user / rating_stars_est, and the stars of the open file are the declared strip on both front ends (lit stars amber). A set answers with the tile's new fields (reply `tiles`), so only that tile is redrawn. rating.js and rating.css are no longer loaded.

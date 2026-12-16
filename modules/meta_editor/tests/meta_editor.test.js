@@ -6,21 +6,25 @@ const skip = skipUnless("meta_editor");
 test("buttons land in the viewer toggles and the bulk bar", { skip }, async () => {
   const b = page({ modules: ["meta_editor"] });
   assert.deepEqual(b.errors, []);
+  await b.tick(20);                       // the declared buttons arrive with /api/module_ui
   const html = b.val("[...document.querySelectorAll('[data-ext-area]')].map(e => e.innerHTML).join(' ')");
-  for (const want of ["metaRotate('current','left')", "metaCropStart()", "metaLocation('current')",
-                      "metaDates('selection')", "metaLocation('selection')", "metaRotate('selection','right')"])
+  // declared in module.py: rotate posts (cimUiRun), Crop / Location / Date run this module's dialogs
+  for (const want of ["ui_btn_meta_editor_rotate_left", "metaCropStart()", "metaLocation('current')",
+                      "metaDates('selection')", "metaLocation('selection')", "ui_btn_meta_editor_rotate_sel_right"])
     assert.ok(html.includes(want), want);
 });
 
 test("bulk rotate, shift dates and location post the selection", { skip }, async () => {
   const b = page({ modules: ["meta_editor"] });
-  b.api.on("POST /api/meta_editor/rotate", { success: true, done: 2, errors: {}, versions: { "a.jxl": 3 } });
+  b.api.on("POST /api/ui/meta_editor/button/rotate_sel_right/run", { success: true, done: 2, errors: [] });
   b.api.on("POST /api/meta_editor/dates", { success: true, done: 2, errors: {}, versions: {} });
   b.api.on("POST /api/meta_editor/location", { success: true, done: 2, errors: {}, versions: {} });
+  await b.tick(20);
   b.run("selectedFiles.clear(); selectedFiles.add('a.jxl'); selectedFiles.add('b.jxl');");
-  await b.run("metaRotate('selection', 'right')");
-  const rot = b.api.last("/api/meta_editor/rotate", "POST");
-  assert.deepEqual(JSON.parse(JSON.stringify(rot.body)), { filenames: ["a.jxl", "b.jxl"], direction: "right" });
+  b.run("cimUiRun('ui_btn_meta_editor_rotate_sel_right')");
+  await b.tick(10);
+  const rot = b.api.last("/api/ui/meta_editor/button/rotate_sel_right/run", "POST");
+  assert.deepEqual(JSON.parse(JSON.stringify(rot.body.filenames)), ["a.jxl", "b.jxl"]);
 
   await b.run("metaDates('selection')");
   const body = b.document.querySelector(".me-modal-body");

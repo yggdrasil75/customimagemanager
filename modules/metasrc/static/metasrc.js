@@ -6,7 +6,7 @@
   const T = (k, p) => _t('metasrc.ui.' + k, p);
   const BTN = (kind, title) => ({label: '🔎 ' + T('lookup'), onclick: `metasrcOpen('${kind}')`, title,
                                  feature: 'metasrc', variant: 'neutral'});
-  registerControlButton('description_tools', BTN('photo', T('photo_title')));
+  // the picture's Lookup is declared in module.py (host.add_button, web_call metasrcOpen('photo'))
   registerControlButton('book_tools', BTN('book', T('book_title')));
   registerControlButton('music_tools', BTN('music', T('music_title')));
 

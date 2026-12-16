@@ -203,8 +203,13 @@ def run_llm():
 
 def bulk_llm():
     """! @brief Run an action on many files, writing the result into each."""
-    filenames = request.json.get("filenames", [])
-    action = _action(request.json.get("action_id", ""))
+    return bulk_llm_body(request.json or {})
+
+
+def bulk_llm_body(d):
+    """! @brief bulk_llm on a body {filenames, action_id} (the declared Run AI button too)."""
+    filenames = d.get("filenames", [])
+    action = _action(d.get("action_id", ""))
     if not action:
         return jsonify({"success": False, "error": tr("msg.unknown_action")})
     # the "tags" target writes through the tagging service on the worker threads:
@@ -247,7 +252,10 @@ def bulk_llm():
                 release(ex, workers)
             ex.shutdown(wait=True)
     HOST.set_status("Ready.")
-    out = {"success": True, "done": done, "applied": applied, "errors": errors}
+    out = {"success": True, "done": done, "applied": applied, "errors": errors,
+           "message": HOST.core.t("vlm.ui.applied", None, name=action.get("name") or action.get("id"),
+                                  applied=applied, done=done, what=HOST.core.t("vlm.ui.images_word", None),
+                                  errors=HOST.core.t("vlm.ui.errors", None, n=len(errors)) if errors else "")}
     if action.get("target") == "regions" and HOST.get_service("boxes") is None:
         out["note"] = tr("msg.boxes_off")
     return jsonify(out)

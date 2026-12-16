@@ -14,43 +14,10 @@ async function boot(modules, levels) {
 const hidden = el => el.classList.contains("cim-feature-hidden");
 const mods = (...ids) => (ids.every(hasModule) ? false : `needs ${ids.join(", ")}`);
 
-test("pose: Pose, Remove and the bulk Pose button need write on ai.pose", { skip: mods("pose") }, async () => {
-  for (const [level, shown] of [[1, false], [2, true]]) {
-    const b = await boot(["pose"], { "ai.pose": level });
-    const btns = ["#btn_pose", "#btn_pose_remove", ".pose-bulk-btn"].map(s => b.document.querySelector(s));
-    assert.ok(btns.every(Boolean), "the three buttons are on the page");
-    assert.deepEqual(btns.map(x => !hidden(x)), [shown, shown, shown], `ai.pose at ${level}`);
-  }
-});
-
-test("rating: a reader sees the stars but cannot set them; bulk Rate needs write on ai.iqa",
-     { skip: mods("rating") }, async () => {
-  const b = await boot(["rating"], { rating: 1, "ai.iqa": 1 });
-  b.run(`runFileMetaHooks({rating: 2, rating_user: true, effective_rating: 2}, "a.jpg"); window.currentFile = "a.jpg";`);
-  assert.equal(b.document.querySelectorAll("#meta_stars .star.on").length, 2);
-  await b.run(`setStars(5)`);
-  await b.run(`clearStars()`);
-  assert.equal(b.api.find("/api/rating/set", "POST").length, 0, "no write from a reader");
-  assert.equal(b.document.querySelectorAll("#meta_stars .star.on").length, 2);
-  assert.ok(hidden(b.document.querySelector(".rating-bulk-btn")));
-  assert.ok(hidden(b.document.getElementById("btn_rate_this")));
-  const w = await boot(["rating"], { rating: 2, "ai.iqa": 2 });
-  assert.ok(!hidden(w.document.querySelector(".rating-bulk-btn")));
-  w.api.on("POST /api/rating/set", { success: true });
-  w.run(`window.currentFile = "a.jpg"`);
-  await w.run(`setStars(4)`);
-  assert.equal(w.api.find("/api/rating/set", "POST").length, 1);
-});
-
-test("stacks: Stack selected and Split need write; opening a stack only reads",
-     { skip: mods("stacks") }, async () => {
-  const b = await boot(["stacks"], { stacks: 1 });
-  assert.ok(hidden(b.document.querySelector(".stacks-bulk-btn")));
-  assert.ok(hidden(b.document.querySelector(".stacks-split-btn")));
-  assert.ok(!hidden(b.document.querySelector(".stacks-open-btn")), "opening a stack only reads");
-  const w = await boot(["stacks"], { stacks: 2 });
-  assert.ok(!hidden(w.document.querySelector(".stacks-bulk-btn")));
-});
+// Pose, rating (its stars too) and stacks declare their buttons in Python now: the server
+// leaves a reader's write buttons out of /api/module_ui and out of the stars strip
+// (tests/test_ui_security.py test_declared_write_buttons_reach_writers_only, rating's
+// test_rating.py test_a_reader_gets_no_star_buttons).
 
 test("books: the book editor is read-only for a reader and saves nothing", { skip: mods("books") }, async () => {
   const b = await boot(["books"], { "tab.books": 1 });

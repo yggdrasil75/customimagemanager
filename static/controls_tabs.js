@@ -1,9 +1,8 @@
 /* Right-panel tab controller.
  *
- * The controls pane is now tabbed: "Editor" (the original AI/editing UI) plus
- * "EXIF", "IPTC", and "XMP" metadata editors. Each metadata editor is a
- * standalone module (window.exifEditor / iptcEditor / xmpEditor) that exposes a
- * .load(filename) method. We lazy-load the active tab for the current file and,
+ * The controls pane is tabbed: "Editor" (the original AI/editing UI) plus the tabs
+ * modules add (the metadata module's EXIF / IPTC / XMP are declared panels; a tab
+ * may also name a page global with .load(filename)). We lazy-load the active tab for the current file and,
  * when the selected file changes, refresh whichever metadata tab is showing so
  * it never displays stale data. Panes we've never opened for a given file are
  * left untouched until the user visits them.
@@ -87,9 +86,6 @@
     if (t && t.onShow) {
       loaded[tab] = fn;
       try { t.onShow(fn); } catch (e) { console.error(tab + " onShow failed", e); }
-      if (window.CIMFeatures && window.CIMFeatures.enforceEditor) {
-        setTimeout(() => window.CIMFeatures.enforceEditor(tab), 0);
-      }
     }
   }
 

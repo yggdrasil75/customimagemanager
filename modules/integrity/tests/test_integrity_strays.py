@@ -501,7 +501,7 @@ def test_texts_are_in_the_locale_file():
             assert has("category.%s.fix" % c["key"]) and has("category.%s.fix_all" % c["key"]), c["key"]
     folder = os.path.join(here, "integrity")
     for name, pat in (("module.py", r'\btr\("([a-z_.]+)"'), ("static/health.js", r'\bT\("([a-z_.]+[a-z_])"'),
-                      ("static/integrity.js", r'\bT\("([a-z_.]+[a-z_])"')):
+                      ("module.py", r'\bT\("([a-z_.]+[a-z_])"')):   # the Settings tab's tools
         with open(os.path.join(folder, name)) as f:
             for key in re.findall(pat, f.read()):
                 assert has(key), (name, key)

@@ -32,3 +32,4 @@
 .gallery-item .cim-tile-badge-warn   { border-color: var(--cim-warn-400, #fbbf24); }
 .gallery-item .cim-tile-badge-danger { border-color: var(--cim-danger-400, #f87171); }
 .gallery-item .cim-tile-badge-accent { border-color: var(--cim-accent-400, #60a5fa); }
+.gallery-item .cim-tile-badge-muted  { border-color: var(--cim-gray-500, #6b7280); color: #cbd5e1; }

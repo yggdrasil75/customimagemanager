@@ -29,6 +29,19 @@
       "label": "Parallel background requests",
       "help": "Match the server's parallel slots (llama-server -np N)."
     },
+    "oai_max_tokens": {
+      "label": "Max output tokens",
+      "help": "Reasoning counts too: thinking models need 16k-32k. 0 = the server's default. A server that refuses the number is asked again without it."
+    },
+    "oai_thinking": {
+      "label": "Thinking",
+      "options": {
+        "auto": "Model default",
+        "on": "On (enable_thinking)",
+        "off": "Off (enable_thinking: false)"
+      },
+      "help": "For hybrid models (Qwen3...): sent as chat_template_kwargs. The reasoning is never read as the answer."
+    },
     "oai_verify_mode": {
       "label": "Confirm answers with a second model",
       "options": {
@@ -66,6 +79,10 @@
     "vlm_tag_max_words": {
       "label": "Most words in an AI tag",
       "help": "Longer answers are dropped as sentences (booru tags: at least 5). 0 = any length; -1 = keep tags exactly as the model wrote them."
+    },
+    "vlm_tag_hierarchy": {
+      "label": "Hierarchical AI tags",
+      "help": "Tell the model it may answer with namespaced tags (character:garfield, location:usa|ohio) from the tagging module's namespaces."
     },
     "image_categories": {
       "label": "Image categories (classify)",
@@ -111,7 +128,8 @@
     "comic_select_tip": "AI action to run on every page",
     "comic_run_tip": "Run the chosen AI action on every page",
     "book_tags_tip": "Suggest tags (genre, themes, setting, audience) with the chat model",
-    "book_blurb_tip": "Write a jacket blurb with the chat model"
+    "book_blurb_tip": "Write a jacket blurb with the chat model",
+    "target_label": "Target"
   },
   "msg": {
     "unknown_action": "Unknown AI action.",

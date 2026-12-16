@@ -20,10 +20,8 @@ from .client import path_url
 
 THUMB_CACHE = 600         # thumbnail textures kept (those on screen always are)
 THUMB_INFLIGHT = 24       # thumbnail requests at once
-TILE_BG = (31, 41, 55, 255)
-CURRENT = (59, 130, 246, 255)        # app.css .selected-item
-MULTI = (34, 197, 94, 255)           # app.css .multi-selected
-HOVER = (96, 165, 250, 255)
+# the tile, current (app.css .selected-item), multi-selected and hover colours: the
+# palette's (app.colors, theme.py)
 BADGE_BG = (0, 0, 0, 170)
 MUTED = (140, 146, 158)
 
@@ -67,11 +65,20 @@ class GalleryPane:
                 dpg.add_text("CIM", tag="brand_name", color=(147, 197, 253))
                 dpg.add_spacer(width=10)
                 dpg.add_group(tag="header_tools", horizontal=True)   # module buttons (area header_tools)
-                dpg.add_button(label="Settings", small=True, callback=a.open_settings)
+                dpg.add_button(label="Settings", tag="btn_settings", small=True, callback=a.open_settings)
                 dpg.add_text("-", tag="file_count", color=MUTED)
-            with dpg.tab_bar(tag="left_tabs", callback=lambda s, v: self.on_tab(v)):
-                with dpg.tab(label="Gallery", tag="tab_gallery"):
-                    self.build_gallery()
+            # the tab bar holds the tabs only; their contents stack beside it in left_content, so
+            # a layout can draw tabs of its own (a vertical list in left_side) and hide the bar
+            with dpg.group(horizontal=True, tag="left_body"):
+                dpg.add_child_window(tag="left_side", width=150, border=False, show=False)
+                with dpg.group(tag="left_main"):
+                    with dpg.tab_bar(tag="left_tabs", callback=lambda s, v: self.on_tab(v)):
+                        dpg.add_tab(label="Gallery", tag="tab_gallery")
+                    with dpg.group(tag="left_content"):
+                        with dpg.group(tag="lc_tab_gallery"):
+                            self.build_gallery()
+            a.label("tab_gallery", "tabs.gallery", "Gallery")
+            a.label("btn_settings", "header.settings_title", "Settings")
 
     def build_gallery(self):
         a = self.app
@@ -89,6 +96,8 @@ class GalleryPane:
             dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=-60,
                          callback=lambda s, v: self.search_typed(v))
             dpg.add_button(label="Filters", tag="quick_btn", small=True)
+            a.label("quick_btn", "desktop.filters", "Filters")
+            a.label("search_input", "gallery.search", "Search...", attr="hint")
             with dpg.popup("quick_btn", mousebutton=dpg.mvMouseButton_Left, tag="quick_filters_pop"):
                 dpg.add_group(tag="quick_filters_list")
         dpg.add_group(tag="gallery_scope_bars")     # a banner per listing scope (build_scope_bars)
@@ -97,20 +106,29 @@ class GalleryPane:
                 dpg.add_text("", tag="bulk_count", color=(147, 197, 253))
                 dpg.add_group(tag="bulk_primary", horizontal=True)   # module buttons (area bulk_primary)
                 dpg.add_button(label="More", tag="bulk_more_btn")
-                dpg.add_button(label="Clear", callback=lambda: a.set_selection(set()))
+                dpg.add_button(label="Clear", tag="bulk_clear", callback=lambda: a.set_selection(set()))
             with dpg.popup("bulk_more_btn", mousebutton=dpg.mvMouseButton_Left, tag="bulk_more"):
-                dpg.add_button(label="Delete selected", callback=self.bulk_delete)
+                dpg.add_button(label="Delete selected", tag="bulk_delete_btn", callback=self.bulk_delete)
+                a.button_theme("bulk_delete_btn", "danger")
                 dpg.add_separator()
                 dpg.add_group(tag="gallery_bulk")          # module buttons (area gallery_bulk)
         with dpg.group(horizontal=True):
-            dpg.add_button(label="Upload files", small=True, callback=lambda: a.pick("dlg_files"))
-            dpg.add_button(label="Upload folder", small=True, callback=lambda: a.pick("dlg_folder"))
-            dpg.add_button(label="Select all", small=True, callback=self.select_all_matching)
+            dpg.add_button(label="Upload files", tag="btn_upload_files", small=True, callback=lambda: a.pick("dlg_files"))
+            dpg.add_button(label="Upload folder", tag="btn_upload_folder", small=True, callback=lambda: a.pick("dlg_folder"))
+            dpg.add_button(label="Select all", tag="btn_select_all", small=True, callback=self.select_all_matching)
+            for item, key, en in (("btn_upload_files", "desktop.upload_files", "Upload files"),
+                                  ("btn_upload_folder", "desktop.upload_folder", "Upload folder"),
+                                  ("btn_select_all", "gallery.select_all", "Select all"),
+                                  ("bulk_clear", "gallery.clear", "Clear"), ("bulk_more_btn", "gallery.more", "More"),
+                                  ("bulk_delete_btn", "desktop.delete_selected", "Delete selected")):
+                a.label(item, key, en)
+            dpg.add_group(tag="gallery_tools", horizontal=True)   # module buttons on the folder / listing
             # the gallery's view switcher: the plain listing and the modules' views
             dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=110,
                           show=False, callback=lambda s, a: self.set_view(self.view_ids.get(a, "grid")))
             dpg.add_text("", tag="showing_info", color=MUTED)
         dpg.add_group(tag="gallery_view_strips")     # the shown gallery view's strips
+        dpg.add_group(tag="gallery_top")             # a layout's strip above the grid (Simple's albums)
         with dpg.child_window(tag="gallery_scroll", border=False, height=-1):
             with dpg.drawlist(tag="gallery_draw", width=400, height=10):
                 dpg.add_draw_layer(tag="grid_tiles")
@@ -174,6 +192,10 @@ class GalleryPane:
         dpg.delete_item("bulk_primary", children_only=True)
         for b in schema.buttons_for(ui, ("bulk_primary",), needs="selection", view=view):
             self.app.declared_button(b, "bulk_primary")
+        dpg.delete_item("gallery_tools", children_only=True)
+        for b in schema.buttons_for(ui, ("gallery_tools",), view=view):
+            if b.get("needs") != "selection":                 # those are in the bulk bar's More
+                self.app.declared_button(b, "gallery_tools")
         dpg.delete_item("gallery_bulk", children_only=True)
         for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
             with dpg.group(horizontal=True, parent="gallery_bulk"):
@@ -210,18 +232,107 @@ class GalleryPane:
         return v["url"] if v else "/api/list"
 
     def build_panel_tabs(self):
-        """! @brief A left tab per declared panel placed "left" (add_panel): drawn from its
-        declaration, like every module UI in this window."""
+        """! @brief The left tabs after Gallery, as the page's bar has them (left_tabs.html,
+        panes.js): every tab the modules declare - a panel placed "left" drawn from its
+        declaration, a module-drawn pane (register_left_pane) by the module's desktop code
+        (extensions.py) or its declared desktop panel, else an offer to open it in the web
+        app - then Review. Tabs of the "tools" group, and the ones the layout leaves out of
+        the bar, sit under More. The layout (theming desktop spec) decides which show."""
+        a = self.app
         for t in list(dpg.get_item_children("left_tabs", 1) or []):
-            if str(dpg.get_item_alias(t) or "").startswith("ptab_"):
+            alias = str(dpg.get_item_alias(t) or "")
+            if alias.startswith("ltab_") or alias == "left_more":
                 dpg.delete_item(t)
-        self.panel_views = {}
-        for spec in schema.panels_at(self.app.module_ui, "left"):
-            tag = "ptab_" + spec["id"]
-            with dpg.tab(label=schema.plain(spec.get("title") or spec["id"]), parent="left_tabs", tag=tag):
+        for g in list(dpg.get_item_children("left_content", 1) or []):
+            if str(dpg.get_item_alias(g) or "").startswith("lc_ltab_"):
+                dpg.delete_item(g)
+        if dpg.does_item_exist("left_more_pop"):
+            dpg.delete_item("left_more_pop")
+        self.panel_views, self.left_specs = {}, {}
+        look = a.look
+        order = list(a.modules)
+        tabs = schema.left_tabs(a.module_ui, order)
+        tabs.append({"id": "review", "label": schema.t("tabs.review", "Review"), "kind": "review",
+                     "group": None, "controls_tab": None, "feature": "tab.review"})
+        more = []
+        for t in tabs:
+            if not look.tab_shown(t["id"]) or not a.may(t.get("feature")):
+                continue
+            tag = "ltab_" + t["id"]
+            self.left_specs[tag] = t
+            tools = t.get("group") == "tools"
+            dpg.add_tab(label=schema.plain(t["label"]), parent="left_tabs", tag=tag, show=not tools)
+            with dpg.group(parent="left_content", tag="lc_" + tag, show=False):
                 with dpg.child_window(border=False, height=-1) as box:
                     pass
-            self.panel_views[tag] = panels.PanelView(self.app, spec, box, width=560)
+            if tools:
+                more.append(t)
+            self.panel_views[tag] = self.left_view(t, box)
+        if more and not look.hidden("more"):
+            dpg.add_tab_button(label=schema.t("tabs.more", "More") + " v", parent="left_tabs", tag="left_more",
+                               trailing=True, callback=self.open_more)
+            # a tab button takes no popup of its own: a popup window, shown under the mouse
+            with dpg.window(tag="left_more_pop", popup=True, show=False, no_title_bar=True, autosize=True):
+                for t in more:
+                    dpg.add_selectable(label=schema.plain(t["label"]),
+                                       callback=lambda s, v, u="ltab_" + t["id"]: self.select_tab(u))
+        a.review_count()
+        self.show_content(self.current_tab())
+        a.events.emit("tabs")
+
+    def tabs(self):
+        """! @brief [(tag, label, id, under More)] of the left tabs the layout shows, Gallery first
+        (what a layout drawing its own tab list lists)."""
+        out = [("tab_gallery", dpg.get_item_label("tab_gallery"), "gallery", False)]
+        for tag, t in getattr(self, "left_specs", {}).items():
+            out.append((tag, dpg.get_item_label(tag), t["id"], t.get("group") == "tools"))
+        return out
+
+    def current_tab(self):
+        """! @brief The tag of the left tab showing."""
+        cur = dpg.get_value("left_tabs")
+        cur = dpg.get_item_alias(cur) if isinstance(cur, int) else cur
+        return cur if cur and dpg.does_item_exist("lc_" + str(cur)) else "tab_gallery"
+
+    def show_content(self, tag):
+        """! @brief Show the content of left tab `tag` (the bar holds the tabs only)."""
+        for g in dpg.get_item_children("left_content", 1) or []:
+            dpg.configure_item(g, show=dpg.get_item_alias(g) == "lc_" + tag)
+
+    def left_view(self, t, box):
+        """! @brief What draws a left tab: its panel, the module's desktop code, the Review
+        queues, or (none of those) the offer to open it in the web app."""
+        a = self.app
+        if t["kind"] == "panel":
+            return panels.PanelView(a, t["spec"], box, width=560)
+        if t["kind"] == "review":
+            return ReviewView(a, box)
+        desk = t.get("desktop")
+        spec = schema.panel(a.module_ui, desk) if desk else None
+        if spec is not None:
+            return panels.PanelView(a, spec, box, width=560)
+        if a.ext.has_left(t["id"]):
+            return ExtView(a, a.ext.left[t["id"]][1], box)
+        return WebOffer(a, box, "tab", t["id"])
+
+    def open_more(self, *_):
+        """! @brief The More menu: the tabs that sit under it."""
+        if dpg.does_item_exist("left_more_pop"):
+            x, y = dpg.get_mouse_pos(local=False)
+            dpg.configure_item("left_more_pop", show=True, pos=(int(x) - 20, int(y) + 12))
+
+    def select_tab(self, tag):
+        """! @brief Show left tab `tag` (a tab under More shows in the bar while it is active)."""
+        if not dpg.does_item_exist(tag):
+            return
+        for other, t in self.left_specs.items():
+            if t.get("group") == "tools" and other != tag:
+                dpg.configure_item(other, show=False)
+        dpg.configure_item(tag, show=True)
+        dpg.set_value("left_tabs", tag)
+        if dpg.does_item_exist("left_more_pop"):
+            dpg.configure_item("left_more_pop", show=False)
+        self.on_tab(tag)
 
     def load(self, reset=True):
         """! @brief List from the first page (reset) or append the next one."""
@@ -261,6 +372,7 @@ class GalleryPane:
                 self.masonry.add(*layout.tile_size(e, self.kinds()))
             self.dirty = True
             self.update_info()
+            a.events.emit("listed")
             for v in getattr(self, "view_strips", []):   # a view's totals follow its listing
                 if v.alive():
                     v.extra = self.scope()
@@ -348,7 +460,7 @@ class GalleryPane:
             dpg.add_button(label=label, parent="folder_crumbs", small=True,
                            callback=lambda s, a, u=path: self.set_folder(u))
         if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
-            dpg.add_text("+sub", parent="folder_crumbs", color=(147, 197, 253))
+            dpg.add_text("+sub", parent="folder_crumbs", color=self.app.colors["accent_text"])
         dpg.set_value("folder_recursive", self.include_subfolders)
 
     def render_tree(self):
@@ -395,7 +507,7 @@ class GalleryPane:
             self.folder, self.query = "", ""
             dpg.set_value("search_input", "")
             self.render_crumbs()
-            dpg.set_value("left_tabs", "tab_gallery")
+            self.select_tab("tab_gallery")
         else:
             self.scopes.pop(arg, None)
             self.reorder = None
@@ -410,10 +522,21 @@ class GalleryPane:
         self.load()
 
     def on_tab(self, tab):
+        """! @brief A left tab shown: its view re-reads; a tab that claims a controls tab
+        (register_left_pane(controls_tab=)) shows it while it is active (panes.js
+        applyControlsMode); a "tools" tab leaving the bar goes back under More."""
         alias = dpg.get_item_alias(tab) if isinstance(tab, int) else tab
+        self.show_content(alias)
+        for other, t in getattr(self, "left_specs", {}).items():
+            if t.get("group") == "tools" and other != alias and dpg.does_item_exist(other):
+                dpg.configure_item(other, show=False)
         view = getattr(self, "panel_views", {}).get(alias)
         if view is not None:
             view.refresh()
+        spec = getattr(self, "left_specs", {}).get(alias) or {}
+        self.app.left_tab = spec.get("id") or "gallery"
+        self.app.controls.apply_mode()
+        self.app.events.emit("left_tab", self.app.left_tab)
 
     # -- bulk ---------------------------------------------------------------------------------
     def bulk_delete(self):
@@ -487,21 +610,23 @@ class GalleryPane:
                 self.tex.move_to_end(rel)
                 dpg.draw_image(t[0], (x, y), (x + tw, y + th), parent="grid_tiles")
             else:
-                dpg.draw_rectangle((x, y), (x + tw, y + th), fill=TILE_BG, color=TILE_BG, rounding=6,
+                dpg.draw_rectangle((x, y), (x + tw, y + th), fill=self.app.colors["tile"], color=self.app.colors["tile"], rounding=6,
                                    parent="grid_tiles")
                 if rel:
                     self.want(rel)
             key = schema.entry_key(e)
             if key == a.current:
-                dpg.draw_rectangle((x, y), (x + tw, y + th), color=CURRENT, thickness=3, rounding=6, parent="grid_tiles")
+                dpg.draw_rectangle((x, y), (x + tw, y + th), color=self.app.colors["current"], thickness=3, rounding=6, parent="grid_tiles")
             elif key in a.selected:
-                dpg.draw_rectangle((x, y), (x + tw, y + th), color=MULTI, thickness=3, rounding=6, parent="grid_tiles")
+                dpg.draw_rectangle((x, y), (x + tw, y + th), color=self.app.colors["multi"], thickness=3, rounding=6, parent="grid_tiles")
             badges = schema.tile_badges(e, a.module_ui.get("tile_badges", []))
             if badges:
                 txt = " ".join(badges)
-                dpg.draw_rectangle((x + tw - 8 - 7 * len(txt), y + 4), (x + tw - 4, y + 20), fill=BADGE_BG,
+                # the text's real width (stars are wider than letters), so it stays on the tile
+                tw_txt = (dpg.get_text_size(txt) or [7 * len(txt)])[0]
+                dpg.draw_rectangle((x + tw - 10 - tw_txt, y + 4), (x + tw - 4, y + 20), fill=BADGE_BG,
                                    color=BADGE_BG, rounding=4, parent="grid_tiles")
-                dpg.draw_text((x + tw - 6 - 7 * len(txt), y + 5), txt, size=13, parent="grid_tiles")
+                dpg.draw_text((x + tw - 7 - tw_txt, y + 5), txt, size=13, parent="grid_tiles")
             kind = e.get("kind")
             if kind in ("video",) or (e.get("filename") or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                 dpg.draw_text((x + tw / 2 - 8, y + th / 2 - 12), ">", size=26, color=(255, 255, 255, 200),
@@ -541,7 +666,7 @@ class GalleryPane:
         if i is None or i >= len(self.entries):
             return
         x, y, tw, th = self.masonry.rects[i]
-        dpg.draw_rectangle((x, y), (x + tw, y + th), color=HOVER, thickness=2, rounding=6, parent="grid_hover")
+        dpg.draw_rectangle((x, y), (x + tw, y + th), color=self.app.colors["hover"], thickness=2, rounding=6, parent="grid_hover")
         name = schema.entry_title(self.entries[i])
         dpg.draw_rectangle((x, y + th - 18), (x + tw, y + th), fill=(0, 0, 0, 200), color=(0, 0, 0, 0),
                            parent="grid_hover")
@@ -685,3 +810,86 @@ class GalleryPane:
             dpg.delete_item(t[0])
         self.tex.clear()
         self.dirty = True
+
+class ExtView:
+    """! @brief A module's own desktop code in a tab (extensions.py): drawn once, refreshed
+    when the tab shows."""
+
+    def __init__(self, app, build, box):
+        self.obj = None
+        try:
+            self.obj = build(app, box)
+        except Exception as e:      # a module's bug shows in its tab, the window lives on
+            dpg.add_text("This tab failed to draw: {}".format(e), parent=box, color=(248, 113, 113), wrap=400)
+
+    def refresh(self):
+        if self.obj is not None and hasattr(self.obj, "refresh"):
+            self.obj.refresh()
+
+
+class WebOffer:
+    """! @brief A pane with no desktop version yet: says so and opens it in the web app,
+    on that pane (?tab=<id>, panes.js _syncPaneUrl)."""
+
+    def __init__(self, app, box, param, tab_id):
+        dpg.add_text(schema.t("desktop.no_desktop_version", "This tab has no desktop version yet."),
+                     parent=box, wrap=300, color=MUTED)
+        dpg.add_button(label=schema.t("desktop.open_in_web", "Open it in the web app"), parent=box,
+                       callback=lambda: webbrowser.open("{}/?{}={}".format(app.api_url, param, tab_id)))
+
+    def refresh(self):
+        pass
+
+
+class ReviewView:
+    """! @brief The Review tab (review_pane.html): each queue with what waits in it - the
+    files flagged for deletion, the unconfirmed boxes and the modules' queues
+    (host.register_review_queue). Show lists a queue in the gallery, where the arrow keys
+    walk it with the editor beside (the flag banner's Delete / Keep, Confirm all)."""
+
+    def __init__(self, app, box):
+        self.app, self.box = app, box
+        with dpg.group(horizontal=True, parent=box):
+            dpg.add_button(label=schema.t("common.refresh", "Refresh"), small=True, callback=self.refresh)
+            self.tools = dpg.add_group(horizontal=True)
+            self.status = dpg.add_text("", color=MUTED)
+        for b in schema.buttons_for(app.module_ui, ("review_actions",), needs=None):
+            app.declared_button(b, self.tools)
+        self.rows = dpg.add_group(parent=box)
+
+    def refresh(self):
+        a = self.app
+        if not a.client:
+            return
+
+        def done(d):
+            if not dpg.does_item_exist(self.rows):
+                return
+            counts = d.get("counts") or {}
+            a.set_review_count(int(d.get("total") or 0))
+            dpg.delete_item(self.rows, children_only=True)
+            dpg.set_value(self.status, schema.t("desktop.review_pending", "{n} item(s) pending", n=d.get("total") or 0))
+            for key, n in counts.items():
+                if not n:
+                    continue
+                with dpg.group(horizontal=True, parent=self.rows):
+                    dpg.add_text("{}  ({})".format(schema.t("review.queue.{}.title".format(key),
+                                                            key.replace("_", " ").title()), n), color=a.colors["text"])
+                    dpg.add_button(label=schema.t("desktop.show_in_gallery", "Show"), small=True,
+                                   callback=lambda s, v, u=key: self.show(u))
+            if not any(counts.values()):
+                dpg.add_text(schema.t("review.nothing", "Nothing to review."), parent=self.rows, color=MUTED)
+        a.bg(lambda: a.client.get("/api/review_list", offset=0, limit=1), done, lambda e: None)
+
+    def show(self, queue):
+        """! @brief The queue's files in the gallery (up to 5000, as the review modal pages)."""
+        a = self.app
+
+        def done(d):
+            files = [dict(it, rel_path=it.get("filename")) for it in d.get("items") or []]
+            a.gallery.select_tab("tab_gallery")
+            a.gallery.show_files(files)
+            keys = a.gallery.keys()
+            if keys:
+                a.open_file(keys[0])
+        a.bg(lambda: a.client.get("/api/review_list", queue=queue, offset=0, limit=5000), done)

@@ -23,7 +23,7 @@
   background: rgba(17, 24, 39, 0.8); color: #fff; border: 1px solid rgba(255, 255, 255, 0.4);
   cursor: pointer;
 }
-.motion-btn.motion-playing { outline: 2px solid var(--cim-accent3-400, #38bdf8); }
+#ui_btn_motion_photos_live.motion-playing { outline: 2px solid var(--cim-accent3-400, #38bdf8); }
 .ss-stage .motion-ss {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
   z-index: 3; background: #000;

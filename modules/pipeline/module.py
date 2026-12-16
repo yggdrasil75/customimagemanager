@@ -18,6 +18,8 @@ import json
 import os
 from flask import jsonify, request
 
+from modules import ui_kit as ui
+
 from . import agent
 from . import graph_engine
 from . import pipeline_core as pc
@@ -28,7 +30,7 @@ import model_registry
 MANIFEST = {
     "id":          "pipeline",
     "name":        "Smart Tag pipeline",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "The AI decision tree: tags, description, boxes and flags per image, "
                    "in the editor, in bulk, and as the auto-tag background worker.",
     "core":        False,
@@ -36,7 +38,7 @@ MANIFEST = {
     "after":       ["albums", "boxes", "barcodes", "embedding", "map", "personal_box",
                     "rating", "tagging", "vlm"],
     "pip":         [],
-    "assets":      ["pipeline.js", "pipeline_editor.js", "pipelines.js", "pipelines.css"],
+    "assets":      ["pipeline.js", "pipelines.js", "pipelines.css"],
 }
 
 
@@ -101,6 +103,11 @@ def register(host):
                             kind="toggle", pane="module",
                             help="Adds unconfirmed boxes from the personal (trained) box model as "
                                  "the library is scanned.")
+    # the tree as JSON: a plain declared field; the graph editor (pipeline_graph, optional)
+    # draws over it and folds it away under "raw JSON"
+    host.add_settings_field(key="pipeline_tree", label="Pipeline (advanced JSON)", kind="json",
+                            pane="module", help="The decision tree Smart Tag runs. Edit carefully; "
+                                                "Settings > Save writes it.")
     _register_panel_models(host)
     host.register_feature("ai.smarttag", "Smart Tag (AI pipeline)", section="ai_tooling",
                           section_label="AI Tooling", default="write")
@@ -146,8 +153,47 @@ def register(host):
                     pass
         return out   # ponytail: rides on gallery pages too; gate on len==1 if pages get heavy
     host.register_file_enricher(_enrich)
+
+    # -- Smart Tag for every front end; the desktop's AI Analysis ---------------------------
+    T = lambda k, **p: host.core.t("pipeline.ui." + k, None, **p)
+    host.add_button("ai_tools", "smart_tag", T("smart_tag"), url="/api/run_pipeline", needs="file",
+                    feature="ai.smarttag", variant="tertiary", busy=T("running"), title=T("smart_tag_tip"),
+                    on_done="refile")
+    host.add_button("gallery_bulk", "smart_tag_bulk", T("smart_tag"), url="/api/bulk_pipeline", needs="selection",
+                    feature="ai.smarttag", variant="tertiary", busy=T("running"), title=T("smart_tag_bulk_tip"),
+                    confirm=T("bulk_confirm_sel"), on_done="reload")
+
+    def analysis_view():
+        """! @brief The open file's AI Analysis (files.analysis), hidden when it has none."""
+        rel = request.args.get("filename") or ""
+        row = host.db().execute("SELECT analysis FROM files WHERE rel_path=?", (rel,)).fetchone()
+        try:
+            a = json.loads(row["analysis"]) if row and row["analysis"] else {}
+        except (TypeError, ValueError):
+            a = {}
+        if not (a.get("summary") or a.get("subjects")):
+            return {"view": {"hidden": True}}
+        lines, items = [], []
+        pl = a.get("pipeline") or {}
+        if pl:
+            lines.append("{} {}{}".format(T("a_pipeline"), pl.get("name", ""),
+                                          "" if pl.get("mode") == "graph" else " " + T("a_agent")))
+        if a.get("image_type"):
+            lines.append(T("a_type", type=a["image_type"]))
+        for st in a.get("agent_steps") or []:
+            lines.append("- {}{}".format(st.get("tool", ""), " - " + st["why"] if st.get("why") else ""))
+        for sub in a.get("subjects") or []:
+            detail = [f"{T(k)} {sub[f]}" for k, f in (("a_appearance", "appearance"), ("a_outfit", "outfit"),
+                                                       ("a_detail", "detail")) if sub.get(f)]
+            if sub.get("tags"):
+                detail.append(", ".join(sub["tags"]))
+            items.append({"title": (sub.get("label") or T("a_subject")) + (" " + T("a_animal") if sub.get("is_animal")
+                                                                          else ""), "lines": detail})
+        return {"view": {"lines": lines, "items": items}}
+    # the desktop app's AI Analysis (the page draws its own: pipeline.js)
+    host.add_panel("pipeline_analysis", T("ai_analysis"), place="area:ai_tools", feature="ai.smarttag", block=True,
+                   web=False, blocks=[ui.status(analysis_view)])
     host.add_asset("pipeline.js")
-    host.add_asset("pipeline_editor.js")
     host.add_asset("pipelines.js")
     host.add_asset("pipelines.css", kind="css")
     _register_pipelines(host)

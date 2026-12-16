@@ -160,7 +160,25 @@
 
 ### Desktop client changes
 
-- 
+- Module tabs show in proper order.
+- Review tab support
+- Right pane module tabs properly follow left pane and selected item.
+- Controls/editor tab properly shows module added panes
+- Desktop allows running module added widgets from trusted and encrypted linked servers. 
+  - This requires first enabling an encrypted link, then enabling the trusted server setting.
+  - A local install trusts modules in its own folder. This is so that installed modules (not remote) dont require manual intervention.
+  - This does not apply to modules drawn using native UI features. (ie: draw a checkbox in a panel is native.) This only applies to modules that run custom features (ie: map is the only module that draws its own maps).
+- Theming support, including the 3 palettes and the light/dark, as well as functional (kinda) layout themes
+- Text should be supplied by server properly, rather than its own.
+- Pairing words dont show in the status bar
+- Desktop ui module tests
+- Better support for masks
+- 360 viewer support
+- Live photo support
+- A bunch of features for modules to display with that doesnt use arbitrary desktop support.
+- Settings panel actually works properly now.
+
+- EVENTUAL GOAL: the hope is that the ui toolkit in the core features is well enough developed that someone could make a KDE frontend and just make sure it can handle the functions without individual module support. Or a winforms frontend. Or an android tablet frontend that is full ui instead of the android app, which is limited to make it not unusable.
 
 ### Other changes
 

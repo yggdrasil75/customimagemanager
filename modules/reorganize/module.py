@@ -29,12 +29,14 @@ from collections import Counter
 
 from flask import jsonify, request
 
+from modules import ui_kit as ui
+
 from . import template as tpl
 
 MANIFEST = {
     "id":          "reorganize",
     "name":        "Reorganize (storage template)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Move files to a unified path built from a template (date, album, "
                    "people, camera, artist...) with preview, batches and undo.",
     "core":        False,
@@ -787,6 +789,42 @@ def register(host):
         """! @brief {running, done, total, moved, skipped, errors, last_run, dry_run}."""
         return jsonify(dict(_status(), success=True))
 
+    # -- Reorganize selected: the button for every front end, the desktop's dialog ------------
+    T = lambda k, **p: host.core.t("reorganize.ui." + k, None, **p)
+
+    def selection_view():
+        names = ui.arg_list(request.args, "filenames")
+        st = _status()
+        if st.get("running"):
+            return {"view": {"busy": True, "disabled": ["move"],
+                             "progress": {"done": st.get("done") or 0, "total": st.get("total") or 0},
+                             "lines": [T("running", done=st.get("done", 0), total=st.get("total", 0),
+                                         moved=st.get("moved", 0), skipped=st.get("skipped", 0))]}}
+        items = plan(select({"filenames": names}, limit=MAX_PREVIEW))
+        moving = [i for i in items if i["changed"]]
+        if not moving:
+            return {"view": {"lines": [T("in_place")], "disabled": ["move"]}}
+        return {"view": {"lines": [T("move_confirm", n=len(moving), total=len(names))],
+                         "table": {"head": ["", ""], "rows": [[i["from"], i["to"]] for i in moving[:200]]}}}
+
+    def selection_run(body):
+        names = list((body or {}).get("filenames") or [])
+        rels = select({"filenames": names})
+        with lock:
+            if job["running"] or job["want"]:
+                return {"success": False, "error": tr("msg.a_run_is_already_in_progress")}
+            job["want"] = {"rels": rels, "dry_run": False}
+            job.update(done=0, total=len(rels), moved=0, skipped=0, errors=[], dry_run=False)
+        host.thread_manager.wake()
+        return {"success": True, "relist": True, "message": T("reorganizing", n=len(rels))}
+    # the desktop app's preview and run (the page asks with a sample: reorganize.js)
+    host.add_panel("reorganize_selection", T("bulk"), place="dialog", feature=FEATURE, level="write", web=False,
+                   blocks=[ui.status(selection_view, poll=1),
+                           ui.form("go", [], actions=[ui.action("move", T("run"), run=selection_run,
+                                                                variant="primary")])])
+    host.add_button("gallery_bulk", "reorganize_selection", T("bulk"), needs="selection", feature=FEATURE,
+                    title=T("bulk_title"), web_call="reorganizeSelected()", desktop="reorganize_selection")
+
     @host.route("/api/reorganize/cancel", methods=["POST"], feature=FEATURE, level="write",
                 admin=True)
     def api_cancel():
@@ -820,6 +858,126 @@ def register(host):
                                               for lib in _libraries() if lib["id"] != PHOTOS},
                         "library_defaults": dict(_DEFAULT_LIBRARY_TEMPLATES),
                         "dry_run_default": bool(host.config.get("reorganize_dry_run_default", True))})
+
+    # -- Settings -> Reorganize: templates, examples, scope, preview / run / undo ----------------
+    #    (declared: every front end draws it; the templates save with the form's Save)
+    def scope_body(v):
+        """! @brief The run form's scope -> select()'s body."""
+        sc = str((v or {}).get("scope") or "all")
+        if sc == "folder":
+            return {"folder": str(v.get("folder") or "")}
+        if sc == "search":
+            return {"q": str(v.get("q") or ""), "folder": ""}
+        return {"library": sc[4:]} if sc.startswith("lib:") else {}
+
+    def template_fields(values=None, changed=None):
+        """! @brief One template field per library (relative to its folder), then per kind of
+        "Photos and other files", with the saved values."""
+        libs = _libraries()
+        fields, vals = [], {}
+        for lib in libs:
+            if lib["id"] == PHOTOS:
+                continue
+            fields.append(ui.field("lib_" + lib["id"], T("library_template", library=lib["label"]),
+                                   placeholder=T("library_off"), group=T("libraries"),
+                                   help=None if vals else T("libraries_help")))
+            vals["lib_" + lib["id"]] = _library_template(lib["id"])
+        photos = next((lib["label"] for lib in libs if lib["id"] == PHOTOS), T("library_photos"))
+        for k in _KINDS:
+            fields.append(ui.field("tpl_" + k, T("template", kind=host.core.t(f"reorganize.ui.kind.{k}", k)),
+                                   group=photos))
+            vals["tpl_" + k] = _template_for(k)
+        return {"fields": fields, "values": vals}
+
+    def save_templates(body):
+        for k in _KINDS:
+            if "tpl_" + k in body:
+                host.set_config(f"reorganize_template_{k}", str(body["tpl_" + k] or ""), save=False)
+        libs = dict(host.config.get("reorganize_library_templates") or {})
+        libs.update({k[4:]: str(v or "") for k, v in body.items() if k.startswith("lib_")})
+        host.set_config("reorganize_library_templates", libs)
+        return {"success": True, "message": host.core.t("common.saved", "Saved")}
+
+    def default_templates(body):
+        vals = {"tpl_" + k: _DEFAULT_TEMPLATES[k] for k in _KINDS}
+        vals.update({"lib_" + i: t for i, t in _DEFAULT_LIBRARY_TEMPLATES.items()})
+        return {"success": True, "form": {"id": "templates", "values": vals}}
+
+    def pane_view():
+        """! @brief The template language, a few example moves, the scopes, the last run."""
+        st = _status()
+        errs = st.get("errors") or []
+        if st.get("running"):
+            line = T("running_dry" if st.get("dry_run") else "running", done=st.get("done", 0),
+                     total=st.get("total", 0), moved=st.get("moved", 0), skipped=st.get("skipped", 0))
+            line += T("n_errors", n=len(errs)) if errs else ""
+        else:
+            last = st.get("last_run")
+            line = (T("last_dry" if last.get("dry_run") else "last", moved=last.get("moved", 0),
+                      skipped=last.get("skipped", 0), errors=last.get("errors", 0))
+                    + (T("cancelled") if last.get("cancelled") else "")) if last else T("no_run")
+            if errs:
+                line += " - " + "; ".join(f"{e.get('from')}: {e.get('error')}" for e in errs[:3])
+        examples = [{"text": f"{i['from']} -> {i['to']}" + (f" ({i['reason']})" if i.get("reason") else ""),
+                     "tone": None if i["changed"] else "muted"} for i in plan(select({}, limit=3))]
+        scopes = [[f"lib:{lib['id']}", T("scope_one_library", library=lib["label"])] for lib in _libraries()]
+        scopes += [["all", T("scope_library")], ["folder", T("scope_folder")], ["search", T("scope_search")]]
+        return {"note": T("help", tokens=" ".join("{%s}" % t for t in tpl.TOKENS),
+                          filters=" ".join("|" + f for f in tpl.FILTERS), name="{name}", ext="{ext}"),
+                "sections": [{"title": T("example"), "open": True,
+                              "view": {"list": examples or [{"text": T("no_files")}]}}],
+                "lines": [line], "busy": bool(st.get("running")),
+                "progress": {"done": st.get("done") or 0, "total": st.get("total") or 0} if st.get("running") else None,
+                "disabled": [] if st.get("running") else ["cancel"],
+                "options": {"scopes": scopes},
+                "forms": {"run": {"values": {"dry_run": bool(host.config.get("reorganize_dry_run_default", True))}}}}
+
+    def preview_run(body):
+        items = plan(select(scope_body(body), limit=MAX_PREVIEW))
+        changed = sum(1 for i in items if i["changed"])
+        head = T("would_move", n=changed, total=len(items)) + (T("first_500") if len(items) >= MAX_PREVIEW else "")
+        return {"success": True, "view": {"lines": [head], "table": {"rows": [
+            {"cells": ["!" if i.get("reason") == "collision" else ("*" if i["changed"] else "="), i["from"],
+                       i["to"] + (f" ({i['reason']})" if i.get("reason") else "")],
+             "tone": None if i["changed"] else "muted"} for i in items]}}}
+
+    def start_run(body):
+        rels = select(scope_body(body))
+        if not rels:
+            return {"success": False, "error": host.core.t("errors.nothing_selected", None)}
+        dry = bool(body.get("dry_run"))
+        with lock:
+            if job["running"] or job["want"]:
+                return {"success": False, "error": tr("msg.a_run_is_already_in_progress")}
+            job["want"] = {"rels": rels, "dry_run": dry}
+            job.update(done=0, total=len(rels), moved=0, skipped=0, errors=[], dry_run=dry)
+        host.thread_manager.wake()
+        return {"success": True, "relist": not dry}
+
+    def undo_run(body):
+        with lock:
+            if job["running"]:
+                return {"success": False, "error": tr("msg.a_run_is_in_progress")}
+        restored, skipped, run_id = undo_last()
+        if run_id is None:
+            return {"success": False, "error": tr("msg.nothing_to_undo")}
+        return {"success": True, "relist": True, "message": T("restored", n=restored, skipped=skipped)}
+
+    host.add_panel("reorganize_pane", T("title"), place="settings:" + TAB, feature=FEATURE, order=-1, blocks=[
+        ui.status(pane_view, id="pane", poll=1),
+        ui.form("templates", [], fields_url=template_fields,
+                actions=[ui.action("save", host.core.t("common.save", "Save"), run=save_templates, variant="primary"),
+                         ui.action("defaults", T("reset"), run=default_templates, variant="neutral")]),
+        ui.form("run", [ui.field("scope", T("scope"), "select", options_from="scopes", default="all"),
+                        ui.field("folder", T("scope_folder"), show=[["scope", ["folder"]]]),
+                        ui.field("q", T("scope_search"), show=[["scope", ["search"]]]),
+                        ui.field("dry_run", T("dry_run"), "toggle")],
+                actions=[ui.action("preview", T("preview"), run=preview_run, level="read"),
+                         ui.action("run", T("run"), run=start_run, variant="primary", confirm=T("run_confirm")),
+                         ui.action("cancel", host.core.t("common.cancel", "Cancel"), url="/api/reorganize/cancel",
+                                   variant="neutral"),
+                         ui.action("undo", T("undo"), run=undo_run, variant="warn", confirm=T("undo_confirm"))]),
+    ])
 
     host.provide_service("reorganize", {"plan": plan, "select": select, "render": tpl.render,
                                         "target_for": target_for, "undo_last": undo_last,

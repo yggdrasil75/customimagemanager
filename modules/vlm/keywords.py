@@ -2,6 +2,10 @@
 @brief Tag normalization for chat-model answers: a small or confused model answers a
 tag prompt with sentences, "red and blue", "BlueSky", "tags: ..." and duplicates.
 
+Hierarchical tags (the tagging module's "namespace:level|level" form, e.g.
+"character:garfield", "location:usa|ohio") keep their namespace and levels; each level
+is cleaned on its own (split_hierarchy / normalize_hierarchical).
+
 normalize() turns one raw entry into a tag (or two, for "X and Y"), or rejects it;
 clean() runs a whole answer through it in generation order, de-duplicates, and trims
 runs of tags that share a leading word ("red car", "red door", "red wall", ...).
@@ -30,6 +34,8 @@ _BOORU_WEIGHT = re.compile(r"^\((.+?)(?::\s*[\d.]+)?\)$")         # SD prompt sy
 _BOORU_QUALIFIER = re.compile(r"\s*\([^)]*\)$")                   # "saber (fate)" counts as one word
 _TRAILING_PERIOD = re.compile(r"(?<=\w)\.+$")
 _BOORU_PROMPT = re.compile(r"booru|e621|\bwd14\b", re.I)
+## @brief A namespace prefix: "character:" (one word, a letter first; ":d" is a booru tag).
+_NS_HEAD = re.compile(r"^([A-Za-z][\w-]{0,31})\s*:\s*(?=\S)")
 
 ## @brief Booru tags run longer than plain ones ("hair between eyes", "looking back at viewer").
 BOORU_MAX_WORDS = 5
@@ -186,21 +192,67 @@ def split_answer(text):
     return [_MD_BULLET.sub("", t) for t in re.split(r"[,\n;]", _MD_FENCE.sub("", text))]
 
 
-def clean(entries, max_words=2, max_shared_leaders=5, banned=BANNED_WORDS, style="plain"):
+def split_hierarchy(raw, namespaces=None, banned=BANNED_WORDS):
+    """! @brief A hierarchical tag's parts: "character:garfield" -> ("character", ["garfield"]),
+    "location:usa|ohio" -> ("location", ["usa", "ohio"]) (the tagging module's text form).
+    @param namespaces  the namespaces a prefix may name (the tagging module's); None = any
+                       single word. An unknown prefix stays part of the text ("re:zero").
+    A prefix that is a banned word ("Tags: dog") is the model talking and is dropped.
+    @return (namespace or "", [segment, ...])."""
+    text = str(raw).strip()
+    m = _NS_HEAD.match(text)
+    ns = ""
+    if m:
+        head = m.group(1).lower()
+        if head in banned:
+            text = text[m.end():]
+        elif namespaces is None or head in {str(n).casefold() for n in namespaces}:
+            ns, text = head, text[m.end():]
+    return ns, [p.strip() for p in text.split("|") if p.strip()]
+
+
+def normalize_hierarchical(raw, one, namespaces=None, banned=BANNED_WORDS):
+    """! @brief normalize() / normalize_booru() (`one`) for a tag that may carry a namespace
+    and "|" levels: each level is cleaned on its own (the word limit is per level), the
+    namespace is kept. A plain tag goes through `one` unchanged.
+    @return a tag, a list of tags ("ns:X and Y" -> two tags) or None (rejected)."""
+    ns, segs = split_hierarchy(raw, namespaces, banned)
+    if not segs:
+        return None
+    if not ns and len(segs) == 1:
+        return one(segs[0])
+    path = []
+    for i, seg in enumerate(segs):
+        out = one(seg)
+        if out is None:
+            return None
+        if isinstance(out, list) and i < len(segs) - 1:
+            out = " and ".join(out)          # a parent level stays one level
+        path.append(out)
+    prefix = ns + ":" if ns else ""
+    parents = "|".join(path[:-1]) + "|" if len(path) > 1 else ""
+    leaves = path[-1] if isinstance(path[-1], list) else [path[-1]]
+    tags = [prefix + parents + leaf for leaf in leaves]
+    return tags if len(tags) > 1 else tags[0]
+
+
+def clean(entries, max_words=2, max_shared_leaders=5, banned=BANNED_WORDS, style="plain", namespaces=None):
     """! @brief Raw entries -> (tags, rejected): normalized, de-duplicated, in order.
     `rejected` holds the raw entries normalize() refused (sentences, junk).
     style "booru": normalize_booru() and no leader trimming ("black hair", "black eyes",
-    "black thighhighs", ... are all real tags)."""
+    "black thighhighs", ... are all real tags).
+    Hierarchical tags keep their namespace and levels ("character:garfield",
+    "location:usa|ohio"); `namespaces` limits which prefixes count (split_hierarchy)."""
     if style == "booru":
         max_shared_leaders = 0
+        one = lambda t: normalize_booru(t, max_words=max_words, banned=banned)
+    else:
+        one = lambda t: normalize(t, max_words=max_words, banned=banned)
     tags, rejected, seen = [], [], set()
     for raw in entries:
         if not str(raw).strip():
             continue
-        if style == "booru":
-            out = normalize_booru(raw, max_words=max_words, banned=banned)
-        else:
-            out = normalize(raw, max_words=max_words, banned=banned)
+        out = normalize_hierarchical(raw, one, namespaces, banned)
         if out is None:
             rejected.append(str(raw).strip())
             continue

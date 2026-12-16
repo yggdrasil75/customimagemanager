@@ -168,7 +168,7 @@ def text(at, text, size=12, **style):
 
 
 def image(src, box, opacity=1.0, **style):
-    """! @brief A picture (a raster mask) stretched over box [x, y, w, h]; web only."""
+    """! @brief A picture (a raster mask) stretched over box [x, y, w, h]."""
     return item("image", src=str(src), box=list(box), opacity=opacity, **style)
 
 

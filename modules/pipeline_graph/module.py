@@ -21,7 +21,7 @@ pipeline_tree through /api/update_settings.
 MANIFEST = {
     "id":          "pipeline_graph",
     "name":        "Pipeline graph editor",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Node-based (ComfyUI-style) visual editor for the Smart Tag pipeline, "
                    "on the vendored Drawflow library.",
     "core":        False,

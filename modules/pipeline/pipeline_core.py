@@ -651,8 +651,12 @@ def run_pipeline_route():
         HOST.set_status("Ready.")
         return jsonify({"success": False, "error": str(e)})
     HOST.set_status("Ready.")
+    pl = analysis.get("pipeline") or {}
+    which = tr("ui.st_which" if pl.get("mode") == "graph" else "ui.st_which_agent", name=pl["name"]) \
+        if pl.get("name") else ""
     return jsonify({"success": True, "analysis": analysis, "pose": analysis.get("pose"),
-                    "tags": tags, "description": desc, "regions": regions})
+                    "tags": tags, "description": desc, "regions": regions,
+                    "message": tr("ui.st_complete", which=which)})
 
 def bulk_pipeline():
     """! @brief Run the Smart Tag pipeline across many files (mass processing)."""
@@ -692,7 +696,10 @@ def bulk_pipeline():
 
     fan_out(one, enumerate(filenames))
     HOST.set_status("Ready.")
-    return jsonify({"success": True, "done": done, "errors": errors, "by_pipeline": by_pipeline})
+    per = ", ".join(f"{n} {c}" for n, c in by_pipeline.items())
+    return jsonify({"success": True, "done": done, "errors": errors, "by_pipeline": by_pipeline,
+                    "message": tr("ui.bulk_done", done=done, total=len(filenames), per=f" ({per})" if per else "",
+                                  errors=tr("ui.bulk_errors", n=len(errors)) if errors else "")})
 
 def autotag_toggle():
     HOST.set_config("autotag_enabled", bool(request.json.get("enabled", False)))

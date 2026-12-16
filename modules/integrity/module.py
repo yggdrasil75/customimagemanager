@@ -22,12 +22,14 @@ from flask import jsonify, request
 
 import file_session                # one read of a file shared by the checks on it
 
+from modules import ui_kit as ui
+
 from . import checks, health
 
 MANIFEST = {
     "id":          "integrity",
     "name":        "Integrity checks",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Background checks for missing, changed and corrupted files, wrong size metadata"
                    " and broken sidecars. Findings show in Review.",
     "core":        False,
@@ -36,7 +38,7 @@ MANIFEST = {
     "pip":         [],
     # PDF books' damage check (page by page); without it PDFs are not checked
     "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz"],
-    "assets":      ["integrity.js", "health.js"],
+    "assets":      ["health.js"],
 }
 
 TAB = "integrity"
@@ -1213,7 +1215,53 @@ def register(host):
         meta_set({"cheap_cursor": "", "cheap_started": time.time(), "cheap_tick": 0,
                   "deep_cursor": "", "deep_started": time.time()})
         tm.wake()
-        return jsonify({"success": True, "status": status()})
+        return jsonify({"success": True, "status": status(), "message": T("check.started")})
+
+    # -- the Settings tab's tools (declared below: every front end draws them) ----------------
+    T = lambda k, **p: host.core.t("integrity." + k, None, **p)
+
+    def when(t):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else T("status.never")
+
+    def tools_view():
+        """! @brief The passes' progress, the media walk, the open issue counts, "Check
+        everything now" and the way to the issues (Review) and to the database backups."""
+        s = status()
+        lines = []
+        for name, p in ((T("status.quick"), s.get("cheap")), (T("status.deep"), s.get("deep"))):
+            if p:
+                prog = (T("status.running", done=p.get("done") or 0, total=s.get("files"))
+                        if p.get("in_cycle") else T("status.last_finished", when=when(p.get("finished"))))
+                lines.append(f"{name}: {prog}")
+        counts = {}
+        for r in host.db().execute("SELECT kind, detail FROM integrity_issues WHERE resolved IS NULL"):
+            cat = checks.category(r["kind"], r["detail"])
+            counts[cat] = counts.get(cat, 0) + 1
+        opened = ", ".join(T("status.group_count", label=T(f"category.{c['key']}.label"), n=counts[c["key"]])
+                           for c in checks.CATEGORIES if counts.get(c["key"])) or T("status.none")
+        lines.append(T("status.open_issues", list=opened))
+        w = s.get("walk")
+        if w:
+            last = w.get("last") or {}
+            state = ((T("status.walk_running_in", dir=w["dir"]) if w.get("dir") else T("status.walk_running"))
+                     if w.get("in_cycle") else T("status.last_finished", when=when(last.get("finished"))))
+            t = T("status.walk", state=state, total=w.get("adopted_total") or 0, last=last.get("adopted") or 0)
+            t += (T("status.auto_purged", n=w.get("auto_purged_total") or 0) if w.get("auto_purge")
+                  else T("status.auto_purge_off"))
+            recent = (w.get("recent_adopted") or [])[-5:]
+            if recent:
+                t += T("status.recent", list=", ".join(recent))
+            lines.append(t)
+        if s.get("tier_moving"):
+            lines.append(T("status.tier_moving"))
+        actions = [ui.row_action(T("check.all"), url="/api/integrity/recheck", variant="primary",
+                                 title=T("check.all_title")),
+                   ui.row_action(T("status.show_review"), tab="review", variant="neutral",
+                                 title=T("status.show_review_title"))]
+        if host.get_service("backup") is not None:
+            actions.append(ui.row_action(T("status.backups"), tab="settings:backup", variant="neutral",
+                                         title=T("status.backups_title")))
+        return {"lines": lines, "actions": actions}
 
     def api_accept():
         """! @brief POST /api/integrity/accept {rel_path}: a corrupt file's current content is
@@ -1685,7 +1733,8 @@ def register(host):
     host.add_route("/api/integrity/match", api_match, feature=FEATURE, admin=True)
     host.add_route("/api/integrity/attach", api_attach, methods=["POST"], feature=FEATURE,
                    level="write", admin=True)
-    host.add_asset("integrity.js")
+    host.add_panel("integrity_tools", "Integrity checks", place="settings:" + TAB, feature=FEATURE,
+                   blocks=[ui.status(tools_view, id="tools", poll=5)])
 
     # -- Settings -> Info ------------------------------------------------------------
     def _info_section():

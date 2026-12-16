@@ -17,7 +17,7 @@ from . import comic_pages as cp
 MANIFEST = {
     "id":          "comics",
     "name":        "Comics",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Folder comics (comic.json, reader modal, page pipeline) and comic "
                    "archive (cbz/cbr/cb7) page rendering for the books shelf.",
     "core":        False,
@@ -85,6 +85,11 @@ def register(host):
         host.register_feature(key, label, section="comics", section_label="Comics", default="write",
                               role_defaults={"viewer": "block"})
     host.add_route("/api/comic", cc.api_comic_get, feature="tab.gallery")
+    host.add_button("gallery_tools", "make_comic", host.core.t("comics.ui.make_comic", "Make comic"),
+                    url="/api/comic_create", web_call="makeComic()", needs="folder", feature="comics.make",
+                    on_done="reload",
+                    title=host.core.t("comics.ui.make_comic_title", "Package the current folder as a comic"),
+                    confirm=host.core.t("comics.ui.make_comic_title", "Package the current folder as a comic") + "?")
     host.add_route("/api/comic_create", cc.api_comic_create, methods=["POST"], feature="comics.make", level="write", action='comic_create', fields=('folder', 'title'))
     host.add_route("/api/comic_update", cc.api_comic_update, methods=["POST"], feature="comics.edit", level="write", action='comic_update', fields=('folder', 'title'))
     host.add_route("/api/comic_delete", cc.api_comic_delete, methods=["POST"], feature="comics.delete", level="write", action='comic_delete', fields=('folder',))
@@ -94,7 +99,8 @@ def register(host):
     host.add_route("/api/comics/write", cc.api_comics_write, methods=["POST"], feature="comics.edit", level="write", action="comic_meta", fields=("target",))
     host.add_asset("comic.js")
     host.register_centre_pane("comic_pane.html")
-    host.register_controls_pane("comic", "comic_editor.html", feature="comics.edit", label="Comic", mode_tab=True)
+    host.register_controls_pane("comic", "comic_editor.html", feature="comics.edit", label="Comic", mode_tab=True,
+                                kinds=("comic",))
 
     # Pages of a comic folder never appear in the flat gallery / folder counts.
     host.register_gallery_filter("(comic_folder IS NULL OR comic_folder='')")

@@ -10,3 +10,8 @@
 - With the boxes module off a run writes no regions (logged) and still writes the description, analysis, pose and tags; subject masks go to the segmentation module's masks field.
 - Smart tag (AI tools, gallery bulk bar) needs write on `ai.smarttag`.
 - Background auto-tag adds the trained model's boxes through the boxes service (an overlapping box fills the existing region) and its class names with `add_classes`; with the boxes module off it claims no file.
+
+## 1.1.0
+
+- Smart Tag and Smart Tag selected are declared buttons (with a confirm for the selection); the AI Analysis box has a desktop panel.
+- Settings -> Pipeline's JSON is a declared settings field (kind `json`); pipeline_graph's editor draws over it. pipeline_editor.js is no longer loaded and the dead run functions were removed from pipeline.js.

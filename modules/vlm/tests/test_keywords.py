@@ -126,3 +126,36 @@ def test_natural_tags_action_is_offered_once():
     assert actions.offer_new_defaults(old, offered) == (old, offered)
     # a fresh install already has it: not doubled
     assert actions.offer_new_defaults(actions.DEFAULT_ACTIONS, [])[0] == actions.DEFAULT_ACTIONS
+
+
+def test_hierarchical_tags_keep_namespace_and_levels():
+    ns = ["general", "character", "location"]
+    tags, rejected = kw.clean(["Character:Garfield", "location:USA|North Carolina", "Tags: dog",
+                               "re:zero", "character:jon and liz", "character:the cat is sleeping on it"],
+                              namespaces=ns)
+    assert tags == ["character:garfield", "location:usa|north carolina", "dog", "rezero",
+                    "character:jon", "character:liz"]
+    assert rejected == ["character:the cat is sleeping on it"]
+    # tagging off: any one-word prefix is a namespace
+    assert kw.clean(["character:garfield", "re:zero"])[0] == ["character:garfield", "re:zero"]
+    # booru: qualifiers and ":d" stay what they are
+    assert kw.clean(["character:garfield_(cat)", ":d", "location:usa|ohio"], max_words=5, style="booru",
+                    namespaces=ns)[0] == ["character:garfield (cat)", ":d", "location:usa|ohio"]
+
+
+def test_tag_prompt_names_the_namespaces(monkeypatch):
+    class Tagging:
+        def namespaces(self):
+            return ["general", "character", "people", "location"]
+
+    class H:
+        config = {"vlm_tag_max_words": 2}
+
+        def get_service(self, name):
+            return Tagging() if name == "tagging" else None
+    monkeypatch.setattr(client, "HOST", H())
+    hint = client.tag_hint()
+    assert "character:garfield" in hint and "Namespaces: character, location." in hint
+    assert client.parse("tags", {"content": "character:Garfield, cat"})[0] == ["character:garfield", "cat"]
+    H.config["vlm_tag_hierarchy"] = False
+    assert client.tag_hint() == ""

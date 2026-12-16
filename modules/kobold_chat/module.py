@@ -1,9 +1,15 @@
 """! @file
 @brief Library chat: koboldcpp's chat pages behind the app's login, with library tools.
 ======================================================================
-While the kobold module's server is running:
+The model server is, in order: the URL in kobold_chat_upstream; the kobold
+module's server while it runs; otherwise the server of the AI endpoint
+(oai_endpoint, the vlm module's), with its API key. So a koboldcpp or
+llama-server started outside this app works too, the kobold module need not be
+on, and nothing here waits for the Kobold tab's process. Whether the server is
+koboldcpp is asked once a minute (/api/extra/version); anything else is used
+with llama-server's layout (web UI at its root, no KoboldAI Lite).
 
-  /chat/    the llama.cpp web UI koboldcpp ships (its /lcpp/)
+  /chat/    the llama.cpp web UI (koboldcpp's /lcpp/, llama-server's /)
   /chatk/   KoboldAI Lite (koboldcpp's own page; use an instruct / chat mode
             so it sends chat completions, which is where the tools live)
 
@@ -32,6 +38,8 @@ Routes: /chat/, /chatk/ (pages and their API), /chat/_cim/session.js,
 /api/kobold_chat/actions (GET), /api/kobold_chat/actions/<id>/approve|deny (POST).
 """
 import json
+import threading
+import time
 
 import requests
 from flask import Response, jsonify, redirect, request, stream_with_context, g
@@ -43,12 +51,12 @@ from . import tools as tools_mod
 MANIFEST = {
     "id":          "kobold_chat",
     "name":        "Library chat (KoboldCpp)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Chat with the library at /chat and /chatk; the model can search, view and read "
                    "files. Edits need approval.",
     "core":        False,
-    "requires":    ["kobold"],
-    "after":       ["albums", "books", "embedding", "ownership", "reorganize", "tagging"],
+    "requires":    [],
+    "after":       ["albums", "books", "embedding", "kobold", "ownership", "reorganize", "tagging", "vlm"],
     "pip":         [],
 }
 
@@ -62,10 +70,7 @@ DOWN_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>{title}</
 
 def register(host):
     """! @brief Mount /chat and /chatk, the actions API and the chat features."""
-    kobold = host.get_service("kobold")
-    if not kobold:
-        host.logger.warning("kobold_chat: kobold service missing; /chat not registered")
-        return
+    kobold = host.get_service("kobold")     # optional: the Kobold tab's own server
 
     def tr(key, **params):
         """! @brief This module's text `key` ("kobold_chat.<key>" in locales/) in the request's language."""
@@ -92,18 +97,87 @@ def register(host):
     host.add_config_key("kobold_chat_prompt", default="", validate=lambda v: str(v or "")[:4000])
     host.add_settings_field(key="kobold_chat_prompt", label="Extra instructions", kind="textarea",
                             pane="module", help=None)
+    host.add_config_key("kobold_chat_upstream", default="", validate=lambda v: str(v or "").strip())
+    host.add_settings_field(key="kobold_chat_upstream", label="Model server", kind="text", pane="module",
+                            help="Blank = the Kobold tab's server while it runs, else the AI endpoint's server. "
+                                 "Or a URL: http://host:5001 (koboldcpp), http://host:8080 (llama-server).")
+    host.add_config_key("kobold_chat_key", default="", validate=lambda v: str(v or "").strip())
+    host.add_settings_field(key="kobold_chat_key", label="Model server API key", kind="text", pane="module",
+                            help="Only for the URL above (the AI endpoint's own key is used for it).")
+    host.add_config_key("kobold_chat_max_tokens", default=1024,
+                        validate=lambda v: max(0, min(1048576, int(v or 0))))
+    host.add_settings_field(key="kobold_chat_max_tokens", label="Minimum response tokens", kind="number",
+                            pane="module",
+                            help="A page asking for fewer gets this many (thinking models reason for "
+                                 "up to ~32k tokens before they answer). 0 = what the page asks.")
+    host.add_config_key("kobold_chat_thinking", default="auto",
+                        validate=lambda v: v if v in ("auto", "on", "off") else "auto")
+    host.add_settings_field(key="kobold_chat_thinking", label="Thinking", kind="select", pane="module",
+                            options=[{"value": "auto", "label": "Model default"},
+                                     {"value": "on", "label": "On (enable_thinking)"},
+                                     {"value": "off", "label": "Off (enable_thinking: false)"}],
+                            help="Sent as chat_template_kwargs unless the page sets it.")
+
+    def _root(url):
+        """! @brief A server's root from any of its URLs (".../v1/chat/completions" -> "...")."""
+        base = (url or "").strip().rstrip("/")
+        for suffix in ("/chat/completions", "/completions", "/embeddings", "/v1"):
+            if base.endswith(suffix):
+                base = base[: -len(suffix)]
+        return base.rstrip("/")
+
+    def target():
+        """! @brief (server root, API key) the chat talks to (see the file comment)."""
+        own = (host.config.get("kobold_chat_upstream") or "").strip()
+        if own:
+            return _root(own), host.config.get("kobold_chat_key") or ""
+        if kobold and kobold["running"]():
+            return _root(kobold["url"]()), ""
+        oai = (host.config.get("oai_endpoint") or "").strip()
+        if oai:
+            return _root(oai), host.config.get("oai_key") or ""
+        return (_root(kobold["url"]()) if kobold else ""), ""
 
     def base_url():
-        """! @brief The kobold module's server address."""
-        return kobold["url"]().rstrip("/")
+        """! @brief The model server's root ("" when nothing is configured: requests fail)."""
+        return target()[0] or "http://127.0.0.1:5001"
+
+    _kinds = {}             # root -> (expires, "kobold" | "generic")
+    _kinds_lock = threading.Lock()
+
+    def kind():
+        """! @brief "kobold" when the server is koboldcpp, else "generic" (cached a minute;
+        raises requests.RequestException while it is down, which shows the down page)."""
+        root = base_url()
+        with _kinds_lock:
+            hit = _kinds.get(root)
+            if hit and hit[0] > time.time():
+                return hit[1]
+        key = (target()[1] or "").strip()
+        r = requests.get(root + "/api/extra/version", timeout=(3, 5),
+                         headers={"Authorization": f"Bearer {key}"} if key else {})
+        try:
+            result = str((r.json() or {}).get("result") or "") if r.ok else ""
+        except (ValueError, AttributeError):
+            result = ""
+        k = "kobold" if "kobold" in result.lower() else "generic"
+        with _kinds_lock:
+            _kinds[root] = (time.time() + 60, k)
+        return k
+
+    def server_key():
+        """! @brief The API key for the current server."""
+        return target()[1]
 
     def shim_tags(prefix):
         """! @brief The <script> tags injected into a proxied page."""
         return (f'<script src="{prefix}/_cim/session.js"></script>'
                 f'<script src="{SHIM}"></script>')
 
-    proxies = {"/chat": proxy_mod.Proxy("lcpp", "/chat", base_url, host.is_admin, shim_tags),
-               "/chatk": proxy_mod.Proxy("lite", "/chatk", base_url, host.is_admin, shim_tags)}
+    proxies = {"/chat": proxy_mod.Proxy("lcpp", "/chat", base_url, host.is_admin, shim_tags,
+                                        key=server_key, kind=kind),
+               "/chatk": proxy_mod.Proxy("lite", "/chatk", base_url, host.is_admin, shim_tags,
+                                         key=server_key, kind=kind)}
 
     def refuse_user():
         """! @brief Why the requester may not chat at all (logged), or None."""
@@ -132,6 +206,7 @@ def register(host):
         body = request.get_json(force=True, silent=True)
         if not isinstance(body, dict):
             return jsonify({"error": {"message": tr("msg.invalid_json")}}), 400
+        body = shape(body)
         ag = agent_mod.Agent(
             tools,
             lambda b, stream: px.send("POST", "v1/chat/completions", json_body=b, stream=stream,
@@ -145,6 +220,24 @@ def register(host):
                              "X-Accel-Buffering": "no"})
         data, status = ag.complete(body)
         return jsonify(data), status
+
+    def shape(body):
+        """! @brief The response budget and the thinking switch: a page asking for fewer than
+        kobold_chat_max_tokens gets that many (-1 / none = the server's limit, left alone),
+        and kobold_chat_thinking sets enable_thinking unless the page did."""
+        body = dict(body)
+        floor = int(host.config.get("kobold_chat_max_tokens") or 0)
+        if floor:
+            for k in ("max_tokens", "max_completion_tokens"):
+                v = body.get(k)
+                if isinstance(v, (int, float)) and 0 < v < floor:
+                    body[k] = floor
+        mode = host.config.get("kobold_chat_thinking") or "auto"
+        if mode in ("on", "off"):
+            kw = dict(body.get("chat_template_kwargs") or {})
+            kw.setdefault("enable_thinking", mode == "on")
+            body["chat_template_kwargs"] = kw
+        return body
 
     def lite_version(px):
         """! @brief Lite's feature probe with the refused server-wide extras switched off."""
@@ -171,18 +264,23 @@ def register(host):
             return jsonify({"error": {"message": why}}), 403 if why == "admin only" else 404
         try:
             if sub in ("", "index.html") and request.method == "GET":
-                if not kobold["running"]():
+                if not target()[0]:
                     return Response(down_page(tr("down.admin_can_start")), 503,
-                        {"Content-Type": "text/html; charset=utf-8"})
+                                    {"Content-Type": "text/html; charset=utf-8"})
+                px.upstream()       # Lite on a server that has none: the page below says so
                 return px.page("")
             if sub.strip("/") == "v1/chat/completions" and request.method == "POST":
                 return completions(px)
             if px.ui == "lite" and sub.strip("/") == "api/extra/version":
                 return lite_version(px)
             return px.forward(sub)
+        except proxy_mod.Unsupported:
+            return Response(down_page(tr("down.lite_needs_kobold")), 404,
+                            {"Content-Type": "text/html; charset=utf-8"})
         except requests.RequestException as e:
-            host.logger.info(f"chat proxy: koboldcpp unreachable ({e})")
-            if request.method == "GET" and "html" in (request.headers.get("Accept") or ""):
+            host.logger.info(f"chat proxy: model server {base_url()} unreachable ({e})")
+            page = sub in ("", "index.html") or "html" in (request.headers.get("Accept") or "")
+            if request.method == "GET" and page:
                 return Response(down_page(tr("down.starting_or_stopped")), 503,
                                 {"Content-Type": "text/html; charset=utf-8"})
             return jsonify({"error": {"message": tr("msg.unreachable")}}), 503

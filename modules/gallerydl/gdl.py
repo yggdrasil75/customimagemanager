@@ -91,6 +91,44 @@ def available():
     check this rather than assume presence."""
     return _HAVE_GDL
 
+def check_cookies(text):
+    """! @brief A pasted login's cookies as gallery-dl will read them.
+    A cookies.txt export (tab-separated lines, or a "#" header) whose tabs were lost to
+    spaces on the way (a text viewer, a chat, a terminal) is repaired: a line of seven
+    whitespace-separated fields is joined with tabs again (the value keeps its spaces).
+    A "name=value; ..." string is counted as gallery-dl's dict form takes it.
+    @return (text to store, number of cookies, error or None): an error means gallery-dl
+            would read no cookie from it, so it must not be saved as the login."""
+    text = str(text or "")
+    if not text.strip():
+        return text, 0, None
+    netscape = "\t" in text or text.lstrip().startswith("#")
+    if not netscape:
+        n = sum(1 for p in text.replace("\n", ";").split(";") if "=" in p and p.split("=", 1)[0].strip())
+        return text, n, None if n else "no name=value pair in the cookies"
+    lines = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s and not s.startswith("#") and "\t" not in s:
+            parts = s.split(None, 6)
+            if len(parts) == 7:
+                line = "\t".join(parts)
+        elif s.startswith("#HttpOnly_") and "\t" not in s:       # an http-only cookie's line
+            parts = s.split(None, 6)
+            if len(parts) == 7:
+                line = "\t".join(parts)
+        lines.append(line)
+    fixed = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    try:
+        import io
+        from gallery_dl import util as _gutil
+        n = len(list(_gutil.cookiestxt_load(io.StringIO(fixed))))
+    except Exception as e:
+        return text, 0, "gallery-dl cannot read these cookies ({}): a cookies.txt line has seven " \
+                        "tab-separated fields".format(e)
+    return fixed, n, None if n else "no cookie lines in the cookies.txt"
+
+
 def _opts_to_kvlist(opts):
     """! @brief Turn ["extractor.danbooru.username=me", ...] into the (path, key, value)
     tuples config.apply() wants. A bare "key=value" targets the ("extractor",)

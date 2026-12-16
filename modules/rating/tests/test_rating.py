@@ -233,3 +233,47 @@ def test_real_iqa_prefers_sharp(client, upload, app):
     assert sharp is not None and blurred is not None, \
         f"{who} scored nothing (sharp={sharp}, blurred={blurred})"
     assert sharp >= blurred, f"{who}: sharp rated {sharp} stars, heavily blurred copy {blurred}"
+
+
+def _stars_strip(client):
+    ui = client.get("/api/module_ui").get_json()
+    p = next(p for p in ui["panels"] if p["id"] == "rating_stars")
+    assert p.get("web", True) is not False, "the page draws the declared strip too"
+    return next(b for b in p["blocks"] if b["type"] == "status")["url"]
+
+
+def test_ratings_are_declared_badges_and_a_strip(client, upload):
+    """No rating script: the tile badges and the stars of the open file are declarations,
+    and a set answers with the row fields its tile shows (reply tiles)."""
+    ui = client.get("/api/module_ui").get_json()
+    badges = {b["field"]: b for b in ui["tile_badges"] if b["module_id"] == "rating"}
+    assert badges["rating_stars_user"]["tone"] == "warn" and badges["rating_stars_est"]["tone"] == "muted"
+    fn = upload(seed=761)
+    v = client.get(_stars_strip(client) + "?filename=" + fn).get_json()
+    v = v.get("view", v)
+    assert [a["key"] for a in v["actions"] if a.get("key")] == ["1", "2", "3", "4", "5"]
+    d = client.post("/api/rating/set", json={"filename": fn, "stars": 3}).get_json()
+    assert d["tiles"][fn]["rating_stars_user"] == "★★★"
+    assert d["tiles"][fn]["rating_stars_est"] is None
+    row = next(f for f in client.get("/api/list?q=" + os.path.basename(fn)).get_json()["files"]
+               if f["filename"] == fn)
+    assert row["rating_stars_user"] == "★★★"
+
+
+def test_a_reader_gets_no_star_buttons(app, client, upload):
+    from cimtest import signed_in_as
+    fn = upload(seed=762)
+    url = _stars_strip(client)
+    with signed_in_as(app, {"id": 97, "username": "rate_reader", "is_admin": False,
+                            "features": {"rating": 1, "ai.iqa": 1}}):
+        v = client.get(url + "?filename=" + fn).get_json()
+        v = v.get("view", v)
+        assert v["lines"] and not v["actions"]
+        r = client.post("/api/rating/set", json={"filename": fn, "stars": 5})
+        assert r.status_code == 403 or r.get_json().get("success") is False
+
+
+def test_star_text():
+    from modules.rating.module import star_text
+    assert (star_text(None), star_text(0.2), star_text(3.5), star_text(5)) == \
+        (None, "|", "★★★½", "★" * 5)

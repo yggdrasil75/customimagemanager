@@ -179,7 +179,8 @@ def plan(items, fx, fy, fw, fh, hidden=(), masks=True, highlight=()):
     ("polyline", points, rgba, thickness) / ("polygon", points, rgba fill) /
     ("rect", (x0, y0), (x1, y1), rgba fill) / ("circle", centre, radius, rgba line,
     rgba fill, thickness) / ("ellipse", (x0, y0), (x1, y1), rgba line, rgba fill,
-    thickness) / ("text", (x, y), text, size, rgba), in draw order.
+    thickness) / ("text", (x, y), text, size, rgba) / ("image", src, (x0, y0), (x1, y1),
+    opacity) (a raster mask: the viewer loads src as a texture), in draw order.
     @param hidden     provider names whose items are left out (layer toggles).
     @param masks      False leaves out "mask" items.
     @param highlight  [{"region"} | {"provider"?, "hit"}]: the hovered / selected items,
@@ -214,6 +215,10 @@ def plan(items, fx, fy, fw, fh, hidden=(), masks=True, highlight=()):
         elif s == "text":
             ops.append(("text", (fx + it["at"][0] * fw, fy + it["at"][1] * fh), str(it.get("text") or ""),
                         float(it.get("size", 12)), line_c))
+        elif s == "image" and it.get("src"):
+            x, y, w, h = it["box"]
+            ops.append(("image", str(it["src"]), (fx + x * fw, fy + y * fh), (fx + (x + w) * fw, fy + (y + h) * fh),
+                        a))
         elif s == "glyph":
             x, y, w, h = it["box"]
             g, size = str(it.get("glyph") or ""), max(6.0, h * fh)

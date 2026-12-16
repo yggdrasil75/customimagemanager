@@ -25,7 +25,7 @@ from . import gdl, panels
 MANIFEST = {
     "id":          "gallerydl",
     "name":        "gallery-dl fetcher",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Fetch images/galleries from boorus and many sites via "
                    "gallery-dl. Registers as a fetcher in the download queue.",
     "core":        False,
@@ -61,7 +61,8 @@ def register(host):
         cur = json.loads(json.dumps(cfg.get(key) or {}))
         change(cur)
         host.set_config(key, cur, save=False)
-    _COOKIE_DIR = os.path.join(os.path.dirname(host.media_dir), "gdl_cookies")
+    # absolute: gallery-dl must find it whatever the server's working folder is
+    _COOKIE_DIR = os.path.join(os.path.dirname(os.path.abspath(host.media_dir)), "gdl_cookies")
 
     # -- per-site auth -> gallery-dl opt strings --------------------------
     def _write_cookie_file(key, text):
@@ -337,6 +338,15 @@ def register(host):
         if "auth" in d:
             auth = d["auth"] or {}
             per_site = {site: auth} if site and "method" in auth else auth   # flat blob vs {site: blob}
+            # pasted cookies: repaired when the tabs of a cookies.txt became spaces, refused
+            # when gallery-dl would read none (it would log in without them, silently)
+            counted = {}
+            for s_, blob in per_site.items():
+                if isinstance(blob, dict) and str(blob.get("cookies_text") or "").strip():
+                    fixed, n, err = gdl.check_cookies(blob["cookies_text"])
+                    if err:
+                        return {"success": False, "error": tr("msg.bad_cookies", err=err)}
+                    blob["cookies_text"], counted[s_] = fixed, n
             # merge, preserving secrets when the client sends redacted blobs
             existing = json.loads(json.dumps(cfg.get("gdl_auth") or {}))
             for s_, blob in per_site.items():
@@ -350,6 +360,9 @@ def register(host):
                             and not (k in ("password", "cookies_text") and not str(v or "").strip())})
                 existing[s_] = cur
             host.set_config("gdl_auth", existing, save=False)
+            if counted:
+                host.save_config()
+                return {"success": True, "cookies": counted.get(site, sum(counted.values()))}
         host.save_config()
         return {"success": True}
 

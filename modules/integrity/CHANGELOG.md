@@ -8,3 +8,8 @@
 - The Info section shows only to requesters who may read `settings.integrity`.
 - The Review pane's file health sections are read-only without write on their feature (`settings.integrity` for the issues, `tab.review` for damaged files and wrong size tags); Delete needs write on `data.delete`.
 - Purging an invalid file raises `file.before_trash` before `file.trash`, so other modules add the files that go along (a motion photo's companion).
+
+## 1.2.0
+
+- Settings -> Integrity checks' tools are a declared panel every front end draws: the passes' progress, the media walk, open issue counts, Check everything now, Show issues in Review and Database backups.
+- integrity.js is no longer loaded; `/api/integrity/recheck` answers with a message.

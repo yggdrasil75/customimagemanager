@@ -32,6 +32,7 @@ import requests
 from flask import g, jsonify, request
 
 import model_registry
+from modules import ui_kit as ui
 from modules.model_broker import NoProviderError
 from optional_deps import optional_import
 
@@ -46,7 +47,7 @@ if HAVE_TORCH:
 MANIFEST = {
     "id":          "upscale",
     "name":        "Upscale (ESRGAN)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "AI upscaling with ESRGAN / Real-ESRGAN models, from the viewer and the bulk "
                    "bar.",
     "core":        False,
@@ -379,6 +380,69 @@ def register(host):
     host.add_route("/api/upscale/info", api_info, feature=FEATURE)
     host.add_route("/api/upscale/weights", api_weights, feature="settings." + TAB)
 
+    # -- the Upscale buttons for every front end, the desktop's dialog ----------------------
+    T = lambda k, **p: core.t("esrgan.ui." + k, None, **p)
+
+    def dialog_view():
+        """! @brief The model, the choices for the form, and this user's recent jobs (Cancel while
+        they run); polled while one is busy."""
+        info = api_info().get_json()
+        names = ui.arg_list(request.args, "filenames") or [n for n in [request.args.get("filename")] if n]
+        modes = [["copy", T("mode_copy")]] + ([["replace", T("mode_replace")]] if info["can_replace"] else [])
+        lines = [T("title_n", n=len(names)) if len(names) > 1 else T("title_one"),
+                 T("model", name=info["model"] if info["available"] else T("unavailable"))]
+        mine = None if host.is_admin() else _user()
+        rows, busy = [], False
+        for j in jobs.list(mine)[:8]:
+            run = j["status"] in ("queued", "running")
+            busy = busy or run
+            state = "{} {}%".format(j.get("message") or T("working"), int((j.get("progress") or 0) * 100)) \
+                if j["status"] == "running" else (j.get("error") if j["status"] == "error" else T("status." + j["status"]))
+            rows.append({"title": os.path.basename(j["rel"]), "badge": state,
+                         "tone": "danger" if j["status"] == "error" else ("ok" if j["status"] == "done" else None),
+                         "progress": {"done": int((j.get("progress") or 0) * 100), "total": 100} if run else None,
+                         "actions": [ui.row_action(core.t("common.cancel", "Cancel"), url="/api/upscale/cancel",
+                                                   body={"id": j["id"]})] if run else []})
+        return {"view": {"lines": lines, "items": rows, "busy": busy,
+                         "note": T("copy_note") if not info["can_replace"] else
+                         T("replace_note", exts=", ".join(info["replace_exts"])),
+                         "options": {"factors": [[f["value"], f["label"]] for f in info["factors"]], "modes": modes},
+                         "forms": {"run": {"values": {"factor": str(info["factor"]), "mode": info["mode"]}}}}}
+
+    def run_upscale(body):
+        r = api_run()
+        d = r[0].get_json() if isinstance(r, tuple) else r.get_json()
+        if d.get("success"):
+            d["message"] = "{}: {} {}".format(T("upscale"), len(d.get("jobs") or []), T("status.queued"))
+        return d
+    # the desktop app's Upscale dialog (the page opens its own: upscale.js)
+    host.add_panel("upscale_dialog", T("upscale"), place="dialog", feature=FEATURE, web=False, blocks=[
+        ui.form("run", [ui.field("factor", T("factor"), "select", options_from="factors"),
+                        ui.field("mode", T("output"), "select", options_from="modes")],
+                actions=[ui.action("go", T("upscale"), run=run_upscale, variant="primary")]),
+        ui.status(dialog_view, poll=1.5),
+    ])
+    host.add_button("ai_tools", "upscale", T("upscale"), needs="file", feature=FEATURE, title=T("btn_title"),
+                    web_call="CIMUpscale.open()", desktop="upscale_dialog")
+    host.add_button("gallery_bulk", "upscale_bulk", T("bulk"), needs="selection", feature=FEATURE,
+                    title=T("bulk_title"), web_call="CIMUpscale.open('selection')", desktop="upscale_dialog")
+
+
+    def recent_view():
+        """! @brief Settings -> Upscale: the recent jobs (the model, its weights and run settings
+        are on the Upscale card in Settings -> Models)."""
+        mine = None if host.is_admin() else _user()
+        rows = []
+        for x in jobs.list(mine)[:15]:
+            t = "{} - {}".format(x["rel"], T("status." + x["status"]))
+            if x.get("result") and x["result"] != x["rel"]:
+                t += " -> " + x["result"]
+            if x.get("error"):
+                t += ": " + x["error"]
+            rows.append({"text": t, "tone": "danger" if x["status"] == "error" else None})
+        return {"list": rows} if rows else {"note": T("none")}
+    host.add_panel("upscale_recent", T("recent"), place="settings:" + TAB, feature="settings." + TAB,
+                   blocks=[ui.text(T("settings_note"), tone="muted"), ui.status(recent_view, id="recent")])
     host.add_asset("upscale.js")
     host.add_asset("upscale.css", kind="css")
     host.provide_service("upscale", {"submit": jobs.submit, "job": jobs.get, "jobs": jobs.list,
