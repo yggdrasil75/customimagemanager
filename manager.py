@@ -1001,6 +1001,112 @@ def _merge_into_existing(rel_path, meta):
             access_logger.error(f"dup merge: albums failed for {rel_path}: {e}")
     return changed
 
+# A spool file whose queue job was lost is re-ingested by the janitor under the spool's
+# own name, "up-<random>-<original name>" (FTP's "up-ftp-<random>-<name>"), in the
+# library root and with no sidecar metadata (the job held it). mkstemp's random part is
+# 8 of [a-z0-9_]; the filename cleanup may fold a "__" in it, hence the looser count.
+_SPOOL_NAMED_RE = re.compile(r"^up-(?:ftp-)?[a-z0-9_]{4,8}-.")
+
+def _is_spool_named(rel_path):
+    """! @brief True for a library file stored under a spool name (lost its upload's
+    name, folder and sidecar metadata)."""
+    return bool(_SPOOL_NAMED_RE.match(os.path.basename(str(rel_path or ""))))
+
+def _is_lost_upload(rel_path):
+    """! @brief A janitor re-ingest: spool-named, in the library root (where it puts them)."""
+    rel_path = str(rel_path or "").replace("\\", "/").strip("/")
+    return "/" not in rel_path and _is_spool_named(rel_path)
+
+def _relocate_spool_named(existing, target_rel):
+    """! @brief Move a spool-named library file to where a re-upload of the same bytes
+    asks for (its folder and name), keeping the file's own extension; a free
+    '<base>_<n>' when that name is taken.
+    @return the file's rel_path afterwards (`existing` when it stays where it is).
+    """
+    if not _is_lost_upload(existing) or not target_rel or _is_spool_named(target_rel):
+        return existing
+    src = get_safe_path(MEDIA_DIR, existing)
+    tgt = get_safe_path(MEDIA_DIR, target_rel)
+    if not src or not tgt or not os.path.exists(src):
+        return existing
+    # same bytes: same format, so the file's own extension
+    tgt = os.path.splitext(tgt)[0] + os.path.splitext(src)[1]
+    if os.path.normcase(os.path.abspath(tgt)) == os.path.normcase(os.path.abspath(src)):
+        return existing
+    if os.path.exists(tgt) or os.path.exists(os.path.splitext(tgt)[0] + ".xmp"):
+        tgt = _free_store_path(tgt)
+    new_rel = _rel(tgt)
+    try:
+        ok, err = _move_file(existing, new_rel)
+    except Exception as e:
+        ok, err = False, str(e)
+    if not ok:
+        access_logger.warning(f"upload: could not move spool-named {existing} to {new_rel}: {err}")
+        return existing
+    # a kept raw points back at its image by rel_path
+    try:
+        db = _db()
+        db.execute("UPDATE raws SET derived_rel=? WHERE derived_rel=?", (new_rel, existing))
+        db.commit()
+    except Exception as e:
+        access_logger.debug(f"upload: raw link for {new_rel}: {e}")
+    access_logger.info(f"upload: moved spool-named {existing} to {new_rel} (re-upload of the same bytes)")
+    return new_rel
+
+def _apply_xmp_fallback(store_path, rel_path, orig, xmp_fill):
+    """! @brief Write an upload's `xmp_fallback`: like `xmp`, but only the capture date /
+    position the file doesn't already carry itself (an exported photo's sidecar next
+    to its own EXIF).
+    @return True when something was written."""
+    if not isinstance(xmp_fill, dict) or not xmp_fill:
+        return False
+    try:
+        own = exif_import.capture_xmp(orig if orig and os.path.exists(orig) else store_path) or {}
+        fill = {k: v for k, v in xmp_fill.items()
+                if not (k == "exif:DateTimeOriginal" and k in own)
+                and not (k.startswith("exif:GPS") and "exif:GPSLatitude" in own)}
+        if fill:
+            return bool(update_file(store_path, xmp=fill).get("changed", True))
+    except Exception as e:
+        access_logger.error(f"upload: xmp fallback failed for {rel_path}: {e}")
+    return False
+
+def _restore_upload_metadata(rel_path, meta, orig, fname, in_ext, anim_delays,
+                             is_raw_src, is_heif_src):
+    """! @brief The upload steps a spool-named file missed (its sidecar metadata lost or
+    never written), run again from a re-upload of the same bytes: animation timing,
+    the capture date / GPS a conversion dropped, the raw link, the xmp fallback. The
+    re-upload's regions, description, tags, albums, exif and xmp go through
+    _merge_into_existing. Never raises into the upload.
+    @return True when the file's metadata changed.
+    """
+    fp = get_safe_path(MEDIA_DIR, rel_path)
+    if not fp or not os.path.exists(fp):
+        return False
+    changed = False
+    store_ext = os.path.splitext(fp)[1].lower()
+    if anim_delays:
+        try:
+            if not metadata_sidecar.read_field(fp, "anim_delays"):
+                update_file(fp, set={"anim_delays": anim_delays}, force=True)
+                changed = True
+        except Exception as e:
+            access_logger.warning(f"upload: restoring animation timing for {rel_path}: {e}")
+    if is_raw_src or is_heif_src or (in_ext != store_ext and mt.is_image(fp)
+                                     and media_encoding.strips_metadata()):
+        try:
+            carry = exif_import.capture_xmp(orig)
+            if carry and update_file(fp, xmp=carry).get("changed", True):
+                changed = True
+        except Exception as e:
+            access_logger.warning(f"upload: restoring capture metadata for {rel_path}: {e}")
+    if is_raw_src:
+        _link_raw_to_image(orig, fname, rel_path, fp)
+        changed = True
+    if _apply_xmp_fallback(fp, rel_path, orig, meta.get("xmp_fallback")):
+        changed = True
+    return changed
+
 def _form_metadata(rel_path=""):
     """! @brief The upload's `metadata` form field, parsed ({} when absent or bad)."""
     try:
@@ -1233,11 +1339,24 @@ def _link_raw_to_image(raw_src_path, orig_name, derived_rel, derived_abs):
                         existing_name = f.get("raw")
         except Exception:
             pass
+        # a spool name (a janitor re-ingest) is no real name: a re-upload corrects it
+        if existing_name and _is_spool_named(existing_name) and not _is_spool_named(orig_name):
+            existing_name = None
         if not existing_name:
             patch["OriginalRawFileName"] = orig_name
 
         if state.get("keep_raws"):
-            uid = _store_raw(raw_src_path, orig_name, derived_rel)
+            # already kept for this image (a re-upload of the same raw): no second copy
+            kept = _db().execute("SELECT uid FROM raws WHERE derived_rel=? "
+                                 "ORDER BY added DESC LIMIT 1", (derived_rel,)).fetchone()
+            if kept:
+                uid = kept["uid"]
+                if not _is_spool_named(orig_name):
+                    _db().execute("UPDATE raws SET orig_name=? WHERE uid=? AND orig_name<>?",
+                                  (orig_name, uid, orig_name))
+                    _db().commit()
+            else:
+                uid = _store_raw(raw_src_path, orig_name, derived_rel)
             if uid:
                 patch["RawDataUniqueID"] = uid
 
@@ -5097,11 +5216,28 @@ def _run_upload():
             if dup:
                 # Same bytes from another source: merge its metadata into the existing file.
                 existing = dup["rel_path"]
+                # A spool-named file (re-ingested by the janitor after its job was lost)
+                # lost its name, folder and sidecar metadata: this upload has them, so the
+                # file moves where it asks and gets the upload's metadata steps again.
+                recovered_from = None
+                lost = _is_lost_upload(existing) and not _is_spool_named(rel_path)
+                if lost:
+                    moved = _relocate_spool_named(existing, rel_path)
+                    if moved != existing:
+                        recovered_from, existing = existing, moved
                 merged = _merge_into_existing(existing, _form_metadata(existing))
-                return jsonify({
-                    "success": True, "duplicate": True, "merged": merged,
-                    "filename": existing, "existing_file": existing,
-                }), 200
+                if lost:
+                    if _restore_upload_metadata(existing, req_meta, orig, fname, in_ext,
+                                                anim_delays, is_raw_src, is_heif_src):
+                        merged = True
+                    if recovered_from or merged:
+                        # re-read what the moves and writes changed (dims, dates, sha)
+                        _index_file(existing, force=True)
+                resp = {"success": True, "duplicate": True, "merged": merged,
+                        "filename": existing, "existing_file": existing}
+                if recovered_from:
+                    resp["moved_from"] = recovered_from
+                return jsonify(resp), 200
 
             shutil.move(out, store_path)
             # `sha` is of the bytes as stored; an in-file metadata write below (an EXIF
@@ -5195,18 +5331,7 @@ def _run_upload():
 
             # like xmp, but only the capture date / position the file doesn't already
             # carry itself (an exported photo's sidecar next to its own EXIF)
-            xmp_fill = meta.get("xmp_fallback")
-            if isinstance(xmp_fill, dict) and xmp_fill:
-                try:
-                    own = exif_import.capture_xmp(orig if os.path.exists(orig) else store_path) or {}
-                    fill = {k: v for k, v in xmp_fill.items()
-                            if not (k == "exif:DateTimeOriginal" and k in own)
-                            and not (k.startswith("exif:GPS") and "exif:GPSLatitude" in own)}
-                    if fill:
-                        update_file(store_path, xmp=fill)
-                except Exception as e:
-                    access_logger.error(
-                        f"upload: xmp fallback failed for {rel_path}: {e}")
+            _apply_xmp_fallback(store_path, rel_path, orig, meta.get("xmp_fallback"))
 
             # the upload's tags (an archive's: every file in it) go to the tagging module,
             # its albums to the albums module, after the sidecar writes above; each

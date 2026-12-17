@@ -195,6 +195,7 @@
 - Bypassed native WAL for sqlite on shared disks. This is a best effort fix, shares disks (nfs/smb) are not recommended places to store your media. Please use a host disk and set the tiering to put files on the shared disks instead.
 - Improved VLM tags (thanks @jabberjabberjabber) 
 - Improved module translation, started keeping per-module changelogs.
+- uploads improperly imported due to lost connection can be recovered better.
 
 ### For module authors
 
