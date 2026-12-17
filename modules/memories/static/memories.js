@@ -16,6 +16,7 @@
   const STRIP_ID = "mem_strip";
   const DISMISS_KEY = "cim_memories_dismissed";
   const STRIP_COVERS = 6;
+  const STRIP_YEARS = 4;            // years named on the strip; the rest as "+N more"
   const S = {
     host: null, body: null, dateInput: null, count: null,
     ctx: { q: "", folder: "", album: "" },
@@ -221,8 +222,13 @@
     el.id = STRIP_ID;
     el.className = "mem-strip";
     el.setAttribute("data-feature", FEATURE);
+    // the years: the first few, then how many more (all of them on hover)
+    const years = d.memories.map(m => m.title);
+    const yearsLine = years.length > STRIP_YEARS
+      ? years.slice(0, STRIP_YEARS).join(", ") + " \u2026 " + T("and_more", { n: years.length - STRIP_YEARS })
+      : years.join(", ");
     el.innerHTML = `<button type="button" class="mem-strip-main" title="${esc(T("open"))}">
-        <span class="mem-strip-label"><b>${esc(T("on_this_day"))}</b><i>${esc(d.memories.map(m => m.title).join(", "))}</i></span>
+        <span class="mem-strip-label"><b>${esc(T("on_this_day"))}</b><i title="${esc(years.join(", "))}">${esc(yearsLine)}</i></span>
         <span class="mem-strip-covers">${covers.map(c =>
           `<span class="mem-strip-cover"><img loading="lazy" src="${esc(thumb(c.f.filename))}" alt=""><em>${esc(c.title)}</em></span>`).join("")}</span>
       </button>

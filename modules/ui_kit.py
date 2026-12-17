@@ -78,6 +78,8 @@ A VIEW (a status route's reply; settings sections use the same shape):
   actions [row action]  buttons of the view itself   hidden bool (an area strip: not now)
   forms {form id: {values?, fields?, hidden?}}   (values fill only fields the user has not
                  edited; hidden hides the form: an admin-only form for a non-admin)
+Stars: a view's `stars` (stars()) is a star rating: {value, max, field, url?, keys?,
+titles?, label?, estimate?}; a click posts {field: n} to url like a row action.
 Row actions: {label, url?, body?, confirm?, ask?, fill?: form id, values?, variant?}; a
 `fill` action puts `values` into that form instead of posting (Edit); `scope` sets the
 gallery's listing scope (see row_action); `tab` shows a left tab or a Settings pane;
@@ -233,6 +235,27 @@ def arg_list(args, key):
     except ValueError:
         return [raw]
     return [str(x) for x in v] if isinstance(v, list) else [str(v)]
+
+
+def stars(value, *, url=None, field="stars", max=5, keys=True, titles=None, label=None, estimate=False):
+    """! @brief A star rating for a view's `stars` (each front end draws a row of stars:
+    lit to the value, a half star for .5, the stars up to the pointer lit on hover).
+    @param value     the rating (None: unrated)
+    @param url       the route a click posts to ({field: n} with the panel's context: the
+                     open file); None: read-only (a reader sees the stars, cannot set them)
+    @param keys      the number keys 1..max click the stars while the strip shows
+    @param titles    a hover text per star
+    @param label     a short text after the stars ("4/5", "unscored")
+    @param estimate  not someone's rating but a computed one (drawn dimmer)"""
+    out = {"value": value, "max": int(max), "field": field}
+    for k, v in (("url", url), ("titles", titles), ("label", label)):
+        if v is not None:
+            out[k] = v
+    if keys and url:
+        out["keys"] = True
+    if estimate:
+        out["estimate"] = True
+    return out
 
 
 def row_action(label, *, url=None, body=None, confirm=None, ask=None, fill=None, values=None,

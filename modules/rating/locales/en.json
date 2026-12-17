@@ -30,7 +30,8 @@
     "sort_desc": "Rating, highest first",
     "sort_asc": "Rating, lowest first",
     "yours_badge": "Your rating",
-    "estimated_badge": "Quality, estimated by the AI"
+    "estimated_badge": "Quality, estimated by the AI",
+    "unscored": "unscored"
   },
   "msg": {
     "bad_stars": "Invalid stars value.",

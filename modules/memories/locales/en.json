@@ -34,7 +34,8 @@
     "open": "Open Memories",
     "on_this_day": "On this day",
     "hide_session": "Hide for this session",
-    "view_title": "Memories (on this day in earlier years)"
+    "view_title": "Memories (on this day in earlier years)",
+    "and_more": "+{n} more"
   },
   "msg": {
     "bad_date_format": "date must be YYYY-MM-DD",

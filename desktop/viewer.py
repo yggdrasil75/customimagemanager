@@ -278,7 +278,7 @@ class ViewerPane:
         if len(providers) < 2:
             return
         for p in providers:
-            cb = dpg.add_checkbox(label=schema.plain(p.get("label") or p["name"]), parent="overlay_layers",
+            cb = panels.labelled(dpg.add_checkbox, dict(p, label=p.get("label") or p["name"]), parent="overlay_layers",
                                   default_value=p["name"] not in self.hidden,
                                   callback=lambda s, on, u=p["name"]: self.toggle_layer(u, on))
             with dpg.tooltip(cb):

@@ -251,7 +251,9 @@ def test_ratings_are_declared_badges_and_a_strip(client, upload):
     fn = upload(seed=761)
     v = client.get(_stars_strip(client) + "?filename=" + fn).get_json()
     v = v.get("view", v)
-    assert [a["key"] for a in v["actions"] if a.get("key")] == ["1", "2", "3", "4", "5"]
+    st = v["stars"]
+    assert (st["url"], st["field"], st["max"], st.get("keys")) == ("/api/rating/set", "stars", 5, True)
+    assert st["value"] is None and st["label"] == "unscored"
     d = client.post("/api/rating/set", json={"filename": fn, "stars": 3}).get_json()
     assert d["tiles"][fn]["rating_stars_user"] == "★★★"
     assert d["tiles"][fn]["rating_stars_est"] is None
@@ -268,7 +270,7 @@ def test_a_reader_gets_no_star_buttons(app, client, upload):
                             "features": {"rating": 1, "ai.iqa": 1}}):
         v = client.get(url + "?filename=" + fn).get_json()
         v = v.get("view", v)
-        assert v["lines"] and not v["actions"]
+        assert v["lines"] and not v["actions"] and "url" not in v["stars"], "the stars show, read-only"
         r = client.post("/api/rating/set", json={"filename": fn, "stars": 5})
         assert r.status_code == 403 or r.get_json().get("success") is False
 

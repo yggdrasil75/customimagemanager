@@ -12,7 +12,7 @@ from . import stars as S
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.3.0",
+    "version":     "1.3.1",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
@@ -536,29 +536,31 @@ def register(host):
     T = lambda k, **p: core.t("rating.ui." + k, None, **p)
 
     def stars_strip():
-        """! @brief QUALITY: the open file's stars (yours, else the estimate) as buttons that
-        set them (keys 1-5), Clear, and Rate (score it now)."""
+        """! @brief QUALITY: the open file's stars (yours, else the estimate) as a star rating
+        (ui_kit.stars: a click or keys 1-5 set it), Clear, and Rate (score it now)."""
         fn = request.args.get("filename") or ""
         fp = host.safe_path(host.media_dir, fn)
         if not fp or not os.path.exists(fp):
             return {"view": {"hidden": True}}
         rec = svc.get_many([core.rel(fp)]).get(core.rel(fp)) or {}
-        score = rec.get("effective")
+        score, mine = rec.get("effective"), bool(rec.get("user"))
+        may = host.can(FEATURE, "write")
+        label = "{}/5".format(score) if score is not None else T("unscored")
+        if mine:
+            label += " \u00b7 " + T("manual")
         acts = []
-        if host.can(FEATURE, "write"):
-            for i in range(1, 6):
-                on = score is not None and score >= i - 0.001
-                acts.append(ui.row_action("\u2605" if on else "\u2606", url="/api/rating/set", body={"stars": i},
-                                          key=str(i), title=T("stars" if i > 1 else "star", n=i),
-                                          variant="warn" if on else "neutral"))
-            acts.append(ui.row_action(T("clear"), url="/api/rating/set", body={"stars": None}, title=T("clear_tip")))
+        if may and score is not None:
+            acts.append(ui.row_action(T("clear"), url="/api/rating/set", body={"stars": None},
+                                      variant="neutral", title=T("clear_tip")))
         if host.can("ai.iqa", "write"):
             acts.append(ui.row_action("\u2605 " + T("rate"), url="/api/iqa_scan", body={"force": True},
                                       variant="ok", title=T("rate_tip")))
-        lines = [T("quality").upper(), "{}/5".format(score) if score is not None else "unscored"]
-        if rec.get("user"):
-            lines.append(T("manual"))
-        return {"view": {"lines": lines, "actions": acts}}
+        return {"view": {
+            "lines": [T("quality").upper()],
+            "stars": ui.stars(score, url="/api/rating/set" if may else None, label=label,
+                              estimate=score is not None and not mine,
+                              titles=[T("stars" if i > 1 else "star", n=i) for i in range(1, 6)]),
+            "actions": acts}}
     host.add_panel("rating_stars", T("quality"), place="area:ai_tools", feature=FEATURE,
                    blocks=[ui.status(stars_strip)])
     # the tile badge: your stars amber, the estimate muted ("|" an estimate below half a star)

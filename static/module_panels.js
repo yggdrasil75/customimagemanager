@@ -265,11 +265,41 @@
   }
   const bar = p => p && p.total ? `<div class="h-1.5 bg-gray-700 rounded mt-1"><div class="h-1.5 bg-green-500 rounded" style="width:${Math.min(100, Math.round(100 * p.done / p.total))}%"></div></div>` : "";
   /** @brief A row's action buttons; `reg` records each so its click can find it. */
-  function rowButtons(acts, reg) {
+  /** @brief A view's `stars` (ui_kit.stars): plain glyphs lit to the value (a half star
+   *  half lit), the ones up to the pointer lit on hover; a click is a row action that
+   *  posts {field: n}. Without a url they only show (a reader). */
+  function starsHtml(s, reg) {
+    if (!s) return "";
+    const v = s.value == null ? null : +s.value, max = s.max || 5;
+    let h = `<span class="cim-stars${s.url ? " cim-stars-set" : ""}${s.estimate ? " cim-stars-est" : ""}">`;
+    for (let i = 1; i <= max; i++) {
+      const on = v != null && v >= i - 0.001, half = !on && v != null && v >= i - 0.5;
+      const cls = "cim-star" + (on ? " on" : half ? " half" : "");
+      const t = esc((s.titles || [])[i - 1] || "");
+      if (s.url) {
+        const k = reg.push({ url: s.url, body: { [s.field || "stars"]: i } }) - 1;
+        h += `<span role="button" tabindex="0" class="${cls}" data-row-act="${k}"${s.keys ? ` data-key="${i}"` : ""} title="${t}">\u2605</span>`;
+      } else h += `<span class="${cls}" title="${t}">\u2605</span>`;
+    }
+    return h + `</span>` + (s.label ? `<span class="text-[11px] text-gray-400 ml-1 mr-1">${esc(s.label)}</span>` : "");
+  }
+
+  /** @brief Row actions' clicks; a span acting as a button (a star) takes Enter / Space too. */
+  function bindRowActs(el, reg, run) {
+    el.querySelectorAll("[data-row-act]").forEach(b => {
+      b.addEventListener("click", () => run(reg[+b.dataset.rowAct], b));
+      if (b.tagName !== "BUTTON") b.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); run(reg[+b.dataset.rowAct], b); }
+      });
+    });
+  }
+
+  function rowButtons(acts, reg, size) {
     return (acts || []).map(a => { const i = reg.push(a) - 1;
       const attrs = { "data-row-act": i };
       if (a.key) attrs["data-key"] = a.key;
-      return btnHtml({ label: a.label, variant: a.variant || "secondary", attrs, title: a.title ? a.title + (a.key ? ` (${a.key})` : "") : undefined }); }).join(" ");
+      return btnHtml({ label: a.label, variant: a.variant || "secondary", attrs, size,
+                       title: a.title ? a.title + (a.key ? ` (${a.key})` : "") : undefined }); }).join(" ");
   }
 
   // a strip button's `key`: pressed while its strip shows and nobody types, it clicks it
@@ -286,6 +316,7 @@
   function viewHtml(d, reg) {
     let h = "";
     for (const l of d.lines || []) h += `<div>${esc(l)}</div>`;
+    if (d.stars) h += `<div class="my-1">${starsHtml(d.stars, reg)}</div>`;
     if (d.progress) h += `<div class="text-[11px] text-gray-400">${esc(d.progress.label || `${d.progress.done} / ${d.progress.total}`)}</div>${bar(d.progress)}`;
     if (d.rows && d.rows.length) h += `<table class="text-[11px]"><tbody>${d.rows.map(r =>
       `<tr><td class="pr-3 text-gray-500">${esc(r.label)}</td><td class="${TONE[r.tone] || ""}">${esc(r.value)}</td></tr>`).join("")}</tbody></table>`;
@@ -348,13 +379,14 @@
       const per = Math.ceil(blocks.length / ncol);
       blocks.forEach((b, i) => {
         const box = document.createElement(el.tagName === "SPAN" ? "span" : "div");
-        box.className = el.tagName === "SPAN" ? "inline-flex items-center gap-1" : "mb-3";
+        // an area strip's pieces wrap inside the pane (five stars and Clear in a narrow column)
+        box.className = el.tagName === "SPAN" ? "inline-flex flex-wrap items-center gap-1 max-w-full" : "mb-3";
         box.dataset.block = b.id;
         cols[Math.min(cols.length - 1, Math.floor(i / per))].appendChild(box);
         if (b.type === "text") box.innerHTML = `<p class="text-[11px] ${TONE[b.tone] || "text-gray-400"}">${esc(b.text)}</p>`;
         else if (b.type === "form") this.forms[b.id] = new Form(this, b, box);
         else if (b.type === "status") {
-          box.innerHTML = el.tagName === "SPAN" ? `<span data-view class="inline-flex items-center gap-1"></span>`
+          box.innerHTML = el.tagName === "SPAN" ? `<span data-view class="inline-flex flex-wrap items-center gap-1 max-w-full"></span>`
             : `<div class="text-xs text-gray-300" data-view><span class="text-gray-500">${esc(T("common.loading"))}</span></div>`;
           this.status.push({ spec: b, el: box.querySelector("[data-view]") });
         }
@@ -403,8 +435,9 @@
           document.querySelectorAll(".gallery-item[data-filename]").forEach(t => { t.draggable = !!d.reorder; });
         if (this.scopeArg) this.reorder = d.reorder || null;
         el.innerHTML = (d.lines || []).map(l => `<span class="text-[11px] text-gray-400 mr-1">${esc(l)}</span>`).join("")
-          + (this.viewStrip ? `<span class="flex-1"></span>` : "") + rowButtons(d.actions, reg);
-        el.querySelectorAll("[data-row-act]").forEach(b => b.addEventListener("click", () => this.rowAction(reg[+b.dataset.rowAct], b)));
+          + starsHtml(d.stars, reg)
+          + (this.viewStrip ? `<span class="flex-1"></span>` : "") + rowButtons(d.actions, reg, "xs");   // a strip: small buttons
+        bindRowActs(el, reg, (a, b) => this.rowAction(a, b));
         return;
       }
       const block = this.el.closest("[data-panel-block]");    // a block strip: title and all
@@ -428,7 +461,7 @@
         pick(ids.includes(this.vtab[key]) ? this.vtab[key] : ids[0]);
         tabs.querySelectorAll("[data-vtab]").forEach(b => b.addEventListener("click", () => pick(b.dataset.vtab)));
       }
-      el.querySelectorAll("[data-row-act]").forEach(b => b.addEventListener("click", () => this.rowAction(reg[+b.dataset.rowAct], b)));
+      bindRowActs(el, reg, (a, b) => this.rowAction(a, b));
       // the view feeds the forms: option lists, values (untouched fields only), fields
       for (const f of Object.values(this.forms)) {
         if (d.options) f.setOptions(d.options);
@@ -697,7 +730,7 @@
         ? `<div class="w-full" data-panel-block="${esc(spec.id)}">`
           + `<label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">${esc(spec.title || "")}</label>`
           + `<div data-panel-strip="${esc(spec.id)}"></div></div>`
-        : `<span data-panel-strip="${esc(spec.id)}" class="inline-flex items-center gap-1"></span>`);
+        : `<span data-panel-strip="${esc(spec.id)}" class="inline-flex flex-wrap items-center gap-1 max-w-full"></span>`);
     refreshStrips();
   }
   function refreshStrips() {

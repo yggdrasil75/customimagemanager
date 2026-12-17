@@ -142,6 +142,7 @@
 - Moved most of the UI features of modules into core and desktop to allow better dynamic generation of the UI from new modules. This should allow more modules to look the same on both the desktop app and the web app.
 - Fixed some issues with the user badge.
 - Set wider min sizes for some features to lessen bad widths.
+- The "On this day" strip shortens its list of years to the first few and "+N more".
 
 ### New modules
 

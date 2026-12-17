@@ -68,11 +68,92 @@ def compact_count(n):
     return str(n)
 
 
+# -- the window's fonts: Dear PyGui draws one font per item and cannot merge fonts, so a symbol
+#    the window's font lacks comes out as "?". The app loads fallback fonts too (app.py
+#    load_font -> set_fonts); a label is drawn in the first font that has every character
+#    of it (fit_text, bound per item), and only when none does are symbols swapped for
+#    plain stand-ins (STANDINS) or left out.
+_FONTS = []          # [{"path", "pil", "missing", "known": {}}]; [0] is the window's font
+## @brief Plain stand-ins for symbols no loaded font has (others are dropped).
+STANDINS = {"\u2605": "*", "\u2606": "-", "\u00bd": ".5", "\u2026": "...", "\u2713": "v", "\u2714": "v",
+            "\u2715": "x", "\u00d7": "x", "\u2190": "<", "\u2192": ">", "\u2191": "^", "\u2193": "v",
+            "\u25b6": ">", "\u23f8": "||", "\u26a0": "!", "\u2022": "-", "\u00b7": "-"}
+
+
+def set_fonts(paths):
+    """! @brief The fonts the window can draw with: [0] the window's own, then its fallbacks
+    in order (an empty list: Dear PyGui's own font, ASCII / Latin-1)."""
+    _FONTS.clear()
+    for path in paths or []:
+        ent = {"path": path, "pil": None, "missing": None, "known": {}}
+        try:
+            from PIL import ImageFont
+            ent["pil"] = ImageFont.truetype(path, 16)
+            ent["missing"] = bytes(ent["pil"].getmask("\U0010fffd"))   # what it draws for "no glyph"
+        except Exception:
+            ent["pil"] = None
+        _FONTS.append(ent)
+
+
+def set_font(path):
+    """! @brief One font, no fallbacks (set_fonts)."""
+    set_fonts([path] if path else [])
+
+
+def has_glyph(ch, font=0):
+    """! @brief Whether font `font` (0: the window's) draws `ch`, not its "no glyph" box."""
+    if ord(ch) < 0x80:
+        return True
+    if not _FONTS:
+        return font == 0 and ord(ch) < 0x100                     # Dear PyGui's font: Latin-1
+    if font >= len(_FONTS):
+        return False
+    ent = _FONTS[font]
+    k = ent["known"]
+    if ch not in k:
+        if ent["pil"] is None:
+            k[ch] = font == 0                                      # unreadable by PIL: trust the window's
+        else:
+            try:
+                k[ch] = bytes(ent["pil"].getmask(ch)) != ent["missing"]
+            except Exception:
+                k[ch] = False
+    return k[ch]
+
+
+def _no_emoji(text):
+    return "".join(ch for ch in str(text or "") if ord(ch) < 0x1F000 and ch not in "\ufe0f\ufe0e\u200d")
+
+
+def fit_text(text):
+    """! @brief (text, font index) to draw a label with: emoji left out (no font here draws
+    them), then the first loaded font that has every character (0: the window's; >0 a
+    fallback the item is bound to), else the window's font with stand-ins (index 0)."""
+    t = _no_emoji(text).strip() or str(text or "")
+    for i in range(max(1, len(_FONTS))):
+        if all(has_glyph(ch, i) for ch in t):
+            return t, i
+    return plain(t), 0
+
+
 def plain(text):
-    """! @brief A label without emoji (above U+1F000, variation selectors): the window's font
-    has no glyphs for them and would draw "?"; the symbols it has (arrows, gear) stay."""
-    out = "".join(ch for ch in str(text or "") if ord(ch) < 0x1F000 and ch not in "\ufe0f\ufe0e\u200d")
-    return out.strip() or str(text or "")
+    """! @brief A label the window's own font can draw, for text drawn without a font of its
+    own: no emoji, and a symbol the font lacks as a plain stand-in (a star "*") or left out,
+    instead of "?". Where the item can take a font, fit_text keeps the symbol instead."""
+    out = [ch if has_glyph(ch) else STANDINS.get(ch, "") for ch in _no_emoji(text)]
+    return "".join(out).strip() or "".join(STANDINS.get(c, c if c.isascii() else "") for c in str(text or "")).strip()
+
+
+def button_label(b, default="?"):
+    """! @brief A button's (label, font index) (fit_text); a label no loaded font draws any of
+    (a rotate arrow, with no symbol font installed) takes the start of its title instead
+    ("Rotate left"), not a blank."""
+    lab, font = fit_text(b.get("label") or "")
+    if lab and lab.strip(" -*<>^v.|x!"):
+        return lab, font
+    title = str(b.get("title") or "")
+    short = re.split(r"[(:;.\n]", title, maxsplit=1)[0].strip()
+    return fit_text(short[:24]) if short else (lab or default, 0)
 
 
 def _options(opts):
@@ -245,11 +326,11 @@ def status_blocks(view):
         view = view["view"]
     b = []
     for line in view.get("lines") or []:
-        b.append(("text", str(line), None))
+        b.append(("text", _no_emoji(line), None))
     for r in view.get("rows") or []:
-        b.append(("row", str(r.get("label", "")), display_value(r.get("value")), r.get("tone")))
+        b.append(("row", _no_emoji(r.get("label", "")), _no_emoji(display_value(r.get("value"))), r.get("tone")))
     for i in view.get("list") or []:
-        b.append(("text", "- " + str(i.get("text", "")), i.get("tone")))
+        b.append(("text", "- " + _no_emoji(i.get("text", "")), i.get("tone")))
     t = view.get("table")
     if t:
         rows = []
@@ -260,7 +341,7 @@ def status_blocks(view):
     for entry in view.get("log") or []:
         b.append(("text", str(entry.get("text", "")), "muted"))
     if view.get("note"):
-        b.append(("text", str(view["note"]), "muted"))
+        b.append(("text", _no_emoji(view["note"]), "muted"))
     img = view.get("image")
     if isinstance(img, dict) and _local_src(str(img.get("src") or "")):
         b.append(("image", str(img["src"]), str(img.get("alt") or ""), int(img.get("size") or 160)))
@@ -273,7 +354,7 @@ def status_blocks(view):
     lists = {k: _options(v) for k, v in view.items()
              if k not in _VIEW_KEYS and isinstance(v, list) and v and isinstance(v[0], dict) and "value" in v[0]}
     return {"blocks": b, "busy": bool(view.get("busy")), "live": bool(view.get("live")),
-            "state": str(view.get("state") or ""), "state_tone": view.get("state_tone"),
+            "state": _no_emoji(view.get("state") or ""), "state_tone": view.get("state_tone"),
             "lists": lists}
 
 
@@ -390,7 +471,7 @@ def tile_badges(e, badges):
         v = e.get(b.get("field"))
         on = (v == b["when"]) if b.get("when") is not None else bool(v)
         if on:
-            out.append(str(b.get("text", "")).replace("{value}", str(v)))
+            out.append(_no_emoji(str(b.get("text", "")).replace("{value}", str(v))))   # font: fit_text
     return out
 
 
@@ -612,6 +693,8 @@ def view_blocks(view):
             blocks.append(("table", b[1], b[2], acts))
         else:
             blocks.append(b)
+    if isinstance(v.get("stars"), dict):                      # a star rating (ui_kit.stars)
+        blocks.append(("stars", v["stars"]))
     p = v.get("progress")
     if isinstance(p, dict) and p.get("total"):
         blocks.insert(0, ("progress", str(p.get("label") or "{} / {}".format(p.get("done", 0), p["total"])),
@@ -633,7 +716,7 @@ def view_blocks(view):
                                  for s in c["series"]], str(c.get("x_label") or "")))
     for sec in v.get("sections") or []:
         if isinstance(sec, dict):
-            blocks.append(("section", str(sec.get("title") or ""), str(sec.get("note") or ""), bool(sec.get("open")),
+            blocks.append(("section", _no_emoji(sec.get("title") or ""), _no_emoji(sec.get("note") or ""), bool(sec.get("open")),
                            view_blocks(sec.get("view") or {})["blocks"]))
     tabs = [(str(t.get("id")), str(t.get("label") or t.get("id")), view_blocks(t.get("view") or {})["blocks"])
             for t in v.get("tabs") or [] if isinstance(t, dict)]
@@ -643,6 +726,18 @@ def view_blocks(view):
     return dict(base, blocks=blocks, options=opts, forms=dict(v.get("forms") or {}),
                 disabled=list(v.get("disabled") or []), actions=list(v.get("actions") or []),
                 hidden=bool(v.get("hidden")), reorder=str(v["reorder"]) if v.get("reorder") else None)
+
+
+def star_states(s):
+    """! @brief A view's `stars` as [(n, "on" | "half" | "off")]: lit to the value, a half star
+    for .5 (module_panels.js starsHtml)."""
+    v = s.get("value")
+    v = None if v is None else float(v)
+    out = []
+    for i in range(1, int(s.get("max") or 5) + 1):
+        on = v is not None and v >= i - 0.001
+        out.append((i, "on" if on else "half" if v is not None and v >= i - 0.5 else "off"))
+    return out
 
 
 def moved_order(order, src, dst):

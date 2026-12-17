@@ -335,7 +335,9 @@ def test_viewer_boxes_and_region_tags():
     assert layout.fit(200, 100, 400, 400) == (0, 100, 400, 200)
     pairs = layout.tag_list(["cat", "?dog"])
     assert pairs == [("cat", True), ("dog", False)] and layout.stored_tags(pairs) == ["cat", "?dog"]
-    assert schema.plain("\U0001F4DD Description") == "Description" and schema.plain("\u2b07 Export") == "\u2b07 Export"
+    # emoji go; a symbol stays when the window's font has it (schema.has_glyph), else it goes
+    assert schema.plain("\U0001F4DD Description") == "Description"
+    assert schema.plain("\u2b07 Export") == ("\u2b07 Export" if schema.has_glyph("\u2b07") else "Export")
 
 class _App:
     """! @brief What ViewerPane.draw_list reads of the desktop app; bg runs the job at once."""
@@ -1060,3 +1062,39 @@ def test_panorama_desktop_view_projects_the_sphere():
     part = {"full_w": 400, "full_h": 200, "crop_w": 200, "crop_h": 100, "crop_left": 0, "crop_top": 50}
     out = pano.render(src, 135, 0, 60, 40, 20, pano=part).reshape(20, 40, 4)
     assert out[10, 20, :3].sum() == 0, "outside the covered part: black"
+
+
+def test_labels_fit_the_window_font_and_stars_are_drawn():
+    """Dear PyGui has one font per item and no merging: a label goes to the first loaded font
+    that has all of it (a fallback such as Segoe UI Symbol keeps "\u2605 Rate" whole); only
+    when none has a symbol does it become a plain stand-in ("*"), a label of only such
+    symbols takes its title's start, and the star rating is drawn, not a glyph."""
+    import glob
+    from desktop import schema
+    dejavu = next(iter(glob.glob("/usr/share/fonts/**/DejaVuSans.ttf", recursive=True)), None)
+    lib = next(iter(glob.glob("/usr/share/fonts/**/LiberationSans-Regular.ttf", recursive=True)), None)
+    try:
+        if lib:
+            schema.set_fonts([lib])                              # no star, no fallback
+            assert not schema.has_glyph("\u2605")
+            assert schema.fit_text("\u2605 Rate") == ("* Rate", 0)
+            assert schema.button_label({"label": "\u21ba", "title": "Rotate left (lossless)"}) == ("Rotate left", 0)
+            if dejavu:
+                schema.set_fonts([lib, dejavu])                  # a fallback that has the star
+                assert schema.fit_text("\u2605 Rate") == ("\u2605 Rate", 1), "the fallback font, symbol kept"
+                assert schema.fit_text("Clear") == ("Clear", 0), "the window's font when it can"
+                assert schema.button_label({"label": "\u21ba", "title": "Rotate left"}) == ("\u21ba", 1)
+                assert schema.plain("\u2605 Rate") == "* Rate", "text drawn without a font of its own"
+        schema.set_fonts([])                                     # Dear PyGui's own font: Latin-1 only
+        assert schema.fit_text("\u2605 Rate") == ("* Rate", 0) and schema.plain("caf\u00e9") == "caf\u00e9"
+        assert schema.fit_text("\U0001F504 Sync") == ("Sync", 0), "emoji: no font here draws them"
+        assert schema.tile_badges({"r": "\u2605\u2605"}, [{"field": "r", "text": "{value}"}]) == ["\u2605\u2605"]
+    finally:
+        schema.set_fonts([])
+    states = schema.star_states({"value": 3.5, "max": 5})
+    assert [s for _i, s in states] == ["on", "on", "on", "half", "off"]
+    assert [s for _i, s in schema.star_states({"value": None})] == ["off"] * 5
+    v = schema.view_blocks({"view": {"lines": ["Q"], "stars": {"value": 2, "max": 5, "url": "/r", "keys": True}}})
+    assert ("stars", {"value": 2, "max": 5, "url": "/r", "keys": True}) in v["blocks"]
+    src = open(os.path.join(ROOT, "desktop", "panels.py"), encoding="utf-8").read()
+    assert "add_image_button(tex[look]" in src and 'label="\\u2605"' not in src, "stars are images"

@@ -33,3 +33,17 @@
 .gallery-item .cim-tile-badge-danger { border-color: var(--cim-danger-400, #f87171); }
 .gallery-item .cim-tile-badge-accent { border-color: var(--cim-accent-400, #60a5fa); }
 .gallery-item .cim-tile-badge-muted  { border-color: var(--cim-gray-500, #6b7280); color: #cbd5e1; }
+
+/* a view's star rating (ui_kit.stars): glyphs, not buttons; hover lights 1..n */
+.cim-stars { display: inline-flex; font-size: 17px; line-height: 1; user-select: none; }
+.cim-star { color: var(--cim-gray-600, #4b5563); padding: 0 1px; transition: color .08s; }
+.cim-star.on { color: var(--cim-warn-400, #fbbf24); }
+.cim-star.half {
+  background: linear-gradient(90deg, var(--cim-warn-400, #fbbf24) 50%, var(--cim-gray-600, #4b5563) 50%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.cim-stars-est .cim-star.on { color: var(--cim-warn-600, #d97706); }      /* an estimate: dimmer */
+.cim-stars-set .cim-star { cursor: pointer; }
+.cim-stars-set:hover .cim-star { color: var(--cim-warn-300, #fcd34d); background: none; }
+.cim-stars-set .cim-star:hover ~ .cim-star { color: var(--cim-gray-600, #4b5563); }
+.cim-stars-set .cim-star:focus-visible { outline: 1px solid var(--cim-accent-400, #60a5fa); border-radius: 2px; }

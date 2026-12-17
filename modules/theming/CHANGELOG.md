@@ -8,3 +8,4 @@
 
 - Layouts can ship a `desktop=` spec (columns, hidden parts, tabs), checked at registration, for the desktop app.
 - A `muted` tile badge tone.
+- Styles for the kit's star rating (`.cim-stars`, `.cim-star`): lit, half, estimate, and the hover fill.

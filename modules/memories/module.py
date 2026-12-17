@@ -27,7 +27,7 @@ from flask import jsonify, request
 MANIFEST = {
     "id":          "memories",
     "name":        "Memories",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "On this day: files taken on the same day in earlier years, as a gallery view and a strip above the grid.",
     "core":        False,
     "requires":    [],

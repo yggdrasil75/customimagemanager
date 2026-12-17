@@ -47,6 +47,20 @@ FONT_CANDIDATES = (
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     "C:/Windows/Fonts/segoeui.ttf",
 )
+## @brief Fonts a label falls back to when the window's font lacks one of its symbols (Dear
+#  PyGui cannot merge fonts: the item takes the first font that has all of it). Each has
+#  Latin letters too, so "★ Rate" stays whole.
+FALLBACK_FONTS = (
+    "C:/Windows/Fonts/seguisym.ttf",                     # Segoe UI Symbol: stars, arrows, shapes
+    "C:/Windows/Fonts/seguiemj.ttf",                     # Segoe UI Emoji (its outline glyphs)
+    "/System/Library/Fonts/Apple Symbols.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+    "/usr/share/fonts/truetype/libreoffice/opens___.ttf", # OpenSymbol
+)
+FONT_TAG = "cim_font_{}"
 
 
 def load_config():
@@ -468,13 +482,26 @@ class Desktop:
         self.layout_columns()
 
     def _font(self):
-        """! @brief Use a system TTF when one is found (the built-in font is ASCII only)."""
+        """! @brief Use a system TTF when one is found (the built-in font is ASCII only), and load
+        the installed fallback fonts: a label whose symbols the window's font lacks is drawn
+        in the first that has them all (schema.fit_text, panels.fit)."""
         path = next((p for p in FONT_CANDIDATES if os.path.isfile(p)), None)
         if not path:
+            schema.set_fonts([])
             return
+        fonts = [path] + [p for p in FALLBACK_FONTS if os.path.isfile(p) and
+                          os.path.normcase(os.path.abspath(p)) != os.path.normcase(os.path.abspath(path))]
+        loaded = []
         with dpg.font_registry():
-            f = dpg.add_font(path, 16)     # DearPyGui 2 loads glyph ranges as text needs them
-        dpg.bind_font(f)
+            for i, p in enumerate(fonts):
+                tag = FONT_TAG.format(len(loaded))
+                try:                       # DearPyGui 2 loads glyph ranges as text needs them
+                    dpg.add_font(p, 16, tag=tag)
+                    loaded.append(p)
+                except Exception:          # a font it cannot read: skip it
+                    continue
+        schema.set_fonts(loaded)
+        dpg.bind_font(FONT_TAG.format(0))
 
     def _themed(self, tag, component, colors, styles=()):
         """! @brief Theme `tag` with `colors` [(dpg colour constant, rgb)], made on first use and
@@ -1318,16 +1345,16 @@ class Desktop:
             holder = dpg.add_group(horizontal=True, parent=parent)
         if b.get("tab"):
             # a left tab to show (the Trainer link)
-            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
+            btn = panels.labelled(dpg.add_button, b, parent=holder, width=width,
                                  callback=lambda s, a, u=b["tab"]: self.gallery.select_tab("ltab_" + u))
             tip = b.get("title")
         elif b.get("opens"):
             # a declared dialog panel (also a web_call button's desktop counterpart)
-            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
+            btn = panels.labelled(dpg.add_button, b, parent=holder, width=width,
                                  callback=lambda s, a, u=b: self.open_button_panel(u))
             tip = b.get("title")
         elif b.get("web_call") and not b.get("url"):
-            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
+            btn = panels.labelled(dpg.add_button, b, parent=holder, width=width,
                                  callback=lambda: webbrowser.open(self.api_url))
             tip = "{}{}".format(b["title"] + " - " if b.get("title") else "",
                                 schema.t("desktop.opens_in_web", "Opens in the web app."))
@@ -1337,7 +1364,7 @@ class Desktop:
                 spec = {"options": schema._options(b["options"])}
                 opt = dpg.add_combo([lab for _, lab in spec["options"]], parent=holder, width=110,
                                     default_value=spec["options"][0][1], user_data=spec)
-            btn = dpg.add_button(label=schema.plain(b.get("label", "?")), parent=holder, width=width,
+            btn = panels.labelled(dpg.add_button, b, parent=holder, width=width,
                                  callback=lambda s, a, u=(b, opt): self.run_button(*u, s))
             tip = b.get("title")
         if block:
@@ -1748,7 +1775,7 @@ class Desktop:
                 if a.get("options_from"):
                     combo = dpg.add_combo([], parent=row, width=160, tag="{}_opt_{}".format(sid, a["id"]),
                                           user_data={"options": []})
-                btn = dpg.add_button(label=a.get("label", a["id"]), parent=row,
+                btn = panels.labelled(dpg.add_button, dict(a, label=a.get("label", a["id"])), parent=row,
                                      callback=lambda s, x, u=(sec, a, combo): self.section_action(*u))
                 if a.get("title"):
                     with dpg.tooltip(btn):
@@ -1774,11 +1801,11 @@ class Desktop:
             dpg.configure_item(sid + "_state", color=schema.TONES.get(v["state_tone"], schema.TONES[None]))
             for b in v["blocks"]:
                 if b[0] == "text":
-                    dpg.add_text(b[1], parent=box, wrap=700, color=schema.TONES.get(b[2], schema.TONES[None]))
+                    panels.add_fitted_text(b[1], parent=box, wrap=700, color=schema.TONES.get(b[2], schema.TONES[None]))
                 elif b[0] == "row":
                     with dpg.group(horizontal=True, parent=box):
-                        dpg.add_text(b[1] + ":", color=MUTED)
-                        dpg.add_text(b[2], color=schema.TONES.get(b[3], schema.TONES[None]))
+                        panels.add_fitted_text(b[1] + ":", color=MUTED)
+                        panels.add_fitted_text(b[2], color=schema.TONES.get(b[3], schema.TONES[None]))
                 elif b[0] == "table":
                     with dpg.table(parent=box, header_row=bool(b[1]), policy=dpg.mvTable_SizingStretchProp,
                                    borders_innerH=True):

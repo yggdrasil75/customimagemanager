@@ -77,8 +77,8 @@ class PanelView:
                     continue
                 cell = cells[min(len(cells) - 1, i // per)]
                 if b["type"] == "text":
-                    dpg.add_text(schema.plain(b.get("text", "")), wrap=self.width, color=tone(b.get("tone") or "muted"),
-                                 parent=cell)
+                    add_fitted_text(b.get("text", ""), wrap=self.width, color=tone(b.get("tone") or "muted"),
+                                    parent=cell)
                 elif b["type"] == "status":
                     g = dpg.add_group(horizontal=compact, parent=cell, user_data=b["id"])
                     if not compact:
@@ -131,12 +131,14 @@ class PanelView:
             dpg.configure_item(self.root, show=not v["hidden"])
             if self.scope_strip:
                 self.app.gallery.reorder = (v["reorder"], self.context()) if v["reorder"] else None
+            self.keys = {a["key"]: a for a in v["actions"] if a.get("key")}
             for blk in v["blocks"]:
                 if blk[0] == "text":
-                    dpg.add_text(blk[1], parent=g, color=MUTED)
-            self.keys = {a["key"]: a for a in v["actions"] if a.get("key")}
+                    add_fitted_text(blk[1], parent=g, color=MUTED)
+                elif blk[0] == "stars":
+                    self.keys.update(draw_stars(g, blk[1], self.row_action))
             for a in v["actions"]:
-                btn = dpg.add_button(label=schema.plain(a.get("label", "?")), parent=g, small=True,
+                btn = labelled(dpg.add_button, a, parent=g, small=True,
                                      callback=lambda s, x, u=a: self.row_action(u))
                 if a.get("variant"):           # as the page's cim-btn-<variant> (lit stars amber)
                     self.app.button_theme(btn, a["variant"])
@@ -144,11 +146,11 @@ class PanelView:
         if getattr(self, "holder", None) and dpg.does_item_exist(self.holder):
             dpg.configure_item(self.holder, show=not v["hidden"])   # a block strip, title and all
         if v["state"]:
-            dpg.add_text(v["state"], parent=g, color=tone(v["state_tone"]))
+            add_fitted_text(v["state"], parent=g, color=tone(v["state_tone"]))
         if v["actions"]:
             row = dpg.add_group(horizontal=True, parent=g)
             for a in v["actions"]:
-                dpg.add_button(label=schema.plain(a.get("label", "?")), parent=row, small=True,
+                labelled(dpg.add_button, a, parent=row, small=True,
                                callback=lambda s, x, u=a: self.row_action(u))
         draw_blocks(self.app, g, v["blocks"], self.row_action, self.width,
                     tabs=self.vtab.setdefault((block or {}).get("id", ""), {}))
@@ -182,7 +184,7 @@ class PanelView:
         dpg.delete_item(g, children_only=True)
         spec = st.spec
         if spec.get("title"):
-            dpg.add_text(schema.plain(spec["title"]), parent=g, color=WARN)
+            add_fitted_text(spec["title"], parent=g, color=WARN)
         if int(spec.get("columns") or 1) > 1:
             self.draw_columns(fid, st, g)
             return
@@ -214,7 +216,7 @@ class PanelView:
     def draw_actions(self, fid, spec, row):
         """! @brief Draw a form's action buttons into `row`."""
         for a in spec["actions"]:
-            b = dpg.add_button(label=schema.plain(a.get("label", a["id"])), parent=row,
+            b = labelled(dpg.add_button, dict(a, label=a.get("label", a["id"])), parent=row,
                                tag=_tag("act_{}_{}".format(fid, a["id"])), user_data=a["id"],
                                callback=lambda s, x, u=(fid, a): self.run_action(*u, s))
             if a.get("title"):
@@ -528,6 +530,124 @@ class PanelView:
         self.refresh()
 
 
+def bind_font(item, font):
+    """! @brief Draw `item` in loaded font `font` (schema.fit_text's index; 0: the window's)."""
+    if font:
+        tag = "cim_font_{}".format(font)
+        if dpg.does_alias_exist(tag):
+            dpg.bind_item_font(item, tag)
+
+
+def fit(item, raw, value=False):
+    """! @brief Put `raw` on `item` as its label (value=True: its value, a text) in the first
+    loaded font that draws all of it (Dear PyGui cannot merge fonts: the item takes a
+    fallback font whole); stand-ins only when no font has its symbols."""
+    text, font = schema.fit_text(raw)
+    if value:
+        dpg.set_value(item, text)
+    else:
+        dpg.configure_item(item, label=text)
+    bind_font(item, font)
+    return item
+
+
+def add_fitted_text(raw, **kw):
+    """! @brief dpg.add_text of `raw` in the font that draws it (fit)."""
+    return fit(dpg.add_text("", **kw), raw, value=True)
+
+
+def labelled(add, b, **kw):
+    """! @brief A widget made by `add` (dpg.add_button, ...) labelled from spec `b` (its label,
+    or its title's start when no font draws the label: schema.button_label), in the font
+    the label needs."""
+    text, font = schema.button_label(b)
+    item = add(label=text, **kw)
+    bind_font(item, font)
+    return item
+
+
+_STAR_RGB = {"on": (251, 191, 36), "est": (217, 119, 6), "off": (75, 85, 99)}
+STAR_PX = 16
+STAR_STATES = ("on", "est", "half", "off")
+# named, not numbered: a new window (context) reuses item numbers, never these names
+_STAR_TAG = "cim_star_{}"
+_STAR_THEME_TAG = "cim_star_theme"
+
+
+def _star_textures():
+    """! @brief The stars as small images (lit, an estimate, half, unlit): drawn, not a font
+    glyph, so they look the same whatever font the window has (theming.css .cim-star).
+    @return {state: texture tag}"""
+    tags = {st: _STAR_TAG.format(st) for st in STAR_STATES}
+    if all(dpg.does_alias_exist(t) for t in tags.values()):
+        return tags
+    import math
+    from PIL import Image, ImageDraw
+    big = STAR_PX * 4                                    # drawn large, scaled down: smooth edges
+    pts = []
+    for k in range(10):
+        r = big * (0.49 if k % 2 == 0 else 0.2)
+        a = -math.pi / 2 + k * math.pi / 5
+        pts.append((big / 2 + r * math.cos(a), big / 2 + 2 + r * math.sin(a)))
+    reg = dpg.add_texture_registry()
+
+    def star(tag, fill_left, fill_right):
+        im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+        for rgb, box in ((fill_left, (0, 0, big // 2, big)), (fill_right, (big // 2, 0, big, big))):
+            mask = Image.new("L", (big, big), 0)
+            ImageDraw.Draw(mask).polygon(pts, fill=255)
+            cut = Image.new("L", (big, big), 0)
+            cut.paste(mask.crop(box), box[:2])
+            im.paste(Image.new("RGBA", (big, big), rgb + (255,)), (0, 0), cut)
+        im = im.resize((STAR_PX, STAR_PX), Image.LANCZOS)
+        if dpg.does_alias_exist(tag):
+            dpg.delete_item(tag)
+        dpg.add_static_texture(STAR_PX, STAR_PX, [c / 255 for c in im.tobytes()], parent=reg, tag=tag)
+    for st in ("on", "est", "off"):
+        star(tags[st], _STAR_RGB[st], _STAR_RGB[st])
+    star(tags["half"], _STAR_RGB["on"], _STAR_RGB["off"])
+    return tags
+
+
+def _star_theme():
+    """! @brief A frameless image button: no face, a faint one on hover."""
+    if not dpg.does_alias_exist(_STAR_THEME_TAG):
+        with dpg.theme(tag=_STAR_THEME_TAG):
+            with dpg.theme_component(dpg.mvAll):
+                dpg.add_theme_color(dpg.mvThemeCol_Button, (0, 0, 0, 0))
+                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (255, 255, 255, 30))
+                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (255, 255, 255, 50))
+                dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 1, 1)
+    return _STAR_THEME_TAG
+
+
+def draw_stars(parent, s, on_act):
+    """! @brief A view's `stars` (ui_kit.stars) as a row of drawn stars lit to the value; a
+    click posts {field: n} through on_act like a row action (read-only without a url).
+    @return {key: action} for the number keys (keys=True)."""
+    keys, url, field = {}, s.get("url"), s.get("field") or "stars"
+    titles = list(s.get("titles") or [])
+    tex = _star_textures()
+    with dpg.group(horizontal=True, parent=parent, horizontal_spacing=0):
+        for i, state in schema.star_states(s):
+            look = "est" if state == "on" and s.get("estimate") else state
+            act = {"url": url, "body": {field: i}} if url else None
+            if act:
+                item = dpg.add_image_button(tex[look], width=STAR_PX, height=STAR_PX,
+                                            callback=lambda _s, _a, u=act: on_act(u))
+                dpg.bind_item_theme(item, _star_theme())
+            else:
+                item = dpg.add_image(tex[look], width=STAR_PX, height=STAR_PX)
+            if i <= len(titles) and titles[i - 1]:
+                with dpg.tooltip(item):
+                    add_fitted_text(titles[i - 1])
+            if act and s.get("keys"):
+                keys[str(i)] = act
+        if s.get("label"):
+            add_fitted_text(" " + str(s["label"]), color=MUTED)
+    return keys
+
+
 def date_input(parent, kind, value, on_change, width=200, enabled=True):
     """! @brief A date / time / datetime field (ui_kit kinds): a text box in the kind's form
     ("YYYY-MM-DD", "HH:MM:SS", "YYYY-MM-DDTHH:MM:SS") and a button that opens the calendar
@@ -580,7 +700,7 @@ def date_input(parent, kind, value, on_change, width=200, enabled=True):
                 dpg.add_button(label=schema.t("common.ok", "OK"), callback=ok)
                 dpg.add_button(label=schema.t("common.cancel", "Cancel"), callback=lambda: dpg.delete_item(win))
         if enabled:
-            dpg.add_button(label="\u2026", small=True, callback=pick)
+            dpg.add_button(label="...", small=True, callback=pick)
     return box
 
 
@@ -591,6 +711,7 @@ def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
         if b[0] == "section":
             label = b[1] + ("  " + b[2] if b[2] else "")
             with dpg.collapsing_header(label=label, parent=parent, default_open=b[3]) as sec:
+                fit(sec, label)
                 pass
             draw_blocks(app, sec, b[4], on_row_action, width - 20)
             continue
@@ -607,11 +728,13 @@ def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
                         dpg.set_value(bar, t)
             continue
         if b[0] == "text":
-            dpg.add_text(b[1], parent=parent, wrap=width, color=tone(b[2]))
+            add_fitted_text(b[1], parent=parent, wrap=width, color=tone(b[2]))
+        elif b[0] == "stars":       # without a handler: shown read-only
+            draw_stars(parent, b[1] if on_row_action else dict(b[1], url=None), on_row_action or (lambda a: None))
         elif b[0] == "row":
             with dpg.group(horizontal=True, parent=parent):
-                dpg.add_text(b[1] + ":", color=MUTED)
-                dpg.add_text(b[2], color=tone(b[3]))
+                add_fitted_text(b[1] + ":", color=MUTED)
+                add_fitted_text(b[2], color=tone(b[3]))
         elif b[0] == "progress":
             dpg.add_progress_bar(default_value=b[2], overlay=b[1], width=min(width, 480), parent=parent)
         elif b[0] == "table":
@@ -631,7 +754,7 @@ def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
                         if with_acts:
                             with dpg.group(horizontal=True):
                                 for a in (acts[i] if i < len(acts) else []):
-                                    dpg.add_button(label=schema.plain(a.get("label", "?")), small=True,
+                                    labelled(dpg.add_button, a, small=True,
                                                    callback=lambda s, x, u=a: on_row_action(u))
         elif b[0] == "item":
             _t, title, badge, tn, lines, frac, acts, img = b
@@ -649,7 +772,7 @@ def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
                 if acts and on_row_action is not None:
                     with dpg.group(horizontal=True):
                         for a in acts:
-                            dpg.add_button(label=schema.plain(a.get("label", "?")), small=True,
+                            labelled(dpg.add_button, a, small=True,
                                            callback=lambda s, x, u=a: on_row_action(u))
         elif b[0] == "chart":
             series, xlab = b[1], b[2]
@@ -858,8 +981,7 @@ def build_strips(app, area, parent):
             holder = parent
             if full:
                 holder = dpg.add_group(parent=parent)
-                dpg.add_text(schema.plain(spec.get("title") or spec["id"]), parent=holder,
-                             color=app.colors["text"])
+                add_fitted_text(spec.get("title") or spec["id"], parent=holder, color=app.colors["text"])
             v = PanelView(app, spec, holder, with_file=True, compact=not full, width=400)
             v.holder = holder if full else None
             v.refresh()

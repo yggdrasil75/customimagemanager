@@ -145,7 +145,7 @@ class GalleryPane:
         self.render_tree()
         dpg.delete_item("quick_filters_list", children_only=True)
         for f in self.app.state.get("search_quick_filters") or []:
-            dpg.add_button(label=schema.plain(f.get("label", "?")), parent="quick_filters_list", width=-1,
+            panels.labelled(dpg.add_button, f, parent="quick_filters_list", width=-1,
                            callback=lambda s, a, u=f.get("query", ""): self.apply_quick(u))
         views = self.app.module_ui.get("gallery_views", [])
         self.view_ids = {"Gallery": "grid", **{schema.plain(v["label"]): v["id"] for v in views}}
@@ -621,19 +621,21 @@ class GalleryPane:
                 dpg.draw_rectangle((x, y), (x + tw, y + th), color=self.app.colors["multi"], thickness=3, rounding=6, parent="grid_tiles")
             badges = schema.tile_badges(e, a.module_ui.get("tile_badges", []))
             if badges:
-                txt = " ".join(badges)
-                # the text's real width (stars are wider than letters), so it stays on the tile
-                tw_txt = (dpg.get_text_size(txt) or [7 * len(txt)])[0]
+                # in the font that has its symbols (a star), measured in it so it stays on the tile
+                txt, font = schema.fit_text(" ".join(badges))
+                ftag = "cim_font_{}".format(font) if font and dpg.does_alias_exist("cim_font_{}".format(font)) else 0
+                tw_txt = (dpg.get_text_size(txt, font=ftag) or [7 * len(txt)])[0] * 13 / 16
                 dpg.draw_rectangle((x + tw - 10 - tw_txt, y + 4), (x + tw - 4, y + 20), fill=BADGE_BG,
                                    color=BADGE_BG, rounding=4, parent="grid_tiles")
-                dpg.draw_text((x + tw - 7 - tw_txt, y + 5), txt, size=13, parent="grid_tiles")
+                panels.bind_font(dpg.draw_text((x + tw - 7 - tw_txt, y + 5), txt, size=13, parent="grid_tiles"), font)
             kind = e.get("kind")
             if kind in ("video",) or (e.get("filename") or "").lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
                 dpg.draw_text((x + tw / 2 - 8, y + th / 2 - 12), ">", size=26, color=(255, 255, 255, 200),
                               parent="grid_tiles")
             elif kind in self.kinds() and self.kinds()[kind].get("badge"):
-                dpg.draw_text((x + 4, y + 4), schema.plain(self.kinds()[kind]["badge"]), size=13,
-                              color=(250, 204, 21), parent="grid_tiles")
+                badge, font = schema.fit_text(self.kinds()[kind]["badge"])
+                panels.bind_font(dpg.draw_text((x + 4, y + 4), badge, size=13,
+                                               color=(250, 204, 21), parent="grid_tiles"), font)
             # a module entry's own lines on its tile (a trash item's name, date and size);
             # its buttons are a right click away (tile_menu)
             cap = [str(c) for c in e.get("caption") or []][:3]
@@ -694,7 +696,7 @@ class GalleryPane:
                     go = lambda: a.post(act["url"], dict(act.get("body") or {}),
                                         label=schema.plain(act.get("label", "")), then=lambda r: self.load())
                     a.confirm(act["confirm"], go) if act.get("confirm") else go()
-                dpg.add_button(label=schema.plain(act.get("label", "?")), width=-1, callback=run)
+                panels.labelled(dpg.add_button, act, width=-1, callback=run)
 
     def click(self):
         """! @brief A left click on the grid (gallery.js handleGalleryClick): open, Ctrl toggles,
