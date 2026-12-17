@@ -738,7 +738,8 @@ def test_window_gallery_view_switcher(window):
     assert _until(d, lambda: not g.loading), "the view's listing came back"
     shown = {dpg.get_item_label(b) for grp in dpg.get_item_children("gallery_bulk", 1) or []
              for b in dpg.get_item_children(grp, 1) or []}
-    want = {schema.plain(b["label"]) for b in schema.buttons_for(d.module_ui, ("gallery_bulk", "gallery_tools"),
+    # as the window labels them: in a fallback font when the main one lacks a symbol
+    want = {schema.button_label(b)[0] for b in schema.buttons_for(d.module_ui, ("gallery_bulk", "gallery_tools"),
                                                                     needs="selection", view=vid)}
     assert want <= shown
     g.set_view("grid")
