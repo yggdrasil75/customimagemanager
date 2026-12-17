@@ -15,3 +15,7 @@
 
 - Smart Tag and Smart Tag selected are declared buttons (with a confirm for the selection); the AI Analysis box has a desktop panel.
 - Settings -> Pipeline's JSON is a declared settings field (kind `json`); pipeline_graph's editor draws over it. pipeline_editor.js is no longer loaded and the dead run functions were removed from pipeline.js.
+
+## 1.2.0
+
+- Smart tag is an action (group Tags, starred by default, offered only while the vision LLM is there); the Smart Tag buttons are gone.

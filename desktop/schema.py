@@ -427,6 +427,8 @@ def button_body(button, current=None, selection=(), scopes=None, option=None, mo
         body[needs] = value
     if button.get("options") and option is not None:
         body["option"] = option
+    if button.get("body"):                       # fixed fields (add_button body=: an action's id)
+        body.update(button["body"])
     return body, None
 
 

@@ -12,7 +12,7 @@ from . import stars as S
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.3.2",
+    "version":     "1.4.0",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
@@ -566,9 +566,11 @@ def register(host):
     # the tile badge: your stars amber, the estimate muted ("|" an estimate below half a star)
     host.add_tile_badge("rating_stars_user", "{value}", title=T("yours_badge"), tone="warn", feature=FEATURE)
     host.add_tile_badge("rating_stars_est", "{value}", title=T("estimated_badge"), tone="muted", feature=FEATURE)
-    host.add_button("gallery_bulk", "rate_selected", "\u2605 " + T("rate_selected"), url="/api/iqa_scan",
-                    needs="selection", feature="ai.iqa", variant="ok", busy=T("rating"),
-                    title=T("rate_selected_tip"), on_done="reload")
+    # an action (the actions module's picker and favorites): the picked IQA model on the
+    # open file or the selection (iqa_scan reads the request's filename / filenames)
+    host.register_action("rate", T("rate_quality"), group="quality", run=lambda body: iqa_scan(),
+                         bulk=lambda body: iqa_scan(), feature="ai.iqa", busy=T("rating"),
+                         title=T("rate_selected_tip"), on_done="refile", bulk_on_done="reload")
     host.add_button("review_actions", "rate_library", T("rate_library"), url="/api/iqa_scan", needs=None,
                     feature="ai.iqa", variant="ok", busy=T("rating"), title=T("rate_library_tip"),
                     on_done="reload")

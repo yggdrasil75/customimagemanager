@@ -116,16 +116,10 @@ def test_parse_picks_the_style_from_the_prompt(monkeypatch):
     assert plain == ["1girl", "solo", "long hair", "black and white"]
 
 
-def test_natural_tags_action_is_offered_once():
+def test_natural_tags_action_reads_as_plain_tags():
     from modules.vlm import actions
-    old = [a for a in actions.DEFAULT_ACTIONS if a["id"] != "6"]       # a list saved before it existed
-    acts, offered = actions.offer_new_defaults(old, [])
-    assert [a["name"] for a in acts if a["target"] == "tags"] == ["Booru Tags", "Natural Tags"]
-    assert kw.style_for(acts[-1]["prompt"]) == "plain"
-    # deleted afterwards: not brought back
-    assert actions.offer_new_defaults(old, offered) == (old, offered)
-    # a fresh install already has it: not doubled
-    assert actions.offer_new_defaults(actions.DEFAULT_ACTIONS, [])[0] == actions.DEFAULT_ACTIONS
+    natural = next(a for a in actions.DEFAULT_ACTIONS if a["name"] == "Natural Tags")
+    assert natural["target"] == "tags" and kw.style_for(natural["prompt"]) == "plain"
 
 
 def test_hierarchical_tags_keep_namespace_and_levels():

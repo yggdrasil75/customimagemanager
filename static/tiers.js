@@ -317,6 +317,8 @@ function closeSettings() {
   stopTiersPoll();
   _brandClearLogo = false;
   window._settingsOpen = false;
+  // what Settings changed may change what a module shows (the actions' presets and favorites)
+  window.dispatchEvent(new CustomEvent('cim:settings-closed'));
 }
 
 // The single Save: persist every pane, then close. Any pane failing aborts the

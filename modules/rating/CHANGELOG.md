@@ -22,3 +22,7 @@
 ## 1.3.2
 
 - The quality stars of the open file are in the editor's top (`area:editor_fields`, with the tags and albums), shown for every kind of file and on every controls tab, instead of in the AI tooling.
+
+## 1.4.0
+
+- Rate quality is an action (group Quality) for the file and the selection; the Rate / Rate selected buttons are gone (Rate library stays in Review).

@@ -10,3 +10,7 @@
 ## 1.1.0
 
 - Pose, Pose selected and Remove pose are declared buttons (Remove only while the file has a skeleton: `when="pose"`); the reply shows the pose layer again on every front end. pose.js is no longer loaded.
+
+## 1.2.0
+
+- Pose is an action (group Pose, starred by default): it runs from the Edit tab's Actions, the bulk bar and the desktop app through the actions module. The Pose / Pose selected buttons are gone; Remove skeleton moved to the Edit tools (only while the file has a skeleton).

@@ -20,7 +20,7 @@ from . import scan as _scan
 MANIFEST = {
     "id":          "barcodes",
     "name":        "Barcodes (scan + decode)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Detect and decode barcodes and QR codes and save each as a BarCode region.",
     "core":        False,
     "requires":    [],
@@ -115,6 +115,19 @@ def register(host):
 
     host.provide_service("barcodes", run)
 
+    def scan_fields(bgr, deep=True):
+        """! @brief A scan as the editor's fields: regions, the description's paragraph and
+        a message (plus the raw scan)."""
+        res = run(bgr, deep=deep)
+        summary = _scan.summary_text(res)
+        undec = res["detected"] - res["decoded"]
+        return {"regions": _scan.to_regions(res), "summary": summary, **res,
+                "description": ("Barcodes:\n" + summary) if summary else None,
+                "message": (tr("msg.found", found=res['detected'], decoded=res['decoded'])
+                            + (tr("msg.not_readable", n=undec) if undec else "")
+                            + (f" | {res['detector']}" if res.get("detector") else "") + ".")
+                           if res["detected"] else None}
+
     def api_barcodes():
         d = request.json or {}
         fp = host.safe_path(host.media_dir, d.get("filename", ""))
@@ -124,21 +137,16 @@ def register(host):
         if img is None:
             return jsonify({"success": False, "error": core.t("errors.decode_failed", None)})
         host.set_status("Scanning for barcodes...")
-        res = run(core.to_bgr(img), deep=bool(d.get("deep", True)))
+        out = scan_fields(core.to_bgr(img), deep=bool(d.get("deep", True)))
         host.set_status("Ready.")
-        summary = _scan.summary_text(res)
-        undec = res["detected"] - res["decoded"]
-        return jsonify({"success": True, "regions": _scan.to_regions(res), "summary": summary, **res,
-                        "description": ("Barcodes:\n" + summary) if summary else None,
-                        "message": (tr("msg.found", found=res['detected'], decoded=res['decoded'])
-                                    + (tr("msg.not_readable", n=undec) if undec else "")
-                                    + (f" | {res['detector']}" if res.get("detector") else "") + ".")
-                                   if res["detected"] else None})
+        return jsonify({"success": True, **out})
 
     host.add_route("/api/barcodes", api_barcodes, methods=["POST"], feature="ai.barcodes", level="write")
-    host.add_button("ai_tools", "barcodes", "Scan barcodes", url="/api/barcodes", feature="ai.barcodes",
-                    variant="warn", busy="Scanning...", on_done="apply",
-                    title="Detect barcodes and QR codes with the configured YOLO model, then decode each one. "
-                          "Codes that can't be read are still marked.")
+    # an action (the actions module's picker and favorites): on the open file the codes go to
+    # the editor, on a selection into each file
+    host.register_action("scan", "Scan barcodes", group="analysis", favorite=True, busy="Scanning...",
+                         file_fn=lambda fp, bgr, meta, params: scan_fields(bgr), feature="ai.barcodes",
+                         title="Detect barcodes and QR codes with the configured YOLO model, then decode "
+                               "each one. Codes that can't be read are still marked.")
 
     host.logger.info("barcodes module: registered /api/barcodes")

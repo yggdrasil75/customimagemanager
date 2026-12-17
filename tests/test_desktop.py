@@ -1112,7 +1112,7 @@ def _ancestors(tag):
 def test_window_editor_parts_and_sync_in_settings(window, upload):
     """The controls pane as the page draws it: the open file's shared fields (description,
     the modules' fields: tags, albums, quality) above the tabs, so every tab shows them; the
-    Edit tab with the edit tools (crop, rotate...) and the AI tooling; the status in a
+    Edit tab with the edit tools (crop, rotate...) and the Actions; the status in a
     footer under the tabs. The viewer's master toggle reads Overlays; Sync is in Settings >
     Storage and runs a sync to its end."""
     d = window
@@ -1122,7 +1122,7 @@ def test_window_editor_parts_and_sync_in_settings(window, upload):
     top = _ancestors("meta_desc")
     assert "editor_panel" in top and "controls_tabs" not in top, "the description is above the tabs"
     assert "controls_tabs" not in _ancestors("editor_fields")
-    assert "controls_tab_main" in _ancestors("edit_tools") and "controls_tab_main" in _ancestors("ai_picker")
+    assert "controls_tab_main" in _ancestors("edit_tools") and "controls_tab_main" in _ancestors("actions_file")
     assert "controls_tab_main" in _ancestors("regions_list")
     assert "controls_tabs" not in _ancestors("status_text") and "editor_footer" in _ancestors("status_text")
     assert dpg.get_item_label("controls_tab_main") == schema.t("common.edit", "Edit")
@@ -1145,3 +1145,40 @@ def test_window_editor_parts_and_sync_in_settings(window, upload):
         schema.t("sync.done", "Synced", mode="", purged="", pushed="", indexed="")[:6]), 60), \
         dpg.get_value("sync_status")
     assert fn
+
+
+def test_window_actions_bars_run_and_star(window, upload, app):
+    """The actions module's client service in the window: the Edit tab's bar (starred
+    buttons, then group / action / Run) and the bulk bar's, built from the service's list;
+    Run goes through the declared-button runner (an image tool saves a new version or a
+    copy), and a star saves the user's own list."""
+    d = window
+    if not any(s.get("name") == "action_picker" for s in (app.module_host.ui.get("client_services") or [])):
+        pytest.skip("actions module off")
+    fn = upload("act pic.png", seed=5, folder="deskact")
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.gallery.entries)
+    assert _until(d, lambda: d.actions.data.get("actions"))
+    labels = {a["label"] for a in d.actions.data["actions"]}
+    assert {"Sepia", "Posterize (4 levels)"} <= labels
+    kids = lambda tag: dpg.get_item_children(tag, 1) or []
+    assert kids("actions_file"), "the Edit tab's bar is drawn"
+    assert kids("actions_bulk"), "the bulk bar's"
+    # run a tool on the open file the way the bar's Run does
+    d.open_file(fn)
+    assert _until(d, lambda: d.meta_for == fn)
+    sepia = next(a for a in d.actions.data["actions"] if a["label"] == "Sepia")
+    btn = dpg.add_button(parent="actions_file", label="t")
+    d.run_button(sepia["file"], None, btn)
+    folder = os.path.join(app.MEDIA_DIR, os.path.dirname(fn))
+    before = os.path.getmtime(os.path.join(app.MEDIA_DIR, fn))
+    assert _until(d, lambda: os.path.getmtime(os.path.join(app.MEDIA_DIR, fn)) != before
+                  or any("sepia" in n for n in os.listdir(folder)), 60)
+    # a star: the user's own list
+    d.actions.star(sepia["id"], True)
+    assert _until(d, lambda: sepia["id"] in (d.actions.data.get("starred") or []), 30)
+    d.actions.star(sepia["id"], False)
+    assert _until(d, lambda: sepia["id"] not in (d.actions.data.get("starred") or []), 30)
+    assert d.actions.data.get("own")
+    d.actions.reset()                                   # back to the admin's list
+    assert _until(d, lambda: d.actions.data.get("own") is False, 30)

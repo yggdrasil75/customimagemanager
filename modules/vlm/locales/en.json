@@ -90,7 +90,7 @@
     }
   },
   "tabs": {
-    "vlm": "AI actions"
+    "vlm": "Vision LLM"
   },
   "ui": {
     "flagged": "🚩 Flagged for deletion: {reason}",
@@ -105,12 +105,14 @@
     "run_failed": "Run AI failed: {error}",
     "open_page": "Open a page to review.",
     "target": {
-      "description": "📝 Desc",
+      "description": "📝 Description",
       "tags": "🏷 Tags",
       "regions": "📦 Boxes",
       "segment": "Segment",
       "flag": "🚩 Flag",
-      "body": "Body"
+      "body": "Body",
+      "ocr": "OCR (text)",
+      "pose": "Pose"
     },
     "actions": "AI actions",
     "actions_hint": "(named prompts you can run on an image)",
@@ -129,7 +131,8 @@
     "comic_run_tip": "Run the chosen AI action on every page",
     "book_tags_tip": "Suggest tags (genre, themes, setting, audience) with the chat model",
     "book_blurb_tip": "Write a jacket blurb with the chat model",
-    "target_label": "Target"
+    "target_label": "Target",
+    "body_done": "Body fields stored for the people in this picture."
   },
   "msg": {
     "unknown_action": "Unknown AI action.",
@@ -200,5 +203,8 @@
     "vlm_4": "Box Objects",
     "vlm_5": "Flag if bad",
     "vlm_6": "Natural Tags"
+  },
+  "kinds": {
+    "prompt": "Prompt (vision LLM)"
   }
 }

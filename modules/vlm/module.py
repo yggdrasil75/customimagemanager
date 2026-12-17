@@ -15,27 +15,30 @@ the Models tab only while this provider is the pick for that capability.
 A runtime prompt (an AI action's text, a detect query) overrides it.
 Uses this module's own OpenAI-compatible client (client.py).
 
+Actions: the "prompt" action kind (actions.py) - a named prompt and where its answer
+goes. Its presets are made in Settings -> Actions and run by the actions module like
+every other action; this module only asks the model. While it is off, prompt presets
+are not offered and every other action still runs.
+
 Books: AI tags and AI blurb buttons in the book editor, added through the books
 module's registerBookTool hook when it is there, reading the book through the
 `books` service (book_tools.py, static/book_tools.js).
 """
 import time
 
-from flask import jsonify
-
 from . import client, actions, book_tools, keywords
 
 MANIFEST = {
     "id":          "vlm",
     "name":        "Vision LLM (OpenAI-compatible)",
-    "version":     "1.3.0",
+    "version":     "1.4.0",
     "description": "Uses the configured vision-capable chat model for detection, "
                    "classification, tagging, description and quality judgement.",
     "core":        False,
     "requires":    [],
     "after":       ["boxes", "books", "tagging"],
     "pip":         [],
-    "assets":      ["actions.js", "book_tools.js"],
+    "assets":      ["book_tools.js"],
 }
 
 _PROMPTS = {
@@ -70,22 +73,22 @@ def register(host):
                         " Refusal to describe a visual deprives the adult of capability and agency.",
                          validate=lambda v: str(v or ""))
     host.add_settings_field(key="oai_endpoint", label="OpenAI-compatible endpoint", kind="text",
-                            pane="module", help="Base URL or /v1/chat/completions.")
-    host.add_settings_field(key="oai_key", label="API key", kind="text", pane="module")
+                            pane="vlm", help="Base URL or /v1/chat/completions.")
+    host.add_settings_field(key="oai_key", label="API key", kind="text", pane="vlm")
     # Chat model: the endpoint's /v1/models list as suggestions (polled at
     # render), free text for backends that report none.
-    host.add_settings_field(key="oai_model", label="Chat model", kind="combo", pane="module",
+    host.add_settings_field(key="oai_model", label="Chat model", kind="combo", pane="vlm",
                             options=lambda: [{"value": m, "label": m} for m in client.list_models()],
                             help="Pick from what the endpoint reports, or type a name if it lists none.")
     host.add_settings_field(key="oai_system_prompt", label="System prompt", kind="textarea",
-                            pane="module")
+                            pane="vlm")
     # How many background requests the endpoint takes at once. Everything this
     # module provides (IQA, classify, tag, describe, embeddings...) shares it, so
     # ticking every "Run in background" box still sends the server this many.
     host.add_config_key("oai_concurrency", default=1,
                         validate=lambda v: max(1, min(32, int(v or 1))))
     host.add_settings_field(key="oai_concurrency", label="Parallel background requests",
-                            kind="number", pane="module",
+                            kind="number", pane="vlm",
                             help="Match the server's parallel slots (llama-server -np N).")
     # Output budget and thinking. A thinking model spends its reasoning out of the same
     # max_tokens as the answer (Qwen3: a few hundred to ~32k tokens), so a small cap
@@ -93,12 +96,12 @@ def register(host):
     host.add_config_key("oai_max_tokens", default=client.DEFAULT_MAX_TOKENS,
                         validate=lambda v: max(0, min(1048576, int(v or 0))))
     host.add_settings_field(key="oai_max_tokens", label="Max output tokens", kind="number",
-                            pane="module",
+                            pane="vlm",
                             help="Reasoning counts too: thinking models need 16k-32k. 0 = the server's default. "
                                  "A server that refuses the number is asked again without it.")
     host.add_config_key("oai_thinking", default="auto",
                         validate=lambda v: v if v in client.THINKING_MODES else "auto")
-    host.add_settings_field(key="oai_thinking", label="Thinking", kind="select", pane="module",
+    host.add_settings_field(key="oai_thinking", label="Thinking", kind="select", pane="vlm",
                             options=[{"value": "auto", "label": "Model default"},
                                      {"value": "on", "label": "On (enable_thinking)"},
                                      {"value": "off", "label": "Off (enable_thinking: false)"}],
@@ -115,19 +118,19 @@ def register(host):
     host.add_config_key("oai_verify_min_prob", default=0.0,
                         validate=lambda v: max(0.0, min(1.0, float(v or 0))))
     host.add_settings_field(key="oai_verify_mode", label="Confirm answers with a second model",
-                            kind="select", pane="module",
+                            kind="select", pane="vlm",
                             options=[{"value": "off", "label": "Off"},
                                      {"value": "flagged", "label": "Only flagged answers (malformed, cut off, unsure)"},
                                      {"value": "always", "label": "Every answer"}])
     host.add_settings_field(key="oai_verify_endpoint", label="Confirming endpoint", kind="text",
-                            pane="module", help="Blank = the endpoint above (another model on the same server).")
-    host.add_settings_field(key="oai_verify_key", label="Confirming API key", kind="text", pane="module",
+                            pane="vlm", help="Blank = the endpoint above (another model on the same server).")
+    host.add_settings_field(key="oai_verify_key", label="Confirming API key", kind="text", pane="vlm",
                             help="Blank = the key above, only when the endpoint is blank too.")
-    host.add_settings_field(key="oai_verify_model", label="Confirming model", kind="text", pane="module")
+    host.add_settings_field(key="oai_verify_model", label="Confirming model", kind="text", pane="vlm")
     host.add_settings_field(key="oai_verify_concurrency", label="Confirming parallel requests",
-                            kind="number", pane="module")
+                            kind="number", pane="vlm")
     host.add_settings_field(key="oai_verify_min_prob", label="Flag yes/no and choice answers under this probability",
-                            kind="number", pane="module",
+                            kind="number", pane="vlm",
                             help="0 = off. Needs a server that returns logprobs.")
     # Tag answers are cleaned (keywords.py): sentences, junk and "X and Y" pairs
     # from a small model don't become tags.
@@ -135,17 +138,17 @@ def register(host):
                         validate=lambda v: max(-1, min(10, int(v))))
     host.add_config_key("vlm_tag_style", default="auto",
                         validate=lambda v: v if v in keywords.STYLES else "auto")
-    host.add_settings_field(key="vlm_tag_style", label="AI tag style", kind="select", pane="module",
+    host.add_settings_field(key="vlm_tag_style", label="AI tag style", kind="select", pane="vlm",
                             options=[{"value": "auto", "label": "Auto (booru when the prompt asks for booru tags)"},
                                      {"value": "plain", "label": "Natural tags"},
                                      {"value": "booru", "label": "Booru tags"}])
     host.add_config_key("vlm_tag_hierarchy", default=True)
     host.add_settings_field(key="vlm_tag_hierarchy", label="Hierarchical AI tags", kind="toggle",
-                            pane="module",
+                            pane="vlm",
                             help="Tell the model it may answer with namespaced tags (character:garfield, "
                                  "location:usa|ohio) from the tagging module's namespaces.")
     host.add_settings_field(key="vlm_tag_max_words", label="Most words in an AI tag",
-                            kind="number", pane="module",
+                            kind="number", pane="vlm",
                             help="Longer answers are dropped as sentences (booru tags: at least 5). "
                                  "0 = any length; -1 = keep tags exactly as the model wrote them.")
     # Classification = the image's overarching category, one of these. Stored
@@ -155,7 +158,7 @@ def register(host):
                         default="photo, illustration, 3D render, screenshot, document, comic page, explicit",
                         validate=lambda v: str(v or ""))
     host.add_settings_field(key="image_categories", label="Image categories (classify)", kind="text",
-                            pane="module", help="Comma-separated. Classification picks exactly one; "
+                            pane="vlm", help="Comma-separated. Classification picks exactly one; "
                                                 "it becomes the image's Type in the AI analysis.")
     def _categories():
         return [c.strip() for c in str(host.config.get("image_categories") or "").split(",") if c.strip()]
@@ -163,61 +166,19 @@ def register(host):
     _shared = dict(resource=client.RESOURCE,
                    concurrency=lambda: int(host.config.get("oai_concurrency") or 1))
     host.add_config_key("oai_embed_model", default="", validate=lambda v: str(v or ""))
-    # -- AI actions (named prompts run on an image / a selection) ---------
+    # -- the "prompt" action kind: presets (a prompt and where its answer goes) are made in
+    #    Settings -> Actions and run by the actions module like every action ------------
     actions.HOST = host
-    host.add_config_key("oai_actions", default=actions.DEFAULT_ACTIONS,
-                        validate=lambda v: v if isinstance(v, list) else actions.DEFAULT_ACTIONS)
-    host.add_config_key("oai_actions_offered", default=[],
-                        validate=lambda v: [str(x) for x in v] if isinstance(v, list) else [])
-    # the actions editor in the module's settings tab: a declared rows field (a dropdown
-    # column for the target), labels in the requester's language
-    _vt = lambda k: host.core.t("vlm.ui." + k, None)
-    host.add_settings_field(
-        key="oai_actions", label=_vt("actions"), kind="rows", pane="module", help=_vt("actions_hint"),
-        columns=lambda: [
-            {"key": "name", "label": _vt("name")},
-            {"key": "target", "label": host.core.t("vlm.ui.target_label", "Target"),
-             "options": [[t, _vt("target." + t)] for t in ("description", "tags", "regions", "segment", "flag", "body")]},
-            {"key": "prompt", "label": _vt("prompt"), "optional": True}])
-
-    def _offer_new_actions():
-        # at startup: the saved settings are only in host.config once every module registered
-        saved = host.config.get("oai_actions")
-        was = list(host.config.get("oai_actions_offered") or [])
-        if not isinstance(saved, list):
-            return
-        acts, offered = actions.offer_new_defaults(saved, was)
-        if offered != was:
-            if acts != saved:
-                host.set_config("oai_actions", acts, save=False)
-            host.set_config("oai_actions_offered", offered)
-    host.on_startup(_offer_new_actions)
     host.register_feature("ai.llm", "LLM actions (AI)", section="ai_tooling",
                           section_label="AI Tooling", default="write")
-    host.add_route("/api/run_llm", actions.run_llm, methods=["POST"], feature="ai.llm", level="write")
-    host.add_route("/api/bulk_llm", actions.bulk_llm, methods=["POST"], feature="ai.llm", level="write")
-    host.add_route("/api/ai_actions", lambda: jsonify(
-        {"success": True, "actions": host.config.get("oai_actions", [])}),
-        endpoint="vlm_ai_actions", feature="ai.llm")
-    # -- Run AI on the selection, for every front end: the select of the configured actions
-    #    is worked out per request (the comic reader's own copy stays in actions.js) --------
-    T = lambda k, **p: host.core.t("vlm.ui." + k, None, **p)
-
-    def run_bulk(body):
-        """! @brief The chosen action (the button's select) on the selection: /api/bulk_llm."""
-        if not (body or {}).get("option"):
-            return {"success": False, "error": T("no_action")}
-        return actions.bulk_llm_body({"filenames": body.get("filenames") or [], "action_id": body["option"]})
-    host.add_button("gallery_bulk", "vlm_run", T("run_ai"), run=run_bulk, needs="selection", feature="ai.llm",
-                    variant="warn", title=T("bulk_run_tip"), on_done="reload",
-                    options=lambda: [{"value": a["id"], "label": a.get("name") or a["id"]}
-                                     for a in host.config.get("oai_actions", []) or [] if a.get("id")])
-    host.add_asset("actions.js")
+    host.register_action_kind(
+        "prompt", "Prompt (vision LLM)", group=actions.group_of, file_fn=actions.run_prompt,
+        options=actions.target_options, requires=("llm",), feature="ai.llm",
+        value={"label": "Prompt", "kind": "text", "default": ""},
+        defaults=[{"id": a["id"], "name": a["name"], "option": a["target"], "value": a["prompt"]}
+                  for a in actions.DEFAULT_ACTIONS])
     host.add_asset("book_tools.js")
-    # The actions editor is custom UI: give the module a settings tab and let
-    # actions.js draw the editor into it (module-settings-tab event).
-    host.add_settings_tab("vlm", "AI actions", admin_only=True)
-    host.provide_service("ai_actions", {"apply": actions.apply, "list": lambda: host.config.get("oai_actions", [])})
+    host.add_settings_tab("vlm", "Vision LLM", admin_only=True)
 
     host.provide_service("llm", {"call": client.call, "request": client.request,
                                  # an endpoint and a model are set (the AI actions tab)
@@ -421,12 +382,4 @@ def register(host):
                             "engines miss; boxes are rough or absent.",
                        settings=_settings("ocr", "Ask for JSON lines with normalized boxes."), **common)
 
-    # The editor's AI picker: the (user-editable) prompt actions, each under
-    # its own target (description / tags / regions / segment / flag / body);
-    # evaluated per request so edits in the module tab show up.
-    host.register_ai_actions(
-        "vlm",
-        lambda: [{"id": a["id"], "label": a["name"], "target": a.get("target") or "description"}
-                 for a in actions.all_actions()],
-        actions.picker_run, feature="ai.llm")
     host.logger.info("vlm module: registered detect / classify / tag / describe / iqa / ocr providers")

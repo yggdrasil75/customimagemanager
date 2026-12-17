@@ -17,9 +17,9 @@ test("the top holds the shared fields and sits outside the tabs, above them", ()
     assert.ok(top.querySelector(sel), sel + " in the top");
 });
 
-test("the Edit tab holds the edit tools, the boxes and the AI tooling", () => {
+test("the Edit tab holds the edit tools, the boxes and the actions", () => {
   const main = $("controls_pane_main");
-  for (const sel of ['[data-ext-area="edit_tools"]', "#regions_list", "#region_editor", "#ai_picker",
+  for (const sel of ['[data-ext-area="edit_tools"]', "#regions_list", "#region_editor", "#actions_section",
                      '[data-ext-area="ai_tools"]'])
     assert.ok(main.querySelector(sel), sel + " in the Edit tab");
   assert.ok(!$("editor_panel").querySelector("#regions_list"), "the boxes are not in the top");

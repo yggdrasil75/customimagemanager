@@ -47,7 +47,7 @@ if HAVE_TORCH:
 MANIFEST = {
     "id":          "upscale",
     "name":        "Upscale (ESRGAN)",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "AI upscaling with ESRGAN / Real-ESRGAN models, from the viewer and the bulk "
                    "bar.",
     "core":        False,
@@ -422,10 +422,11 @@ def register(host):
                 actions=[ui.action("go", T("upscale"), run=run_upscale, variant="primary")]),
         ui.status(dialog_view, poll=1.5),
     ])
-    host.add_button("ai_tools", "upscale", T("upscale"), needs="file", feature=FEATURE, title=T("btn_title"),
-                    web_call="CIMUpscale.open()", desktop="upscale_dialog")
-    host.add_button("gallery_bulk", "upscale_bulk", T("bulk"), needs="selection", feature=FEATURE,
-                    title=T("bulk_title"), web_call="CIMUpscale.open('selection')", desktop="upscale_dialog")
+    # an action (the actions module's picker and favorites) that opens the Upscale dialog
+    # (the page's: upscale.js; the desktop app's: upscale_dialog) on the file / the selection
+    host.register_action("upscale", T("upscale"), group="image", feature=FEATURE, title=T("btn_title"),
+                         web_call="CIMUpscale.open()", bulk_web_call="CIMUpscale.open('selection')",
+                         desktop="upscale_dialog", favorite=True)
 
 
     def recent_view():

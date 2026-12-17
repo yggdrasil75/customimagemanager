@@ -62,12 +62,14 @@ test("selectAllMatching pulls the whole result set into the selection", async ()
 });
 
 test("bulk POSTs with many filenames are chunked and the replies merged", async () => {
-  b.api.on("POST /api/bulk_box", c => ({ success: true, done: c.body.filenames.length, boxed: 1, errors: [] }));
-  b.run(`selectedFiles.clear(); for(let i=0;i<450;i++) selectedFiles.add("f"+i+".jxl"); bulkBox();`);
+  b.api.on("POST /api/actions/run", c => ({ success: true, done: c.body.filenames.length, errors: [] }));
+  b.run(`selectedFiles.clear(); for(let i=0;i<450;i++) selectedFiles.add("f"+i+".jxl");
+         cimRunButton({label: "Detect", url: "/api/actions/run", needs: "selection", body: {action: "core.detect"}})`);
   await b.tick(30);
-  const calls = b.api.find("/api/bulk_box", "POST");
+  const calls = b.api.find("/api/actions/run", "POST");
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map(c => c.body.filenames.length), [200, 200, 50]);
+  assert.ok(calls.every(c => c.body.action === "core.detect"), "every chunk keeps the action");
   b.run(`selectedFiles.clear()`);
 });
 

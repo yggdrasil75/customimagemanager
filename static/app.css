@@ -355,6 +355,10 @@ canvas {
   max-height: 50%
 }
 
+/* The Edit tab's Actions section hides while no action (nor a module's control) is in it:
+   the actions module is off, or the user may run none. */
+#actions_section:not(:has(#ext_ai_tools > *)) { display: none }
+
 /* No file open (or a media mode showing nothing yet): the top says so instead of
    showing a stale file's fields (setEditorEnabled). */
 .editor-idle-note { display: none }

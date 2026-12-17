@@ -192,6 +192,10 @@ CORE_MODULES = {"auth", "capabilities", "metadata", "encoding", "threading", "th
 # Shrink it: declare the UI (host.add_panel) and take the desktop code out. A module must
 # not be added here.
 DESKTOP_DEBT = set()
+## @brief Module ids that are also the desktop's own words: a panel's row "actions" (panels.py)
+# was there before the actions module. They are not matched as names; the module's routes
+# (/api/actions...) still are.
+GENERIC_WORDS = {"actions", "action"}
 
 
 def test_desktop_code_names_no_non_core_module():
@@ -200,14 +204,16 @@ def test_desktop_code_names_no_non_core_module():
             if os.path.isdir(d) and not os.path.basename(d).startswith("_")} - CORE_MODULES - DESKTOP_DEBT
     # a module's id, its singular ("albums" -> "album": a scope argument) and its tool area
     names = mods | {m[:-1] for m in mods if m.endswith("s") and not m.endswith("ss")}
+    routes = set(names)
+    names -= GENERIC_WORDS
     hits = []
     for path in glob.glob(os.path.join(ROOT, "desktop", "*.py")):
         tree = ast.parse(open(path, encoding="utf-8").read())
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 s = node.value
-                for m in names:
-                    if s == m or s == m + "_tools" or re.search(r"/api/%s(/|\b)" % re.escape(m), s):
+                for m in routes:
+                    if (m in names and (s == m or s == m + "_tools")) or re.search(r"/api/%s(/|\b)" % re.escape(m), s):
                         hits.append(f"{os.path.basename(path)}:{node.lineno}: {s!r}")
     assert not hits, "desktop code names modules:\n" + "\n".join(hits)
 
@@ -464,10 +470,12 @@ def test_row_action_tab_and_settings_field_kinds(client):
     fields = {f["key"]: f for f in client.get("/api/modules").get_json()["settings_fields"]}
     if "pipeline_tree" in fields:
         assert fields["pipeline_tree"]["kind"] == "json" and isinstance(fields["pipeline_tree"]["value"], dict)
-    if "oai_actions" in fields:
-        cols = {c["key"]: c for c in fields["oai_actions"]["columns"]}
-        assert set(cols) == {"name", "target", "prompt"}
-        assert ["tags", cols["target"]["options"][1][1]] == cols["target"]["options"][1]
+    if "actions_presets" in fields:
+        cols = {c["key"]: c for c in fields["actions_presets"]["columns"]}
+        assert set(cols) == {"name", "kind", "option", "value"}
+        kinds = [o[0] for o in cols["kind"]["options"]]
+        assert "posterize" in kinds and "color" in kinds
+        assert any(o[0] == "sepia" for o in cols["option"]["options"])
 
 
 def test_declared_settings_panels_answer(client):

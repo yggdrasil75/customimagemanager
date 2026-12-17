@@ -468,12 +468,15 @@ _DIM_TAGS = ("Exif.Photo.PixelXDimension", "Exif.Photo.PixelYDimension",
              "Exif.Image.ImageWidth", "Exif.Image.ImageLength")
 
 
-def copy_embedded(src, dst, width=None, height=None):
+def copy_embedded(src, dst, width=None, height=None, orientation=1):
     """! @brief Every block of metadata src carries inside itself (EXIF, IPTC, XMP, ICC,
     comment) into dst, a derived picture (an upscale, a re-encode): all of it, then only
     what no longer holds for new pixels is set right (Orientation 1, the pixel size,
     no stale thumbnail). Formats exiv2 can't write keep their pixels and lose nothing
     else. The sidecar is not touched (core copy_file / move_file carry it).
+    @param orientation  the Orientation dst gets: 1 for upright pixels (an upscale), the
+                        source's own for pixels kept in the stored frame (an image tool:
+                        its crop, measured in that frame, still fits).
     @return "" when done, else the reason (also logged)."""
     if pyexiv2 is None:
         return "pyexiv2 unavailable"
@@ -484,7 +487,8 @@ def copy_embedded(src, dst, width=None, height=None):
                                         icc=True, thumbnail=False)
             except Exception as e:
                 log.warning(f"metadata copy {src} -> {dst}: {e}")
-            patch = {"Exif.Image.Orientation": 1}
+            orientation = int(orientation or 1) if str(orientation or 1).isdigit() else 1
+            patch = {"Exif.Image.Orientation": orientation if 1 <= orientation <= 8 else 1}
             have = d.read_exif() or {}
             if width and height:
                 for k, v in zip(_DIM_TAGS, (width, height, width, height)):
@@ -492,7 +496,7 @@ def copy_embedded(src, dst, width=None, height=None):
                         patch[k] = v
             d.modify_exif(patch)
             if "Xmp.tiff.Orientation" in (d.read_xmp() or {}):
-                d.modify_xmp({"Xmp.tiff.Orientation": "1"})
+                d.modify_xmp({"Xmp.tiff.Orientation": str(patch["Exif.Image.Orientation"])})
             with contextlib.suppress(Exception):
                 d.clear_thumbnail()
     except Exception as e:

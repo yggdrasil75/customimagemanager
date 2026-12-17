@@ -51,15 +51,16 @@ The same three columns as the web page, resized by dragging the bars between the
 - **Centre** (`viewer.py`, _viewer_macro.html): the open file fitted to the pane
   with its region boxes. Click a box to edit it, toggle the boxes, use the
   modules' viewer buttons. Video plays in the system player.
-- **Right** (`controls.py`, controls_pane.html): the controls tabs. The Editor
-  tab has, in the page's order:
-  - the file's actions, the modules' strips of the file (`editor_fields`), and the flag banner;
-  - regions (rename, confirm, delete, region tags and description);
-  - the description, saved a moment after the last edit (tags are the tagging
-    module's: its declared Tags panel, with the suggested ones to confirm);
-  - AI Tooling: the picker, Run on this file, the modules' AI tools (full-width, in
-    their variant colours) and their strips, Sync.
-
+- **Right** (`controls.py`, controls_pane.html), in three parts:
+  - the top, for every kind of file and on every tab: the file's actions, the flag
+    banner, the modules' strips of the file (`editor_fields`: tags, albums, quality),
+    the description (saved a moment after the last edit) and the fields after it;
+  - the controls tabs. The Edit tab: the edit tools (`edit_tools`), the regions
+    (rename, confirm, delete, region tags and description), then the Actions - the
+    user's favorite actions as one-click buttons and the picker (group, action, Run, a
+    star to keep it), from the actions module (`actions_ui.py`), and the modules' own
+    controls of that place (`ai_tools`);
+  - a status footer. Sync is in Settings > Storage.
   The other tabs show as the page shows them: a mode tab (`mode_tab=True`) only while
   the left tab that claims it is active or the open file is of one of its `kinds`, and
   then without EXIF / IPTC / XMP (`schema.controls_tab_shown`).
@@ -158,6 +159,7 @@ predate that rule still say "no desktop version yet" and offer the web app
 | `imaging.py` | image bytes -> texture buffers | no |
 | `app.py` | the window: columns, keys, sign-in, Settings, Modules | yes |
 | `gallery.py` / `viewer.py` / `controls.py` | the left, centre and right columns | yes |
+| `actions_ui.py` | the actions module's favorites and picker (the Edit tab, the bulk bar's More) | yes |
 
 Tests: `tests/test_desktop.py`, including the window's own code run against the
 test app with no screen (the normal suite; it skips when dearpygui is missing).

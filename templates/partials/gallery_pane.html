@@ -129,10 +129,9 @@
           <div class="flex flex-col gap-2">
           <span data-ext-area="bulk_more_top" class="contents"></span>
           <div class="flex flex-wrap gap-1.5">
-            <button onclick="bulkBox()" data-feature="ai.autotag" data-write-gate="ai.autotag" title="{{ t('gallery.run_ai_box_detection_on') }}"
-              class="text-xs bg-sky-700 hover:bg-sky-600 px-3 py-1.5 rounded font-bold">{{ t('gallery.ai_box') }}</button>
             <!-- Extension region: modules append bulk buttons here via
-                 registerControlButton('gallery_bulk', html). -->
+                 registerControlButton('gallery_bulk', html); the actions module puts the
+                 user's favorite actions and its picker first (detect, describe, tools...). -->
             <span data-ext-area="gallery_bulk" class="contents"></span>
           </div>
           </div>

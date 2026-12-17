@@ -6,7 +6,7 @@ from . import seg_core as sc
 MANIFEST = {
     "id":          "segmentation",
     "name":        "Segmentation (masks)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Turns segmenter output into region masks for the Segment buttons, the pipeline "
                    "and the background sweep.",
     "core":        False,
@@ -25,12 +25,14 @@ def register(host):
                           section_label="AI Tooling", default="write")
     host.add_route("/api/bulk_segment", sc.bulk_segment, methods=["POST"], feature="ai.segment", level="write")
     host.add_route("/api/segment", sc.api_segment, methods=["POST"], feature="ai.segment", level="write")
-    host.add_button("ai_tools", "segment", "Segment", url="/api/segment", feature="ai.segment",
-                    busy="Segmenting...", on_done="apply" if boxes_on else "reload",
-                    title="Run the picked segmenter (Models > Segmentation) on this image and add masked regions for the whitelisted classes.")
-    host.add_button("gallery_bulk", "segment", "Segment", url="/api/bulk_segment", needs="selection",
-                    feature="ai.segment", busy="Segmenting...", on_done="reload",
-                    title="Run the picked segmenter on every selected image, adding masked regions for the whitelisted classes")
+    # an action (the actions module's picker and favorites); the handlers read the
+    # request's filename / filenames, which the actions route carries
+    host.register_action("segment", "Segment objects (picked model)", group="segment",
+                         run=lambda body: sc.api_segment(), bulk=lambda body: sc.bulk_segment(),
+                         feature="ai.segment", busy="Segmenting...", favorite=True,
+                         on_done="apply" if boxes_on else "reload", bulk_on_done="reload",
+                         title="Run the picked segmenter (Models > Segmentation) and add masked regions "
+                               "for the whitelisted classes.")
 
     # Pipeline: the segment node's box-masking hook (run_pipeline seg_fn).
     host.register_pipeline_stage("segment_boxes", sc._segment_boxes, label="Segment (masks)")
@@ -43,19 +45,6 @@ def register(host):
             sc.save_masks(fp, new)
         return new
     host.register_action_target("segment", _action)
-
-    # the editor's AI picker: everything the picked model finds, as regions for the editor;
-    # while the boxes module is off they are stored as masks here instead
-    def _picker_run(action_id, fp, bgr, meta):
-        regs = sc._segment_regions(bgr, "") or []
-        if not regs:
-            return {"regions": [], "note": sc.tr("msg.none")}
-        if boxes_on:
-            return {"regions": [{**r, "confirmed": False} for r in regs], "note": None}
-        n = sc.store_masks(fp, regs)
-        return {"regions": [], "note": sc.tr("msg.stored." + ("one" if n == 1 else "other"), n=n)}
-    host.register_ai_actions("segment", lambda: [{"id": "all", "label": "Segment objects (picked model)", "target": "segment"}],
-                             _picker_run, feature="ai.segment")
 
     # background sweep: polygons -> mask_svg on the instances the core built
     def _masks(instances, width, height):

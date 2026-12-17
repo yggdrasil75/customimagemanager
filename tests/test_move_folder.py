@@ -24,6 +24,9 @@ def _clear(app, client, *folders):
         except Exception:
             pass                                    # no comics module
         shutil.rmtree(media_path(folder), ignore_errors=True)
+        # a sidecar exiv2 rejects (the bare one written below) is backed up when it's
+        # rewritten: that backup is this test's too
+        shutil.rmtree(media_path(os.path.join(".cim", "xmp-backup", folder)), ignore_errors=True)
 
 
 def _keep_uploads(app):

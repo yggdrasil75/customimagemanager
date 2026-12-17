@@ -317,6 +317,7 @@
     "region_description": "Region Description",
     "description": "Description",
     "ai_tooling": "AI Tooling",
+    "actions_title": "Actions",
     "what_to_produce": "What to produce",
     "action": "Action",
     "run_on_this_image": "Run on this file",

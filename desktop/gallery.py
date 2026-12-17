@@ -111,6 +111,7 @@ class GalleryPane:
                 dpg.add_button(label="Delete selected", tag="bulk_delete_btn", callback=self.bulk_delete)
                 a.button_theme("bulk_delete_btn", "danger")
                 dpg.add_separator()
+                dpg.add_group(tag="actions_bulk")          # the actions on the selection (actions_ui.py)
                 dpg.add_group(tag="gallery_bulk")          # module buttons (area gallery_bulk)
         with dpg.group(horizontal=True):
             dpg.add_button(label="Upload files", tag="btn_upload_files", small=True, callback=lambda: a.pick("dlg_files"))
@@ -196,6 +197,7 @@ class GalleryPane:
         for b in schema.buttons_for(ui, ("gallery_tools",), view=view):
             if b.get("needs") != "selection":                 # those are in the bulk bar's More
                 self.app.declared_button(b, "gallery_tools")
+        self.app.actions.bar("selection", "actions_bulk")
         dpg.delete_item("gallery_bulk", children_only=True)
         for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
             with dpg.group(horizontal=True, parent="gallery_bulk"):

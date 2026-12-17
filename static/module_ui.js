@@ -55,6 +55,7 @@
       body[b.needs] = (typeof galleryScopeArgs === "function" && galleryScopeArgs()[b.needs]) || "";
       if (!body[b.needs]) { if (sc && sc.missing) alert(sc.missing()); return null; }
     }
+    if (b.body) Object.assign(body, b.body);   // fixed fields (add_button body=: an action's id)
     return body;
   }
 
@@ -65,10 +66,12 @@
     if (body && window.CIMPanels) CIMPanels.open(b.opens, body);
   };
 
-  /** @brief Run a declared button's handler and apply its reply. */
-  async function runButton(b, el) {
+  /** @brief Run a declared button's handler and apply its reply.
+   *  @param extra  fields merged into the body last (the comic reader's pages as filenames). */
+  async function runButton(b, el, extra) {
     const body = needsBody(b);
     if (!body) return;
+    if (extra) Object.assign(body, extra);
     if (b.options && b.options.length && el) {
       const sel = el.parentElement && el.parentElement.querySelector("select[data-ui-option]");
       if (sel) body.option = sel.value;
@@ -121,6 +124,9 @@
   }
   window._cimUiButtons = {};
   window.cimUiRun = function (id, el) { const b = window._cimUiButtons[id]; if (b) runButton(b, el); };
+  /** @brief Run a button spec that is not among the declared ones (the actions module's
+   *  actions: the same body, confirm, busy label, reply handling and job following). */
+  window.cimRunButton = function (b, el, extra) { return runButton(b, el, extra); };
 
   function buttons(list) {
     if (!window.registerControlButton) return;

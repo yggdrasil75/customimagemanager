@@ -23,3 +23,7 @@
 
 - The EXIF, IPTC and XMP tabs are declared panels (editors.py), so the desktop app has them too (it only offered the web app before). EXIF edits writable tags in the kind their type asks for (enums as dropdowns, dates with the core date-time picker) and Save writes only what changed; camera-recorded tags show read-only in place. exif_editor / iptc_editor / xmp_editor (.js, .css, templates) are no longer loaded.
 - Date taken is declared for both front ends (the row under the description and its editor, with the core date and time pickers); metadata_dates.js is no longer loaded.
+
+## 0.9.4
+
+- `exif_export.copy_embedded(..., orientation=)` writes the given EXIF orientation instead of the source file's (the actions module's image tools store upright JXL pixels with orientation 1).

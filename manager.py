@@ -7699,55 +7699,8 @@ def _embedding_iter():
     svc = module_host.get_service("embedding") if 'module_host' in globals() else None
     return (svc or {}).get("iter_embeddings_ordered")
 
-# -- AI actions: target -> action -> run (the editor's AI picker) --
-# Contributors tag actions with what they produce; the core adds
-# "Detect objects" (the Models-tab detector -> boxes).
-AI_TARGET_LABELS = [("description", "📝 Description"), ("regions", "📦 Boxes"),
-                    ("segment", "Segment"), ("flag", "🚩 Flag"), ("body", "Body"),
-                    ("ocr", "OCR"), ("pose", "Pose")]
-
-
-def _ai_sources(level="read"):
-    """! @brief (group, action) of every AI action of an enabled module whose feature the
-    requester has at `level` (the core route gates on ai_tooling only)."""
-    for grp in module_host.ai_action_groups:
-        if grp["module_id"] and not module_registry.is_enabled(grp["module_id"]):
-            continue
-        if grp.get("feature") and not module_host.can(grp["feature"], level):
-            continue
-        try:
-            acts = list(grp["list"]() or [])
-        except Exception as e:
-            access_logger.error(f"ai actions {grp['source']}: {e}"); acts = []
-        for a in acts:
-            yield grp, a
-
-
-def _ai_groups():
-    """! @brief [{target, label, actions: [{id, label}]}]: fixed target order, unknown last, empty dropped."""
-    by = {}
-    for grp, a in _ai_sources():
-        # "<module>.ai_actions.<source>_<id>"; the action's own label is the default
-        label = a.get("label") or str(a["id"])
-        key = f"{_module_ns(grp.get('module_id'))}ai_actions.{_kid(grp['source'])}_{_kid(a['id'])}"
-        by.setdefault(str(a.get("target") or "description"), []).append(
-            {"id": f"{grp['source']}:{a['id']}", "label": _tr(key, label) if has_request_context() else label})
-    order = [t for t, _ in AI_TARGET_LABELS] + sorted(t for t in by if t not in dict(AI_TARGET_LABELS))
-    labels = dict(AI_TARGET_LABELS)
-    def target_label(t):
-        lbl = labels.get(t, t.title())
-        return _tr(f"ai.targets.{_kid(t)}", lbl) if has_request_context() else lbl
-    return [{"target": t, "label": target_label(t), "actions": by[t]} for t in order if by.get(t)]
-
-
-def _ai_resolve(action_id):
-    src, _, aid = str(action_id or "").partition(":")
-    for grp, a in _ai_sources("write"):
-        if grp["source"] == src and str(a["id"]) == aid:
-            return grp, a
-    return None, None
-
-
+# -- the core's action: the picked Detection model (Models tab) -> boxes. The actions
+# module lists and runs it with every module's actions (host.register_action).
 def _detect_action(action_id, fp, bgr, meta):
     conf = modules.broker.variant("detect")["conf"]
     boxes = modules.broker.request("detect")(bgr, conf=conf) or []
@@ -7761,79 +7714,6 @@ def _detect_action(action_id, fp, bgr, meta):
                         "confirmed": False, "region_tags": [], "region_description": ""})
     add_classes([r["class_name"] for r in regions])
     return {"regions": regions, "note": None if regions else "No objects detected."}
-
-
-@app.route("/api/ai/actions")
-@_auth.require_feature("ai_tooling")
-def api_ai_actions():
-    return jsonify({"success": True, "groups": _ai_groups()})
-
-
-@app.route("/api/ai/run", methods=["POST"])
-@_auth.require_feature("ai_tooling", level="write")
-def api_ai_run():
-    d = request.json or {}
-    g, a = _ai_resolve(d.get("action"))
-    if not g:
-        return jsonify({"success": False, "error": _tr("errors.unknown_ai_action")})
-    files = d.get("filenames") or ([d["filename"]] if d.get("filename") else [])
-    if not files:
-        return jsonify({"success": False, "error": _tr("errors.no_file")})
-    bulk = "filenames" in d
-    items, missing = _resolve_bulk(files)
-    errors = [f"{fn}: not found" for fn in missing]
-    action_id = str(a["id"])
-
-    def _run_one(fp):
-        img = read_jxl(fp)
-        if img is None:
-            raise RuntimeError("Decode failed")
-        meta = read_metadata(fp)
-        return meta, (g["run"](action_id, fp, _to_bgr(img), meta) or {})
-
-    # an action's tags go to the tagging module as suggestions (skipped while it is off
-    # or the requester may not edit tags); checked here: the job may run without the request
-    tagging = module_host.feature_api("tagging") if module_host.can("tagging", "write") else None
-
-    if not bulk:  # the editor applies single runs itself (regions, description, flag)
-        if not items:
-            return jsonify({"success": False, "error": errors[0] if errors else _tr("errors.failed")})
-        fn, fp = items[0]
-        try:
-            _meta, out = _run_one(fp)
-        except Exception as e:
-            return jsonify({"success": False, "error": f"{fn}: {e}"})
-        if out.get("tags") and tagging is not None:
-            # stored here as suggestions, so every front end shows them (the page's tag box
-            # adding the same suggestions again changes nothing)
-            tres = tagging.add(_rel(fp), out["tags"], confirmed=False)
-            if not tres.get("success"):
-                return jsonify({"success": False,
-                                "error": f"{fn}: {tres.get('error') or 'tag write failed'}"})
-        return jsonify({"success": True, **out})
-
-    def work(item, job):
-        fn, fp = item
-        meta, res = _run_one(fp)
-        add = {k: res[k] for k in ("regions",) if res.get(k)}
-        upd = update_file(fp, add=add, set={"flag": res["flag"]} if res.get("flag") else None,
-                          meta=meta)
-        if not upd.get("success"):
-            raise RuntimeError(upd.get("error") or "write failed")
-        if str(res.get("description") or "").strip():
-            ds = getattr(module_host.get_service("metadata"), "description", None)
-            dres = ds.append(_rel(fp), res["description"]) if ds is not None else \
-                {"success": False, "error": "the metadata module is off"}
-            if not dres.get("success"):
-                raise RuntimeError(dres.get("error") or "description write failed")
-        if res.get("tags") and tagging is not None:
-            tres = tagging.add(_rel(fp), res["tags"], confirmed=False)
-            if not tres.get("success"):
-                raise RuntimeError(tres.get("error") or "tag write failed")
-        return True
-
-    return jsonify(_bulk_reply(run_bulk(f"AI: {a.get('label') or action_id}", items, work,
-                                        audit_action="ai_run", errors=errors)))
 
 
 @app.route("/tailwind")
@@ -7977,9 +7857,10 @@ def module_static(module_id, filename):
 
 # Core modules register first (the loader doesn't discover them), then enabled
 # plugins in dependency order. Then the core's own AI action.
-module_host.register_ai_actions(
-    "detect", lambda: [{"id": "boxes", "label": "Detect objects (picked Detection model)", "target": "regions"}],
-    _detect_action, feature="ai.autotag")
+module_host.register_action(
+    "detect", "Detect objects (picked Detection model)", group="boxes",
+    file_fn=lambda fp, bgr, meta, params: _detect_action("boxes", fp, bgr, meta), feature="ai.autotag",
+    favorite=True, title="Find objects with the picked Detection model (Models tab) and add them as boxes.")
 module_host._current_module = "metadata"
 modules.metadata.register(module_host)
 module_host._current_module = "encoding"

@@ -5,7 +5,7 @@
      and the fields after it (the taken date);
    - the bottom: the controls tabs. The first, "Edit", holds the actions for an
      image or a video: the edit tools (rotate, crop, location...: ext area edit_tools),
-     the boxes (regions list and the region editor) and the AI tooling; a file of
+     the boxes (regions list and the region editor) and the actions; a file of
      another kind gets its own mode tab (Track, Book, TV...) or nothing;
    - a footer pinned to the bottom of the pane: the status line. #}
 <div id="controls_pane" class="flex flex-col flex-shrink-0 overflow-hidden">
@@ -67,7 +67,7 @@
       <!-- Bottom: the tab panes -->
       <div id="controls_tab_bodies" class="flex-1 min-h-0 overflow-hidden">
 
-      <!-- Tab 1 (Edit): the actions on an image or a video - edit tools, boxes, AI tooling -->
+      <!-- Tab 1 (Edit): the actions on an image or a video - edit tools, boxes, actions -->
       <div id="controls_pane_main" class="controls-tab-pane h-full overflow-y-auto">
       <div id="editor_tools" class="p-3 flex flex-col gap-2 opacity-50 pointer-events-none">
         <!-- Edit tools: rotate, crop, location, archive... (modules: registerControlButton
@@ -150,25 +150,13 @@
         </div>
       </div><!-- /#editor_tools -->
 
-      <!-- AI Tools -->
-      <div class="p-3 flex flex-col gap-2 border-t border-gray-700" data-feature="ai_tooling">
-        <h3 class="font-bold text-indigo-400 text-sm">{{ t('editor.ai_tooling') }}</h3>
-        <!-- AI picker: target (Description / Tags / Boxes / Segment / Flag /
-             Body / OCR ...) -> the actions every module offers for it
-             (host.register_ai_actions; the action dropdown only shows when
-             there is more than one) -> Run on the open image. Which MODEL
-             runs an action is picked in Settings -> Models. -->
-        <div id="ai_picker" class="opacity-50 pointer-events-none flex flex-col gap-1">
-          <div class="flex gap-1">
-            <select id="ai_group" onchange="aiGroupChanged()" title="{{ t('editor.what_to_produce') }}"
-              class="flex-1 min-w-0 p-1.5 bg-gray-700 rounded border border-gray-600 text-white text-sm"></select>
-            <select id="ai_action" title="{{ t('editor.action') }}" class="flex-1 min-w-0 p-1.5 bg-gray-700 rounded border border-gray-600 text-white text-sm hidden"></select>
-          </div>
-          <button onclick="runAiAction()" id="btn_ai_run"
-            class="w-full bg-indigo-600 hover:bg-indigo-500 py-1.5 rounded font-bold text-sm">{{ t('editor.run_on_this_image') }}</button>
-        </div>
-        <!-- Extension region: modules append control buttons here via
-             registerControlButton('ai_tools', html). Not pose-specific. -->
+      <!-- Actions: the actions module draws the user's favorites (one-click buttons) and
+           the picker (group -> action -> Run, a star to keep one as a favorite) into the
+           ai_tools area, for every action: the AI tools, the vision LLM's prompts, the image
+           tools. Modules may add their own controls there with registerControlButton
+           ('ai_tools', html). The section hides while nothing is in it. -->
+      <div id="actions_section" class="p-3 flex flex-col gap-2 border-t border-gray-700" data-feature="ai_tooling">
+        <h3 class="font-bold text-indigo-400 text-sm">{{ t('editor.actions_title') }}</h3>
         <div id="ext_ai_tools" data-ext-area="ai_tools" class="flex flex-col gap-2"></div>
       </div>
       </div><!-- /#controls_pane_main -->

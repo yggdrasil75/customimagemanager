@@ -1,0 +1,87 @@
+{
+  "module": {
+    "name": "Actions",
+    "description": "One list and one run process for every action on a file or a selection: the AI tools, the vision LLM's prompts and image tools (posterize, filters), with per-user favorites."
+  },
+  "tabs": {
+    "actions": "Actions"
+  },
+  "fields": {
+    "actions_presets": {
+      "label": "Presets",
+      "help": "A named setting of a tool, run like any action: a prompt and where its answer goes (needs the vision LLM module), or an image tool (Posterize: Value = levels; Color filter: Option = the filter, Value = strength 0-100; Adjust: Value -100..100; Blur: Value = radius; Sharpen: Value = amount %)."
+    },
+    "actions_favorites": {
+      "label": "Favorites everyone starts with",
+      "help": "Shown as one-click buttons in the editor's Edit tab and the bulk bar. A user who stars or unstars an action keeps their own list."
+    },
+    "actions_tool_output": {
+      "label": "Image tool results",
+      "help": "Without the revisions module a result is always a copy.",
+      "options": {
+        "version": "A new version of the file (Versions tab)",
+        "copy": "A copy beside the original"
+      }
+    }
+  },
+  "user_fields": {
+    "actions_favorites": {
+      "label": "Favorite actions"
+    }
+  },
+  "col": {
+    "name": "Name",
+    "kind": "Tool",
+    "option": "Option",
+    "value": "Value",
+    "action": "Action"
+  },
+  "groups": {
+    "describe": "Description",
+    "tags": "Tags",
+    "boxes": "Boxes",
+    "segment": "Segment",
+    "ocr": "Text (OCR)",
+    "pose": "Pose",
+    "flag": "Flag",
+    "body": "Body",
+    "quality": "Quality",
+    "analysis": "Analysis",
+    "image": "Image tools"
+  },
+  "kinds": {
+    "posterize": "Posterize",
+    "color": "Color filter",
+    "adjust": "Adjust",
+    "blur": "Blur",
+    "sharpen": "Sharpen",
+    "auto": "Auto fix"
+  },
+  "core": {
+    "detect": "Detect objects (picked Detection model)"
+  },
+  "msg": {
+    "unknown": "Unknown action.",
+    "no_bulk": "This action runs on one file at a time.",
+    "not_editable": "Image tools can't change {ext} files.",
+    "animated": "Image tools don't change animated pictures.",
+    "no_encoder": "The encoding module is off: the result can't be stored.",
+    "new_version": "{tool}: saved as version {rev}.",
+    "copied": "{tool}: saved as {name}.",
+    "copy_failed": "Storing the copy failed.",
+    "unreachable": "A service this action needs can't be reached ({where}). Is it running?"
+  },
+  "ui": {
+    "title": "Actions",
+    "group": "What it is about",
+    "action": "Action",
+    "run_file": "Run on this file",
+    "run_selection": "Run on the selection",
+    "star": "Add to favorites",
+    "unstar": "Remove from favorites",
+    "star_failed": "Couldn't save the favorite: {error}",
+    "none": "Nothing to run here.",
+    "reset": "Use the default favorites",
+    "reset_title": "Forget your own stars and use the favorites your admin picked"
+  }
+}

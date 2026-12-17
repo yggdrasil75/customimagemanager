@@ -1033,7 +1033,6 @@ async function selectFile(fn, opts){
   document.getElementById('t_'+fn.replace(/[^a-zA-Z0-9]/g,'_'))?.classList.add('selected-item');
   document.getElementById('selected_filename').innerText=fn;
   setEditorEnabled(true);
-  document.getElementById('ai_picker')?.classList.remove('opacity-50','pointer-events-none');
   document.getElementById('btn_delete').classList.remove('hidden');
   document.getElementById('save_indicator').classList.add('hidden');
   // Fill the region-name datalist (vt_labels) with existing box labels so the

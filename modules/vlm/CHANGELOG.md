@@ -16,3 +16,9 @@
 - Thinking (oai_thinking: model default / on / off) sends chat_template_kwargs.enable_thinking (Qwen3 and other hybrid models on llama.cpp, vLLM, SGLang, koboldcpp --jinja).
 - <think> blocks left in a reply's content move to reasoning_content and are never parsed as the answer. Calls wait up to an hour.
 - Hierarchical tags: AI tag answers keep their namespace and levels (character:garfield, location:usa|ohio) instead of being flattened; each level is cleaned on its own, and only the tagging module's namespaces count as prefixes. With Hierarchical AI tags on (default), tag prompts list those namespaces (not general or people) so the model can use them.
+
+## 1.4.0
+
+- The action picker, its routes (`/api/ai/actions`, `/api/ai/run`, `/api/ai_actions`, `/api/bulk_llm`, `/api/run_llm`) and the prompt list moved to the new actions module (the old routes still answer there). This module now adds one action kind, **Prompt (vision LLM)**: presets made in Settings -> Actions with a name, where the answer goes and the prompt. Your old actions are moved over once.
+- Every other action (detect, OCR, pose, segment, upscale, barcodes...) runs without this module; only prompt presets and Smart tag need it. An unset endpoint or model answers with a message instead of failing.
+- The settings tab is named Vision LLM. actions.js is gone.

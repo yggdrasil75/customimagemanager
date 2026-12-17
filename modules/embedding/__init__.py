@@ -10,7 +10,7 @@ All endpoints registered via the host; no core manager.py edits needed.
 MANIFEST = {
     "id":          "embedding",
     "name":        "Image Embeddings",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Whole-image embeddings, clustering, concept maps, and semantic search. Adds the Review tab.",
     "core":        False,
     "requires":    [],
@@ -1396,11 +1396,12 @@ def register(host):
                         else tr("msg.similar_none")})
 
     # the buttons, declared so every front end draws them (texts: buttons.<id> in locales/)
-    host.add_button("gallery_bulk", "embed", "Embed selected", url="/api/embedding/bulk",
-                    needs="selection", feature="tab.review", on_done="reload",
-                    busy="Embedding...",
-                    title="Generate/regenerate embeddings for every selected image "
-                          "(OAI endpoint if configured, else local)")
+    # an action on a selection (the actions module's picker): the handler reads the request's
+    # filenames, which the actions route carries
+    host.register_action("embed", "Embed for search", group="analysis", bulk=lambda body: embedding_bulk(),
+                         single=False, feature="tab.review", bulk_on_done="reload", busy="Embedding...",
+                         title="Generate/regenerate embeddings for every selected image "
+                               "(OAI endpoint if configured, else local)")
     # images rank the image space, other kinds go to the module that owns them
     host.add_button("editor_actions", "similar", "Similar", url="/api/embedding/similar",
                     needs="file", on_done="show_files", feature="tab.review", level="read",

@@ -30,7 +30,7 @@ import model_registry
 MANIFEST = {
     "id":          "pipeline",
     "name":        "Smart Tag pipeline",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "The AI decision tree: tags, description, boxes and flags per image, "
                    "in the editor, in bulk, and as the auto-tag background worker.",
     "core":        False,
@@ -156,12 +156,12 @@ def register(host):
 
     # -- Smart Tag for every front end; the desktop's AI Analysis ---------------------------
     T = lambda k, **p: host.core.t("pipeline.ui." + k, None, **p)
-    host.add_button("ai_tools", "smart_tag", T("smart_tag"), url="/api/run_pipeline", needs="file",
-                    feature="ai.smarttag", variant="tertiary", busy=T("running"), title=T("smart_tag_tip"),
-                    on_done="refile")
-    host.add_button("gallery_bulk", "smart_tag_bulk", T("smart_tag"), url="/api/bulk_pipeline", needs="selection",
-                    feature="ai.smarttag", variant="tertiary", busy=T("running"), title=T("smart_tag_bulk_tip"),
-                    confirm=T("bulk_confirm_sel"), on_done="reload")
+    # an action (the actions module's picker and favorites); the handlers read the request's
+    # filename / filenames, which the actions route carries. The pipeline asks the vision LLM.
+    host.register_action("smart_tag", T("smart_tag"), group="analysis", run=lambda body: pc.run_pipeline_route(),
+                         bulk=lambda body: pc.bulk_pipeline(), feature="ai.smarttag", requires=("llm",),
+                         busy=T("running"), title=T("smart_tag_tip"), bulk_confirm=T("bulk_confirm_sel"),
+                         on_done="refile", bulk_on_done="reload", favorite=True)
 
     def analysis_view():
         """! @brief The open file's AI Analysis (files.analysis), hidden when it has none."""

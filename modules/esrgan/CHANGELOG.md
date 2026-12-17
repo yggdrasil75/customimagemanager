@@ -8,3 +8,7 @@
 
 - Upscale and Upscale selected are declared buttons; the desktop app gets a declared Upscale dialog (factor, output, recent jobs with Cancel).
 - Settings -> Upscale's recent jobs are a declared panel; upscale.js no longer draws buttons or the settings box.
+
+## 1.2.0
+
+- Upscale is an action (group Image tools, starred by default) that opens the Upscale dialog for the file or the selection (desktop: the declared dialog); the Upscale / Upscale selected buttons are gone.

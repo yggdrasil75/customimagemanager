@@ -34,7 +34,7 @@ from . import skeleton as _pose_core   # COCO topology + wholebody/tpose
 MANIFEST = {
     "id":          "pose",
     "name":        "Pose (skeleton)",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Body and whole-body pose estimation, drawn on the canvas and runnable in bulk.",
     "core":        False,          # ultralight ships without it
     "requires":    [],             # soft-needs a 'pose' provider; degrades if none
@@ -315,12 +315,14 @@ def register(host):
 
     # -- the buttons, declared for every front end ------------------------------
     T = lambda k: core.t("pose.ui." + k, None)
-    host.add_button("ai_tools", "pose", T("pose"), url="/api/pose", needs="file", feature="ai.pose",
-                    variant="tertiary", busy=T("posing"), on_done="refile")
-    host.add_button("gallery_bulk", "pose_bulk", T("pose"), url="/api/bulk_pose", needs="selection",
-                    feature="ai.pose", variant="tertiary", busy=T("posing"), title=T("bulk_tip"), on_done="reload")
+    # an action (the actions module's picker and favorites; its handlers read the request's
+    # filename / filenames, which the actions route carries)
+    host.register_action("pose", T("pose"), group="pose", run=lambda body: api_pose(),
+                         bulk=lambda body: bulk_pose(), feature="ai.pose", on_done="refile",
+                         bulk_on_done="reload", busy=T("posing"), title=T("bulk_tip"), favorite=True)
 
-    host.add_button("ai_tools", "pose_remove", "\U0001F5D1 " + T("remove"), url="/api/pose_remove", needs="file",
+    # a quick tool on the open file: in the editor's Edit tab
+    host.add_button("edit_tools", "pose_remove", "\U0001F5D1 " + T("remove"), url="/api/pose_remove", needs="file",
                     feature="ai.pose", variant="danger", when="pose", confirm=T("remove_confirm"),
                     title=T("remove_tip"), on_done="refile")
 

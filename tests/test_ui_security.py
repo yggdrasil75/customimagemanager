@@ -491,8 +491,7 @@ def test_module_script_gates_name_registered_features(app):
 def test_core_write_buttons_are_write_gated():
     """! @brief Core buttons that call a write route carry data-write-gate on its feature:
     data-feature hides them at block only, so a read-only user would get a 403."""
-    want = {"gallery_pane.html": [("bulkBox()", "ai.autotag")],
-            "controls_pane.html": [("moveCurrentFile()", "data.move"), ("deleteCurrentFile()", "data.delete")]}
+    want = {"controls_pane.html": [("moveCurrentFile()", "data.move"), ("deleteCurrentFile()", "data.delete")]}
     for name, buttons in want.items():
         src = open(os.path.join(ROOT, "templates", "partials", name), encoding="utf-8").read()
         for call, feature in buttons:
@@ -501,13 +500,13 @@ def test_core_write_buttons_are_write_gated():
 
 def test_declared_write_buttons_reach_writers_only(app, client):
     """! @brief The buttons that moved from module scripts to declarations (pose, rating,
-    stacks, meta_editor, Smart Tag) are gated by the server: a reader's /api/module_ui
+    stacks, meta_editor) are gated by the server: a reader's /api/module_ui
     has none of the ones that write, so neither front end draws a button that answers 403
-    (the page's data-write-gate did this when the scripts drew them)."""
-    want = {"pose": ("ai.pose", {"pose", "pose_bulk"}), "rating": ("ai.iqa", {"rate_selected", "rate_library"}),
+    (the page's data-write-gate did this when the scripts drew them). Pose, Rate and Smart
+    Tag are actions now: test_actions_reach_writers_only."""
+    want = {"pose": ("ai.pose", {"pose_remove"}), "rating": ("ai.iqa", {"rate_library"}),
             "stacks": ("stacks", {"stack_selected", "stacks_rescan"}),
-            "meta_editor": ("annot.meta", {"rotate_left", "rotate_sel_right"}),
-            "pipeline": ("ai.smarttag", {"smart_tag", "smart_tag_bulk"})}
+            "meta_editor": ("annot.meta", {"rotate_left", "rotate_sel_right"})}
     checked = 0
     for mod, (feature, ids) in want.items():
         if not _loaded(app, mod):
@@ -520,6 +519,23 @@ def test_declared_write_buttons_reach_writers_only(app, client):
             assert (ids <= got) is present and (not (ids & got)) is (not present), (mod, level, got)
     if not checked:
         pytest.skip("none of the modules is loaded")
+
+
+def test_actions_reach_writers_only(app, client, ungated):
+    """! @brief An action is offered to run (a button spec) only to who may run it: write on
+    its own feature (and on ai_tooling, the actions route's gate); a reader sees it listed
+    with no button, and a run is refused."""
+    if app.module_host.get_service("actions") is None:
+        pytest.skip("actions module off")
+    for level, runs in (("read", False), ("write", True)):
+        with signed_in_as(app, _user({"ai_tooling": "write", "ai.autotag": level})):
+            acts = {a["id"]: a for a in client.get("/api/actions").get_json()["actions"]}
+            det = acts.get("core.detect")
+            assert det is not None, level
+            assert (det["file"] is not None) is runs and (det["selection"] is not None) is runs, level
+            if not runs:
+                r = client.post("/api/actions/run", json={"action": "core.detect", "filename": "x.png"}).get_json()
+                assert r["success"] is False
 
 
 def test_settings_fields_say_whether_the_requester_may_change_them(app, client):

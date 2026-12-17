@@ -98,7 +98,9 @@ class Host:
         self.centre_panes = []
         self.search_help = {}  # search prefix -> {help, module_id}
         self.action_targets = {}  # AI-action target -> fn(fp, bgr, meta, action)
-        self.ai_action_groups = []  # see register_ai_actions
+        self.ai_action_groups = []  # see register_ai_actions (older API, read by the actions module)
+        self.actions = {}  # "<module>.<id>" -> action (see register_action)
+        self.action_kinds = {}  # kind -> preset kind (see register_action_kind)
         self.gallery_filters = []  # SQL clauses that hide rows from the flat gallery
         # the one gallery filter hiding every registered library section's rows
         # (register_library_section rebuilds it; sections never register their own)
@@ -719,7 +721,7 @@ class Host:
     def add_button(self, area, uid, label, *, url=None, run=None, needs="file", feature=None,
                    level="write", variant="secondary", title=None, confirm=None, on_done=None,
                    busy=None, options=None, web_call=None, opens=None, desktop=None, views=None, tab=None,
-                   when=None, ask=None, web=True):
+                   when=None, ask=None, web=True, body=None):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
         `viewer_toggles`, `gallery_bulk`, `gallery_tools`, a listing scope's `<arg>_tools`, ...)
         that POSTs to
@@ -747,6 +749,8 @@ class Host:
                         in the body under `field` (the desktop's Tag... on the selection).
         @param web      False: only front ends other than the page draw it (the page has a
                         control of its own for it: the bulk bar's tag box).
+        @param body     fixed fields added to the POST body ({"action": id}: one route that
+                        serves many buttons, the actions module's).
         @param on_done  "apply" (editor fields), "refile" (reload the open file),
                         "reload" (the gallery), "show_files" (the reply's `files`, gallery
                         entries, replace the gallery listing) or None.
@@ -782,13 +786,16 @@ class Host:
             url = self._ui_route("button", uid, "run", run, feature=feature, level=level)
         if ask is not None and not (isinstance(ask, dict) and ask.get("field") and ask.get("label")):
             raise ValueError(f"button {uid}: ask is {{label, field}}")
+        if body is not None and not isinstance(body, dict):
+            raise ValueError(f"button {uid}: body is a dict")
         self.ui["buttons"].append({
             "area": area, "id": uid, "label": label, "url": url, "needs": needs,
             "feature": feature, "level": level, "variant": variant, "title": title, "confirm": confirm,
             "on_done": on_done, "busy": busy, "options": options if callable(options) else list(options or []),
             "when": when, "ask": dict(ask) if ask else None, "web": bool(web),
             "web_call": web_call, "opens": opens or (desktop if web_call else None), "tab": tab,
-            "views": list(views) if views else None, "module_id": self._current_module})
+            "views": list(views) if views else None, "body": dict(body) if body else None,
+            "module_id": self._current_module})
 
     def add_gallery_view(self, uid, label, list_fn, *, feature=None, title=None, level="read"):
         """! @brief A mode of the gallery's view switcher (beside Grid) whose files come
@@ -1530,8 +1537,101 @@ class Host:
         """! @brief {id: {"id", "label", "kinds", "per_user"}} of every registered section."""
         return self.media.library_sections()
 
+    ## @brief What an action's result does in the editor once it ran on the open file.
+    ACTION_ON_DONE = ("apply", "refile", "reload", None)
+
+    def register_action(self, uid, label, *, group, file_fn=None, run=None, bulk=None,
+                        feature=None, level="write", requires=(), on_done="apply",
+                        bulk_on_done="reload", confirm=None, bulk_confirm=None, busy=None,
+                        title=None, when=None, web_call=None, bulk_web_call=None, desktop=None,
+                        favorite=False, single=True, multi=True, order=100):
+        """! @brief An action: something run on the open file or on a selection, offered in
+        the actions picker (the editor's Edit tab, the bulk bar, the comic reader) and as a
+        one-click button when it is a favorite. The actions module lists and runs every
+        action through one route (/api/actions/run); while it is off nothing is offered.
+        How it runs, one of:
+          file_fn(fp, bgr, meta, params) -> result: the picture decoded for it; the result
+              is the editor's ({regions, description, tags, flag, note}, any of them). On
+              the open file the editor applies it (saved with its autosave); on a selection
+              each file's result is written (regions added, the description appended, tags
+              as suggestions, the flag set) in a background job;
+          run(body) -> reply / bulk(body) -> reply: the module's own handlers, given the
+              body ({filename} or {filenames}); a reply as add_button's (message, error,
+              regions..., job, tiles, show_layer). bulk without run: no single run, and the
+              other way round; file_fn fills in the side that has no handler;
+          web_call / bulk_web_call (and desktop: a dialog panel id): the action opens a
+              dialog of its own (the upscaler) instead of running.
+        @param uid       unique in the module; the action's id is "<module>.<uid>".
+        @param group     what it is about, the picker's first list: "describe", "tags",
+                         "boxes", "segment", "ocr", "pose", "flag", "quality", "image",
+                         "analysis" or a module's own (labels: actions.groups.<group>).
+        @param requires  services that must be present for it to be offered ("llm": the
+                         vision LLM module) - only an action that needs one names it.
+        @param favorite  a favorite unless the admin's list says otherwise (the buttons
+                         that used to sit in the AI tooling).
+        @param single / multi  False: not offered on the open file / on a selection.
+        @param when      a field of the open file's metadata that must be set (as add_button).
+        """
+        feature = self._own_feature(feature)
+        self._ref_feature(feature, f"action {uid}")
+        if on_done not in self.ACTION_ON_DONE or bulk_on_done not in self.ACTION_ON_DONE:
+            raise ValueError(f"action {uid}: on_done is one of {self.ACTION_ON_DONE}")
+        if not (file_fn or run or bulk or web_call or bulk_web_call):
+            raise ValueError(f"action {uid}: give file_fn, run / bulk or web_call")
+        for name, fn in (("file_fn", file_fn), ("run", run), ("bulk", bulk)):
+            if fn is not None and not callable(fn):
+                raise ValueError(f"action {uid}: {name} must be callable")
+        mod = self._current_module or "core"
+        aid = f"{mod}.{uid}"
+        if aid in self.actions:
+            raise ValueError(f"action {aid} registered twice")
+        self.actions[aid] = {
+            "id": aid, "uid": uid, "label": label, "group": str(group), "file_fn": file_fn,
+            "run": run, "bulk": bulk, "feature": feature, "level": level,
+            "requires": tuple(requires or ()), "on_done": on_done, "bulk_on_done": bulk_on_done,
+            "confirm": confirm, "bulk_confirm": bulk_confirm, "busy": busy, "title": title,
+            "when": when, "web_call": web_call, "bulk_web_call": bulk_web_call, "desktop": desktop,
+            "favorite": bool(favorite), "single": bool(single), "multi": bool(multi),
+            "order": int(order), "module_id": self._current_module}
+        if web_call is not None or bulk_web_call is not None:
+            self._custom_ui("action", uid, desktop)
+        return aid
+
+    def register_action_kind(self, kind, label, *, group, file_fn, options=None, value=None,
+                             feature=None, level="write", requires=(), on_done="apply",
+                             bulk_on_done="reload", defaults=()):
+        """! @brief A kind of preset: users make named presets of it in Settings -> Actions
+        (a prompt and where its answer goes; posterize with 4 levels; a sepia filter) and
+        each preset is an action like any other.
+        @param group     as register_action's, or fn(params) -> it (a prompt's target).
+        @param file_fn   fn(fp, bgr, meta, params) -> result (as register_action's), params
+                         {"option", "value", "name"} from the preset.
+        @param options   [[value, label]] the preset's `option` picks from (a prompt's
+                         target, a filter), or fn() -> that list; None: no option.
+        @param value     {"label", "kind": "text" | "number", "default", "min", "max"}: what
+                         the preset's `value` is (the prompt, the levels); None: no value.
+        @param defaults  [{"id", "name", "option", "value"}]: presets offered once (a user
+                         who deletes one does not get it back).
+        @param requires  as register_action ("llm" for the prompt kind).
+        """
+        feature = self._own_feature(feature)
+        self._ref_feature(feature, f"action kind {kind}")
+        if not callable(file_fn):
+            raise ValueError(f"action kind {kind}: file_fn must be callable")
+        if kind in self.action_kinds:
+            raise ValueError(f"action kind {kind} registered twice")
+        self.action_kinds[kind] = {
+            "kind": kind, "label": label, "group": group if callable(group) else str(group),
+            "file_fn": file_fn,
+            "options": options, "value": dict(value) if value else None, "feature": feature,
+            "level": level, "requires": tuple(requires or ()), "on_done": on_done,
+            "bulk_on_done": bulk_on_done, "defaults": [dict(d) for d in defaults or ()],
+            "module_id": self._current_module}
+        return kind
+
     def register_ai_actions(self, source, list_fn, run_fn, *, feature=None):
-        """! @brief Add actions to the editor's AI picker and the bulk bar.
+        """! @brief Add actions to the editor's AI picker and the bulk bar (the older API:
+        the actions module offers them as actions; new code calls register_action).
         @param source   contributor id, e.g. "vlm".
         @param list_fn  fn() -> [{"id", "label", "target"}]; target is what the
                         action produces (description, regions, flag, ...; "tags" for

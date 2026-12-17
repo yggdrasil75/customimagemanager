@@ -8,8 +8,8 @@ parts:
     it (description_fields: the taken date);
   - the controls tabs, the first ("Edit") holding the actions for an image or a video:
     the edit tools (ext area edit_tools: rotate, crop, location...), Confirm all, the
-    regions with the region editor, the AI picker and the modules' AI tools (ext area
-    ai_tools);
+    regions with the region editor, then the actions (the actions module's favorites and
+    picker: actions_ui.py) and the modules' own controls of that place (ext area ai_tools);
   - a footer under the tabs: the status line.
 Edits save by themselves a moment after the last change (gallery.js triggerAutosave).
 Sync is in Settings > Storage (app.py).
@@ -36,7 +36,6 @@ class ControlsPane:
 
     def __init__(self, app):
         self.app = app
-        self.ai_groups = []
         self._save_seq = 0
         self.pending = None          # the file an unsaved edit belongs to
         self.panel_views = {}
@@ -170,23 +169,13 @@ class ControlsPane:
             a.label("region_tag_add_input", "editor.add_region_tag_s_comma", "Add region tag(s), comma-separated",
                     attr="hint")
             a.label("region_desc", "editor.region_description", "Region Description", attr="hint")
-            # AI Tooling (controls_pane.html): the picker and the modules' AI tools
+            # Actions (controls_pane.html): the favorites and the picker of the actions module
+            # (actions_ui.py), then the modules' own controls of the area (ai_tools)
             dpg.add_separator()
             with dpg.group(tag="ai_tooling"):
-                dpg.add_text("AI Tooling", tag="ai_tooling_title")
-                a.label("ai_tooling_title", "editor.ai_tooling", "AI Tooling", attr="value")
-                with dpg.group(tag="ai_picker"):
-                    with dpg.table(header_row=False, policy=dpg.mvTable_SizingStretchSame, tag="ai_picker_row"):
-                        dpg.add_table_column()
-                        dpg.add_table_column()
-                        with dpg.table_row():
-                            dpg.add_combo(tag="ai_group", items=[], width=-1,
-                                          callback=lambda s, v: self.ai_group_changed(v))
-                            dpg.add_combo(tag="ai_action", items=[], width=-1)
-                    dpg.add_button(label="Run on this file", tag="btn_ai_run", width=-1, height=28,
-                                   callback=self.run_ai)
-                a.label("btn_ai_run", "editor.run_on_this_image", "Run on this file")
-                a.button_theme("btn_ai_run", "run")
+                dpg.add_text("Actions", tag="ai_tooling_title")
+                a.label("ai_tooling_title", "editor.actions_title", "Actions", attr="value")
+                dpg.add_group(tag="actions_file")
                 dpg.add_group(tag="ext_ai_tools")
 
     # -- what the modules declare -------------------------------------------------------
@@ -209,6 +198,8 @@ class ControlsPane:
             a.declared_button(b, "ext_ai_tools", block=True)
         self.strips += panels.build_strips(a, "ai_tools", "ext_ai_tools")
         dpg.configure_item("ai_tooling", show=a.may("ai_tooling"))
+        a.actions.bar("file", "actions_file")
+        a.actions.reload()
         dpg.configure_item("btn_move", show=a.may("data.move", "write"))
         dpg.configure_item("btn_delete", show=a.may("data.delete", "write"))
         # module controls tabs: declared panels, a module's own desktop code, else an offer
@@ -240,21 +231,6 @@ class ControlsPane:
             self.tab_ids[tag] = spec["id"]
             self.panel_views[tag] = panels.PanelView(a, spec, box, with_file=True, width=300)
         self.apply_mode()
-        a.bg(lambda: a.client.get("/api/ai/actions"), self.set_ai_groups, lambda e: None)
-
-    def set_ai_groups(self, d):
-        self.ai_groups = d.get("groups", []) if d.get("success", True) else []
-        labels = [schema.plain(g.get("label") or g["target"]) for g in self.ai_groups]
-        dpg.configure_item("ai_group", items=labels, default_value=labels[0] if labels else "")
-        dpg.configure_item("ai_picker", show=bool(labels))
-        if labels:
-            self.ai_group_changed(labels[0])
-
-    def ai_group_changed(self, label):
-        g = next((g for g in self.ai_groups if schema.plain(g.get("label") or g["target"]) == label), {})
-        acts = [schema.plain(x.get("label") or x["id"]) for x in g.get("actions", [])]
-        dpg.configure_item("ai_action", items=acts, default_value=acts[0] if acts else "")
-        dpg.configure_item("ai_action", show=len(acts) > 1)     # the page hides a lone action
 
     # -- the open file ----------------------------------------------------------------------
     def load(self, meta):
@@ -437,35 +413,7 @@ class ControlsPane:
         a.viewer.redraw()
         self.changed()
 
-    # -- AI picker ------------------------------------------------------------------------------
-    def run_ai(self):
-        a = self.app
-        g = next((g for g in self.ai_groups if schema.plain(g.get("label") or g["target"]) == dpg.get_value("ai_group")),
-                 {})
-        act = next((x for x in g.get("actions", []) if schema.plain(x.get("label") or x["id"]) == dpg.get_value("ai_action")),
-                   None)
-        if not a.current or not act:
-            return
-        key = a.current
-        dpg.configure_item("btn_ai_run", label="...", enabled=False)
-        dpg.set_value("status_text", "running " + (act.get("label") or act["id"]))
-
-        def done(d):
-            dpg.configure_item("btn_ai_run", label=schema.t("editor.run_on_this_image", "Run on this file"),
-                               enabled=True)
-            if not d.get("success"):
-                dpg.set_value("status_text", "failed: " + str(d.get("error") or ""))
-                return
-            if a.current == key:
-                self.apply_ai(d)
-            dpg.set_value("status_text", d.get("note") or "done")
-
-        def failed(e):
-            dpg.configure_item("btn_ai_run", label=schema.t("editor.run_on_this_image", "Run on this file"),
-                               enabled=True)
-            a.fail(e)
-        a.bg(lambda: a.client.post("/api/ai/run", {"filename": key, "action": act["id"]}), done, failed)
-
+    # -- an action's result ---------------------------------------------------------------
     def apply_ai(self, d):
         """! @brief Merge an AI / module result into the open file (ai_tools.js applyAiResult)."""
         if not self.ready():

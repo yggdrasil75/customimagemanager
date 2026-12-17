@@ -194,7 +194,9 @@ touching `media_types.py`.
 | `host.register_file_enricher(fn)` | attach per-file fields to gallery/list/detail rows |
 | `host.register_search_provider(fn, feature=)` / `register_search_type(prefix, handler, help=, feature=)` | add results / token handlers to gallery search (a requester without read on a token's `feature` has it go to the handler registered for the prefix before, else match nothing, and does not see its help) (`fn(text, folder, filters)` -> entries, on every listing including an empty search; a user without read on `feature` gets none, and every entry whose path (`rel_path` / `filename` / `folder`, and `cover`) the access policies hide is dropped by the core; the core interleaves them with the files in the listing's order: by `rel_path` / `filename` / `folder`, or for a `sort:` key by `entry["sort"][key]`, a missing value sorting like a file without one) (`help` shows in Settings -> Info); a token may quote a value with spaces (`location:"north carolina"`), the handler gets it quotes and all |
 | `host.register_pipeline_stage(name, fn, label=)` | an AI-pipeline node type |
-| `host.register_action_target(name, fn)` | an AI-action target (`fn(fp, bgr, meta, action)`) |
+| `host.register_action(uid, label, group=, file_fn= \| run= / bulk= \| web_call=, feature=, requires=, favorite=)` | an action run on the open file or a selection, offered by the actions module (see "Actions") |
+| `host.register_action_kind(kind, label, group=, file_fn=, options=, value=, requires=, defaults=)` | a kind of preset users make in Settings -> Actions (a prompt, posterize with N levels) |
+| `host.register_action_target(name, fn)` | a target of the vision LLM's prompt kind (`fn(fp, bgr, meta, action)`) |
 | `host.register_gallery_filter(clause)` | hide container members (comic pages) from the flat gallery |
 | `host.register_library_section(id, label=, kinds=, per_user=True)` | own a top-level library folder with a fixed meaning (music, movies, tv); see "Library sections" |
 | `host.extend_media_type(kind, exts=, mime_map=)` | add extensions to a kind another module owns (comics -> book) |
@@ -843,8 +845,8 @@ may only shrink), and for desktop code that names a non-core module.
 # with on_done="apply" its regions / description / flag go into the open editor (other
 # fields, e.g. tags, to the cim:ai-result listeners: the tagging module's),
 # a "job" (run_bulk) is followed, a send_file() reply is downloaded.
-host.add_button("ai_tools", "ocr", "OCR", url="/api/ocr", feature="ai.ocr", on_done="apply",
-                busy="Reading...", title="Read the text in this image")
+host.add_button("edit_tools", "pose_remove", "Remove skeleton", url="/api/pose_remove",
+                feature="ai.pose", on_done="refile", when="pose", confirm="Remove it?")
 host.add_button("gallery_bulk", "export", "Export", url="/api/export", needs="selection",
                 options=[{"value": "jpg", "label": "jpg"}, {"value": "png", "label": "png"}])
 #   run=fn(body) instead of url= makes the route for you (/api/ui/<module>/button/<id>/run)
@@ -986,7 +988,9 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   this). Write with `postSettings({key: value})`, the one client path to
   `/api/update_settings`; a pane with no buffer of its own hands single values
   to `queueSetting(key, value)` and the core writes them on Save.
-- **Ext areas** for injected controls: `ai_tools` (the Edit tab's AI tooling),
+- **Ext areas** for injected controls: `ai_tools` (the Edit tab's Actions section: the
+  actions module draws the starred actions and its picker there; put an action in the
+  picker with `host.register_action`, not a button here),
   `viewer_toggles` (under the picture: display controls only - overlay toggles,
   Live, 360, Original), `edit_tools` (the Edit tab: actions that change an image or a
   video - rotate, crop, location, archive, split, video tracks),

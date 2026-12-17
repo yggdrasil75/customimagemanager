@@ -15,9 +15,14 @@ from modules.vlm import actions
 FOLDER = "vlm_tags_test"
 
 
-def test_actions_route(client, ungated):
-    j = client.get("/api/ai_actions").get_json()
-    assert j["success"] and isinstance(j["actions"], list)
+def test_prompt_kind_registered(host):
+    """! @brief The prompt presets are the actions module's; this module gives the kind:
+    it needs the llm service, its option is the target and its group follows it."""
+    k = host.action_kinds["prompt"]
+    assert k["requires"] == ("llm",) and k["feature"] == "ai.llm"
+    assert {"description", "tags", "regions", "flag"} <= {o[0] for o in k["options"]()}
+    assert k["group"]({"option": "regions"}) == "boxes" and k["group"]({"option": "tags"}) == "tags"
+    assert [d["id"] for d in k["defaults"]] == [a["id"] for a in actions.DEFAULT_ACTIONS]
 
 
 def test_providers_are_prompted_where_expected(app):
@@ -61,42 +66,62 @@ def jpeg(app, host):
     shutil.rmtree(os.path.join(app.MEDIA_DIR, FOLDER), ignore_errors=True)
 
 
-def test_tags_action_goes_through_tagging(host, jpeg, monkeypatch):
+@pytest.fixture
+def configured(host, monkeypatch):
+    monkeypatch.setitem(host.config, "oai_endpoint", "http://llm.test")
+    monkeypatch.setitem(host.config, "oai_model", "m")
+
+
+def _preset_action(host, group):
+    """! @brief The id of a prompt preset in `group`, from the actions module's list."""
+    return next(a["id"] for a in host.get_service("actions")["list"]("write")
+                if a.get("kind") == "prompt" and a["group"] == group)
+
+
+def _params(target, prompt="please"):
+    return {"option": target, "value": prompt, "name": "t"}
+
+
+def test_unconfigured_prompt_says_so(host, jpeg, monkeypatch):
+    monkeypatch.setitem(host.config, "oai_model", "")
+    res = actions.run_prompt(jpeg[1], None, None, _params("description"))
+    assert res["success"] is False and res["error"] == actions.tr("msg.not_configured")
+
+
+def test_tags_prompt_goes_through_tagging(host, client, jpeg, configured, monkeypatch):
+    """! @brief On the open file the tags come back for the editor (tagging.js adds them as
+    the user); on a selection the actions module writes them as suggestions."""
     tg = host.get_service("tagging")
-    if tg is None:
-        pytest.skip("tagging module off")
+    if tg is None or host.get_service("actions") is None:
+        pytest.skip("tagging or actions module off")
     rel, fp = jpeg
-    monkeypatch.setitem(host.get_service("llm"), "call", lambda *a, **k: ["cat", "red hair"])
     monkeypatch.setattr(actions.client, "call", lambda *a, **k: ["cat", "red hair"])
-    act = {"target": "tags", "prompt": "tags please"}
-    # the editor's picker only hands the tags back (tagging.js adds them as the user)
-    assert actions.run_one(act, fp, None) == {"tags": ["cat", "red hair"]}
+    assert actions.run_prompt(fp, None, None, _params("tags")) == {"tags": ["cat", "red hair"]}
     assert tg.get(rel) == []
-    # a bulk run writes them as suggestions through the tagging module's action target
-    assert actions.apply(fp, act)
+    aid = _preset_action(host, "tags")
+    j = post_json(client, "/api/actions/run", {"action": aid, "filenames": [rel]})
+    assert j["success"] and j.get("done") == 1, j
     assert tg.get(rel) == [{"tag": "general:cat", "confirmed": False},
                            {"tag": "general:red hair", "confirmed": False}]
 
 
-def test_tags_action_without_tagging_writes_nothing(host, jpeg, monkeypatch):
+def test_tags_prompt_without_tagging_asks_nothing(host, jpeg, configured, monkeypatch):
     rel, fp = jpeg
-    monkeypatch.setattr(actions.client, "call", lambda *a, **k: ["cat"])
-    monkeypatch.delitem(host.action_targets, "tags", raising=False)
+    asked = []
+    monkeypatch.setattr(actions.client, "call", lambda *a, **k: asked.append(a) or ["cat"])
     real = host.get_service
     monkeypatch.setattr(host, "get_service", lambda n, d=None: None if n == "tagging" else real(n, d))
-    act = {"target": "tags", "prompt": "tags please"}
-    assert actions.apply(fp, act) is False
-    assert actions.run_one(act, fp, None) == {"tags": []}
-    assert "cat" not in host.get_service("metadata").description.read(fp)
+    res = actions.run_prompt(fp, None, None, _params("tags"))
+    assert res["tags"] == [] and not asked
 
 
-def test_regions_action_goes_through_boxes(host, jpeg, monkeypatch):
-    """! @brief The "regions" target adds the model's boxes through the boxes service (one
-    over an existing region fills it) and its class names with add_classes; with the
-    boxes module off it writes none and the picker gets none, with a note."""
+def test_regions_prompt_goes_through_boxes(host, client, jpeg, configured, monkeypatch):
+    """! @brief The "regions" target: on the open file the model's boxes come back
+    unconfirmed (their class names added); on a selection the actions module adds them
+    (one over an existing region fills it); with the boxes module off: none, with a note."""
     bx = host.get_service("boxes")
-    if bx is None:
-        pytest.skip("boxes module off")
+    if bx is None or host.get_service("actions") is None:
+        pytest.skip("boxes or actions module off")
     rel, _ = jpeg
     fp = host.safe_path(host.media_dir, rel)
     bx.set(rel, [{"class_name": "cat", "cx": .3, "cy": .3, "w": .2, "h": .2, "confirmed": True}])
@@ -105,13 +130,12 @@ def test_regions_action_goes_through_boxes(host, jpeg, monkeypatch):
         {"class_name": "vlm_t_lamp", "cx": .8, "cy": .8, "w": .1, "h": .1}])
     added = []
     monkeypatch.setattr(bx, "add_classes", lambda names: added.extend(names))
-    act = {"target": "regions", "prompt": "boxes please"}
-    assert len(actions.apply(fp, act)) == 2
-    got = bx.get(rel)
-    assert [(r["class_name"], r["confirmed"]) for r in got] == [("cat", True), ("vlm_t_lamp", False)]
+    got = actions.run_prompt(fp, None, None, _params("regions"))["regions"]
+    assert [(r["class_name"], r["confirmed"]) for r in got] == [("object", False), ("vlm_t_lamp", False)]
     assert "vlm_t_lamp" in added
-    assert [r["class_name"] for r in actions.run_one(act, fp, None)["regions"]] == ["object", "vlm_t_lamp"]
+    aid = _preset_action(host, "boxes")
+    j = post_json(client, "/api/actions/run", {"action": aid, "filenames": [rel]})
+    assert j["success"] and j.get("done") == 1, j
+    assert [(r["class_name"], r["confirmed"]) for r in bx.get(rel)] == [("cat", True), ("vlm_t_lamp", False)]
     monkeypatch.delitem(host.services, "boxes")
-    assert actions.apply(fp, act) == []
-    assert actions.run_one(act, fp, None) == {"regions": [], "note": actions.tr("msg.boxes_off")}
-    assert [r["class_name"] for r in host.core.read_metadata(fp)["regions"]] == ["cat", "vlm_t_lamp"]
+    assert actions.run_prompt(fp, None, None, _params("regions")) == {"regions": [], "note": actions.tr("msg.boxes_off")}

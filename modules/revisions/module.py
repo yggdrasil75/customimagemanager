@@ -44,7 +44,7 @@ from flask import jsonify, request, send_file
 MANIFEST = {
     "id":          "revisions",
     "name":        "Revision history",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Versions of documents and media: upload a new version of a file, "
                    "see who changed it when, download or restore any earlier version.",
     "core":        False,
@@ -292,19 +292,44 @@ def register(host):
             f.save(tmp)
             if os.path.getsize(tmp) == 0:
                 return _err(tr("msg.empty"))
-            store.baseline(rel, fp, _owner_name(rel))
-            if sha256_of(tmp) == sha256_of(fp):
-                return _err(tr("msg.same"))
             comment = request.form.get("comment", "")
-            rev, _sha = store.add(rel, tmp, _user(), comment)
-            _write_current(rel, fp, tmp)
+            rev, err = _new_version(rel, fp, tmp, comment)
+            if err:
+                return _err(err)
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
+        return jsonify(_listing(rel, fp))
+
+    def _new_version(rel, fp, src, comment):
+        """! @brief `src`'s bytes as the next version of the library file `rel` (at `fp`):
+        what is there now is recorded first, then the file's bytes are replaced, the oldest
+        versions pruned and the file re-indexed. @return (rev, None) or (None, reason)."""
+        store.baseline(rel, fp, _owner_name(rel))
+        if sha256_of(src) == sha256_of(fp):
+            return None, tr("msg.same")
+        rev, _sha = store.add(rel, src, _user(), comment)
+        _write_current(rel, fp, src)
         store.prune(rel, host.config.get(KEEP_KEY) or 0)
         _reindex(rel)
         _audit("revision.add", rel, f"v{rev} {comment}".strip())
-        return jsonify(_listing(rel, fp))
+        return rev, None
+
+    def new_version(rel, src, comment=""):
+        """! @brief The service form (an image tool's result): `src` becomes the current
+        version of `rel`, the earlier bytes stay restorable in the Versions tab. The file
+        must keep its extension, and the requester needs write on revisions and on the file.
+        @return {"success", "rev"} or {"success": False, "error"}."""
+        if not host.can(FEATURE, "write"):
+            return {"success": False, "error": tr("msg.no_file_or_access")}
+        rel, fp = _file(rel)
+        if not fp:
+            return {"success": False, "error": tr("msg.no_file_or_access")}
+        if os.path.splitext(src)[1].lower() != os.path.splitext(rel)[1].lower():
+            return {"success": False, "error": tr("msg.wrong_ext", ext=os.path.splitext(rel)[1].lower()
+                                                  or tr("msg.extensionless"))}
+        rev, err = _new_version(rel, fp, src, comment)
+        return {"success": False, "error": err} if err else {"success": True, "rev": rev}
 
     @host.route("/api/revisions/restore", methods=["POST"], feature=FEATURE, level="write")
     def rev_restore():
@@ -375,4 +400,4 @@ def register(host):
         store.drop(rel_path)
     host.on("file.deleted", on_deleted)
     host.on("upload.stored", lambda rel_path, **_kw: store.drop(rel_path))
-    host.provide_service("revisions", {"store": store})
+    host.provide_service("revisions", {"store": store, "new_version": new_version})

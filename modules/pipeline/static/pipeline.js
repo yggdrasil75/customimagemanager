@@ -40,7 +40,7 @@ function renderAnalysis(){
 (function () {
   function init() {
     if (window.registerControlButton) {
-      // Smart Tag (editor + bulk bar) is declared in module.py (host.add_button)
+      // Smart Tag is an action (module.py register_action: the actions module's picker)
       registerControlButton('ai_tools',
         '<div id="analysis_panel" class="hidden">' +
         '<label class="block text-[10px] font-bold text-gray-400 uppercase tracking-wider mb-1">' + _esc(_plT('ai_analysis')) + '</label>' +

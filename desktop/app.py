@@ -26,6 +26,7 @@ import dearpygui.dearpygui as dpg
 
 import upload
 from . import extensions, imaging, layout, panels, route, schema, theme
+from .actions_ui import Actions
 from .client import AuthError, Client, SecondFactorRequired
 from .controls import ControlsPane
 from .gallery import GalleryPane
@@ -152,6 +153,7 @@ class Desktop:
         self._drag = None
         self._nav_after_load = None
         self.gallery, self.viewer, self.controls = GalleryPane(self), ViewerPane(self), ControlsPane(self)
+        self.actions = Actions(self)          # the actions module's list, for the bars (actions_ui.py)
         # settings
         self.pages, self.page_id, self.pending, self.user_pending = [], None, {}, {}
         self.status_text = ""

@@ -23,6 +23,7 @@
     "clear_tip": "Clear rating",
     "rate": "Rate",
     "rate_tip": "Score this image now",
+    "rate_quality": "Rate quality",
     "rate_selected": "Rate selected",
     "rate_selected_tip": "Score image quality (NR-IQA) for every selected image - model is set in Settings",
     "rate_library": "Rate library",

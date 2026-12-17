@@ -17,7 +17,7 @@ import common
 MANIFEST = {
     "id":          "ocr",
     "name":        "OCR (text in images)",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Detect text lines as regions and append them to the description, "
                    "with whichever OCR model is picked (RapidOCR, EasyOCR, vision LLM).",
     "core":        False,
@@ -119,10 +119,12 @@ def register(host):
             out["note"] = tr("msg.lines." + ("one" if len(lines) == 1 else "other"), engine=res["engine"], n=len(lines))
         return out
 
-    def _picker_run(action_id, fp, bgr, meta):
-        return shape(run(bgr))
-    host.register_ai_actions("OCR", lambda: [{"id": "read", "label": "Read text", "target": "ocr"}], _picker_run,
-                             feature="ai.ocr")
+    # an action (the actions module's picker and favorites): on the open file the lines
+    # and the text go to the editor, on a selection into each file
+    host.register_action("read", "Read text", group="ocr", file_fn=lambda fp, bgr, meta, params: shape(run(bgr)),
+                         feature="ai.ocr", busy="Reading...", favorite=True,
+                         title="Read text with the picked OCR model (Models > OCR); lines become regions "
+                               "and the text is appended to the description.")
 
     def api_ocr():
         fp = host.safe_path(host.media_dir, request.json.get("filename", ""))
@@ -136,9 +138,5 @@ def register(host):
         host.set_status("Ready.")
         return jsonify({"success": True, **res, **shape(res)})
     host.add_route("/api/ocr", api_ocr, methods=["POST"], feature="ai.ocr", level="write")
-    host.add_button("ai_tools", "ocr", "OCR", url="/api/ocr", feature="ai.ocr", variant="tertiary",
-                    busy="Reading...", on_done="apply",
-                    title="Read text in this image with the picked OCR model (Models > OCR); "
-                          "lines become regions and the text is appended to the description.")
 
     host.logger.info("ocr module: registered /api/ocr, pipeline stage, action target")
