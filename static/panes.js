@@ -393,6 +393,9 @@ window.applyMediaModeTabs = applyMediaModeTabs;
 
 function setMediaMode(mode) {
   if (mode === mediaMode) { applyMediaModeTabs(); return; }
+  // the file open as a mode takes the centre: until the mode opens one of its own, the
+  // editor's top shows none (gallery.js editorTopTarget)
+  if (mediaMode === 'image') window._modeEntryFile = window.currentFile || null;
   mediaMode = mode;
   const isImage = (mode === 'image');
   document.getElementById('image_pane')?.classList.toggle('hidden', !isImage);
@@ -406,5 +409,6 @@ function setMediaMode(mode) {
   const cur = window._mediaModes[mode];
   if (typeof setControlsTab === 'function')
     setControlsTab(modeTabOf(cur) || 'main');
+  if (typeof syncEditorTop === 'function') syncEditorTop();
 }
 window.setMediaMode = setMediaMode;

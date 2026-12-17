@@ -30,9 +30,20 @@
    *  ancestor still starts within the corner's height and is row-sized. */
   function rowUnder(c, r) {
     const x = Math.max(0, r.left - 2), y = r.top + r.height / 2;
-    const hit = document.elementsFromPoint(x, y)
+    let hit = document.elementsFromPoint(x, y)
       .find(el => !c.contains(el) && el !== document.documentElement && el !== document.body);
     if (!hit) return null;
+    // elementsFromPoint skips what takes no pointer events (the editor's top while no file
+    // is open is greyed out with pointer-events: none): go down to the child at the point
+    for (;;) {
+      const inner = [...hit.children].find(ch => {
+        if (c.contains(ch)) return false;
+        const b = ch.getBoundingClientRect();
+        return b.width > 0 && b.height > 0 && x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+      });
+      if (!inner) break;
+      hit = inner;
+    }
     const limit = Math.max(r.height, 24) * ROW_MAX;
     let row = null;
     for (let el = hit; el && el !== document.body; el = el.parentElement) {

@@ -15,7 +15,7 @@ from . import training_select as ts
 MANIFEST = {
     "id":          "trainer",
     "name":        "Trainer",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Build image sets, edit boxes, validate, and train YOLO / Mayaku "
                    "models locally or on a remote worker.",
     "core":        False,
@@ -84,14 +84,14 @@ def register(host):
     host.add_route("/api/trainer/apply_prediction", tc.trainer_apply_prediction, methods=["POST"], feature="ai.trainer.keep", level="write", action="trainer_apply_pred", fields=("filename",))
     host.add_route("/api/train", tc.train, methods=["POST"], feature="ai.trainer.run", level="write", action="trainer_train", fields=("set",))
     host.add_route("/api/training_log", tc.get_training_log, feature="ai.trainer")
+    # the Validation layer: your last validation run's predicted boxes. Only offered (a
+    # toggle under the viewer) while that run covers the open file.
     host.register_overlay("trainer", tc.validation_overlay, feature="ai.trainer", layer=20,
-                          label="Validation")
+                          label="Validation", toggle="drawn")
     host.add_asset("trainer.js")
     host.add_asset("trainer.css", kind="css")
     host.register_left_pane("trainer_pane.html", tab_id="trainer", label="Trainer", feature="tab.trainer",
                             controls_tab="trainer", group="tools")
-    host.add_button("ai_tooling_links", "trainer_tab", host.core.t("trainer.ui.tab", "Trainer"), tab="trainer", needs=None, feature="tab.trainer",
-                    level="read", variant="neutral")
     host.register_controls_pane("trainer", "controls_pane_trainer.html", feature="tab.trainer",
                                 label="Trainer", mode_tab=True)
     def _file_deleted(rel_path):

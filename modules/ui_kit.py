@@ -127,7 +127,7 @@ PLACES = ("left", "controls", "settings", "dialog", "drawer", "area", "view", "s
 ## @brief Button areas a panel strip may sit in (place "area:<name>"), besides a listing
 # scope's tool area "<arg>_tools" (its banner draws it).
 AREAS = ("header_tools", "editor_actions", "editor_fields", "description_tools", "description_fields",
-         "ai_tools", "ai_tooling_links", "viewer_toggles", "gallery_bulk", "review_actions")
+         "edit_tools", "ai_tools", "viewer_toggles", "gallery_bulk", "review_actions")
 TONES = ("ok", "warn", "danger", "muted")
 
 

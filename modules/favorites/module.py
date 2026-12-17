@@ -44,7 +44,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "favorites",
     "name":        "Favorites",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Per-user favorites: hearts on tiles and in the viewer, bulk favorite, a "
                    "Favorites view and the fav: search token.",
     "core":        False,
@@ -396,7 +396,7 @@ def _declare_ui(host, tr, list_route, user, set_many=None):
                                           variant="danger" if on else "secondary",
                                           title=T("remove_tip" if on else "add_tip").replace(" (f)", ""))]}
 
-    host.add_panel("favorite_heart", T("favorites"), place="area:viewer_toggles", feature=FEATURE,
+    host.add_panel("favorite_heart", T("favorites"), place="area:editor_actions", feature=FEATURE,
                    blocks=[ui.status(heart, id="heart")])
 
     def listing(args):

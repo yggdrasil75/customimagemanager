@@ -40,7 +40,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "archive",
     "name":        "Archive",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Archive files out of the library (Immich-style), auto-archive by "
                    "age / rating / tags, and an optional compressed cold store.",
     "core":        False,
@@ -908,7 +908,7 @@ def _declare_ui(host, tr, list_route, status_route, archive, unarchive, restore)
         return {"files": files, "total": d.get("total", len(files))}
 
     host.add_gallery_view("archive", T("archive"), listing, feature=FEATURE, title=T("view_title"))
-    host.add_button("viewer_toggles", "archive_one", T("archive"), run=one, needs="file", feature=FEATURE,
+    host.add_button("edit_tools", "archive_one", T("archive"), run=one, needs="file", feature=FEATURE,
                     title=T("archive_one_title"), on_done="reload")
     host.add_button("gallery_bulk", "archive_bulk", T("archive"), run=bulk_archive, needs="selection",
                     feature=FEATURE, title=T("archive_title"), on_done="reload")

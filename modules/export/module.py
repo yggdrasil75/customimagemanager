@@ -35,7 +35,7 @@ PILImage, _HAVE_PIL = optional_import("PIL.Image")
 MANIFEST = {
     "id":          "export",
     "name":        "Export / Save As",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Export images (and albums) as jpg / png / original / jxl+xmp.",
     "core":        False,
     "requires":    ["metadata"],
@@ -188,7 +188,7 @@ def register(host):
                        body.get("filenames") or ([body["filename"]] if body.get("filename") else []))
     opts = [{"value": "jpg", "label": "jpg"}, {"value": "png", "label": "png"},
             {"value": "original", "label": "original"}, {"value": "jxl", "label": "jxl+xmp"}]
-    targets = [("viewer_toggles", "file"), ("gallery_bulk", "selection")]
+    targets = [("editor_actions", "file"), ("gallery_bulk", "selection")]
     if host.get_service("albums") is not None:
         targets.append(("album_tools", "album"))
     for area, needs in targets:

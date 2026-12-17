@@ -1,6 +1,7 @@
 // Rating on the web page: no script of the module's own. The tile badge is a declared
 // tile badge (host.add_tile_badge, fed by the rating enricher's rating_stars_user /
-// rating_stars_est) and the stars of the open file a declared strip in the AI tools area;
+// rating_stars_est) and the stars of the open file a declared strip among the editor's
+// file fields (the top of the editor, shown for every kind of file);
 // a set's reply carries `tiles`, so that one tile shows the new stars without listing again.
 const { page, test, assert, skipUnless } = require("cim");
 const skip = skipUnless("rating");
@@ -34,8 +35,8 @@ test("the stars strip shows the open file's rating; a click sets it and redraws 
   b.api.on("/api/list", { success: true, total: 0, page: 0, page_size: 200, files: [] });
   await b.tick(60);
   b.run(`renderGallery([{filename:"a.jpg",kind:"image",width:10,height:10,rating_stars_user:"★★",rating_stars_est:null}])`);
-  const strip = b.document.querySelector('[data-ext-area="ai_tools"] [data-panel-strip="rating_stars"]');
-  assert.ok(strip, "the strip in the AI tools area");
+  const strip = b.document.querySelector('#editor_panel [data-ext-area="editor_fields"] [data-panel-strip="rating_stars"]');
+  assert.ok(strip, "the strip among the editor's file fields");
   b.run(`window.currentFile = "a.jpg"; runFileMetaHooks({}, "a.jpg")`);
   await b.tick(40);
   assert.match(strip.textContent, /2\/5/);

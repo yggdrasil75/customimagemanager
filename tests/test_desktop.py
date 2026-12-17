@@ -1099,3 +1099,49 @@ def test_labels_fit_the_window_font_and_stars_are_drawn():
     assert ("stars", {"value": 2, "max": 5, "url": "/r", "keys": True}) in v["blocks"]
     src = open(os.path.join(ROOT, "desktop", "panels.py"), encoding="utf-8").read()
     assert "add_image_button(tex[look]" in src and 'label="\\u2605"' not in src, "stars are images"
+
+def _ancestors(tag):
+    """! @brief The aliases of every container above `tag` (DearPyGui parents)."""
+    out, it = [], dpg.get_item_parent(tag)
+    while it:
+        out.append(dpg.get_item_alias(it) or it)
+        it = dpg.get_item_parent(it)
+    return out
+
+
+def test_window_editor_parts_and_sync_in_settings(window, upload):
+    """The controls pane as the page draws it: the open file's shared fields (description,
+    the modules' fields: tags, albums, quality) above the tabs, so every tab shows them; the
+    Edit tab with the edit tools (crop, rotate...) and the AI tooling; the status in a
+    footer under the tabs. The viewer's master toggle reads Overlays; Sync is in Settings >
+    Storage and runs a sync to its end."""
+    d = window
+    fn = upload("parts.png", seed=77, folder="deskparts")
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.gallery.entries)
+    top = _ancestors("meta_desc")
+    assert "editor_panel" in top and "controls_tabs" not in top, "the description is above the tabs"
+    assert "controls_tabs" not in _ancestors("editor_fields")
+    assert "controls_tab_main" in _ancestors("edit_tools") and "controls_tab_main" in _ancestors("ai_picker")
+    assert "controls_tab_main" in _ancestors("regions_list")
+    assert "controls_tabs" not in _ancestors("status_text") and "editor_footer" in _ancestors("status_text")
+    assert dpg.get_item_label("controls_tab_main") == schema.t("common.edit", "Edit")
+    assert dpg.get_item_label("toggle_regions") == schema.t("viewer.overlays", "Overlays")
+    assert not dpg.does_item_exist("ai_tooling_links") and not dpg.does_item_exist("btn_reconcile")
+    edit_ids = {b["id"] for b in schema.buttons_for(d.module_ui, ("edit_tools",), needs="file")}
+    view_ids = {b["id"] for b in schema.buttons_for(d.module_ui, ("viewer_toggles",), needs="file")}
+    if "crop" in edit_ids or "crop" in view_ids:       # the meta_editor module is on
+        assert {"crop", "rotate_left", "location"} <= edit_ids and not {"crop", "rotate_left"} & view_ids
+    if any(p["id"] == "rating_stars" for p in d.module_ui.get("panels", [])):
+        rating = next(p for p in d.module_ui["panels"] if p["id"] == "rating_stars")
+        assert rating["place"] == "area:editor_fields"
+    # Sync: Settings > Storage
+    d.open_settings()
+    assert _until(d, lambda: any(p["id"] == "storage" for p in getattr(d, "pages", [])))
+    d.show_page("storage")
+    assert dpg.does_item_exist("btn_reconcile") and dpg.does_item_exist("sync_status")
+    d.sync_library("quick")
+    assert _until(d, lambda: (dpg.get_value("sync_status") or "").startswith(
+        schema.t("sync.done", "Synced", mode="", purged="", pushed="", indexed="")[:6]), 60), \
+        dpg.get_value("sync_status")
+    assert fn

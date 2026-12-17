@@ -112,8 +112,8 @@ function _extKey(html){
 // registerControlButton(area, {...}) takes the same object and picks the size
 // that suits the area.
 const _CIM_AREA_SIZE = {ai_tools: 'block', gallery_bulk: 'sm', gallery_tools: 'sm', search_tools: 'xs', comic_tools: 'sm',
-                        viewer_toggles: 'sm', editor_actions: 'xs', popout_tools: 'sm', review_actions: 'xs', description_tools: 'xs',
-                        ai_tooling_links: 'sm', header_tools: 'sm', editor_fields: 'xs', bulk_primary: 'sm',
+                        viewer_toggles: 'sm', edit_tools: 'sm', editor_actions: 'xs', popout_tools: 'sm', review_actions: 'xs', description_tools: 'xs',
+                        header_tools: 'sm', editor_fields: 'xs', bulk_primary: 'sm',
                         bulk_more_top: 'sm'};
 /** @brief The button size of `area`: its entry above, else "xs" for any other "<x>_tools"
  *  area (a module's or a listing scope's tool strip), else "sm". */
@@ -273,17 +273,35 @@ const CIMLazy=(()=>{
 window.CIMLazy=CIMLazy;
 const io={ observe: el=>CIMLazy.observe(el), unobserve: el=>CIMLazy.forget(el) };
 
+// -- Editor enable ------------------------------------------------------------
+/** @brief Enable or grey out the parts of the editor pane that act on the open file:
+ *  the top (#editor_panel: description, tags, albums, quality; with no file it shows
+ *  a "No file selected" line instead of its fields) and the Edit tab's tools
+ *  (#editor_tools: rotate, crop, boxes...).
+ *  @param on  true while a file is open. */
+function setEditorEnabled(on){
+  ['editor_panel','editor_tools'].forEach(id=>{
+    const el=document.getElementById(id); if(!el) return;
+    el.classList.toggle('opacity-50',!on);
+    el.classList.toggle('pointer-events-none',!on);
+  });
+  document.getElementById('editor_panel')?.classList.toggle('editor-idle',!on);
+}
+window.setEditorEnabled=setEditorEnabled;
+
 // -- Sync with disk ----------------------------------------------------------
 /** @brief Start a library sync and follow it until it ends: a quick sync re-reads
  *  changed files, purges rows of deleted ones and rewrites files whose last metadata
  *  write failed; shift-click runs a full sync (every file re-read). Progress shows in
- *  #status_text; the gallery reloads when it is done.
+ *  #status_text (the editor's footer) and #sync_status (beside the button in Settings >
+ *  Storage); the gallery reloads when it is done.
  *  @param ev  the click event (shiftKey picks a full sync).
  */
 async function reconcileLibrary(ev){
   const btn=document.getElementById('btn_reconcile');
-  const st=document.getElementById('status_text');
-  const say=t=>{ if(st) st.innerText=t; };
+  // progress goes to the status footer and beside the button (Settings > Storage)
+  const say=t=>['status_text','sync_status'].forEach(id=>{
+    const el=document.getElementById(id); if(el) el.innerText=t; });
   const mode=(ev&&ev.shiftKey)?'full':'quick';
   const done=()=>{ if(btn){btn.disabled=false;btn.classList.remove('opacity-50');} };
   if(btn){btn.disabled=true;btn.classList.add('opacity-50');}

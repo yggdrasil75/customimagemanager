@@ -269,13 +269,13 @@ def test_full_pull_and_startup_seed_from_file_data(client, host, upload):
         host.db().commit()
 
 def test_declared_heart_strip_bulk_and_view(client, upload):
-    """! The heart is an area strip by the viewer's toggles (key f) following the open
+    """! The heart is an area strip among the editor's file actions (key f) following the open
     file; Favorite / Unfavorite on the bulk bar; "Favorites" in the gallery's view
     switcher lists them in the grid."""
     fn = upload("fav_ui.png", seed=91)
     ui = client.get("/api/module_ui").get_json()
     p = next(p for p in ui["panels"] if p["id"] == "favorite_heart")
-    assert p["place"] == "area:viewer_toggles"
+    assert p["place"] == "area:editor_actions"
     url = p["blocks"][0]["url"]
     assert client.get(url).get_json()["hidden"] is True            # no file open
     a = client.get(url, query_string={"filename": fn}).get_json()["actions"][0]

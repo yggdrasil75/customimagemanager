@@ -64,12 +64,14 @@
   {% if chrome %}
   <div class="px-3 py-1 bg-gray-800 border-t border-gray-700 flex flex-wrap justify-between items-center gap-x-2 gap-y-1 flex-shrink-0">
     <div class="flex flex-wrap items-center justify-end gap-2 flex-1 min-w-0">
-      <span class="text-[10px] text-gray-500 mr-auto">{{ t('viewer.drag_add_box_hover_to') }}</span>
+      <span class="mr-auto"></span>
       <button onclick="openPopout()" title="{{ t('viewer.popout_title') }}"
         class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded text-gray-300">⛶ {{ t('viewer.popout') }}</button>
-      <label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer">
+      {# The master switch: off hides everything drawn over the picture (boxes, masks,
+         skeleton, validation...); the per-layer toggles after it pick among them. #}
+      <label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer" title="{{ t('viewer.overlays_title') }}">
         <input type="checkbox" id="{{ p }}toggle_regions" checked onchange="drawCanvas()" class="accent-blue-500">
-        {{ t('viewer.regions') }}
+        {{ t('viewer.overlays') }}
       </label>
       <label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer"
         title="{{ t('viewer.masks_title') }}">
@@ -77,8 +79,8 @@
         {{ t('viewer.masks') }}
       </label>
       <span data-overlay-layers class="flex items-center gap-2 hidden"></span>
-      <!-- Display toggles only (the pose skeleton); actions on the file go in the
-           Editor tab's editor_actions area. -->
+      <!-- Display controls only (Live, 360, Original...); actions that change the file go
+           in the editor's Edit tab (edit_tools) or its file actions (editor_actions). -->
       <span data-ext-area="viewer_toggles" class="contents"></span>
     </div>
   </div>

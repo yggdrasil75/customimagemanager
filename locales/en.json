@@ -177,6 +177,9 @@
       "db_backups": "Database backups",
       "archive": "Archive",
       "quarantine": "Quarantine"
+    },
+    "sync": {
+      "title": "Library sync"
     }
   },
   "fields": {
@@ -261,7 +264,8 @@
     "drag_add_box_hover_to": "Drag: add box | hover to locate",
     "popout_title": "Open in a larger editor",
     "popout": "Popout",
-    "regions": "Regions",
+    "overlays": "Overlays",
+    "overlays_title": "Show or hide everything drawn over the picture (boxes, masks, skeleton...)",
     "masks_title": "Show segmentation masks",
     "masks": "Masks",
     "layers_title": "Show or hide what each module draws over the picture",

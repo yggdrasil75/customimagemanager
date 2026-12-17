@@ -1009,7 +1009,7 @@ class Host:
         self.ui["client_services"].append({"name": name, **spec, "feature": feature,
                                            "module_id": self._current_module})
 
-    def register_overlay(self, name, provider, *, feature=None, layer=0, label=None):
+    def register_overlay(self, name, provider, *, feature=None, layer=0, label=None, toggle="always"):
         """! @brief Draw over pictures: provider(rel, context) -> [draw item]
         (modules/overlay_kit.py has the item format, the context keys and builders).
         Every front end draws the combined list of all providers; the first provider
@@ -1018,13 +1018,20 @@ class Host:
                         (default: the module's own feature).
         @param layer    z-order of its items (lower first) unless an item names its own.
         @param label    what a front end calls the provider's layer when it offers a toggle
-                        (translated from the module's locales: overlays.<name>)."""
+                        (translated from the module's locales: overlays.<name>).
+        @param toggle   "always": the layer is listed (and so offered a toggle) whenever the
+                        requester may read it; "drawn": only while it draws something over
+                        the file (the trainer's Validation, which only a validation run
+                        covering the file fills)."""
+        if toggle not in ("always", "drawn"):
+            raise ValueError(f"overlay {name}: toggle must be 'always' or 'drawn'")
         if not callable(provider):
             raise ValueError(f"overlay {name}: provider must be callable")
         feature = self._own_feature(feature)
         self._ref_feature(feature, f"overlay {name}")
         self.overlays[name] = {"fn": provider, "feature": feature, "layer": int(layer),
-                               "label": label or name, "module_id": self._current_module}
+                               "label": label or name, "module_id": self._current_module,
+                               "toggle": toggle}
         if not any(s["name"] == "overlay" for s in self.ui["client_services"]):
             self.ui["client_services"].append({"name": "overlay", "url": "/api/overlay", "items": "items",
                                                "feature": "tab.gallery", "module_id": None})
@@ -1032,7 +1039,8 @@ class Host:
     def overlay(self, rel, context=None):
         """! @brief The draw list of every overlay provider the requester may read, in
         z-order (layer, then registration, then the provider's own order).
-        @return {"items": [item], "providers": [{"name", "label", "layer"}]}."""
+        @return {"items": [item], "providers": [{"name", "label", "layer"}]}: the providers
+                whose layer a front end offers a toggle for (a "drawn" one only when it drew)."""
         items, providers = [], []
         for name, p in self.overlays.items():
             if p["feature"] and not self.can(p["feature"]):
@@ -1042,9 +1050,11 @@ class Host:
             except Exception as e:  # one failing provider must not blank the others
                 self.logger.error(f"overlay {name}: {e}")
                 continue
-            label = self.core.t(f"{p['module_id']}.overlays.{name}", p["label"]) if p["module_id"] else p["label"]
-            providers.append({"name": name, "label": label, "layer": p["layer"]})
-            items.extend(it for it in (overlay_kit.normalize(r, name, p["layer"]) for r in got) if it)
+            drawn = [it for it in (overlay_kit.normalize(r, name, p["layer"]) for r in got) if it]
+            if drawn or p.get("toggle", "always") == "always":
+                label = self.core.t(f"{p['module_id']}.overlays.{name}", p["label"]) if p["module_id"] else p["label"]
+                providers.append({"name": name, "label": label, "layer": p["layer"]})
+            items.extend(drawn)
         items.sort(key=lambda it: it["layer"])
         return {"items": items, "providers": providers}
 

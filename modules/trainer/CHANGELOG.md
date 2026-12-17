@@ -13,3 +13,8 @@
 ## 1.0.2
 
 - The AI Tooling Trainer link is a declared button (`tab="trainer"`); trainer.js no longer registers it.
+
+## 1.0.3
+
+- The Trainer button left the editor's AI tooling (the Trainer tab stays under More); the `ai_tooling_links` area is gone.
+- The Validation layer is offered as a toggle under the picture only while your last validation run covers the open file (`register_overlay(..., toggle="drawn")`).

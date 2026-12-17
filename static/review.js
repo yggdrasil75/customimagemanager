@@ -350,7 +350,7 @@ async function reviewDelete(){
   await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({filename:it.filename})});
   if(window.currentFile===it.filename){ window.currentFile=null;
-    document.getElementById('editor_panel').classList.add('opacity-50','pointer-events-none'); }
+    setEditorEnabled(false); }
   showToast(_t('review.deleted')); _reviewRemoveCurrent();
 }
 async function reviewKeep(){

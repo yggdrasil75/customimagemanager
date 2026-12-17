@@ -18,3 +18,7 @@
 ## 1.3.1
 
 - The stars of the open file are a star rating again
+
+## 1.3.2
+
+- The quality stars of the open file are in the editor's top (`area:editor_fields`, with the tags and albums), shown for every kind of file and on every controls tab, instead of in the AI tooling.

@@ -349,6 +349,50 @@ canvas {
   border-top: 1px solid var(--cim-gray-700, #374151)
 }
 
+/* The editor's top (the open file's shared fields) never takes the whole pane: the
+   tabs below it and the status footer stay in view; it scrolls on its own. */
+#controls_pane > .editor-top {
+  max-height: 50%
+}
+
+/* No file open (or a media mode showing nothing yet): the top says so instead of
+   showing a stale file's fields (setEditorEnabled). */
+.editor-idle-note { display: none }
+#editor_panel.editor-idle > .editor-idle-note { display: block }
+#editor_panel.editor-idle > :not(.editor-idle-note) { display: none !important }
+
+/* Stacked under a wide picture the pane is short and wide: the top and the tabs
+   side by side, the status footer across both. */
+#editor_region.horizontal #controls_pane {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto
+}
+
+#editor_region.horizontal #controls_pane > .editor-top {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  max-height: none;
+  min-height: 0;
+  border-bottom: 0;
+  border-right: 1px solid var(--cim-gray-700, #374151)
+}
+
+#editor_region.horizontal #controls_pane > #controls_tabs {
+  grid-column: 2;
+  grid-row: 1
+}
+
+#editor_region.horizontal #controls_pane > #controls_tab_bodies {
+  grid-column: 2;
+  grid-row: 2
+}
+
+#editor_region.horizontal #controls_pane > #editor_footer {
+  grid-column: 1 / 3;
+  grid-row: 3
+}
+
 .tag-row {
   display: flex;
   align-items: center;

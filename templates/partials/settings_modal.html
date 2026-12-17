@@ -127,6 +127,19 @@
           <div id="tiers_status" class="text-xs text-gray-300"><span class="text-gray-500">{{ t('common.loading') }}</span></div>
         </section>
       </div>
+      <!-- Sync with disk: an action, not a setting - shown to whoever may sync
+           (library.reconcile), whatever their write on settings.storage. -->
+      <section class="border-t border-gray-700 mt-3 pt-3" data-feature="library.reconcile">
+        <h3 class="font-bold text-amber-300 text-sm mb-2">{{ t('storage.sync.title') }}</h3>
+        <div class="flex items-center gap-3">
+          <button onclick="reconcileLibrary(event)" id="btn_reconcile" data-gate-keep
+            title="{{ t('editor.sync_title') }}"
+            class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded font-bold text-sm border border-sky-700 text-sky-300">🔄
+            {{ t('editor.sync') }}</button>
+          <span id="sync_status" class="text-xs text-gray-400"></span>
+        </div>
+        <p class="text-[11px] text-gray-500 mt-1">{{ t('editor.sync_title') }}</p>
+      </section>
       <!-- Limits (core: library_max_gb, min_free_gb; pane="storage", section="limits"). -->
       <section class="border-t border-gray-700 mt-3 pt-3">
         <h3 class="font-bold text-amber-300 text-sm mb-2">{{ t('storage.limits.title') }}</h3>

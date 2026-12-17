@@ -881,7 +881,61 @@ document.addEventListener('click', e=>{
 });
 document.addEventListener('keydown', e=>{ if(e.key==='Escape') toggleBulkMore(false); });
 
+// -- The editor's top follows the open file -----------------------------------------
+// selectFile fills the top (description, tags, albums, quality) for the file it opens.
+// A media mode that opens its own item without it (a track, a book, a comic page) sets
+// window.currentFile and calls refreshSelectionUI; the top follows here. While a mode
+// shows nothing of its own yet (Music with nothing playing, a person), the file left
+// over from the gallery is not what the centre shows: the top says no file is open.
+let _topFile;             // the file the top shows (null: none)
+let _topSeq=0;
+/** @brief The file the top should show: the open file, unless a media mode other than
+ *  the image viewer is up and has not opened anything since it took the centre. */
+function editorTopTarget(){
+  const fn=window.currentFile||null;
+  const mode=(typeof mediaMode!=='undefined')?mediaMode:'image';
+  if(mode!=='image' && fn && fn===window._modeEntryFile) return null;
+  return fn;
+}
+/** @brief Bring the top in line with editorTopTarget() (no-op when it already is). */
+function syncEditorTop(){
+  const fn=editorTopTarget();
+  if(fn===(_topFile===undefined?null:_topFile)) return;
+  // a file in the image viewer is selectFile's to load (it fills the boxes too)
+  const mode=(typeof mediaMode!=='undefined')?mediaMode:'image';
+  if(mode==='image' && fn) return;
+  loadEditorTop(fn);
+}
+window.syncEditorTop=syncEditorTop;
+/** @brief Fill the top for `fn` (its description, the modules' fields through the
+ *  file-meta hooks; its boxes and flag too, so an autosave never writes another
+ *  file's), or show it empty for null. */
+async function loadEditorTop(fn){
+  _topFile=fn; const seq=++_topSeq;
+  if(typeof autosaveTO!=='undefined' && autosaveTO){ clearTimeout(autosaveTO); autosaveTO=null; }
+  if(!fn){ setEditorEnabled(false); return; }
+  let d=null;
+  try{
+    d=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'read',filename:fn})}).then(r=>r.json());
+  }catch(e){ d=null; }
+  if(seq!==_topSeq || window.currentFile!==fn) return;
+  if(!d || !d.success){ setEditorEnabled(false); return; }
+  setEditorEnabled(true);
+  currentRegionsFile=fn;
+  document.getElementById('meta_desc').value=d.metadata.description||'';
+  currentRegions=d.metadata.regions||[];
+  currentRegionsSaved=JSON.stringify(currentRegions);
+  currentFlag=d.metadata.flag||null;
+  activeRegionIdx=-1; selectedRegionIdx=-1;
+  if(typeof closeRegionEditor==='function') closeRegionEditor();
+  runFileMetaHooks(d.metadata, fn);
+  if(typeof renderRegionsList==='function') renderRegionsList();
+  if(typeof renderFlagBanner==='function') renderFlagBanner();
+}
+
 function refreshSelectionUI(){
+  syncEditorTop();
   // Update item borders
   document.querySelectorAll('.gallery-item').forEach(el=>{
     const f=el.dataset.filename;
@@ -966,6 +1020,7 @@ async function selectFile(fn, opts){
   if(!opts.keepCentre && typeof setMediaMode==='function') setMediaMode('image');
   const _mySeq=++_selectSeq;
   window.currentFile=fn;
+  _topFile=fn;            // the top shows this file: loaded below, not by syncEditorTop
   if(window.cimOverlay && cimOverlay.forget) cimOverlay.forget(fn);
   if(typeof highlightRegionFile!=='undefined' && highlightRegionFile!==fn){
     highlightRegionBox=null; highlightRegionFile=null;
@@ -977,7 +1032,7 @@ async function selectFile(fn, opts){
   });
   document.getElementById('t_'+fn.replace(/[^a-zA-Z0-9]/g,'_'))?.classList.add('selected-item');
   document.getElementById('selected_filename').innerText=fn;
-  document.getElementById('editor_panel').classList.remove('opacity-50','pointer-events-none');
+  setEditorEnabled(true);
   document.getElementById('ai_picker')?.classList.remove('opacity-50','pointer-events-none');
   document.getElementById('btn_delete').classList.remove('hidden');
   document.getElementById('save_indicator').classList.add('hidden');
@@ -1106,7 +1161,7 @@ async function deleteCurrentFile(){
   await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({filename:window.currentFile})});
   window.currentFile=null;
-  document.getElementById('editor_panel').classList.add('opacity-50','pointer-events-none');
+  setEditorEnabled(false);
   document.getElementById('save_indicator').classList.add('hidden');
   loadGallery();
 }
@@ -1164,7 +1219,7 @@ async function bulkDelete(){
     showToast(_tn('gallery.deleted',d.deleted));
     if(window.currentFile && files.includes(window.currentFile)){
       window.currentFile=null;
-      document.getElementById('editor_panel').classList.add('opacity-50','pointer-events-none');
+      setEditorEnabled(false);
       document.getElementById('save_indicator').classList.add('hidden');
     }
     selectedFiles.clear();

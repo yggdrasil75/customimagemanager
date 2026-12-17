@@ -986,16 +986,21 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   this). Write with `postSettings({key: value})`, the one client path to
   `/api/update_settings`; a pane with no buffer of its own hands single values
   to `queueSetting(key, value)` and the core writes them on Save.
-- **Ext areas** for injected controls: `ai_tools`, `viewer_toggles`,
-  `editor_fields` (the editor's field column, above the description: tagging's
-  tag box), `bulk_primary` (the bulk bar itself: tagging's bulk tag) and
+- **Ext areas** for injected controls: `ai_tools` (the Edit tab's AI tooling),
+  `viewer_toggles` (under the picture: display controls only - overlay toggles,
+  Live, 360, Original), `edit_tools` (the Edit tab: actions that change an image or a
+  video - rotate, crop, location, archive, split, video tracks),
+  `editor_fields` (the editor's top, shown for every kind of file and on every
+  controls tab, above the description: tagging's tag box, the albums line, the
+  quality stars), `bulk_primary` (the bulk bar itself: tagging's bulk tag) and
   `bulk_more_top` (the top of its "more" popup: tagging's bulk untag), `gallery_bulk`, `gallery_tools` (the gallery toolbar's "more" menu: every
   registration is a menu row, so the toolbar never grows), `search_tools`
   (small icon buttons inside the search box; the sort picker, the filter
   builder - which writes tokens into the box and parses them back - and
   image search live there),
-  `description_tools`, `comic_tools`, `ai_tooling_links`, `controls_tabs`,
-  `editor_actions` (beside the editor's title: embedding's Similar) and
+  `description_tools`, `comic_tools`, `controls_tabs`,
+  `editor_actions` (the file's actions beside the editor's title, for every kind of
+  file: embedding's Similar, Export, Share, the favorite heart) and
   `header_tools` (the page header: dedup's Dupes, fetch's Fetch). The core page
   draws no module's button itself, so a module that is off leaves no dead control.
   A plain button belongs in Python (`host.add_button`), not here: the desktop app

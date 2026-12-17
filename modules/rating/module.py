@@ -12,7 +12,7 @@ from . import stars as S
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.3.1",
+    "version":     "1.3.2",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
@@ -561,7 +561,7 @@ def register(host):
                               estimate=score is not None and not mine,
                               titles=[T("stars" if i > 1 else "star", n=i) for i in range(1, 6)]),
             "actions": acts}}
-    host.add_panel("rating_stars", T("quality"), place="area:ai_tools", feature=FEATURE,
+    host.add_panel("rating_stars", T("quality"), place="area:editor_fields", feature=FEATURE,
                    blocks=[ui.status(stars_strip)])
     # the tile badge: your stars amber, the estimate muted ("|" an estimate below half a star)
     host.add_tile_badge("rating_stars_user", "{value}", title=T("yours_badge"), tone="warn", feature=FEATURE)

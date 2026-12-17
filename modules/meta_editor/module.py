@@ -39,7 +39,7 @@ from . import geo_rw
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
@@ -698,15 +698,15 @@ def register(host):
 
     # the buttons (meta_editor.js keeps the web's own dialogs: the Leaflet map, the crop drawn on
     # the picture; the desktop app opens the panels above)
-    for area, needs, side, label, key in (("viewer_toggles", "file", "left", "\u21ba", "rotate_left"),
-                                          ("viewer_toggles", "file", "right", "\u21bb", "rotate_right"),
+    for area, needs, side, label, key in (("edit_tools", "file", "left", "\u21ba", "rotate_left"),
+                                          ("edit_tools", "file", "right", "\u21bb", "rotate_right"),
                                           ("gallery_bulk", "selection", "left", "\u21ba", "rotate_sel_left"),
                                           ("gallery_bulk", "selection", "right", "\u21bb", "rotate_sel_right")):
         host.add_button(area, key, label, run=rotate_run(side), needs=needs, feature=FEATURE,
                         title=ui_tr("btn." + key, key), on_done="refile" if needs == "file" else "reload")
-    host.add_button("viewer_toggles", "crop", ui_tr("btn.crop", "Crop"), needs="file", feature=FEATURE,
+    host.add_button("edit_tools", "crop", ui_tr("btn.crop", "Crop"), needs="file", feature=FEATURE,
                     title=ui_tr("btn.crop_title", "Crop"), web_call="metaCropStart()", desktop="meta_crop")
-    host.add_button("viewer_toggles", "location", ui_tr("location", "Location"), needs="file", feature=FEATURE,
+    host.add_button("edit_tools", "location", ui_tr("location", "Location"), needs="file", feature=FEATURE,
                     title=ui_tr("btn.location_title", "Where this was taken"),
                     web_call="metaLocation('current')", desktop="meta_location")
     host.add_button("gallery_bulk", "date", ui_tr("btn.date", "Date..."), needs="selection", feature=FEATURE,

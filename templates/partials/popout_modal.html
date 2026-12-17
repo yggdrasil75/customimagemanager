@@ -3,9 +3,10 @@
       <span id="popout_filename" class="text-xs font-mono text-blue-400 truncate flex-1"></span>
       <!-- Popout controls modules add (the slideshow's play button). -->
       <span data-ext-area="popout_tools" class="contents"></span>
-      <label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer" data-feature="annot.boxes">
+      <label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer" data-feature="annot.boxes"
+        title="{{ t('viewer.overlays_title') }}">
         <input type="checkbox" id="popout_toggle_regions" checked onchange="drawPopout()" class="accent-blue-500">
-        {{ t('viewer.regions') }}
+        {{ t('viewer.overlays') }}
       </label>
       <label class="text-xs text-gray-300 flex items-center gap-1 cursor-pointer"
         title="{{ t('viewer.masks_title') }}">

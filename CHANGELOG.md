@@ -136,6 +136,7 @@
 - Improved media type checking for books. Should find .epub named as .pdf now.
 - Fixed the i18n for search module.
 - Fix a bug with ORT by pinning a version.
+- "Confirm all" (boxes) did nothing: its script was not loaded on the page.
 
 ### UI Changes
 
@@ -143,6 +144,12 @@
 - Fixed some issues with the user badge.
 - Set wider min sizes for some features to lessen bad widths.
 - The "On this day" strip shortens its list of years to the first few and "+N more".
+- Split generic components from task-specific components in editor ui and made the editor ui available for everything.
+- Some basic edit tools moved to the new split editor tab.
+- New generic "overlays" checkbox for all masks/boxes.
+- Sync moved to Settings > Storage (Library sync), with its progress beside the button.
+- The Trainer button left the AI tooling (the Trainer tab is still under More).
+- The desktop app follows the same layout.
 
 ### New modules
 
@@ -188,3 +195,10 @@
 - Bypassed native WAL for sqlite on shared disks. This is a best effort fix, shares disks (nfs/smb) are not recommended places to store your media. Please use a host disk and set the tiering to put files on the shared disks instead.
 - Improved VLM tags (thanks @jabberjabberjabber) 
 - Improved module translation, started keeping per-module changelogs.
+
+### For module authors
+
+- New button area `edit_tools` (the editor's Edit tab) for actions that change a file;
+  `viewer_toggles` is for display controls only. `ai_tooling_links` is gone.
+- `host.register_overlay(..., toggle="drawn")`: the layer is offered a toggle only while
+  it draws over the file.

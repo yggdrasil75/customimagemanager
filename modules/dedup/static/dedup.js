@@ -301,7 +301,7 @@ async function keepAndMerge(btn){
   if(d.success){
     groupDiv.remove();
     if(others.includes(window.currentFile)){ window.currentFile=null;
-      document.getElementById('editor_panel').classList.add('opacity-50','pointer-events-none'); }
+      (window.setEditorEnabled||(()=>{}))(false); }
     else if(window.currentFile===target) selectFile(target);
     loadGallery();
     reloadIfPageEmpty();
@@ -316,7 +316,7 @@ async function deleteFromDedup(btn){
     body:JSON.stringify({filename:fn})});
   card.remove();
   if(window.currentFile===fn){ window.currentFile=null;
-    document.getElementById('editor_panel').classList.add('opacity-50','pointer-events-none'); }
+    (window.setEditorEnabled||(()=>{}))(false); }
   disbandIfTooSmall(gid);
   loadGallery();
   reloadIfPageEmpty();

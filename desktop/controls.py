@@ -1,12 +1,18 @@
 """! @file
-@brief The right pane (templates/partials/controls_pane.html): the controls tabs,
-the first being the editor of the open file, in the web page's order: the file's
-actions (ext area editor_actions + Delete), the modules' strips of the open file (ext
-area editor_fields), the flag banner, the
-regions with the region editor, the
-description (ext area description_tools), the AI picker, the modules' AI tools
-(ext area ai_tools), Reconcile and the status line. Edits save by themselves a
-moment after the last change (gallery.js triggerAutosave).
+@brief The right pane (templates/partials/controls_pane.html), in the web page's three
+parts:
+  - the top, the open file's shared fields, shown for every kind of file whichever
+    controls tab is open: the file's actions (ext area editor_actions + Move, Delete),
+    the flag banner, the modules' strips of the file (ext area editor_fields: tags,
+    albums, quality), the description (ext area description_tools) and the fields after
+    it (description_fields: the taken date);
+  - the controls tabs, the first ("Edit") holding the actions for an image or a video:
+    the edit tools (ext area edit_tools: rotate, crop, location...), Confirm all, the
+    regions with the region editor, the AI picker and the modules' AI tools (ext area
+    ai_tools);
+  - a footer under the tabs: the status line.
+Edits save by themselves a moment after the last change (gallery.js triggerAutosave).
+Sync is in Settings > Storage (app.py).
 
 Module controls tabs that are declared panels (add_panel place "controls") are drawn
 here (panels.py); a pane a module draws with its own page script shows the panel it
@@ -36,11 +42,21 @@ class ControlsPane:
         self.panel_views = {}
         self.tab_ids = {}            # dpg tab tag -> the controls tab / panel id it shows
 
+    TOP_HEIGHT = 300          # the top's height; it scrolls inside
+    FOOTER = 30               # what the tabs leave under them for the status footer
+
     def build(self, parent):
+        a = self.app
+        self.build_top(parent)
         with dpg.tab_bar(tag="controls_tabs", parent=parent, callback=lambda s, v: self.on_tab(v)):
-            with dpg.tab(label="Editor", tag="controls_tab_main"):
+            with dpg.tab(label="Edit", tag="controls_tab_main"):
                 self.build_editor()
-        self.app.label("controls_tab_main", "editor.editor", "Editor")
+        a.label("controls_tab_main", "common.edit", "Edit")
+        # the footer, pinned under the tabs (each tab's body leaves FOOTER px for it)
+        with dpg.group(horizontal=True, parent=parent, tag="editor_footer"):
+            dpg.add_text("Status:", tag="status_label", color=MUTED)
+            dpg.add_text("Ready.", tag="status_text", color=AMBER)
+        a.label("status_label", "editor.status", "Status:", attr="value")
 
     def on_tab(self, tab):
         """! @brief A controls tab shown: a declared panel re-reads its views for the open file."""
@@ -93,22 +109,20 @@ class ControlsPane:
 
     _landed = None
 
-    def build_editor(self):
+    def build_top(self, parent):
+        """! @brief The top: what every file has, above the tabs (the page's #editor_panel)."""
         a = self.app
-        with dpg.child_window(tag="editor_panel", border=False):
-            # the header: the file's actions (editor_actions), Move, Confirm all, Delete
+        with dpg.child_window(tag="editor_panel", parent=parent, border=False, height=self.TOP_HEIGHT):
+            # the header: the file's actions (editor_actions), Move, Delete
             # (two rows: a DearPyGui row doesn't wrap as the page's flex-wrap does)
             with dpg.group(horizontal=True):
                 dpg.add_text("Editor", tag="editor_title")
                 dpg.add_button(label="Move", tag="btn_move", small=True, callback=self.move_current)
-                dpg.add_button(label="Confirm all", tag="btn_confirm_all", small=True, callback=self.confirm_all)
                 dpg.add_button(label="Delete", tag="btn_delete", small=True, callback=self.delete_current)
             dpg.add_group(tag="editor_actions_ext", horizontal=True)
             a.label("editor_title", "editor.editor", "Editor", attr="value")
             a.label("btn_move", "editor.move", "Move")
-            a.label("btn_confirm_all", "editor.confirm_all", "Confirm all")
             a.label("btn_delete", "common.delete", "Delete")
-            a.button_theme("btn_confirm_all", "warn")
             a.button_theme("btn_delete", "danger")
             with dpg.group(tag="flag_box", show=False):
                 dpg.add_text("", tag="flag_banner", color=RED, wrap=0)
@@ -118,6 +132,26 @@ class ControlsPane:
             a.label("btn_flag_delete", "common.delete", "Delete")
             a.label("btn_flag_keep", "editor.keep", "Keep")
             a.button_theme("btn_flag_delete", "danger")
+            # the modules' fields of the file (editor_fields): the tag box, the albums line,
+            # the quality stars
+            dpg.add_group(tag="editor_fields")
+            with dpg.group(horizontal=True):
+                dpg.add_text("Description", tag="desc_label", color=MUTED)
+                dpg.add_group(tag="description_tools", horizontal=True)
+            a.label("desc_label", "editor.description", "Description", attr="value")
+            dpg.add_input_text(tag="meta_desc", multiline=True, height=70, width=-1,
+                               callback=lambda: self.changed())
+            dpg.add_group(tag="description_fields")      # the modules' fields after it (the taken date)
+
+    def build_editor(self):
+        """! @brief The Edit tab: the edit tools, the boxes and the AI tooling."""
+        a = self.app
+        with dpg.child_window(tag="editor_tools", border=False, height=-self.FOOTER):
+            # (Confirm all on a row of its own: a DearPyGui row doesn't wrap)
+            dpg.add_group(tag="edit_tools", horizontal=True)
+            dpg.add_button(label="Confirm all", tag="btn_confirm_all", small=True, callback=self.confirm_all)
+            a.label("btn_confirm_all", "editor.confirm_all", "Confirm all")
+            a.button_theme("btn_confirm_all", "warn")
             dpg.add_group(tag="regions_list")
             with dpg.group(tag="region_editor", show=False):
                 dpg.add_text("", tag="region_editor_name", color=BLUE)
@@ -136,21 +170,10 @@ class ControlsPane:
             a.label("region_tag_add_input", "editor.add_region_tag_s_comma", "Add region tag(s), comma-separated",
                     attr="hint")
             a.label("region_desc", "editor.region_description", "Region Description", attr="hint")
-            # the modules' fields of the file (editor_fields): the albums line, the tag box
-            dpg.add_group(tag="editor_fields")
-            with dpg.group(horizontal=True):
-                dpg.add_text("Description", tag="desc_label", color=MUTED)
-                dpg.add_group(tag="description_tools", horizontal=True)
-            a.label("desc_label", "editor.description", "Description", attr="value")
-            dpg.add_input_text(tag="meta_desc", multiline=True, height=90, width=-1,
-                               callback=lambda: self.changed())
-            dpg.add_group(tag="description_fields")      # the modules' fields after it (the taken date)
-            # AI Tooling (controls_pane.html): the picker, the modules' AI tools, Sync, status
+            # AI Tooling (controls_pane.html): the picker and the modules' AI tools
             dpg.add_separator()
             with dpg.group(tag="ai_tooling"):
-                with dpg.group(horizontal=True):
-                    dpg.add_text("AI Tooling", tag="ai_tooling_title")
-                    dpg.add_group(tag="ai_tooling_links", horizontal=True)
+                dpg.add_text("AI Tooling", tag="ai_tooling_title")
                 a.label("ai_tooling_title", "editor.ai_tooling", "AI Tooling", attr="value")
                 with dpg.group(tag="ai_picker"):
                     with dpg.table(header_row=False, policy=dpg.mvTable_SizingStretchSame, tag="ai_picker_row"):
@@ -165,26 +188,15 @@ class ControlsPane:
                 a.label("btn_ai_run", "editor.run_on_this_image", "Run on this file")
                 a.button_theme("btn_ai_run", "run")
                 dpg.add_group(tag="ext_ai_tools")
-                dpg.add_button(label="Sync", tag="btn_reconcile", width=-1, height=28,
-                               callback=lambda: a.post("/api/reconcile", {}, label="sync"))
-                a.label("btn_reconcile", "editor.sync", "Sync")
-                a.button_theme("btn_reconcile", "sync")
-                with dpg.tooltip("btn_reconcile", tag="btn_reconcile_tip"):
-                    dpg.add_text("Sync with the files on disk.", tag="btn_reconcile_title", wrap=320)
-                a.label("btn_reconcile_title", "editor.sync_title", "Sync with the files on disk.", attr="value")
-                with dpg.group(horizontal=True):
-                    dpg.add_text("Status:", tag="status_label", color=MUTED)
-                    dpg.add_text("Ready.", tag="status_text", color=AMBER)
-                a.label("status_label", "editor.status", "Status:", attr="value")
 
     # -- what the modules declare -------------------------------------------------------
     def declared(self):
         a = self.app
         self.strips = []
         for area, holder in (("editor_actions", "editor_actions_ext"), ("description_tools", "description_tools"),
-                             ("ai_tooling_links", "ai_tooling_links")):
+                             ("edit_tools", "edit_tools")):
             dpg.delete_item(holder, children_only=True)
-            for b in schema.buttons_for(a.module_ui, (area,), needs="file" if area != "ai_tooling_links" else None):
+            for b in schema.buttons_for(a.module_ui, (area,), needs="file"):
                 a.declared_button(b, holder)
             self.strips += panels.build_strips(a, area, holder)
         for area in ("editor_fields", "description_fields"):
@@ -197,7 +209,6 @@ class ControlsPane:
             a.declared_button(b, "ext_ai_tools", block=True)
         self.strips += panels.build_strips(a, "ai_tools", "ext_ai_tools")
         dpg.configure_item("ai_tooling", show=a.may("ai_tooling"))
-        dpg.configure_item("btn_reconcile", show=a.may("library.reconcile"))
         dpg.configure_item("btn_move", show=a.may("data.move", "write"))
         dpg.configure_item("btn_delete", show=a.may("data.delete", "write"))
         # module controls tabs: declared panels, a module's own desktop code, else an offer
@@ -212,7 +223,7 @@ class ControlsPane:
                 continue
             tag = "ctab_" + t["id"]
             with dpg.tab(label=schema.plain(t.get("label") or t["id"]), parent="controls_tabs", tag=tag):
-                with dpg.child_window(border=False) as box:
+                with dpg.child_window(border=False, height=-self.FOOTER) as box:
                     pass
             self.tab_ids[tag] = t["id"]
             if a.ext.has_controls(t["id"]):
@@ -224,7 +235,7 @@ class ControlsPane:
                 continue
             tag = "ctab_" + spec["id"]
             with dpg.tab(label=schema.plain(spec.get("title") or spec["id"]), parent="controls_tabs", tag=tag):
-                with dpg.child_window(border=False) as box:
+                with dpg.child_window(border=False, height=-self.FOOTER) as box:
                     pass
             self.tab_ids[tag] = spec["id"]
             self.panel_views[tag] = panels.PanelView(a, spec, box, with_file=True, width=300)

@@ -73,7 +73,7 @@ from . import stacks_core as sc
 MANIFEST = {
     "id":          "stacks",
     "name":        "Stacks",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Stacks raws with their JPEGs and burst shots into one tile; merge and split "
                    "stacks.",
     "core":        False,
@@ -1168,7 +1168,7 @@ def register(host):
     host.add_button("viewer_toggles", "stack_open", T("btn.stack"), needs="file", feature="stacks", level="read",
                     when="stack", title=T("btn.stack_title"), web_call="CIMStacks.openViewerStack()",
                     desktop="stacks_window")
-    host.add_button("viewer_toggles", "stack_split", T("btn.split"), url="/api/stacks/split", needs="file",
+    host.add_button("edit_tools", "stack_split", T("btn.split"), url="/api/stacks/split", needs="file",
                     feature="stacks", variant="tertiary", when="animated", busy=T("splitting"),
                     title=T("btn.split_title"), on_done="reload")
 

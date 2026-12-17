@@ -1,35 +1,29 @@
+{# The editor (right) pane, in three parts:
+   - the top: what every file has, whatever kind it is and whichever controls tab is
+     open (the TV, music, people... tabs too): the file's actions, the flag banner, the
+     modules' fields (tags, albums, quality: ext area editor_fields), the description
+     and the fields after it (the taken date);
+   - the bottom: the controls tabs. The first, "Edit", holds the actions for an
+     image or a video: the edit tools (rotate, crop, location...: ext area edit_tools),
+     the boxes (regions list and the region editor) and the AI tooling; a file of
+     another kind gets its own mode tab (Track, Book, TV...) or nothing;
+   - a footer pinned to the bottom of the pane: the status line. #}
 <div id="controls_pane" class="flex flex-col flex-shrink-0 overflow-hidden">
-      <!-- Tab bar -->
-      <div id="controls_tabs" class="flex flex-shrink-0 border-b border-gray-700 bg-gray-800 text-xs font-bold">
-        <button data-tab="main" onclick="setControlsTab('main')"
-          class="controls-tab px-3 py-2 text-white border-b-2 border-blue-500">{{ t('editor.editor') }}</button>
-        <!-- Modules register their controls tabs here (metadata: EXIF/IPTC/XMP)
-             via window.registerControlsTab - core places them, the module
-             doesn't hard-code a slot. -->
-        <span data-ext-area="controls_tabs" class="contents"></span>
-      </div>
-
-      <!-- Tab panes -->
-      <div id="controls_tab_bodies" class="flex-1 overflow-hidden">
-
-      <!-- Tab 1: existing editor + AI tooling -->
-      <div id="controls_pane_main" class="controls-tab-pane h-full overflow-y-auto">
-      <div id="editor_panel" class="p-3 flex flex-col gap-3 opacity-50 pointer-events-none">
-        <!-- Editor header: the actions on the current file. The core's (Similar,
-             Move, Confirm all, Delete) and the ones modules add with
-             registerControlButton("editor_actions", ...) - favorite, rotate, crop,
-             location, export, share, archive, live, 360, stacks - share this row. -->
-        <div class="flex justify-between items-start gap-2">
-          <span class="text-sm font-bold text-gray-300 pt-1">{{ t('editor.editor') }}</span>
-          <div id="editor_actions" class="flex flex-wrap items-center justify-end gap-1">
-            <span data-ext-area="editor_actions" class="contents"></span>
-            <button onclick="moveCurrentFile()" data-feature="data.move" data-write-gate="data.move"
-              class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded uppercase font-bold">{{ t('editor.move') }}</button>
-            <button onclick="confirmAllRegions()" title="{{ t('editor.confirm_boxes_title') }}" data-annot-edit="annot.boxes"
-              class="text-[10px] bg-amber-700 hover:bg-amber-600 px-2 py-1 rounded text-white">✓ {{ t('editor.confirm_all') }}</button>
-            <button id="btn_delete" onclick="deleteCurrentFile()" data-feature="data.delete" data-write-gate="data.delete"
-              class="hidden text-red-400 hover:text-red-300 text-xs px-1">{{ t('common.delete') }}</button>
-          </div>
+      <!-- Top: the open file's shared fields, on every tab. -->
+      <div id="editor_panel" class="editor-top editor-idle flex-shrink-0 overflow-y-auto p-3 flex flex-col gap-3 border-b border-gray-700 opacity-50 pointer-events-none">
+        {# shown instead of the fields while no file is open (setEditorEnabled) #}
+        <p class="editor-idle-note text-xs text-gray-500">{{ t('viewer.no_file_selected') }}</p>
+        <!-- Header: the actions on the current file, whatever its kind. The core's
+             (Move, Delete) and the ones modules add with
+             registerControlButton("editor_actions", ...) (Similar, the favorite heart). -->
+        {# the title row on its own: it runs under the page corner (corner.js clears it) #}
+        <div class="text-sm font-bold text-gray-300">{{ t('editor.editor') }}</div>
+        <div id="editor_actions" class="flex flex-wrap items-center gap-1 -mt-1">
+          <span data-ext-area="editor_actions" class="contents"></span>
+          <button onclick="moveCurrentFile()" data-feature="data.move" data-write-gate="data.move"
+            class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded uppercase font-bold">{{ t('editor.move') }}</button>
+          <button id="btn_delete" onclick="deleteCurrentFile()" data-feature="data.delete" data-write-gate="data.delete"
+            class="hidden text-red-400 hover:text-red-300 text-xs px-1">{{ t('common.delete') }}</button>
         </div>
 
         <div id="flag_banner" class="hidden text-xs bg-red-900/60 border border-red-700 rounded p-2 text-red-200">
@@ -41,6 +35,49 @@
             <button onclick="clearCurrentFlag()" data-write-gate="tab.review" class="bg-gray-700 hover:bg-gray-600 px-2 py-1 rounded">{{ t('editor.keep') }}</button>
           </div>
         </div>
+
+        <!-- Extension region: the file's fields above the description; modules add
+             them via registerControlButton('editor_fields', html) or a panel placed at
+             "area:editor_fields" (the tag box, the albums line, the quality stars). -->
+        <div data-ext-area="editor_fields" class="flex flex-col gap-2"></div>
+
+        <div>
+          <div class="flex justify-between items-center mb-1">
+            <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('editor.description') }}</label>
+            <span data-ext-area="description_tools" class="flex items-center gap-1"></span>
+          </div>
+          <textarea id="meta_desc" oninput="triggerAutosave()" rows="3" data-annot-edit="annot.description"
+            class="w-full p-2 bg-gray-700 rounded border border-gray-600 text-sm text-white resize-y"></textarea>
+        </div>
+        <!-- Extension region under the description: the modules' fields of the file that read
+             after it (the taken date), registerControlButton('description_fields', ...). -->
+        <div data-ext-area="description_fields" class="flex flex-col gap-2"></div>
+      </div><!-- /#editor_panel (top) -->
+
+      <!-- Tab bar -->
+      <div id="controls_tabs" class="flex flex-shrink-0 border-b border-gray-700 bg-gray-800 text-xs font-bold">
+        <button data-tab="main" onclick="setControlsTab('main')"
+          class="controls-tab px-3 py-2 text-white border-b-2 border-blue-500">{{ t('common.edit') }}</button>
+        <!-- Modules register their controls tabs here (metadata: EXIF/IPTC/XMP)
+             via window.registerControlsTab - core places them, the module
+             doesn't hard-code a slot. -->
+        <span data-ext-area="controls_tabs" class="contents"></span>
+      </div>
+
+      <!-- Bottom: the tab panes -->
+      <div id="controls_tab_bodies" class="flex-1 min-h-0 overflow-hidden">
+
+      <!-- Tab 1 (Edit): the actions on an image or a video - edit tools, boxes, AI tooling -->
+      <div id="controls_pane_main" class="controls-tab-pane h-full overflow-y-auto">
+      <div id="editor_tools" class="p-3 flex flex-col gap-2 opacity-50 pointer-events-none">
+        <!-- Edit tools: rotate, crop, location, archive... (modules: registerControlButton
+             or host.add_button on area "edit_tools"), and Confirm all for the boxes. -->
+        <div class="flex flex-wrap items-center gap-1">
+          <span data-ext-area="edit_tools" class="contents"></span>
+          <button onclick="confirmAllRegions()" title="{{ t('editor.confirm_boxes_title') }}" data-annot-edit="annot.boxes"
+            class="text-[10px] bg-amber-700 hover:bg-amber-600 px-2 py-1 rounded text-white">✓ {{ t('editor.confirm_all') }}</button>
+        </div>
+        <p class="text-[10px] text-gray-500" data-feature="annot.boxes">{{ t('viewer.drag_add_box_hover_to') }}</p>
 
         <div id="regions_list"
           class="hidden max-h-48 overflow-y-auto bg-gray-900 border border-gray-700 rounded p-1 space-y-0.5"></div>
@@ -111,32 +148,11 @@
               class="w-full p-2 bg-gray-700 rounded border border-gray-600 text-sm text-white resize-y"></textarea>
           </div>
         </div>
-
-        <!-- Extension region: the editor's field column above the description; modules
-             add fields here via registerControlButton('editor_fields', html) (the
-             tagging module's tag box). -->
-        <div data-ext-area="editor_fields" class="flex flex-col gap-2"></div>
-
-        <div>
-          <div class="flex justify-between items-center mb-1">
-            <label class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">{{ t('editor.description') }}</label>
-            <span data-ext-area="description_tools" class="flex items-center gap-1"></span>
-          </div>
-          <textarea id="meta_desc" oninput="triggerAutosave()" rows="4" data-annot-edit="annot.description"
-            class="w-full p-2 bg-gray-700 rounded border border-gray-600 text-sm text-white resize-y"></textarea>
-        </div>
-        <!-- Extension region under the description: the modules' fields of the file that read
-             after it (the taken date), registerControlButton('description_fields', ...). -->
-        <div data-ext-area="description_fields" class="flex flex-col gap-2"></div>
-
-      </div>
+      </div><!-- /#editor_tools -->
 
       <!-- AI Tools -->
       <div class="p-3 flex flex-col gap-2 border-t border-gray-700" data-feature="ai_tooling">
-        <div class="flex justify-between items-center">
-          <h3 class="font-bold text-indigo-400 text-sm">{{ t('editor.ai_tooling') }}</h3>
-          <div class="flex gap-2" data-ext-area="ai_tooling_links"></div>
-        </div>
+        <h3 class="font-bold text-indigo-400 text-sm">{{ t('editor.ai_tooling') }}</h3>
         <!-- AI picker: target (Description / Tags / Boxes / Segment / Flag /
              Body / OCR ...) -> the actions every module offers for it
              (host.register_ai_actions; the action dropdown only shows when
@@ -154,12 +170,6 @@
         <!-- Extension region: modules append control buttons here via
              registerControlButton('ai_tools', html). Not pose-specific. -->
         <div id="ext_ai_tools" data-ext-area="ai_tools" class="flex flex-col gap-2"></div>
-
-        <button onclick="reconcileLibrary(event)" id="btn_reconcile" data-feature="library.reconcile"
-          title="{{ t('editor.sync_title') }}"
-          class="w-full bg-gray-700 hover:bg-gray-600 py-1.5 rounded font-bold text-sm border border-sky-700 text-sky-300">🔄
-          {{ t('editor.sync') }}</button>
-        <p class="text-xs text-gray-400">{{ t('editor.status') }} <span id="status_text" class="text-amber-400">{{ t('editor.ready') }}</span></p>
       </div>
       </div><!-- /#controls_pane_main -->
 
@@ -172,6 +182,10 @@
       </div>
       {% endfor %}
 
-
       </div><!-- /#controls_tab_bodies -->
+
+      <!-- Footer, pinned to the bottom of the pane: the status line. -->
+      <div id="editor_footer" class="flex-shrink-0 px-3 py-1 border-t border-gray-700 bg-gray-800">
+        <p class="text-xs text-gray-400 truncate">{{ t('editor.status') }} <span id="status_text" class="text-amber-400">{{ t('editor.ready') }}</span></p>
+      </div>
     </div>

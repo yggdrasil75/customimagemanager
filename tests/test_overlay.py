@@ -107,6 +107,24 @@ def test_registry_combines_providers_in_z_order(tmp_path):
     assert ("secret.feat", "hidden", "overlay hidden") in h.feature_refs
 
 
+def test_drawn_layer_is_listed_only_while_it_draws(tmp_path):
+    """! A toggle="drawn" provider (the trainer's Validation) is offered a layer toggle only
+    for a file it draws over; an "always" one is listed either way."""
+    h, _app, _errors = _host(tmp_path)
+    h._current_module = "trainer"
+    h.register_overlay("val", lambda rel, c: [ov.rect([0, 0, .5, .5])] if rel == "covered.png" else [],
+                       label="Validation", toggle="drawn")
+    h._current_module = "boxes"
+    h.register_overlay("boxes", lambda rel, c: [], label="Boxes")
+    with pytest.raises(ValueError):
+        h.register_overlay("bad", lambda rel, c: [], toggle="sometimes")
+    names = lambda rel: [p["name"] for p in h.overlay(rel)["providers"]]
+    assert names("other.png") == ["boxes"]
+    assert names(None) == ["boxes"]
+    assert names("covered.png") == ["val", "boxes"]
+    assert [i["provider"] for i in h.overlay("covered.png")["items"]] == ["val"]
+
+
 def test_route_get_and_post(tmp_path):
     h, app, _errors = _host(tmp_path)
     (tmp_path / "a.png").write_bytes(b"x")

@@ -65,9 +65,14 @@ class ViewerPane:
                 # a layout's side panel beside the picture (the shared viewer's people / Meta)
                 dpg.add_child_window(tag="viewer_side", width=300, height=-64, show=False)
             with dpg.group(horizontal=True):
-                dpg.add_checkbox(label="Regions", tag="toggle_regions", default_value=True,
+                # the master switch: off hides everything drawn over the picture
+                dpg.add_checkbox(label="Overlays", tag="toggle_regions", default_value=True,
                                  callback=lambda: self.redraw())
-                a.label("toggle_regions", "viewer.regions", "Regions")
+                a.label("toggle_regions", "viewer.overlays", "Overlays")
+                with dpg.tooltip("toggle_regions"):
+                    dpg.add_text("Show or hide everything drawn over the picture", tag="toggle_regions_tip")
+                a.label("toggle_regions_tip", "viewer.overlays_title",
+                        "Show or hide everything drawn over the picture", attr="value")
                 # the core's toggle for every provider's "mask" items (the page's toggle_masks)
                 dpg.add_checkbox(label="Masks", tag="toggle_masks", default_value=True,
                                  callback=lambda: self.redraw())

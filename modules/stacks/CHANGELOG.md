@@ -10,3 +10,7 @@
 
 - Stack selected, Rescan, Open stack (only for a stacked file) and Split (only for an animated file) are declared buttons with messages; the desktop app gets a declared stack window.
 - stacks.js no longer draws those buttons.
+
+## 1.1.1
+
+- Split is in the editor's Edit tab (button area `edit_tools`) instead of under the picture; Open stack stays under the picture.

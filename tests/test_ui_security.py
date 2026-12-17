@@ -236,7 +236,7 @@ def _user(perms):
 def _export_buttons(ui):
     """! @brief The export module's buttons in a declaration (web) and as the desktop app picks them."""
     web = [b for b in ui["buttons"] if b.get("module_id") == "export"]
-    desk = [b for b in schema.buttons_for(ui, ("viewer_toggles", "gallery_bulk", "album_tools"))
+    desk = [b for b in schema.buttons_for(ui, ("editor_actions", "gallery_bulk", "album_tools"))
             if b.get("module_id") == "export"]
     return web, desk
 

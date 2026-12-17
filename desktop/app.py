@@ -1583,6 +1583,8 @@ class Desktop:
             self._info_page(page, body)
             return
         sink = self.user_pending if pid == "__user" else self.pending
+        if pid == "storage" and self.may("library.reconcile", "write"):
+            self._sync_section(body)
         for s in [s for s in page["sections"] if s.get("placement") == "top"]:
             self.render_section(s, body)
         for f in page["fields"]:
@@ -1596,6 +1598,57 @@ class Desktop:
         if not page["fields"] and not page["sections"] and not page.get("panels"):
             dpg.add_text("This page has nothing declared for other front ends yet; its controls live in "
                          "the web app (Server > Open the web app).", parent=body, wrap=640, color=MUTED)
+
+    def _sync_section(self, body):
+        """! @brief Settings > Storage: Sync with the files on disk (the page's #btn_reconcile):
+        quick, or full (every file re-read), followed to its end in the section's status."""
+        dpg.add_text(schema.t("storage.sync.title", "Library sync"), parent=body, color=WARN)
+        with dpg.group(horizontal=True, parent=body):
+            dpg.add_button(label=schema.t("editor.sync", "Sync"), tag="btn_reconcile", width=110,
+                           callback=lambda: self.sync_library("quick"))
+            dpg.add_button(label=schema.t("sync.mode.full", "full").capitalize(), tag="btn_reconcile_full",
+                           width=110, callback=lambda: self.sync_library("full"))
+            dpg.add_text("", tag="sync_status", color=MUTED)
+        self.button_theme("btn_reconcile", "sync")
+        # the page's hint without its "shift-click" (here the Full button runs that)
+        dpg.add_text(schema.t("editor.sync_title", "Sync with the files on disk.").split(". ")[0].rstrip(".") + ".",
+                     parent=body, wrap=640, color=MUTED)
+        dpg.add_separator(parent=body)
+
+    def sync_library(self, mode):
+        """! @brief Start a library sync (POST /api/sync) and follow /api/sync/status until it
+        ends; progress shows beside the button and in the status bar; the gallery reloads."""
+        c = self.client
+
+        def say(text):
+            if dpg.does_item_exist("sync_status"):
+                dpg.set_value("sync_status", text)
+            self.notify(text)
+
+        def work():
+            r = c.post("/api/sync", {"mode": mode})
+            if not r.get("success") and not (r.get("status") or {}).get("running"):
+                return {"error": r.get("error") or "failed"}
+            while True:
+                s = c.get("/api/sync/status")
+                if not s.get("running"):
+                    return s
+                self.ui(lambda s=s: say("{} {}{}...".format(
+                    schema.t("sync.mode." + str(s.get("mode")), str(s.get("mode"))), s.get("phase") or "",
+                    " {}/{}".format(s.get("done", 0), s.get("total")) if s.get("total") else "")))
+                time.sleep(1.5)
+
+        def done(s):
+            if s.get("error"):
+                say(schema.t("sync.failed", "Sync failed: {error}", error=s["error"]))
+                return
+            res = s.get("result") or {}
+            say(schema.t("sync.done", "Sync done", mode=schema.t("sync.mode." + str(s.get("mode")),
+                                                                    str(s.get("mode"))),
+                         purged=res.get("purged", 0), pushed=res.get("pushed", 0), indexed=res.get("indexed", 0)))
+            self.gallery.load()
+        say(schema.t("sync.mode." + mode, mode) + "...")
+        self.bg(work, done)
 
     def _info_page(self, page, body):
         """! @brief Settings > Info: search tokens and what modules report."""
