@@ -256,3 +256,81 @@ def test_old_routes_answer(client, host, png, ungated):
         assert prompts and {"id", "name", "prompt", "target"} <= set(prompts[0])
     j = post_json(client, "/api/bulk_llm", {"action_id": "no-such", "filenames": [rel]})
     assert j["success"] is False
+
+
+def _list_field(client):
+    f = next(x for x in client.get("/api/modules").get_json()["settings_fields"] if x["key"] == "actions_list")
+    return f, {r["id"]: r for r in f["value"]}
+
+
+def test_settings_list_has_every_action_a_star_each_and_the_tools_own_fields(client, host, action, ungated):
+    """! @brief Settings -> Actions is one list: the presets (editable), then every other
+    action (locked); the tool column's variants give each tool its own option and value."""
+    am._ensure()
+    aid = action("list_test", "Listed", file_fn=lambda *a: {})
+    host.set_config("actions_favorites", [{"action": aid}], save=False)
+    f, rows = _list_field(client)
+    keys = [c["key"] for c in f["columns"]]
+    assert keys == ["name", "kind", "star", "option", "value"]
+    cols = {c["key"]: c for c in f["columns"]}
+    assert cols["star"]["type"] == "star"
+    assert cols["option"]["detail"] and cols["option"]["by"] == "kind"
+    assert cols["option"]["variants"]["color"]["label"] == "Filter"
+    assert ["sepia", "Sepia"] in cols["option"]["variants"]["color"]["options"]
+    assert "posterize" not in cols["option"]["variants"]               # no option: not there
+    lv = cols["value"]["variants"]["posterize"]
+    assert lv["number"]["max"] == 64 and lv["default"] == 4
+    assert rows[aid]["locked"] and rows[aid]["star"] and rows[aid]["name"] == "Listed"
+    bw = next(p for p in am.presets() if p["name"] == "Black & white")
+    assert rows[bw["id"]]["kind"] == "color" and not rows[bw["id"]].get("locked")
+    assert not rows[bw["id"]]["star"]
+    order = [r.get("locked", False) for r in f["value"]]
+    assert order == sorted(order), "the presets first"
+
+
+def test_saving_the_list_splits_it_into_presets_and_favorites(client, host, action, ungated):
+    am._ensure()
+    keep = action("keep_me", "Keep", file_fn=lambda *a: {})
+    gone = action("star_me", "Star", file_fn=lambda *a: {})
+    host.set_config("actions_favorites", [{"action": keep}, {"action": "offmodule.thing"}], save=False)
+    before = am.presets()
+    f, rows = _list_field(client)
+    value = [dict(r) for r in f["value"]]
+    for r in value:
+        if r["id"] == keep:
+            r["star"] = False
+        if r["id"] == gone:
+            r["star"] = True
+    # a new preset, starred, and the first old one removed
+    value.insert(0, {"id": "9001", "name": "Posterize 6", "kind": "posterize", "option": "", "value": "6",
+                     "star": True})
+    first = before[0]["id"]
+    value = [r for r in value if r["id"] != first]
+    r = post_json(client, "/api/update_settings", {"actions_list": value})
+    assert r.get("success") and not r.get("errors"), r
+    pres = {p["id"]: p for p in am.presets()}
+    assert pres["9001"]["name"] == "Posterize 6" and pres["9001"]["value"] == "6"
+    assert first not in pres and len(pres) == len(before)
+    favs = am.admin_favorites()
+    assert keep not in favs
+    assert gone in favs and "preset.9001" in favs
+    assert "offmodule.thing" in favs, "a favorite not in the list (its module off) stays"
+    # the desktop's way (schema.coerce: text, stars true / false, the locked flag kept), and
+    # a preset of a tool whose module is off: not listed, kept
+    from desktop import schema
+    host.set_config("actions_presets", am.presets() + [{"id": "offp", "name": "Off", "kind": "nokind",
+                                                         "option": "", "value": ""}], save=False)
+    f, rows = _list_field(client)
+    assert "offp" not in rows
+    value = schema.coerce(schema.field_spec(f), f["value"])
+    for r in value:
+        if r["id"] == gone:
+            r["star"] = False
+    assert post_json(client, "/api/update_settings", {"actions_list": value}).get("success")
+    assert gone not in am.admin_favorites() and "preset.9001" in am.admin_favorites()
+    pres = {p["id"]: p for p in am.presets()}
+    assert "offp" in pres and pres["9001"]["kind"] == "posterize"
+    assert not any(p["kind"] == "module" for p in pres.values()), "module actions never become presets"
+    # put things back for the other tests
+    host.set_config("actions_presets", before, save=False)
+    host.set_config("actions_favorites", None, save=False)

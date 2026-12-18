@@ -206,5 +206,12 @@
   },
   "kinds": {
     "prompt": "Prompt (vision LLM)"
+  },
+  "kind_fields": {
+    "prompt": {
+      "option": "Where the answer goes",
+      "value": "Prompt",
+      "placeholder": "What to ask about the picture, e.g. Describe the lighting and the mood in two sentences."
+    }
   }
 }

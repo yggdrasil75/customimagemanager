@@ -265,51 +265,166 @@
    *  a x per row and "+ Add". Every edit hands the whole list to save().
    */
   function rowsEditor(f, save) {
+    // Columns (host.add_settings_field documents them): options (a dropdown), number, multiline,
+    // width (a share of the line or a CSS size), type "star", detail (in the row's panel,
+    // opened by the arrow), by + variants (the shape follows another column of the row).
+    // A row with locked: true shows text and only its stars change.
     const cols = f.columns || [{ key: "value", label: _t("settings.rows.value") }];
     const box = document.createElement("div");
     box.className = "settings-rows";
-    const grid = `grid-template-columns: repeat(${cols.length}, minmax(0, 1fr)) 28px`;
+    const onLine = cols.filter(c => !c.multiline && !c.detail);
+    const under = cols.filter(c => c.multiline && !c.detail);
+    const inPanel = cols.filter(c => c.detail);
+    const size = c => typeof c.width === "string" ? c.width : `minmax(0, ${Number(c.width) || 1}fr)`;
+    const grid = `grid-template-columns: ${onLine.map(size).join(" ")}${inPanel.length ? " 22px" : ""} 28px`;
     const rows = (Array.isArray(f.value) ? f.value : []).map(r => Object.assign({}, r));
-    // a row is kept once every column that isn't optional is filled in
-    const emit = () => save(f.key, rows.filter(r => cols.every(c => c.optional || String(r[c.key] ?? "").trim())));
+    rows.forEach(r => { if (r.id == null) r.id = String(Math.random()).slice(2, 10); });
+    const open = new Set();
+    // a column as it is for this row: its variant's shape, null when the row has none
+    const shape = (c, r) => {
+      if (!c.by) return c;
+      const v = (c.variants || {})[r[c.by]];
+      return v ? Object.assign({}, c, v) : null;
+    };
+    // a row is kept once every column it has that isn't optional is filled in
+    const emit = () => save(f.key, rows.filter(r => r.locked || cols.every(c => {
+      const s = shape(c, r);
+      return !s || s.optional || s.type === "star" || String(r[c.key] ?? "").trim();
+    })));
+    const optLabel = (s, v) => ((s.options || []).find(o => String(o[0]) === String(v)) || [])[1];
+
+    function control(c, r) {
+      const s = shape(c, r);
+      if (!s) return null;
+      if (s.type === "star") {
+        const b = document.createElement("button");
+        b.type = "button"; b.dataset.col = c.key;
+        b.className = "text-base leading-none justify-self-center " + (r[c.key] ? "text-amber-300" : "text-gray-500 hover:text-amber-200");
+        b.textContent = r[c.key] ? "★" : "☆";
+        b.title = s.title || s.label || ""; b.setAttribute("aria-pressed", r[c.key] ? "true" : "false");
+        // a reader of the tab sees the stars (the write gate would hide a button)
+        if (f.editable === false) { b.disabled = true; b.dataset.gateKeep = ""; }
+        b.addEventListener("click", () => {
+          r[c.key] = !r[c.key]; emit();
+          b.textContent = r[c.key] ? "★" : "☆"; b.setAttribute("aria-pressed", r[c.key] ? "true" : "false");
+          b.className = "text-base leading-none justify-self-center " + (r[c.key] ? "text-amber-300" : "text-gray-500 hover:text-amber-200");
+        });
+        return b;
+      }
+      if (r.locked) {
+        const t = document.createElement("span");
+        t.className = "text-xs text-gray-300 truncate px-1"; t.dataset.col = c.key;
+        t.textContent = r[c.key + "_text"] ?? optLabel(s, r[c.key]) ?? r[c.key] ?? "";
+        t.title = t.textContent;
+        return t;
+      }
+      const inp = document.createElement(s.options ? "select" : (s.multiline ? "textarea" : "input"));
+      inp.className = "bg-gray-900 text-white text-xs p-1 rounded border border-gray-600";
+      if (s.options) {
+        for (const [v, l] of s.options) {
+          const o = document.createElement("option"); o.value = v; o.textContent = l; inp.appendChild(o);
+        }
+        const known = s.options.some(o => String(o[0]) === String(r[c.key]));
+        if (!known) r[c.key] = s.default ?? (s.options.length ? s.options[0][0] : "");
+      } else {
+        inp.placeholder = s.placeholder || "";
+        if (s.number) {
+          inp.type = "number";
+          for (const k of ["min", "max", "step"]) if (s.number[k] != null) inp[k] = s.number[k];
+        }
+        if (s.multiline) { inp.rows = c.detail ? 5 : 3; inp.className += " w-full resize-y"; }
+        if ((r[c.key] == null || r[c.key] === "") && s.default != null && s.default !== "") r[c.key] = s.default;
+      }
+      inp.value = r[c.key] ?? "";
+      inp.dataset.col = c.key;
+      inp.setAttribute("aria-label", s.label || c.key);
+      inp.addEventListener(s.options ? "change" : "input", () => {
+        r[c.key] = inp.value;
+        // a column others take their shape from: their values start over, the panel shows them
+        const deps = cols.filter(d => d.by === c.key);
+        if (deps.length) {
+          deps.forEach(d => { r[d.key] = ""; });
+          if (deps.some(d => d.detail && shape(d, r))) open.add(r.id);
+          emit(); render(); return;
+        }
+        emit();
+      });
+      return inp;
+    }
+
     function render() {
       box.innerHTML = "";
       const head = document.createElement("div");
       head.className = "grid gap-2 text-[10px] text-gray-500 mb-1 px-1"; head.style.cssText = grid;
-      head.innerHTML = cols.map(c => `<span>${escHtml(c.label || c.key)}</span>`).join("") + "<span></span>";
+      head.innerHTML = onLine.map(c => `<span${c.type === "star" ? ' class="text-center"' : ""}>${escHtml(c.label || c.key)}</span>`).join("") +
+        (inPanel.length ? "<span></span>" : "") + "<span></span>";
       box.appendChild(head);
       rows.forEach((r, i) => {
         const row = document.createElement("div");
         row.className = "grid gap-2 items-center mb-1.5 settings-row"; row.style.cssText = grid;
-        for (const c of cols) {
-          // a column with options is a dropdown ([[value, label]]), the others text
-          const inp = document.createElement(c.options ? "select" : "input");
-          inp.className = "bg-gray-900 text-white text-xs p-1 rounded border border-gray-600";
-          if (c.options) {
-            for (const [v, l] of c.options) {
-              const o = document.createElement("option"); o.value = v; o.textContent = l; inp.appendChild(o);
-            }
-            if (r[c.key] == null || r[c.key] === "") r[c.key] = c.options.length ? c.options[0][0] : "";
-          } else inp.placeholder = c.placeholder || "";
-          inp.value = r[c.key] ?? "";
-          inp.dataset.col = c.key;
-          inp.addEventListener(c.options ? "change" : "input", () => { r[c.key] = inp.value; emit(); });
-          row.appendChild(inp);
+        row.dataset.rowId = r.id;
+        if (r.locked) row.dataset.locked = "1";
+        for (const c of onLine) row.appendChild(control(c, r) || document.createElement("span"));
+        const panelCols = r.locked ? [] : inPanel.filter(c => shape(c, r));
+        if (inPanel.length) {
+          if (panelCols.length) {
+            const arrow = document.createElement("button");
+            arrow.type = "button"; arrow.dataset.rowDetails = ""; arrow.dataset.gateKeep = "";
+            const isOpen = open.has(r.id);
+            arrow.textContent = isOpen ? "▾" : "▸";
+            arrow.title = _t(isOpen ? "settings.rows.less" : "settings.rows.more");
+            arrow.setAttribute("aria-expanded", isOpen ? "true" : "false");
+            arrow.className = "text-gray-400 hover:text-white text-xs";
+            arrow.addEventListener("click", () => { open.has(r.id) ? open.delete(r.id) : open.add(r.id); render(); });
+            row.appendChild(arrow);
+          } else row.appendChild(document.createElement("span"));
         }
-        const del = document.createElement("button");
-        del.type = "button"; del.textContent = "✕"; del.title = _t("common.remove");
-        del.className = "text-red-500 hover:text-red-400 text-xs";
-        del.addEventListener("click", () => { rows.splice(i, 1); emit(); render(); });
-        row.appendChild(del);
+        if (r.locked) row.appendChild(document.createElement("span"));
+        else {
+          const del = document.createElement("button");
+          del.type = "button"; del.textContent = "✕"; del.title = _t("common.remove");
+          del.className = "text-red-500 hover:text-red-400 text-xs";
+          del.addEventListener("click", () => { rows.splice(i, 1); open.delete(r.id); emit(); render(); });
+          row.appendChild(del);
+        }
+        // multiline columns not in the panel: full width under the line
+        for (const c of under) {
+          const t = control(c, r);
+          if (!t) continue;
+          t.style.gridColumn = "1 / -1";
+          if (!t.placeholder) t.placeholder = c.label || c.key;
+          row.appendChild(t);
+        }
+        if (panelCols.length && open.has(r.id)) {
+          const panel = document.createElement("div");
+          panel.dataset.rowPanel = "";
+          panel.className = "flex flex-col gap-2 bg-gray-800/70 border border-gray-700 rounded p-2 mb-1";
+          panel.style.gridColumn = "1 / -1";
+          for (const c of panelCols) {
+            const s = shape(c, r);
+            const lab = document.createElement("label");
+            lab.className = "flex flex-col gap-1 text-[11px] text-gray-400";
+            lab.appendChild(document.createTextNode(s.label || c.key));
+            lab.appendChild(control(c, r));
+            panel.appendChild(lab);
+          }
+          row.appendChild(panel);
+        }
+        if (under.length) row.classList.add("pb-1.5", "border-b", "border-gray-700/60");
         box.appendChild(row);
       });
       const add = document.createElement("button");
       add.type = "button"; add.textContent = "+ " + _t("common.add");
       add.className = "text-xs bg-indigo-600 hover:bg-indigo-500 px-2 py-0.5 rounded font-bold mt-1";
       add.addEventListener("click", () => {
-        const r = { id: String(Date.now()) }; cols.forEach(c => { r[c.key] = ""; });
-        rows.push(r); render();
-        const ins = box.querySelectorAll(".settings-row input"); if (ins.length) ins[ins.length - cols.length].focus();
+        const r = { id: String(Date.now()) }; cols.forEach(c => { r[c.key] = c.type === "star" ? false : ""; });
+        // a new row goes first when locked rows follow (the editable ones stay together)
+        const at = rows.findIndex(x => x.locked);
+        if (at < 0) rows.push(r); else rows.splice(at, 0, r);
+        if (inPanel.length) open.add(r.id);
+        render();
+        const el = box.querySelector(`.settings-row[data-row-id="${r.id}"]`);
+        const first = el && el.querySelector("input, textarea, select"); if (first) first.focus();
       });
       box.appendChild(add);
       // Re-gate: a read-only pane must not get live inputs from a re-render.

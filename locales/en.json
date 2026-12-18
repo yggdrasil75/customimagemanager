@@ -72,7 +72,9 @@
       "books": "Books"
     },
     "rows": {
-      "value": "Value"
+      "value": "Value",
+      "more": "Show this row's settings",
+      "less": "Hide this row's settings"
     },
     "invalid_json": "Not valid JSON: {error}"
   },

@@ -267,12 +267,17 @@ class Writer:
 
 ## @brief The kinds this module registers: kind -> (op, group, options, value spec).
 KINDS = {
-    "posterize": (posterize, None, {"kind": "number", "default": 4, "min": 2, "max": 64}),
-    "color": (color_filter, COLOR_OPTIONS, {"kind": "number", "default": 100, "min": 0, "max": 100}),
-    "adjust": (adjust, ADJUST_OPTIONS, {"kind": "number", "default": 20, "min": -100, "max": 100}),
-    "blur": (blur, BLUR_OPTIONS, {"kind": "number", "default": 2, "min": 0.5, "max": 50}),
-    "sharpen": (sharpen, None, {"kind": "number", "default": 120, "min": 10, "max": 500}),
-    "auto": (auto, AUTO_OPTIONS, None),
+    "posterize": (posterize, None, None,
+                  {"label": "Levels per channel", "kind": "number", "default": 4, "min": 2, "max": 64, "step": 1}),
+    "color": (color_filter, COLOR_OPTIONS, "Filter",
+              {"label": "Strength (%)", "kind": "number", "default": 100, "min": 0, "max": 100, "step": 5}),
+    "adjust": (adjust, ADJUST_OPTIONS, "What to change",
+               {"label": "Amount (-100 to 100)", "kind": "number", "default": 20, "min": -100, "max": 100, "step": 5}),
+    "blur": (blur, BLUR_OPTIONS, "Type",
+             {"label": "Radius (px)", "kind": "number", "default": 2, "min": 0.5, "max": 50, "step": 0.5}),
+    "sharpen": (sharpen, None, None,
+                {"label": "Amount (%)", "kind": "number", "default": 120, "min": 10, "max": 500, "step": 10}),
+    "auto": (auto, AUTO_OPTIONS, "Method", None),
 }
 
 ## @brief Presets offered once: (kind, id, name, option, value).

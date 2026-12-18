@@ -1182,3 +1182,65 @@ def test_window_actions_bars_run_and_star(window, upload, app):
     assert d.actions.data.get("own")
     d.actions.reset()                                   # back to the admin's list
     assert _until(d, lambda: d.actions.data.get("own") is False, 30)
+
+
+def test_window_rows_editor_stars_panels_and_locked_rows(window):
+    """The rows editor of a settings page: a star per row, an arrow opening the row's panel
+    whose fields follow the row's tool (a prompt box, a number), locked rows as text whose
+    star alone changes, and what it hands the save (stars true / false, locked kept)."""
+    d = window
+    cols = [{"key": "name", "label": "Name", "width": 2},
+            {"key": "kind", "label": "Tool", "options": [["prompt", "Prompt"], ["posterize", "Posterize"]]},
+            {"key": "star", "label": "*", "type": "star", "width": "40px", "optional": True},
+            {"key": "option", "label": "Option", "detail": True, "by": "kind", "optional": True, "variants": {
+                "prompt": {"label": "Where the answer goes", "options": [["description", "Description"], ["tags", "Tags"]]}}},
+            {"key": "value", "label": "Value", "detail": True, "by": "kind", "optional": True, "variants": {
+                "prompt": {"label": "Prompt", "multiline": True},
+                "posterize": {"label": "Levels", "number": {"min": 2, "max": 64, "step": 1}, "default": 4}}}]
+    spec = {"key": "actions_list", "columns": cols, "value": [
+        {"id": "p1", "name": "Light", "kind": "prompt", "option": "tags", "value": "Describe it", "star": False},
+        {"id": "pose.pose", "name": "Pose", "kind": "module", "kind_text": "Pose", "star": True, "locked": True}]}
+    sink = {}
+    with dpg.window(label="rows test"):
+        holder = dpg.add_group()
+    d.rows_editor(spec, holder, sink)
+
+    def items(kind=None):
+        out = []
+        def walk(t):
+            for i in dpg.get_item_children(t, 1) or []:
+                if kind is None or dpg.get_item_type(i).endswith(kind):
+                    out.append(i)
+                walk(i)
+        walk(holder)
+        return out
+    buttons = lambda: {dpg.get_item_label(i): i for i in items("mvButton")}
+    # a locked row: text, its star, no remove and no arrow
+    texts = [dpg.get_value(i) for i in items("mvText")]
+    assert "Pose" in texts
+    labels = [dpg.get_item_label(i) for i in items("mvButton")]
+    assert labels.count("x") == 1 and labels.count(">") == 1          # the preset's only
+    assert labels.count("[*]") == 1 and labels.count("[ ]") == 1
+    assert not any(dpg.get_item_type(i).endswith("mvInputText") and dpg.get_value(i) == "Describe it" for i in items())
+    # the arrow: the panel with the prompt's own fields
+    arrow = buttons()[">"]
+    dpg.get_item_callback(arrow)(arrow, None)
+    ins = [i for i in items("mvInputText") if dpg.get_value(i) == "Describe it"]
+    assert ins and dpg.get_item_configuration(ins[0])["multiline"], "the prompt is a big box"
+    assert "Where the answer goes" in [dpg.get_value(i) for i in items("mvText")]
+    # another tool: a number with its default, no option
+    kind = next(i for i in items("mvCombo") if dpg.get_value(i) == "Prompt")
+    dpg.get_item_callback(kind)(kind, "Posterize")
+    assert sink["actions_list"][0]["kind"] == "posterize" and sink["actions_list"][0]["option"] == ""
+    nums = items("mvInputDouble")
+    assert nums and dpg.get_value(nums[0]) == 4.0
+    assert "Levels" in [dpg.get_value(i) for i in items("mvText")]
+    # stars: the locked row's off, the preset's on
+    stars = lambda: [i for i in items("mvButton") if dpg.get_item_label(i) in ("[*]", "[ ]")]
+    for row in (1, 0):                                   # Pose's, then the preset's (rows in order)
+        dpg.get_item_callback(stars()[row])()
+    out = {r["id"]: r for r in sink["actions_list"]}
+    assert out["pose.pose"]["star"] is False and out["pose.pose"]["locked"] is True
+    assert out["p1"]["star"] is True
+    sent = schema.coerce(schema.field_spec(dict(spec, kind="rows")), sink["actions_list"])
+    assert {r["id"]: (r["star"], bool(r.get("locked"))) for r in sent} == {"p1": (True, False), "pose.pose": (False, True)}

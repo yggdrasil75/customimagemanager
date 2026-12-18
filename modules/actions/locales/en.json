@@ -7,13 +7,9 @@
     "actions": "Actions"
   },
   "fields": {
-    "actions_presets": {
-      "label": "Presets",
-      "help": "A named setting of a tool, run like any action: a prompt and where its answer goes (needs the vision LLM module), or an image tool (Posterize: Value = levels; Color filter: Option = the filter, Value = strength 0-100; Adjust: Value -100..100; Blur: Value = radius; Sharpen: Value = amount %)."
-    },
-    "actions_favorites": {
-      "label": "Favorites everyone starts with",
-      "help": "Shown as one-click buttons in the editor's Edit tab and the bulk bar. A user who stars or unstars an action keeps their own list."
+    "actions_list": {
+      "label": "Actions",
+      "help": "Every action. The star: a favorite everyone starts with (a one-click button in the Edit tab and the bulk bar; a user who stars their own keeps their list). Add a preset to make a named setting of a tool: a prompt (needs the vision LLM module) or an image tool; the arrow opens what that tool takes. Actions from modules can only be starred."
     },
     "actions_tool_output": {
       "label": "Image tool results",
@@ -34,7 +30,8 @@
     "kind": "Tool",
     "option": "Option",
     "value": "Value",
-    "action": "Action"
+    "action": "Action",
+    "star": "★"
   },
   "groups": {
     "describe": "Description",
@@ -83,5 +80,28 @@
     "none": "Nothing to run here.",
     "reset": "Use the default favorites",
     "reset_title": "Forget your own stars and use the favorites your admin picked"
+  },
+  "kind_fields": {
+    "posterize": {
+      "value": "Levels per channel"
+    },
+    "color": {
+      "option": "Filter",
+      "value": "Strength (%)"
+    },
+    "adjust": {
+      "option": "What to change",
+      "value": "Amount (-100 to 100)"
+    },
+    "blur": {
+      "option": "Type",
+      "value": "Radius (px)"
+    },
+    "sharpen": {
+      "value": "Amount (%)"
+    },
+    "auto": {
+      "option": "Method"
+    }
   }
 }

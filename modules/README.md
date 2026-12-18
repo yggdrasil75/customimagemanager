@@ -195,7 +195,7 @@ touching `media_types.py`.
 | `host.register_search_provider(fn, feature=)` / `register_search_type(prefix, handler, help=, feature=)` | add results / token handlers to gallery search (a requester without read on a token's `feature` has it go to the handler registered for the prefix before, else match nothing, and does not see its help) (`fn(text, folder, filters)` -> entries, on every listing including an empty search; a user without read on `feature` gets none, and every entry whose path (`rel_path` / `filename` / `folder`, and `cover`) the access policies hide is dropped by the core; the core interleaves them with the files in the listing's order: by `rel_path` / `filename` / `folder`, or for a `sort:` key by `entry["sort"][key]`, a missing value sorting like a file without one) (`help` shows in Settings -> Info); a token may quote a value with spaces (`location:"north carolina"`), the handler gets it quotes and all |
 | `host.register_pipeline_stage(name, fn, label=)` | an AI-pipeline node type |
 | `host.register_action(uid, label, group=, file_fn= \| run= / bulk= \| web_call=, feature=, requires=, favorite=)` | an action run on the open file or a selection, offered by the actions module (see "Actions") |
-| `host.register_action_kind(kind, label, group=, file_fn=, options=, value=, requires=, defaults=)` | a kind of preset users make in Settings -> Actions (a prompt, posterize with N levels) |
+| `host.register_action_kind(kind, label, group=, file_fn=, options=, option_label=, value=, requires=, defaults=)` | a kind of preset users make in Settings -> Actions (a prompt, posterize with N levels) |
 | `host.register_action_target(name, fn)` | a target of the vision LLM's prompt kind (`fn(fp, bgr, meta, action)`) |
 | `host.register_gallery_filter(clause)` | hide container members (comic pages) from the flat gallery |
 | `host.register_library_section(id, label=, kinds=, per_user=True)` | own a top-level library folder with a fixed meaning (music, movies, tv); see "Library sections" |
@@ -899,6 +899,51 @@ filled from that key's `[{"value", "label"}]` and posts its value as `option`.
 `barcodes`, `export`, `segmentation`, `ftp`, `kobold`, the metadata editors' tabs
 and the three library importers are written this way. The descriptors are inlined in the
 page (`window.CIM_MODULE_UI`, also `/api/module_ui`); only enabled modules' are.
+
+## Actions
+
+Anything a user runs on the open file or on a selection - an AI tool (describe, detect,
+segment, OCR, pose), a vision-LLM prompt, an image tool (posterize, a color filter) -
+is an **action**: declare it with `host.register_action` and the actions module offers it
+everywhere (the Edit tab's picker and starred buttons, the bulk bar, the comic reader, the
+desktop app), runs it through one route (`/api/actions/run`) and writes a selection's
+results. Don't add an `ai_tools` / `gallery_bulk` button for it.
+
+```python
+# one function per file: on the open file its result goes to the editor (regions,
+# description, tags as suggestions, flag, note); on a selection the actions module writes
+# each file's result in a background job
+host.register_action("read", "Read text", group="ocr", feature="ai.ocr",
+                     file_fn=lambda fp, bgr, meta, params: {"description": read(bgr)})
+# or your own handlers (they get the body: {filename} / {filenames}; the request's JSON
+# is the same, so a route function works as is), a reply as add_button's
+host.register_action("pose", "Pose", group="pose", feature="ai.pose",
+                     run=lambda body: api_pose(), bulk=lambda body: bulk_pose(),
+                     on_done="refile", bulk_on_done="reload", favorite=True)
+# or a dialog of your own (web_call / bulk_web_call, desktop=<dialog panel id>)
+host.register_action("upscale", "Upscale", group="image", web_call="CIMUpscale.open()",
+                     bulk_web_call="CIMUpscale.open('selection')", desktop="upscale_dialog")
+# presets: users make named settings of a kind in Settings -> Actions; the arrow on a
+# preset's line opens what the kind takes (its option, its value: a number, a line, or a
+# "textarea" for a prompt)
+host.register_action_kind("posterize", "Posterize", group="image", file_fn=posterize_fn,
+                          value={"label": "Levels", "kind": "number", "default": 4, "min": 2, "max": 64},
+                          defaults=[{"id": "p4", "name": "Posterize (4 levels)", "value": 4}])
+host.register_action_kind("tint", "Tint", group="image", file_fn=tint_fn,
+                          options=[["red", "Red"], ["blue", "Blue"]], option_label="Color")
+```
+
+- `group` is the picker's first list (`describe`, `tags`, `boxes`, `segment`, `ocr`,
+  `pose`, `flag`, `body`, `quality`, `analysis`, `image`, or your own; labels:
+  `actions.groups.<group>`). Labels translate as `<module>.actions.<uid>`.
+- `requires=("llm",)`: offered only while those services are there. Only an action that
+  needs the vision LLM names it; every other action runs without it.
+- `favorite=True`: starred for everyone until the admin changes the list (Settings ->
+  Actions); each user may star their own (the per-user setting `actions_favorites`).
+- A result that the action stored itself says `"written": True`, so a selection's run
+  does not store it again.
+- The older `host.register_ai_actions(source, list_fn, run_fn)` still works (offered as
+  actions); new code uses `register_action`.
 
 ## API documentation
 

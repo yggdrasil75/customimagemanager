@@ -150,6 +150,11 @@
 - Sync moved to Settings > Storage (Library sync), with its progress beside the button.
 - The Trainer button left the AI tooling (the Trainer tab is still under More).
 - The desktop app follows the same layout.
+- **Actions**: every AI tool and preset runs from one place. The Edit tab's Actions section, the bulk bar and the comic reader show your starred actions as buttons and a picker for the rest (pick what it is about, then the action, then Run; the star adds it to your buttons). Pose, upscale, OCR, segment, barcodes, smart tag and quality rating are actions instead of loose buttons.
+- Actions no longer need the vision LLM; only prompt presets and Smart tag do.
+- Image tools as actions: posterize, color filters, adjust, blur, sharpen and auto contrast presets (Settings > Actions), saved as a new version or a copy. Rotate and the other quick tools stay single buttons.
+- Favorites: the admin stars the actions everyone starts with, and each user can star their own.
+- Settings > Actions is one list of every action with a star beside each. A preset's arrow opens just what its tool takes: a filter and its strength, the levels, or a prompt in a large box.
 
 ### New modules
 
@@ -203,3 +208,15 @@
   `viewer_toggles` is for display controls only. `ai_tooling_links` is gone.
 - `host.register_overlay(..., toggle="drawn")`: the layer is offered a toggle only while
   it draws over the file.
+- `host.register_action(...)` / `host.register_action_kind(...)`: offer an action (or a
+  kind of preset) through the actions module instead of an `ai_tools` / `gallery_bulk`
+  button (see modules/README.md, "Actions"). `register_ai_actions` still works.
+- `host.add_button(..., body={...})`: fixed fields sent with the button's request.
+- Settings "rows" columns can take `width`, `multiline`, `number`, `type: "star"`, `detail`
+  (in the row's panel, opened by an arrow) and `by` + `variants` (a column shaped by
+  another column of the row); rows can be `locked`. `add_settings_field(value=fn)` for a
+  field put together from several settings. `register_action_kind(option_label=,
+  value={"kind": "textarea"})`.
+- The vision LLM's action routes moved to the actions module (old URLs still answer).
+- The revisions service's `new_version(rel, src, comment)`; metadata `copy_embedded(...,
+  orientation=)`.

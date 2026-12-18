@@ -242,6 +242,94 @@ def user_favorites():
     return _ids(v) if isinstance(v, list) else admin_favorites()
 
 
+# -- Settings -> Actions: one list (every action, a star each; presets editable) ------
+def _kind_text(k, field, default):
+    spec = HOST.action_kinds.get(k) or {}
+    return HOST.core.t(f"{spec.get('module_id') or 'actions'}.kind_fields.{_kid(k)}.{field}", default)
+
+
+def list_columns():
+    """! @brief The list's columns: name, tool, star on the line; the tool's own option and
+    value in the row's panel (the variants follow the row's tool)."""
+    opt_v, val_v = {}, {}
+    for k, spec in sorted(HOST.action_kinds.items()):
+        opts = spec.get("options")
+        try:
+            opts = opts() if callable(opts) else (opts or [])
+        except Exception:
+            opts = []
+        opts = [[o[0], o[1]] if isinstance(o, (list, tuple)) else [o.get("value"), o.get("label")] for o in opts]
+        if opts:
+            opt_v[k] = {"label": _kind_text(k, "option", spec.get("option_label") or tr("col.option")),
+                        "options": opts, "default": opts[0][0]}
+        v = spec.get("value")
+        if v:
+            shape = {"label": _kind_text(k, "value", v.get("label") or tr("col.value")),
+                     "default": "" if v.get("default") is None else v.get("default")}
+            if v.get("kind") == "number":
+                shape["number"] = {x: v[x] for x in ("min", "max", "step") if v.get(x) is not None}
+            elif v.get("kind") == "textarea":
+                shape["multiline"] = True
+                shape["placeholder"] = _kind_text(k, "placeholder", "")
+            val_v[k] = shape
+    kinds = [[k, HOST.core.t(f"{spec['module_id'] or 'actions'}.kinds.{_kid(k)}", spec["label"])]
+             for k, spec in sorted(HOST.action_kinds.items())]
+    return [{"key": "name", "label": tr("col.name"), "width": 2},
+            {"key": "kind", "label": tr("col.kind"), "options": kinds, "width": 1.4},
+            {"key": "star", "label": tr("col.star"), "type": "star", "width": "40px", "optional": True},
+            {"key": "option", "label": tr("col.option"), "detail": True, "by": "kind", "variants": opt_v,
+             "optional": True},
+            {"key": "value", "label": tr("col.value"), "detail": True, "by": "kind", "variants": val_v,
+             "optional": True}]
+
+
+def list_rows():
+    """! @brief The list: the presets (editable), then every other action (locked: only its
+    star changes), a star on those everyone starts with."""
+    favs = set(admin_favorites())
+    rows = [{"id": p["id"], "name": p["name"], "kind": p["kind"], "option": p.get("option", ""),
+             "value": p.get("value", ""), "star": f"preset.{p['id']}" in favs}
+            for p in presets() if p.get("kind") in HOST.action_kinds]    # its tool's module on
+    others = sorted((a for a in all_actions("read") if not a["id"].startswith("preset.")),
+                    key=lambda a: (a["group"], a["label"].lower()))
+    rows += [{"id": a["id"], "name": a["label"], "kind": "module", "kind_text": _group_label(a["group"]),
+              "star": a["id"] in favs, "locked": True} for a in others]
+    return rows
+
+
+def save_list(v):
+    """! @brief The edited list taken apart: its presets, and the favorites everyone starts
+    with (kept in their order; one not in the list, its module off, stays)."""
+    if not isinstance(v, list):
+        raise ValueError("a list of actions")
+    old = admin_favorites()
+    shown, starred, mine = set(), [], []
+    for r in v:
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "").strip()
+        # a preset is of a registered tool; any other row is an action of a module
+        locked = bool(r.get("locked")) or str(r.get("kind") or "") not in HOST.action_kinds
+        if locked and not rid:
+            continue
+        r = dict(r, locked=locked)
+        aid = rid if locked else f"preset.{rid}"
+        shown.add(aid)
+        if not r.get("locked"):
+            mine.append(r)
+        if r.get("star") in (True, 1, "1", "true", "True") and rid:
+            starred.append(aid)
+    # a preset that was there before but is gone now is not starred any more
+    shown |= {f"preset.{p['id']}" for p in presets()}
+    favs = [i for i in old if i in starred or i not in shown]
+    favs += [i for i in starred if i not in favs]
+    # presets of a tool whose module is off are not in the list: kept as they are
+    off = [p for p in presets() if p.get("kind") not in HOST.action_kinds]
+    HOST.set_config("actions_presets", _clean_presets(mine) + off, save=False)
+    HOST.set_config("actions_favorites", [{"action": i} for i in favs], save=False)
+    return []
+
+
 # -- what the front ends get ---------------------------------------------------------
 def button(a, scope):
     """! @brief An action as a declared button's spec (add_button's fields) for the open
@@ -482,43 +570,15 @@ def register(host):
     host.add_config_key("oai_actions", default=None, save=False)
     host.add_config_key("oai_actions_offered", default=None, save=False)
 
-    def kind_options():
-        return [[k, host.core.t(f"{spec['module_id'] or 'actions'}.kinds.{_kid(k)}", spec["label"])]
-                for k, spec in sorted(host.action_kinds.items())]
-
-    def all_options():
-        out, seen = [["", "-"]], {""}
-        for k, spec in sorted(host.action_kinds.items()):
-            opts = spec.get("options")
-            opts = opts() if callable(opts) else (opts or [])
-            for o in opts:
-                v, lab = (o[0], o[1]) if isinstance(o, (list, tuple)) else (o.get("value"), o.get("label"))
-                if v not in seen:
-                    seen.add(v)
-                    out.append([v, f"{host.core.t(f'actions.kinds.{_kid(k)}', spec['label'])}: {lab}"])
-        return out
-
-    def action_options():
-        return [[a["id"], f"{_group_label(a['group'])}: {a['label']}"] for a in
-                sorted(all_actions("read"), key=lambda a: (a["group"], a["label"].lower()))]
-
-    host.add_settings_field(key="actions_presets", label="Presets", kind="rows", pane="actions",
-                            help="A named setting of a tool, run like any action: a prompt and where "
-                                 "its answer goes (needs the vision LLM module), or an image tool "
-                                 "(posterize: Value = levels; Color filter: Option = the filter, Value "
-                                 "= strength 0-100; Adjust: Value -100..100; Blur: Value = radius; "
-                                 "Sharpen: Value = amount %).",
-                            columns=lambda: [{"key": "name", "label": tr("col.name")},
-                                             {"key": "kind", "label": tr("col.kind"), "options": kind_options()},
-                                             {"key": "option", "label": tr("col.option"), "options": all_options(),
-                                              "optional": True},
-                                             {"key": "value", "label": tr("col.value"), "optional": True}])
-    host.add_settings_field(key="actions_favorites", label="Favorites everyone starts with", kind="rows",
-                            pane="actions",
-                            help="Shown as one-click buttons in the editor's Edit tab and the bulk bar. "
-                                 "A user who stars or unstars an action keeps their own list.",
-                            columns=lambda: [{"key": "action", "label": tr("col.action"),
-                                              "options": action_options()}])
+    # Settings -> Actions: one list, the presets and the favorites taken apart on save
+    host.add_config_key("actions_list", default=[], save=False, validate=save_list, tab="actions")
+    host.add_settings_field(key="actions_list", label="Actions", kind="rows", pane="actions",
+                            help="Every action. The star: a favorite everyone starts with (a one-click "
+                                 "button in the Edit tab and the bulk bar; a user who stars their own "
+                                 "keeps their list). Add a preset to make a named setting of a tool: a "
+                                 "prompt (needs the vision LLM module) or an image tool; the arrow "
+                                 "opens what that tool takes. Actions from modules can only be starred.",
+                            columns=list_columns, value=list_rows)
     host.add_settings_field(key="actions_tool_output", label="Image tool results", kind="select",
                             pane="actions",
                             options=[{"value": "version", "label": "A new version of the file (Versions tab)"},
@@ -536,12 +596,13 @@ def register(host):
 
     # the image tools: preset kinds
     writer = tools.Writer(host, tr)
-    for kind, (op, opts, value) in tools.KINDS.items():
+    for kind, (op, opts, opt_label, value) in tools.KINDS.items():
         defaults = [{"id": i, "name": n, "option": o, "value": v} for k, i, n, o, v in tools.DEFAULTS if k == kind]
         host.register_action_kind(kind, {"posterize": "Posterize", "color": "Color filter", "adjust": "Adjust",
                                          "blur": "Blur", "sharpen": "Sharpen", "auto": "Auto fix"}[kind],
                                   group="image", file_fn=_tool_fn(op, writer, lambda p: p.get("name") or kind),
-                                  options=opts, value=value, feature=TOOLS_FEATURE, on_done="refile",
+                                  options=opts, option_label=opt_label, value=value,
+                                  feature=TOOLS_FEATURE, on_done="refile",
                                   defaults=defaults)
 
     # -- routes ------------------------------------------------------------------

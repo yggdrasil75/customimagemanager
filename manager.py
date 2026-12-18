@@ -4062,6 +4062,16 @@ def api_modules():
                "editor": s["editor"]}
               for name, s in getattr(module_host, "pipeline_stages", {}).items()
               if module_registry.is_enabled(s["module_id"])]
+    def _field_value(f):
+        # a field put together from several keys has its own reader
+        if callable(f.get("value")):
+            try:
+                return f["value"]()
+            except Exception as e:
+                access_logger.error(f"settings field {f['key']}: {e}")
+                return None
+        return state.get(f["key"])
+
     # option callables resolved now
     fields = []
     for f in getattr(module_host, "settings_fields", []):
@@ -4080,7 +4090,7 @@ def api_modules():
                        "help": f["help"], "admin_only": f["admin_only"],
                        "section": f.get("section"),
                        "columns": f["columns"]() if callable(f.get("columns")) else f.get("columns"),
-                       "module_id": f["module_id"], "value": state.get(f["key"]),
+                       "module_id": f["module_id"], "value": _field_value(f),
                        # a reader of the tab sees the value, a front end draws it disabled
                        # (the save of it is refused anyway: _settings_denied on update)
                        "editable": not _settings_denied([f["key"]], "write")},

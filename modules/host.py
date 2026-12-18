@@ -278,7 +278,7 @@ class Host:
 
     def add_settings_field(self, *, key, label, kind="text", pane="general",
                            tab=None, options=None, help=None, admin_only=False,
-                           section=None, columns=None):
+                           section=None, columns=None, value=None):
         """! @brief Add a settings field bound to a config key.
         @param kind     text | number | toggle | select | rows | textarea | json (a structured
                         value edited as JSON text: the pipeline tree) | date | time | datetime
@@ -288,16 +288,31 @@ class Host:
         @param tab      settings tab; defaults to the module's own tab, else General.
         @param options  select choices [{value, label}] or a callable returning them.
         @param section  a named spot inside the pane (General: "defaults", "system").
-        @param columns  for "rows": [{key, label, placeholder?, optional?, options?}] (options
-                        [[value, label]]: that column is a dropdown), or a callable
-                        returning them (labels in the requester's language).
+        @param columns  for "rows": [{key, label, placeholder?, optional?, options?, width?,
+                        multiline?, number?, type?, detail?, by?, variants?}], or a callable
+                        returning them (labels in the requester's language):
+                        - options [[value, label]]: a dropdown; number {min, max, step}: a
+                          number box; multiline: a text box (a prompt).
+                        - width: its share of the line (default 1), or a CSS size ("32px").
+                        - type "star": a star toggle (true / false).
+                        - multiline (not detail): full width under the row's line.
+                        - detail: in the row's panel, opened with the arrow on its line.
+                        - by + variants {<value>: {label?, options?, number?, multiline?,
+                          placeholder?, default?}}: the column takes the shape of the
+                          variant named by the row's `by` column (a tool's own option and
+                          value); no variant: the column is not there for that row.
+                        A row with "locked": true shows its cells as text (`<key>_text` if
+                        given) and can't be removed; only its star columns change.
+        @param value    fn() -> the field's value, for a field that is not one config key
+                        as stored (a list put together from several; the key's validator
+                        takes the edited value apart again).
         Saving needs write on the tab's permission.
         """
         self.settings_fields.append({
             "key": key, "label": label, "kind": kind, "pane": pane,
             "tab": tab, "options": options, "help": help,
             "admin_only": bool(admin_only), "section": section, "columns": columns,
-            "module_id": self._current_module})
+            "value": value, "module_id": self._current_module})
 
     def add_user_setting(self, key, *, label, kind="text", default=None, validate=None,
                          options=None, columns=None, feature=None, help=None, order=100,
@@ -1598,7 +1613,7 @@ class Host:
         return aid
 
     def register_action_kind(self, kind, label, *, group, file_fn, options=None, value=None,
-                             feature=None, level="write", requires=(), on_done="apply",
+                             option_label=None, feature=None, level="write", requires=(), on_done="apply",
                              bulk_on_done="reload", defaults=()):
         """! @brief A kind of preset: users make named presets of it in Settings -> Actions
         (a prompt and where its answer goes; posterize with 4 levels; a sepia filter) and
@@ -1608,8 +1623,10 @@ class Host:
                          {"option", "value", "name"} from the preset.
         @param options   [[value, label]] the preset's `option` picks from (a prompt's
                          target, a filter), or fn() -> that list; None: no option.
-        @param value     {"label", "kind": "text" | "number", "default", "min", "max"}: what
-                         the preset's `value` is (the prompt, the levels); None: no value.
+        @param option_label  what the option is ("Filter", "Where the answer goes").
+        @param value     {"label", "kind": "text" | "textarea" | "number", "default", "min",
+                         "max", "step"}: what the preset's `value` is (a prompt: "textarea";
+                         levels: "number"); None: no value.
         @param defaults  [{"id", "name", "option", "value"}]: presets offered once (a user
                          who deletes one does not get it back).
         @param requires  as register_action ("llm" for the prompt kind).
@@ -1623,7 +1640,8 @@ class Host:
         self.action_kinds[kind] = {
             "kind": kind, "label": label, "group": group if callable(group) else str(group),
             "file_fn": file_fn,
-            "options": options, "value": dict(value) if value else None, "feature": feature,
+            "options": options, "option_label": option_label,
+            "value": dict(value) if value else None, "feature": feature,
             "level": level, "requires": tuple(requires or ()), "on_done": on_done,
             "bulk_on_done": bulk_on_done, "defaults": [dict(d) for d in defaults or ()],
             "module_id": self._current_module}

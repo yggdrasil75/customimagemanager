@@ -470,12 +470,19 @@ def test_row_action_tab_and_settings_field_kinds(client):
     fields = {f["key"]: f for f in client.get("/api/modules").get_json()["settings_fields"]}
     if "pipeline_tree" in fields:
         assert fields["pipeline_tree"]["kind"] == "json" and isinstance(fields["pipeline_tree"]["value"], dict)
-    if "actions_presets" in fields:
-        cols = {c["key"]: c for c in fields["actions_presets"]["columns"]}
-        assert set(cols) == {"name", "kind", "option", "value"}
+    if "actions_list" in fields:
+        cols = {c["key"]: c for c in fields["actions_list"]["columns"]}
+        assert set(cols) == {"name", "kind", "star", "option", "value"}
         kinds = [o[0] for o in cols["kind"]["options"]]
         assert "posterize" in kinds and "color" in kinds
-        assert any(o[0] == "sepia" for o in cols["option"]["options"])
+        # the option follows the row's tool: a dropdown of that tool's own choices
+        assert any(o[0] == "sepia" for o in cols["option"]["variants"]["color"]["options"])
+        # and the desktop's coerce keeps the list as rows
+        spec = schema.field_spec(fields["actions_list"])
+        sent = schema.coerce(spec, fields["actions_list"]["value"])
+        keep = lambda rows: [(r["id"], r["star"], bool(r.get("locked"))) for r in rows]
+        assert keep(sent) == keep(fields["actions_list"]["value"])
+        assert all(isinstance(r["star"], bool) for r in sent)
 
 
 def test_declared_settings_panels_answer(client):

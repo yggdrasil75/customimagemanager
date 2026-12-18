@@ -216,10 +216,14 @@ def coerce(spec, raw):
         cols = [c["key"] for c in spec["columns"]]
         rows = []
         for r in raw or []:
-            row = {k: str(r.get(k, "")).strip() for k in cols}
-            if any(row.values()):
+            # text, but a star column stays true / false
+            row = {k: (bool(r.get(k)) if isinstance(r.get(k), bool) else str(r.get(k, "")).strip())
+                   for k in cols}
+            if any(v not in ("", False) for v in row.values()):
                 if r.get("id") is not None:
                     row["id"] = r["id"]
+                if r.get("locked"):                 # a row the list keeps as it is
+                    row["locked"] = True
                 rows.append(row)
         return rows
     if kind == "select":

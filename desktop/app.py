@@ -1737,39 +1737,156 @@ class Desktop:
             dpg.add_spacer(height=4)
 
     def rows_editor(self, spec, holder, sink):
-        """! @brief A small table editor for a "rows" field ([{column: text}])."""
+        """! @brief A small table editor for a "rows" field ([{column: text}]); the columns
+        as host.add_settings_field documents them: a share of the line (`width`), a star
+        toggle, a `multiline` text box under the row, `detail` columns in the row's panel
+        (opened by its arrow) taking the shape of their variant (`by` / `variants`), and
+        `locked` rows of text whose stars alone change."""
         rows = [dict(r) for r in (spec["value"] or [])]
+        for n, r in enumerate(rows):
+            r.setdefault("id", f"r{n}")
         cols = spec["columns"]
+        on_line = [c for c in cols if not c.get("multiline") and not c.get("detail")]
+        under = [c for c in cols if c.get("multiline") and not c.get("detail")]
+        in_panel = [c for c in cols if c.get("detail")]
+        opened = set()
+        writable = spec.get("editable", True) is not False
+
+        def shape(c, r):
+            if not c.get("by"):
+                return c
+            v = (c.get("variants") or {}).get(str(r.get(c["by"])))
+            return dict(c, **v) if v else None
+
+        def keep(r):
+            if r.get("locked"):
+                return True
+            for c in cols:
+                s = shape(c, r)
+                if s and not s.get("optional") and s.get("type") != "star" and not str(r.get(c["key"], "")).strip():
+                    return False
+            return True
 
         def commit():
-            sink[spec["key"]] = rows
+            sink[spec["key"]] = [r for r in rows if keep(r)]
+
+        def changed(r, c, value):
+            r[c["key"]] = value
+            deps = [d for d in cols if d.get("by") == c["key"]]
+            if deps:                                # others take their shape from this one
+                for d in deps:
+                    r[d["key"]] = ""
+                if any(d.get("detail") and shape(d, r) for d in deps):
+                    opened.add(r["id"])
+                commit()
+                draw()
+                return
+            commit()
+
+        def control(c, r, parent):
+            s = shape(c, r)
+            if s is None:
+                dpg.add_text("", parent=parent)
+                return
+            key = c["key"]
+            if s.get("type") == "star":
+                dpg.add_button(label="[*]" if r.get(key) else "[ ]", parent=parent, small=True,
+                               enabled=writable,
+                               callback=lambda: (r.__setitem__(key, not r.get(key)), commit(), draw()))
+                return
+            if r.get("locked"):
+                opts = {str(o[0]): str(o[1]) for o in s.get("options") or []}
+                txt = r.get(key + "_text") or opts.get(str(r.get(key))) or str(r.get(key) or "")
+                dpg.add_text(txt, parent=parent)
+                return
+            if s.get("options"):                    # a dropdown column: [[value, label]]
+                opts = [(str(o[0]), str(o[1])) for o in s["options"]]
+                cur = str(r.get(key) or "")
+                if cur not in [v for v, _ in opts]:
+                    cur = str(s.get("default") if s.get("default") not in (None, "") else (opts[0][0] if opts else ""))
+                    r[key] = cur
+                dpg.add_combo([lab for _, lab in opts], width=-1, parent=parent,
+                              default_value=next((lab for v, lab in opts if v == cur), cur),
+                              callback=lambda s_, a, u=opts: changed(r, c, next((v for v, lab in u if lab == a), a)))
+                return
+            if r.get(key) in (None, "") and s.get("default") not in (None, ""):
+                r[key] = s["default"]
+            if s.get("number"):
+                n = s["number"]
+                try:
+                    v = float(r.get(key))
+                except (TypeError, ValueError):
+                    v = float(n.get("min") or 0)
+                w = dpg.add_input_double(default_value=v, width=160, parent=parent, format="%.4g",
+                                         step=float(n.get("step") or 1),
+                                         callback=lambda s_, a: changed(r, c, ("%g" % a)))
+                if n.get("min") is not None:
+                    dpg.configure_item(w, min_value=float(n["min"]), min_clamped=True)
+                if n.get("max") is not None:
+                    dpg.configure_item(w, max_value=float(n["max"]), max_clamped=True)
+                return
+            multi = bool(s.get("multiline"))
+            dpg.add_input_text(default_value=str(r.get(key, "")), width=-1, parent=parent,
+                               multiline=multi, height=96 if multi else 0,
+                               hint=s.get("placeholder") or (s.get("label", key) if multi else ""),
+                               callback=lambda s_, a: changed(r, c, a))
 
         def draw():
             dpg.delete_item(holder, children_only=True)
-            with dpg.table(parent=holder, header_row=True, policy=dpg.mvTable_SizingStretchProp):
+            for n, r in enumerate(rows):
+                t = dpg.add_table(parent=holder, header_row=(n == 0), policy=dpg.mvTable_SizingStretchProp)
+                for c in on_line:
+                    w = c.get("width")
+                    if isinstance(w, str):             # a CSS size: narrow, about that wide
+                        try:
+                            px = float(w.replace("px", ""))
+                        except ValueError:
+                            px = 40.0
+                        dpg.add_table_column(label=c.get("label", c["key"]), parent=t,
+                                             width_fixed=True, init_width_or_weight=px)
+                    else:
+                        dpg.add_table_column(label=c.get("label", c["key"]), parent=t,
+                                             init_width_or_weight=float(w or 1))
+                if in_panel:
+                    dpg.add_table_column(label="", parent=t, width_fixed=True, init_width_or_weight=24)
+                dpg.add_table_column(label="", parent=t, width_fixed=True, init_width_or_weight=24)
+                panel = [] if r.get("locked") else [c for c in in_panel if shape(c, r)]
+                with dpg.table_row(parent=t) as tr_:
+                    for c in on_line:
+                        control(c, r, tr_)
+                    if in_panel:
+                        if panel:
+                            dpg.add_button(label="v" if r["id"] in opened else ">", parent=tr_, small=True,
+                                           callback=lambda s_, a, u=r["id"]: (
+                                               opened.symmetric_difference_update({u}), draw()))
+                        else:
+                            dpg.add_text("", parent=tr_)
+                    if r.get("locked"):
+                        dpg.add_text("", parent=tr_)
+                    else:
+                        dpg.add_button(label="x", parent=tr_, small=True,
+                                       callback=lambda s_, a, u=n: (rows.pop(u), commit(), draw()))
+                for c in under:
+                    if shape(c, r):
+                        control(c, r, holder)
+                if panel and r["id"] in opened:
+                    with dpg.child_window(parent=holder, auto_resize_y=True, border=True) as box:
+                        for c in panel:
+                            dpg.add_text(shape(c, r).get("label", c["key"]), parent=box, color=(160, 160, 170))
+                            control(c, r, box)
+                dpg.add_spacer(parent=holder, height=2)
+
+            def add_row():
+                r = {"id": str(int(time.time() * 1000))}
                 for c in cols:
-                    dpg.add_table_column(label=c.get("label", c["key"]))
-                dpg.add_table_column(label="", init_width_or_weight=0.1)
-                for i, r in enumerate(rows):
-                    with dpg.table_row():
-                        for c in cols:
-                            if c.get("options"):        # a dropdown column: [[value, label]]
-                                opts = [(str(o[0]), str(o[1])) for o in c["options"]]
-                                cur = str(r.get(c["key"]) or opts[0][0]) if opts else ""
-                                r.setdefault(c["key"], cur)
-                                dpg.add_combo([lab for _, lab in opts], width=-1,
-                                              default_value=next((lab for v, lab in opts if v == cur), cur),
-                                              callback=lambda s, a, u=(i, c["key"], opts): (
-                                                  rows[u[0]].__setitem__(u[1], next(
-                                                      (v for v, lab in u[2] if lab == a), a)), commit()))
-                                continue
-                            dpg.add_input_text(default_value=str(r.get(c["key"], "")), width=-1,
-                                               hint=c.get("placeholder", ""),
-                                               callback=lambda s, a, u=(i, c["key"]): (
-                                                   rows[u[0]].__setitem__(u[1], a), commit()))
-                        dpg.add_button(label="x", callback=lambda s, a, u=i: (rows.pop(u), commit(), draw()))
-            dpg.add_button(label="Add row", parent=holder,
-                           callback=lambda: (rows.append({"id": str(int(time.time() * 1000))}), commit(), draw()))
+                    r[c["key"]] = False if c.get("type") == "star" else ""
+                at = next((k for k, x in enumerate(rows) if x.get("locked")), len(rows))
+                rows.insert(at, r)
+                if in_panel:
+                    opened.add(r["id"])
+                commit()
+                draw()
+            dpg.add_button(label="Add row", parent=holder, callback=add_row)
         draw()
 
     def save_settings(self):

@@ -21,4 +21,5 @@
 
 - The action picker, its routes (`/api/ai/actions`, `/api/ai/run`, `/api/ai_actions`, `/api/bulk_llm`, `/api/run_llm`) and the prompt list moved to the new actions module (the old routes still answer there). This module now adds one action kind, **Prompt (vision LLM)**: presets made in Settings -> Actions with a name, where the answer goes and the prompt. Your old actions are moved over once.
 - Every other action (detect, OCR, pose, segment, upscale, barcodes...) runs without this module; only prompt presets and Smart tag need it. An unset endpoint or model answers with a message instead of failing.
-- The settings tab is named Vision LLM. actions.js is gone.
+- The settings tab is named Vision LLM and shows this module's settings (they were only in Modules). actions.js is gone.
+- A prompt preset's prompt is a large text box (Settings -> Actions, the arrow on its line), its target labeled "Where the answer goes".

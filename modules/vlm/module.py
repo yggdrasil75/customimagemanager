@@ -174,7 +174,8 @@ def register(host):
     host.register_action_kind(
         "prompt", "Prompt (vision LLM)", group=actions.group_of, file_fn=actions.run_prompt,
         options=actions.target_options, requires=("llm",), feature="ai.llm",
-        value={"label": "Prompt", "kind": "text", "default": ""},
+        option_label="Where the answer goes",
+        value={"label": "Prompt", "kind": "textarea", "default": ""},
         defaults=[{"id": a["id"], "name": a["name"], "option": a["target"], "value": a["prompt"]}
                   for a in actions.DEFAULT_ACTIONS])
     host.add_asset("book_tools.js")
