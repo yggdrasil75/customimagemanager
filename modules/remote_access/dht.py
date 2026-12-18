@@ -10,8 +10,11 @@ routing tables.
 Being a light, polite client:
   * a persistent node id and node cache (state_path): a restart starts warm
     instead of walking from the bootstrap routers again;
-  * routers are only asked when fewer than K known nodes answer (a cache whose
-    nodes have all gone away falls back to them; a node that times out is dropped);
+  * routers are only asked when fewer than K nodes are known or the first ones asked
+    are all silent; a node that times out is dropped, unless nothing at all answered
+    (this machine is offline: the cache is not to blame);
+  * nodes only heard of fill the cache up to KEEP_NODES, so a short session (an app
+    that connects once) still leaves a long list for the next start;
   * the K nodes closest to each target (with their write tokens) are kept for
     NEAR_TTL: a repeat get / put asks just those few nodes, and only a miss falls
     back to a full iterative lookup;
@@ -43,6 +46,7 @@ NEAR_TTL = 10 * 60.0      # how long the K closest nodes of a target are trusted
 QPS = 8.0                 # average queries per second, all lookups together
 BURST = 16                # short bursts allowed (one lookup round is ALPHA queries)
 SAVE_EVERY = 10 * 60.0
+KEEP_NODES = 200          # nodes kept for the next start: many, since some are gone by then
 
 
 # -- bencode -------------------------------------------------------------------
@@ -168,7 +172,7 @@ class Dht:
         self._tokens, self._tok_at = float(burst), time.monotonic()
         self.sent = 0                  # queries sent (status / tests)
         self.state_path = state_path
-        self._saved_at = time.monotonic()
+        self._saved_at = time.monotonic() - SAVE_EVERY      # the first lookup saves what it learnt
         self._load()
 
     # -- persistence -----------------------------------------------------------------
@@ -186,7 +190,7 @@ class Dht:
                 i, ip, port = bytes.fromhex(n[0]), str(n[1]), int(n[2])
                 if len(i) == 20 and 0 < port < 65536:
                     self.good[i] = ((ip, port), now - 3600.0)      # unverified: oldest first to go
-        except (OSError, ValueError, TypeError, IndexError):
+        except (OSError, ValueError, TypeError, IndexError, AttributeError):
             pass
 
     def save(self):
@@ -194,7 +198,7 @@ class Dht:
         if not self.state_path or not self.good:
             return
         self._saved_at = time.monotonic()
-        nodes = sorted(self.good.items(), key=lambda kv: -kv[1][1])[:200]
+        nodes = sorted(self.good.items(), key=lambda kv: -kv[1][1])[:KEEP_NODES]
         try:
             tmp = self.state_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
@@ -296,7 +300,7 @@ class Dht:
         seeds, routers_in = await self._seeds(target)
         for nid, a in seeds:
             known.setdefault(a, nid)
-        asked, replies = set(), {}
+        asked, replies, silent = set(), {}, set()
         deadline = asyncio.get_running_loop().time() + LOOKUP_TIMEOUT
 
         def key(item):
@@ -333,7 +337,7 @@ class Dht:
             for a, r in zip(batch, results):
                 if not r or b"__error" in r:
                     if known.get(a) is not None and not r:
-                        self.good.pop(known[a], None)      # timed out: no longer a seed
+                        silent.add(known[a])
                     continue
                 nodes = r.get(b"nodes")
                 if isinstance(nodes, bytes):
@@ -346,10 +350,24 @@ class Dht:
                     continue
                 known[a] = nid
                 replies[a] = (nid, r)
+            if not replies and not routers_in:
+                # the nearest cached nodes are all silent: ask the routers now, not after
+                # waiting out every other one
+                routers_in = True
+                for a in await self._routers():
+                    known[a] = None
         out = sorted(((nid, a, r) for a, (nid, r) in replies.items()), key=lambda x: distance(x[0], target))
         if out:
+            for nid in silent:
+                self.good.pop(nid, None)                   # timed out: no longer a seed
+            heard = time.monotonic() - 3600.0              # not asked yet: the first to go
+            for a, nid in known.items():
+                if len(self.good) >= KEEP_NODES:
+                    break
+                if nid is not None and a not in asked and a not in self.router_addrs:
+                    self.good.setdefault(nid, (a, heard))
             self.near[target] = (time.monotonic(), [(nid, a, r.get(b"token")) for nid, a, r in out[:K]])
-        if time.monotonic() - self._saved_at > SAVE_EVERY:
+        if out and time.monotonic() - self._saved_at >= SAVE_EVERY:
             self.save()
         return out
 

@@ -143,15 +143,24 @@ def register(host):
             if len(last_write) > 4096:   # forget tokens we have not seen in a while
                 for k in [k for k, t in last_write.items() if now - t > 3600]:
                     last_write.pop(k, None)
-        try:
-            db().execute(
-                "INSERT INTO session_activity(token,last_seen,ip,user_agent) VALUES(?,?,?,?) "
-                "ON CONFLICT(token) DO UPDATE SET last_seen=excluded.last_seen, "
-                "ip=excluded.ip, user_agent=excluded.user_agent",
-                (token, now, request.remote_addr, request.headers.get("User-Agent", "")[:255]))
-            db().commit()
-        except Exception as e:   # a missing table on first run must never break a request
-            host.logger.debug(f"sessions: activity write skipped: {e}")
+        row = (token, now, request.remote_addr, request.headers.get("User-Agent", "")[:255])
+
+        def write():
+            try:
+                db().execute(
+                    "INSERT INTO session_activity(token,last_seen,ip,user_agent) VALUES(?,?,?,?) "
+                    "ON CONFLICT(token) DO UPDATE SET last_seen=excluded.last_seen, "
+                    "ip=excluded.ip, user_agent=excluded.user_agent", row)
+                db().commit()
+            except Exception as e:   # a missing table on first run must never break a request
+                host.logger.debug(f"sessions: activity write skipped: {e}")
+            finally:
+                host.core.db_close()
+        # on a thread of its own: the first request after a sign-in must not wait for a
+        # busy database (normally this is done well within the wait)
+        t = threading.Thread(target=write, name="session-activity", daemon=True)
+        t.start()
+        t.join(0.2)
         return None
 
     host.app.before_request(touch)
@@ -234,6 +243,7 @@ def register(host):
         if not authmgr.enabled() or not signed_in():
             return empty(tr("msg.auth_off"))
         cur = current_token()
+        authmgr.drop_pending(g.user["id"], keep=cur)      # signed in, not in the table yet
         n = 0
         for r in rows_for(g.user["id"]):
             if r["token"] != cur:

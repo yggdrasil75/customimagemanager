@@ -26,9 +26,16 @@ Routes (the sign-in window's "Encrypted link" choice, `--link`):
   auto  the server URL directly when it answers and accepts plain HTTP from this
         machine (or is HTTPS, or this machine); the link when it doesn't answer or
         refuses plain HTTP from here. A server on this machine is always direct, so
-        "start a local server" keeps working.
+        "start a local server" keeps working. Once paired from the window, a plain HTTP
+        address uses the link every time.
   on    always the link: nothing crosses the network unencrypted, at home or away.
   off   never.
+
+While the server's URL answers, a paired app's link travels inside requests to that URL
+(remote_access/sealed.py): over HTTPS a second layer under TLS, over plain HTTP the
+encryption. Only when it can't does the link dial UDP: the URL's host first, then gateways
+and the DHT. An HTTPS server without such a link (older, or Remote access off) is used over
+its TLS alone in "auto".
 
 The link is a 127.0.0.1 port on this machine (upload.LinkTunnel): the client, the
 thumbnails and "Open the web app" all use it while it is up.

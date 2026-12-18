@@ -1509,3 +1509,36 @@ def test_window_location_in_the_right_pane(window, upload):
     assert _until(d, lambda: pos(a) == pos(b) == 10)
     d.set_selection(set())
     assert "filenames" not in view.context()
+
+
+def test_a_paired_server_is_linked_only_over_plain_http(window, monkeypatch):
+    """A paired server ("auto"): plain HTTP to another machine uses the link, HTTPS and this
+    machine stay direct; when the link fails but the address answers, the user is asked, and
+    nothing goes unencrypted before the answer."""
+    from desktop import route
+    import upload as up
+    d, modes = window, []
+
+    def fake(url, mode, path, say=None):
+        modes.append(mode)
+        return url, None, "no direct link"
+    monkeypatch.setattr(route, "open_route", fake)
+    monkeypatch.setattr(up, "answers", lambda *a, **k: True)
+
+    def connect(url):
+        dpg.set_value("lg_url", url)
+        n = len(modes)
+        d.ensure_server(then=lambda: None)
+        assert _until(d, lambda: len(modes) > n and dpg.get_item_configuration("lg_go")["enabled"])
+        return modes[-1]
+    plain = "http://192.168.1.20:8000"
+    urls = ["https://media.example", "http://127.0.0.1:8000", plain]
+    d.cfg["link_always"] = list(urls)
+    assert [connect(u) for u in urls] == ["auto", "auto", "on"]
+    assert dpg.does_item_exist("confirm_win"), "asked before going without the link"
+    assert d.client is None and plain not in d.unlinked
+    dpg.delete_item("confirm_win")
+    d.unlinked.add(plain)                       # "Connect unencrypted"
+    assert connect(plain) == "off"
+    d._use_link_for(plain)                      # paired again: the link again
+    assert connect(plain) == "on"

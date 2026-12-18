@@ -600,3 +600,28 @@ def test_bare_host_url_and_direct_link_targets():
     assert upcli.direct_link_targets({}, ["10.11.0.3"]) == [("10.11.0.3", upcli.LINK_PORT_DEFAULT)]
     t = upcli.LinkTunnel({}, url="10.11.0.3")
     assert t.targets == [("10.11.0.3", upcli.LINK_PORT_DEFAULT)] and not t.gateways
+
+def test_paired_https_is_direct_only_while_it_really_answers(tmp_path, monkeypatch):
+    """! @brief auto, paired: the link goes inside the HTTPS address; a server without that
+    is used over its TLS alone, and one whose certificate or app fails over the UDP link."""
+    path, url = str(tmp_path / "link.json"), "https://media.example"
+    upcli.write_link_config({"priv": "x", "server_pub": "y", "name": "n"}, path)
+    monkeypatch.setattr(upcli, "reachable", lambda u, timeout=3.0: True)
+    monkeypatch.setattr(upcli, "transport_policy", lambda *a, **k: None)
+    monkeypatch.setattr(upcli, "refresh_link_config", lambda *a, **k: None)
+    monkeypatch.setattr(upcli.LinkTunnel, "start", lambda self: "http://127.0.0.1:5555")
+
+    def no_sealed(*a, **k):
+        raise OSError("an older server")
+    monkeypatch.setattr(upcli, "sealed_route", no_sealed)
+    monkeypatch.setattr(upcli, "answers", lambda *a, **k: True)
+    assert upcli.open_route(url, "auto", path=path, say=lambda t: None) == (url, None, "")
+    monkeypatch.setattr(upcli, "answers", lambda *a, **k: False)
+    assert upcli.open_route(url, "auto", path=path, say=lambda t: None)[0] == "http://127.0.0.1:5555"
+
+    # a server that has it: the link through the address itself, whatever the mode but "off"
+    monkeypatch.setattr(upcli, "sealed_route", lambda u, cfg, verify=True: ("http://127.0.0.1:7777", "tunnel"))
+    for u in (url, "http://192.168.1.20:8000"):
+        for mode in ("auto", "on"):
+            assert upcli.open_route(u, mode, path=path, say=lambda t: None) == ("http://127.0.0.1:7777", "tunnel", "")
+        assert upcli.open_route(u, "off", path=path)[:2] == (u, None)

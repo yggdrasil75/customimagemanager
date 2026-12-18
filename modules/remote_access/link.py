@@ -54,11 +54,18 @@ Rendezvous packets (plain, they carry addresses only):
 
 import asyncio
 import bisect
+import http.server
 import ipaddress
+import json
 import os
 import socket
+import socketserver
 import struct
+import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 from collections import OrderedDict, deque
 
 from cryptography.hazmat.primitives import hashes, serialization
@@ -162,6 +169,58 @@ class PairKeys:
         self.dev_key = Ed25519PrivateKey.from_private_bytes(hkdf(ps, KDF_SALT, b"dht-dev"))
         self.srv_salt = DHT_SALT + responder_pub[:8]          # the responder's address record
         self.knock_salt = DHT_SALT + b"k" + responder_pub[:8]  # the initiator's knock
+
+
+HELLO_MIN = 2 + 8 + 16 + 32 + 32 + 8 + TAG
+
+
+class Hello:
+    """! @brief The dialling end of one handshake, whatever carries it: .packet, then finish()."""
+
+    def __init__(self, my_priv, their_pub, token):
+        self.my_priv = my_priv
+        e = X25519PrivateKey.generate()
+        self.e_raw, self.e_pub = raw_priv(e), raw_pub(e.public_key())
+        self.sid_i = os.urandom(8)
+        self._dh12 = dh(self.e_raw, their_pub) + dh(my_priv, their_pub)
+        k1 = hkdf(self._dh12, self.e_pub, b"cimlink/v1/hello")
+        hdr = bytes([T_HELLO, VER]) + self.sid_i + token + self.e_pub
+        self.packet = hdr + AESGCM(k1).encrypt(
+            bytes(12), pub_of(my_priv) + struct.pack("!Q", int(time.time() * 1000)), hdr)
+
+    def finish(self, data):
+        """! @brief A WELCOME -> (sid_r, k_i2r, k_r2i), or None when it isn't the peer's."""
+        if len(data) < 2 + 8 + 8 + 32 + 8 + TAG:
+            return None
+        sid_r, e_r = bytes(data[10:18]), bytes(data[18:50])
+        try:
+            okm = hkdf(self._dh12 + dh(self.e_raw, e_r) + dh(self.my_priv, e_r), self.e_pub + e_r,
+                       b"cimlink/v1/session", 64)
+            AESGCM(okm[32:]).decrypt(bytes(12), bytes(data[50:]), bytes(data[:50]))
+        except Exception:
+            return None
+        return sid_r, okm[:32], okm[32:]
+
+
+def answer_hello(priv, dev_pub, data):
+    """! @brief The answering end: a HELLO that must come from `dev_pub`.
+    @return (WELCOME packet, sid_r, k_i2r, k_r2i), or None."""
+    sid_i, e_i = bytes(data[2:10]), bytes(data[26:58])
+    try:
+        dh1, dh2 = dh(priv, e_i), dh(priv, dev_pub)
+        k1 = hkdf(dh1 + dh2, e_i, b"cimlink/v1/hello")
+        pt = AESGCM(k1).decrypt(bytes(12), bytes(data[58:]), bytes(data[:58]))
+    except Exception:
+        return None
+    if pt[:32] != dev_pub or abs(struct.unpack_from("!Q", pt, 32)[0] - time.time() * 1000) > HELLO_SKEW_MS:
+        return None
+    e_r = X25519PrivateKey.generate()
+    e_r_raw, e_r_pub = raw_priv(e_r), raw_pub(e_r.public_key())
+    okm = hkdf(dh1 + dh2 + dh(e_r_raw, e_i) + dh(e_r_raw, dev_pub), e_i + e_r_pub, b"cimlink/v1/session", 64)
+    sid_r = os.urandom(8)
+    hdr = bytes([T_WELCOME, VER]) + sid_i + sid_r + e_r_pub
+    pkt = hdr + AESGCM(okm[32:]).encrypt(bytes(12), struct.pack("!Q", int(time.time() * 1000)), hdr)
+    return pkt, sid_r, okm[:32], okm[32:]
 
 
 def seal_record(box, cands, role):
@@ -1335,9 +1394,11 @@ class Dialer:
     """! @brief Finds a responder by its public key and shakes hands with it: the
     phone dialling its server, or this server dialling a family_share peer."""
 
+    DHT_AGAIN = 10.0               # seconds between rounds of the DHT search
+    DIRECT_FIRST = 2.0             # seconds a known address has to itself before anything else is asked
+
     def __init__(self, node, my_priv, their_pub, label="", use_dht=True):
         self.node = node
-        self.my_priv, self.my_pub = my_priv, pub_of(my_priv)
         self.their_pub = their_pub
         self.keys = PairKeys(my_priv, their_pub, their_pub)
         self.label = label
@@ -1345,13 +1406,8 @@ class Dialer:
         self.targets = OrderedDict()   # candidate -> how it was learnt
         self.conn = None
         self.path_note = ""
-        e = X25519PrivateKey.generate()
-        self.e_raw, self.e_pub = raw_priv(e), raw_pub(e.public_key())
-        self.sid_i = os.urandom(8)
-        self._dh12 = dh(self.e_raw, their_pub) + dh(my_priv, their_pub)
-        k1 = hkdf(self._dh12, self.e_pub, b"cimlink/v1/hello")
-        hdr = bytes([T_HELLO, VER]) + self.sid_i + self.keys.token + self.e_pub
-        self.hello = hdr + AESGCM(k1).encrypt(bytes(12), self.my_pub + struct.pack("!Q", int(time.time() * 1000)), hdr)
+        self._hs = Hello(my_priv, their_pub, self.keys.token)
+        self.sid_i, self.hello = self._hs.sid_i, self._hs.packet
         self.ready = node.loop.create_future()
 
     def add_target(self, a, why=""):
@@ -1361,16 +1417,10 @@ class Dialer:
                 self.node.sendto(self.hello, a)
 
     def on_welcome(self, data, a):
-        if self.conn is not None or len(data) < 2 + 8 + 8 + 32 + 8 + TAG:
+        got = self._hs.finish(data) if self.conn is None else None
+        if got is None:
             return
-        sid_r, e_r = bytes(data[10:18]), bytes(data[18:50])
-        okm = hkdf(self._dh12 + dh(self.e_raw, e_r) + dh(self.my_priv, e_r), self.e_pub + e_r,
-                   b"cimlink/v1/session", 64)
-        k_i2r, k_r2i = okm[:32], okm[32:]
-        try:
-            AESGCM(k_r2i).decrypt(bytes(12), bytes(data[50:]), bytes(data[:50]))
-        except Exception:
-            return
+        sid_r, k_i2r, k_r2i = got
         self.conn = Conn(self.node, True, self.sid_i, sid_r, k_i2r, k_r2i, a, label=self.label)
         self.node.conns[self.sid_i] = self.conn
         self.path_note = "%s:%s (%s)" % (a[0], a[1], self.targets.get(a, "reply"))
@@ -1385,6 +1435,17 @@ class Dialer:
         try:
             for a in extra_targets:
                 self.add_target(a, "given")
+            # a known address first, alone: STUN, gateways and the DHT (DNS lookups that can
+            # each stall for seconds) only matter once it has not answered
+            direct_until = node.loop.time() + min(self.DIRECT_FIRST, timeout)
+            while self.targets and not self.ready.done() and node.loop.time() < direct_until:
+                try:
+                    await asyncio.wait_for(asyncio.shield(self.ready), 0.25)
+                except asyncio.TimeoutError:
+                    for a in list(self.targets):
+                        node.sendto(self.hello, a)
+            if self.ready.done():
+                return self.ready.result()
             await node.stun_once()
             try:
                 await asyncio.wait_for(asyncio.shield(self.ready), 0.3)
@@ -1422,19 +1483,22 @@ class Dialer:
                 node.dial_tokens.pop(self.keys.token, None)
 
     async def _dht_find(self):
-        try:
+        """! @brief Until connected: look the responder's address up, and at the same time (each is
+        a walk of its own) leave it ours so it punches toward us; again while neither helped."""
+        async def knock():
             v = seal_record(self.keys.box, self.node.candidates(), b"dev")
             await self.node.dht.put(self.keys.dev_key, self.keys.knock_salt, v, int(time.time()))
+
+        async def find():
             got = await self.node.dht.get(raw_pub(self.keys.srv_key.public_key()), self.keys.srv_salt)
-            if got:
-                rec = open_record(self.keys.box, got[0], b"srv")
-                if rec:
-                    for c in rec[0]:
-                        self.add_target(c, "dht")
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            self.node.errors.append("dht: %s" % e)
+            rec = open_record(self.keys.box, got[0], b"srv") if got else None
+            for c in rec[0] if rec else ():
+                self.add_target(c, "dht")
+        while True:
+            for e in await asyncio.gather(knock(), find(), return_exceptions=True):
+                if isinstance(e, Exception):
+                    self.node.errors.append("dht: %s" % e)
+            await asyncio.sleep(self.DHT_AGAIN)
 
 
 def serve_streams(node, get_conn, port=0):
@@ -1541,7 +1605,7 @@ class Server(Node):
 
     # -- handshake ---------------------------------------------------------------
     def on_hello(self, data, a):
-        if len(data) < 2 + 8 + 16 + 32 + 32 + 8 + TAG or data[1] != VER:
+        if len(data) < HELLO_MIN or data[1] != VER:
             return
         sid_i, token, e_i = bytes(data[2:10]), bytes(data[10:26]), bytes(data[26:58])
         pair = self.pairs.get(token)
@@ -1553,25 +1617,10 @@ class Server(Node):
             if not conn.closed:
                 self.sendto(pkt, a)
                 return
-        dh1, dh2 = dh(self.priv, e_i), dh(self.priv, pair.dev_pub)
-        k1 = hkdf(dh1 + dh2, e_i, b"cimlink/v1/hello")
-        try:
-            pt = AESGCM(k1).decrypt(bytes(12), bytes(data[58:]), bytes(data[:58]))
-        except Exception:
+        got = answer_hello(self.priv, pair.dev_pub, data)
+        if got is None:
             return
-        if pt[:32] != pair.dev_pub:
-            return
-        ts = struct.unpack_from("!Q", pt, 32)[0]
-        if abs(ts - time.time() * 1000) > HELLO_SKEW_MS:
-            return
-        e_r = X25519PrivateKey.generate()
-        e_r_raw, e_r_pub = raw_priv(e_r), raw_pub(e_r.public_key())
-        okm = hkdf(dh1 + dh2 + dh(e_r_raw, e_i) + dh(e_r_raw, pair.dev_pub), e_i + e_r_pub,
-                   b"cimlink/v1/session", 64)
-        k_i2r, k_r2i = okm[:32], okm[32:]
-        sid_r = os.urandom(8)
-        hdr = bytes([T_WELCOME, VER]) + sid_i + sid_r + e_r_pub
-        pkt = hdr + AESGCM(k_r2i).encrypt(bytes(12), struct.pack("!Q", int(time.time() * 1000)), hdr)
+        pkt, sid_r, k_i2r, k_r2i = got
         conn = Conn(self, False, sid_r, sid_i, k_r2i, k_i2r, a, label=pair.name)
         conn.pair_token = token
         # read the pair's paths per stream, so a change in set_devices applies to live links
@@ -1767,3 +1816,224 @@ class Client(Node):
         if self.listener is not None:
             self.listener.close()
         super().close()
+
+
+# -- the link inside requests to the server's own URL (server end: sealed.py) ----------
+SEALED_PREFIX = "/api/remote_access/pub/sealed/"
+FRAME = 1 << 16
+HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "expect",
+        "proxy-connection", "proxy-authorization", "content-length"}
+
+
+class LinkRefused(LinkError):
+    """! @brief The server answered, and does not let this key in."""
+
+
+def read_exact(src, n):
+    """! @brief Exactly n bytes of a file-like object. @throws LinkError when it ends first."""
+    buf = b""
+    while len(buf) < n:
+        part = src.read(n - len(buf))
+        if not part:
+            raise LinkError("cut short")
+        buf += part
+    return buf
+
+
+def seal_frames(key, hdr, parts):
+    """! @brief Byte strings -> frames last(1) len(4) AEAD(key, nonce = index || n, aad = hdr last),
+    at most FRAME bytes each, empty parts skipped; an empty frame marked last ends them.
+    @param hdr  sid(8) n(8): n is used once per key, so no nonce ever repeats."""
+    aes, i = AESGCM(key), 0
+
+    def frame(data, last):
+        flag = bytes([last])
+        ct = aes.encrypt(struct.pack("!I", i) + hdr[8:], bytes(data), hdr + flag)
+        return flag + struct.pack("!I", len(ct)) + ct
+    for part in parts:
+        for off in range(0, len(part), FRAME):
+            yield frame(part[off:off + FRAME], 0)
+            i += 1
+    yield frame(b"", 1)
+
+
+def open_frames(key, hdr, src):
+    """! @brief The parts seal_frames sealed, read from a file-like object. @throws LinkError
+    for anything altered, reordered or cut short."""
+    aes, i = AESGCM(key), 0
+    while True:
+        flag, n = struct.unpack("!BI", read_exact(src, 5))
+        if flag > 1 or not TAG <= n <= FRAME + TAG:
+            raise LinkError("bad frame")
+        try:
+            data = aes.decrypt(struct.pack("!I", i) + hdr[8:], read_exact(src, n), hdr + bytes([flag]))
+        except LinkError:
+            raise
+        except Exception:
+            raise LinkError("a frame failed to authenticate")
+        if flag:
+            return
+        yield data
+        i += 1
+
+
+class SealedTunnel:
+    """! @brief A 127.0.0.1 port whose requests go to the server's URL sealed for its pinned key.
+    @param context  the ssl context for an https URL (None: certificates are checked)."""
+
+    def __init__(self, url, dev_priv, srv_pub, context=None):
+        self.url = url.rstrip("/")
+        self.priv, self.srv_pub, self.context = dev_priv, srv_pub, context
+        self.token = PairKeys(dev_priv, srv_pub, srv_pub).token
+        self.lock = threading.Lock()
+        self.session, self.n = None, 0         # (sid, k_out, k_in); the next request's number
+        self.httpd = None
+        self.via = self.url + " (its own address)"
+
+    def _post(self, step, body, size, timeout):
+        # ponytail: a connection per request, as every caller here already does; a pool of
+        # kept-alive ones if TLS handshakes to a far server turn out to matter
+        req = urllib.request.Request(self.url + SEALED_PREFIX + step, data=body, method="POST", headers={
+            "Content-Type": "application/octet-stream", "Content-Length": str(size)})
+        try:
+            return urllib.request.urlopen(req, timeout=timeout, context=self.context)
+        except urllib.error.HTTPError as e:
+            with e:
+                try:
+                    said = json.loads(e.read(4096).decode("utf-8")).get("sealed")
+                except (ValueError, AttributeError, OSError):
+                    said = None
+            if said == "refused":
+                raise LinkRefused("the server does not let this app in: its pairing is not confirmed, "
+                                  "was removed, or is with another server")
+            if said == "unknown":
+                return None
+            raise LinkError("no sealed link at this address (HTTP %d)" % e.code)
+
+    def shake(self, seen=None, timeout=60.0):
+        """! @brief A new session, unless another request replaced session `seen` already."""
+        with self.lock:
+            if self.session is not None and self.session is not seen:
+                return
+            h = Hello(self.priv, self.srv_pub, self.token)
+            resp = self._post("hello", h.packet, len(h.packet), timeout)
+            if resp is None:
+                raise LinkError("no session")
+            with resp:
+                got = h.finish(resp.read(1024))
+            if got is None:
+                raise LinkError("the server did not prove its key")
+            self.session, self.n = got, 0
+
+    def request(self, head, body, size, timeout=900.0):
+        """! @brief Send one request (body: a seekable file). @return (response, its opened parts)."""
+        head = json.dumps(head).encode("utf-8")
+        if len(head) > FRAME:
+            raise LinkError("request head too large")
+        for attempt in (1, 2):
+            with self.lock:
+                s, n = self.session, self.n
+                self.n += 1
+            hdr = s[0] + struct.pack("!Q", n)
+            body.seek(0)
+
+            def parts():
+                yield head
+                yield from iter(lambda: body.read(FRAME), b"")
+            frames = 2 + -(-size // FRAME)
+            total = 16 + frames * (5 + TAG) + len(head) + size
+
+            def sealed(hdr=hdr, key=s[1]):
+                yield hdr
+                yield from seal_frames(key, hdr, parts())
+            resp = self._post("req", sealed(), total, timeout)
+            if resp is not None:
+                return resp, open_frames(s[2], hdr, resp)
+            self.shake(seen=s)                 # the server restarted; it ran nothing
+        raise LinkError("the server keeps forgetting this session")
+
+    def start(self, timeout=10.0):
+        """! @brief Shake hands and listen. @return the local base URL.
+        @throws LinkRefused / LinkError / OSError."""
+        self.shake(timeout=timeout)
+        self.httpd = _Local(("127.0.0.1", 0), _Forward)
+        self.httpd.tunnel = self
+        threading.Thread(target=self.httpd.serve_forever, name="cimlink-sealed", daemon=True).start()
+        return "http://127.0.0.1:%d" % self.httpd.server_address[1]
+
+    def close(self):
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
+
+
+class _Local(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def handle_error(self, request, client_address):
+        pass                                   # the app closed its end
+
+
+class _Forward(http.server.BaseHTTPRequestHandler):
+    """! @brief One local connection: each request through the tunnel. When the tunnel fails the
+    connection is dropped, which the app reports as a transport error, never as an answer."""
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+
+    def log_message(self, *a):
+        pass
+
+    def forward(self):
+        self.close_connection = True           # until the answer is out whole
+        length = self.headers.get("Content-Length") or "0"
+        if self.headers.get("Transfer-Encoding") or not length.isdigit():
+            self.send_error(411)
+            return
+        size = int(length)
+        with tempfile.SpooledTemporaryFile(max_size=8 << 20) as body:
+            left = size
+            while left:
+                part = self.rfile.read(min(left, FRAME))
+                if not part:
+                    return
+                body.write(part)
+                left -= len(part)
+            head = {"method": self.command, "path": self.path,
+                    "headers": [[k, v] for k, v in self.headers.items() if k.lower() not in HOP]}
+            try:
+                resp, parts = self.server.tunnel.request(head, body, size)
+            except (LinkError, OSError):
+                return
+            with resp:
+                try:
+                    self.answer(parts)
+                except (LinkError, OSError, ValueError, StopIteration):
+                    self.close_connection = True
+
+    def answer(self, parts):
+        got = json.loads(next(parts).decode("utf-8"))
+        code, _, reason = got["status"].partition(" ")
+        code = int(code)
+        self.send_response_only(code, reason)
+        sized = False
+        for k, v in got["headers"]:
+            if k.lower() == "content-length":
+                sized = True
+            elif k.lower() in HOP:
+                continue
+            self.send_header(k, v)
+        bare = self.command == "HEAD" or code in (204, 304)
+        chunked = not (sized or bare)
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        for data in parts:
+            if not bare:
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data) if chunked else data)
+        if chunked:
+            self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = self.headers.get("Connection", "").lower() == "close"
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = forward

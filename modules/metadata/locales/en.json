@@ -40,6 +40,8 @@
       "mapped": "mapped",
       "unmapped": "unmapped",
       "no_fields": "No fields.",
+      "no_file": "Open a file to see its metadata.",
+      "embedded_only": "In the file itself, not in its sidecar ({n})",
       "no_populated": "No populated fields (toggle 'Show empty fields').",
       "populated": {
         "one": "{b} populated field",

@@ -26,6 +26,7 @@ import getpass
 import hashlib
 import http.client
 import http.cookiejar
+import ipaddress
 import importlib.util
 import json
 import os
@@ -1908,6 +1909,7 @@ def fingerprint(pub_b64):
 
 
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+NEARBY_TIMEOUT = 10.0       # seconds for the link to a server on this network
 LINK_PORT_DEFAULT = 47100   # the server's remote_access_port default
 
 
@@ -1988,6 +1990,21 @@ def reachable(url, timeout=3.0):
         return False
 
 
+def answers(url, verify=True, timeout=5.0):
+    """! @brief Does the server itself answer at `url` (over HTTPS: with a certificate that
+    checks out)? An open port alone may be a proxy whose app is down, or a self-signed server."""
+    ctx = None
+    if url.startswith("https") and not verify:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/api/auth/config", timeout=timeout, context=ctx) as r:
+            return "enabled" in _json(r.read())
+    except Exception:
+        return False
+
+
 def refresh_link_config(url, cfg, verify=True, path=LINK_CONFIG):
     """! @brief While the server answers directly, keep its gateway list (public endpoint)."""
     ctx = None
@@ -2021,13 +2038,32 @@ class LinkTunnel(object):
         self.gateways = list(cfg.get("gateways") or []) + [g for g in gateways if g not in (cfg.get("gateways") or [])]
         self.dht = dht or bool(cfg.get("dht"))
         self.targets = direct_link_targets(cfg, [url] if url else [])
+        last = cfg.get("last_addr")            # where it answered last: worth one try first
+        if isinstance(last, list) and len(last) == 2 and tuple(last) not in self.targets:
+            self.targets.append(tuple(last))
+        self.dht_state = None                  # the file the DHT's nodes are kept in between runs
+        self.url = url
         self.loop = None
         self.client = None
         self.via = ""
 
-    def start(self, timeout=45.0):
+    def _nearby(self):
+        """! @brief Is the server on this very network: its address private, and answering?"""
+        try:
+            ip = ipaddress.ip_address(socket.gethostbyname(urllib.parse.urlsplit(self.url).hostname or ""))
+        except (OSError, ValueError):
+            return False
+        return ip.is_private and answers(self.url, False, timeout=3.0)
+
+    def start(self, timeout=0.0):
         """! @brief Find the server and connect. @return the local base URL."""
         link, dht = load_link()
+        # over the DHT: a walk from cold, then up to 30 s until the server next looks for us
+        timeout = timeout or (75.0 if self.dht else 45.0)
+        if self.targets and self._nearby():
+            # right here: the link port answers or it doesn't (closed, or this app's key is not
+            # let in yet); the DHT could only tell where the server is
+            self.dht, timeout = False, min(timeout, NEARBY_TIMEOUT)
         if not self.gateways and not self.dht and not self.targets:
             raise RuntimeError("no gateway known, no server address and the DHT is off: pass --url "
                                "<server address>, --gateway host:port or --dht")
@@ -2039,7 +2075,7 @@ class LinkTunnel(object):
                             gateways=self.gateways, stun=self.cfg.get("stun") or DEFAULT_STUN)
             await c.open()
             if self.dht:
-                c.dht = dht.Dht(c.sendto, c.resolve)
+                c.dht = dht.Dht(c.sendto, c.resolve, state_path=self.dht_state, qps=20, burst=32)
             try:
                 await c.connect(extra_targets=self.targets, timeout=timeout)
             except Exception:
@@ -2075,13 +2111,31 @@ class LinkTunnel(object):
         self.loop = None
 
 
+def sealed_route(url, cfg, verify=True):
+    """! @brief The encrypted link inside requests to `url` itself: no UDP, gateway or DHT, and a
+    second layer when `url` is HTTPS. @return (base_url, tunnel).
+    @throws when the server has no such link (older, Remote access off) or refuses this key
+    (the link module's LinkRefused)."""
+    link, _ = load_link()
+    ctx = None
+    if url.startswith("https") and not verify:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    tunnel = link.SealedTunnel(url, _b64d(cfg["priv"]), _b64d(cfg["server_pub"]), ctx)
+    return tunnel.start(), tunnel
+
+
 def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CONFIG, say=print,
                who="this uploader", pair_hint="--pair"):
     """! @brief Pick how to reach the server.
 
+    Paired, the link goes through url itself whenever that answers (sealed_route): the modes
+    differ in what happens when it can't.
+
     off   always url. on: always the link (paired, else an error).
-    auto  url when it answers and accepts plain HTTP from here (or is HTTPS, or this
-          machine); the link (when paired) when it doesn't answer, or refuses plain HTTP from
+    auto  url when it answers and accepts plain HTTP from here (or is HTTPS with a valid
+          certificate, or this machine); the link (when paired) when it doesn't answer, or refuses plain HTTP from
           here (the server's "Plain HTTP from other machines" setting) - unpaired, that
           refusal is an error saying how to connect.
     @return (base_url, tunnel or None, error)."""
@@ -2093,10 +2147,23 @@ def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CO
     if link_mode == "on" and not paired:
         return url, None, "Error: the link is on, but {} is not paired yet ({}).".format(who, pair_hint)
     why = "the link is on"
+    refused = ""
+    if paired and (link_mode == "on" or not is_loopback_url(url)) and reachable(url):
+        try:
+            base, tunnel = sealed_route(url, cfg, verify)
+        except Exception as e:
+            if type(e).__name__ == "LinkRefused":
+                refused = "Error: {}".format(e)
+        else:
+            refresh_link_config(url, cfg, verify, path)   # for when url doesn't answer one day
+            say("[*] Encrypted link to {} through {}.".format(cfg.get("server_name") or "the server", url))
+            return base, tunnel, ""
     if link_mode == "on" and not is_loopback_url(url) and reachable(url):
         refresh_link_config(url, cfg, verify, path)   # it answers: learn its link port and gateways
     if link_mode == "auto":
-        if reachable(url):
+        # paired, an HTTPS address must really work (certificate, app behind the proxy): the
+        # link is there for when it doesn't
+        if reachable(url) and (not paired or not url.startswith("https") or answers(url, verify)):
             if is_loopback_url(url):
                 return url, None, ""        # this machine: nothing crosses a network
             pol = transport_policy(url, verify)
@@ -2115,13 +2182,23 @@ def open_route(url, link_mode, gateways=(), dht=False, verify=True, path=LINK_CO
             return url, None, ""
         else:
             why = "{} does not answer from here".format(url)
+    if refused:
+        return url, None, refused              # it would refuse the same key over UDP
     say("[*] {} - connecting over the direct link (end-to-end encrypted)...".format(why))
     tunnel = LinkTunnel(cfg, gateways, dht, url=url)
+    tunnel.dht_state = os.path.join(os.path.dirname(path), "dht.json")
     try:
         base = tunnel.start()
     except RuntimeError as e:
         tunnel.close()
         return url, None, "Error: no direct link to the server: {}".format(e)
+    conn = getattr(getattr(tunnel, "client", None), "conn", None)
+    if conn is not None and cfg.get("last_addr") != list(conn.path):
+        cfg["last_addr"] = list(conn.path)
+        try:
+            write_link_config(cfg, path)
+        except OSError:
+            pass
     say("[*] Linked to {} via {}.".format(cfg.get("server_name") or "the server", tunnel.via))
     return base, tunnel, ""
 

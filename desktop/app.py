@@ -128,6 +128,7 @@ class Desktop:
         self.link_mode = route.mode_of(link or self.cfg.get("link") or "auto")
         self.link_path = link_path or route.default_path(CONFIG_PATH)
         self.link_pub = ""                # the key of the server the link is known to reach (saved.py)
+        self.unlinked = set()             # paired URLs the user let go over plain HTTP until the app closes
         self.saved_path = os.path.join(os.path.dirname(CONFIG_PATH), "servers.json")
         self.library = None               # (url, username) of the library the window shows
         self.tunnel = None
@@ -864,8 +865,12 @@ class Desktop:
         the encrypted link, as the link setting and the server's answer decide - then run `then`."""
         url = dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL
         mode = route.mode_of(dpg.get_value("lg_link"))
-        if mode == "auto" and url in self.cfg.get("link_always", []):
-            mode = "on"                          # paired from here: _use_link_for
+        pinned = mode == "auto" and url in self.cfg.get("link_always", []) and url not in self.unlinked \
+            and bool(upload.plain_http_warning(upload.normalize_url(url)))
+        if pinned:
+            mode = "on"                          # paired from here, and plain HTTP: _use_link_for
+        elif mode == "auto" and url in self.unlinked:
+            mode = "off"
         if url != self.server.url:
             if self.server.owned and not self.keep_server:
                 self.server.stop()
@@ -884,7 +889,7 @@ class Desktop:
                 old_tunnel.close()
             base, tunnel, err = route.open_route(url, mode, link_file, say)
             if err:
-                return {"error": err}
+                return {"error": err, "direct": pinned and upload.answers(upload.normalize_url(url))}
             if tunnel is not None:
                 return {"tunnel": tunnel, "base": base, "boot": Client(base).needs_bootstrap()}
             ok = self.server.ensure(start=start, on_progress=say)
@@ -897,6 +902,8 @@ class Desktop:
                 self.server.state, self.server.message = "failed", r["error"]
                 self._server_label()
                 self._login_msg(r["error"], ERR)
+                if r.get("direct"):
+                    self._offer_unlinked(url, r["error"], then)
                 return
             if r.get("tunnel") is not None:
                 self.tunnel, self.api_url = r["tunnel"], r["base"]
@@ -915,6 +922,17 @@ class Desktop:
             self._login_msg(self.server.message, OK)
             then()
         self.bg(work, done)
+
+    def _offer_unlinked(self, url, why, then):
+        """! @brief The link to a paired server failed but its plain HTTP address answers: say so
+        and let the user go on without encryption until the app closes (never on its own:
+        whoever blocks the link would choose plain HTTP for them)."""
+        def go():
+            self.unlinked.add(url)
+            self.ensure_server(then)
+        self.confirm("{}\n\n{} itself answers, but over plain HTTP: anyone on the network could read "
+                     "your password and photos. Connect that way until this app closes?".format(why, url),
+                     go, yes="Connect unencrypted")
 
     def link_file(self, url, pairing=False):
         """! @brief The pairing file `url` uses: link.json holds one server, so each server paired
@@ -1119,8 +1137,10 @@ class Desktop:
         # the pairing until another message pushed them out
 
     def _use_link_for(self, url):
-        """! @brief This server was paired from here: "auto" uses the link for it from now on
-        (it would otherwise keep using plain HTTP, which the server still accepts)."""
+        """! @brief This server was paired from here: "auto" uses the link for it from now on when
+        its address is plain HTTP (which the server still accepts): an error rather than no
+        encryption. An HTTPS address gets the link inside it when the server offers that."""
+        self.unlinked.discard(url)
         self.cfg.setdefault("link_always", [])
         if url not in self.cfg["link_always"]:
             self.cfg["link_always"].append(url)
@@ -1182,7 +1202,7 @@ class Desktop:
         user, pw = dpg.get_value("lg_user").strip(), dpg.get_value("lg_pass")
         key, totp = dpg.get_value("lg_key").strip(), dpg.get_value("lg_totp").strip()
         warn = upload.plain_http_warning(url) if self.tunnel is None and (pw or key) else ""
-        if warn and not confirmed and url not in self.cfg.get("plain_http_ok", []):
+        if warn and not confirmed and url not in self.unlinked and url not in self.cfg.get("plain_http_ok", []):
             # asked before the password is sent. Pairing here is by code: the codes go through
             # the web app over HTTPS, never over this plain-HTTP connection.
             self.confirm("{} is not encrypted: anyone on the network can read your password "

@@ -14,6 +14,9 @@ in two independent ways:
     phone and watches for the phone's "knock" record, so it works with no
     gateway at all (slower to connect: up to a minute).
 
+The desktop app and the uploader need neither while the server's URL answers: the same
+encryption then travels inside requests to that URL (sealed.py).
+
 Once found, the phone and the server talk directly over an end-to-end
 encrypted link (link.py), keyed by the same X25519 keys family_share pinned
 when the phone was paired. The phone tunnels its ordinary HTTP calls to the
@@ -50,11 +53,12 @@ from flask import jsonify
 
 from . import dht as dhtmod
 from . import link
+from . import sealed
 
 MANIFEST = {
     "id":          "remote_access",
     "name":        "Remote access",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Reach this server from paired phones anywhere, without port forwarding. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -362,6 +366,9 @@ def register(host):
         threading.Thread(target=refresh_devices, name="remote_access_devices", daemon=True).start()
 
     host.on_startup(on_startup)
+    # the link inside requests to this server's own URL: the first way in for a paired app
+    host.app.wsgi_app = sealed.Sealed(host.app.wsgi_app, link.SEALED_PREFIX, private_key,
+                                      lambda: state["devices"])
 
     def status_rows():
         """! @brief The link's state as label / value rows (Settings -> Info, /api/remote_access/status)."""

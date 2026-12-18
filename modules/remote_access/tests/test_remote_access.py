@@ -17,6 +17,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 import pytest
 from werkzeug.serving import make_server
@@ -28,6 +30,7 @@ from modules.remote_access import dht as dhtmod
 from modules.remote_access import gateway as gw
 from modules.remote_access import link
 from modules.remote_access import module as ra
+from modules.remote_access import sealed
 from modules.family_share import crypto as fc
 from modules.transport import module as tm
 from cimtest import png_bytes
@@ -390,7 +393,8 @@ def test_dht_stale_cache_falls_back_to_the_routers():
             dead.append(s)                          # bound, never answers
             reader.good[os.urandom(20)] = (("127.0.0.1", s.getsockname()[1]), time.monotonic())
         assert await reader.get(dhtmod.raw_ed_pub(key), b"s") == (b"hello", 7)
-        assert not any(a[1] in {s.getsockname()[1] for s in dead} for a, _ in reader.good.values())
+        gone = {s.getsockname()[1] for s in dead}
+        assert sum(a[1] in gone for a, _ in reader.good.values()) < len(dead), "silent nodes are dropped"
         for s in dead:
             s.close()
         for _, tr in sinks:
@@ -1039,3 +1043,241 @@ def test_confirm_through_an_untrusted_proxy_names_it(client, host):
     finally:
         host.set_config("trusted_proxies", before, save=False)
         client.post("/api/family_share/devices/delete", json={"id": pid})
+
+def test_a_known_address_is_dialled_before_anything_else(monkeypatch):
+    """! @brief With the server's address given, the link comes up without STUN, a gateway or the
+    DHT being asked; only when it does not answer are they."""
+    async def go():
+        target, tport = await _echo_target()
+        server, client = await _pair(tport, use_dht=True)
+        asked = []
+
+        async def stun():
+            asked.append("stun")
+
+        async def gateways():
+            asked.append("gateways")
+            return {}
+        client.stun_once, client.gateway_addrs = stun, gateways
+        await client.connect(extra_targets=[("127.0.0.1", server.port)], timeout=10)
+        assert not asked and "given" in client.path_note
+        client.close()
+        # nobody there: now the others are asked
+        lost = link.Client(_priv(), link.pub_of(_priv()), use_dht=False)
+        await lost.open()
+        lost.stun_once, lost.gateway_addrs = stun, gateways
+        monkeypatch.setattr(link.Dialer, "DIRECT_FIRST", 0.3)
+        with pytest.raises(link.LinkError):
+            await lost.connect(extra_targets=[("127.0.0.1", 9)], timeout=1)
+        assert asked == ["stun", "gateways"]
+        lost.close()
+        server.close()
+        target.close()
+    run(go())
+
+
+# -- the link inside requests to the server's own URL (sealed.py) ------------------------
+def _sealed_server(app, devices):
+    """! @brief `app` behind sealed.Sealed on a local port that records what crosses the wire."""
+    priv = _priv()
+    wire = []
+
+    class Tap:
+        def __init__(self, src):
+            self.src = src
+
+        def read(self, n=-1):
+            data = self.src.read(n)
+            wire.append(data)
+            return data
+    box = {"sealed": sealed.Sealed(app, link.SEALED_PREFIX, lambda: priv, lambda: devices)}
+
+    def outer(environ, start_response):
+        environ["wsgi.input"] = Tap(environ["wsgi.input"])
+        for part in box["sealed"](environ, start_response):
+            wire.append(part)
+            yield part
+    web = make_server("127.0.0.1", 0, outer, threaded=True)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    return priv, web, wire, box
+
+
+def test_sealed_requests_carry_everything_and_show_nothing():
+    """! @brief Bodies both ways, headers, cookies, HEAD and streamed answers pass whole; the wire
+    holds none of it; the app inside sees this machine and no proxy header; paths stay gated."""
+    seen = {}
+
+    def app(environ, start_response):
+        body = environ["wsgi.input"].read()
+        seen.update(environ, body=body)
+        if environ["PATH_INFO"] == "/stream":
+            start_response("200 OK", [("Content-Type", "text/plain")])
+            return (b"part%d" % i for i in range(3))
+        start_response("201 Created", [("Content-Length", str(len(body))), ("Set-Cookie", "a=1"),
+                                       ("Set-Cookie", "b=2")])
+        return [] if environ["REQUEST_METHOD"] == "HEAD" else [body]
+    dev, devices = _priv(), []
+    devices.append(("desk", link.pub_of(dev), link.FULL_ACCESS))
+    priv, web, wire, box = _sealed_server(app, devices)
+    t = link.SealedTunnel("http://127.0.0.1:%d" % web.server_port, dev, link.pub_of(priv))
+    try:
+        base = t.start()
+        big = b"top secret " * 40000                       # several frames
+        req = urllib.request.Request(base + "/caf%C3%A9/a%20b?q=1&r=%2F", data=big, headers={
+            "X-Forwarded-For": "1.2.3.4", "Cookie": "cim_session=tok", "X-CSRF-Token": "c"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            assert r.status == 201 and r.read() == big and r.headers.get_all("Set-Cookie") == ["a=1", "b=2"]
+        assert seen["PATH_INFO"].encode("latin-1").decode() == "/caf\u00e9/a b" and seen["QUERY_STRING"] == "q=1&r=%2F"
+        assert seen["REMOTE_ADDR"] == "127.0.0.1" and "HTTP_X_FORWARDED_FOR" not in seen
+        assert seen["HTTP_COOKIE"] == "cim_session=tok" and seen["HTTP_X_CSRF_TOKEN"] == "c"
+        assert urllib.request.urlopen(base + "/stream", timeout=20).read() == b"part0part1part2"
+        assert urllib.request.urlopen(urllib.request.Request(base + "/x", method="HEAD"), timeout=20).status == 201
+        on_wire = b"".join(wire)
+        assert b"secret" not in on_wire and b"cim_session" not in on_wire and b"part1" not in on_wire
+
+        # the server restarts: its sessions are gone, the app never notices
+        box["sealed"] = sealed.Sealed(app, link.SEALED_PREFIX, lambda: priv, lambda: devices)
+        with urllib.request.urlopen(base + "/again", data=b"once", timeout=20) as r:
+            assert r.read() == b"once"
+        # a phone's key reaches a phone's paths only; a removed one nothing at all
+        devices[:] = [("desk", link.pub_of(dev), link.DEVICE_PREFIXES)]
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(base + "/api/settings", timeout=20)
+        assert e.value.code == 403
+        devices[:] = []
+        with pytest.raises(OSError):
+            urllib.request.urlopen(base + "/api/sections", timeout=20)
+        with pytest.raises(link.LinkRefused):
+            link.SealedTunnel(t.url, dev, link.pub_of(priv)).start()
+    finally:
+        t.close()
+        web.shutdown()
+
+
+def test_sealed_requests_cannot_be_replayed_altered_or_cut():
+    ran = []
+
+    def app(environ, start_response):
+        ran.append(environ["PATH_INFO"])
+        start_response("200 OK", [])
+        return [b"ok"]
+    dev, priv = _priv(), _priv()
+    s = sealed.Sealed(app, link.SEALED_PREFIX, lambda: priv, lambda: [("d", link.pub_of(dev), link.FULL_ACCESS)])
+
+    def post(step, body):
+        out = []
+        data = b"".join(s({"REQUEST_METHOD": "POST", "PATH_INFO": link.SEALED_PREFIX + step, "CONTENT_LENGTH": str(len(body)),
+                           "wsgi.input": io.BytesIO(body)}, lambda st, h: out.append(st[:3])))
+        return out[0], data
+    h = link.Hello(dev, link.pub_of(priv), link.PairKeys(dev, link.pub_of(priv), link.pub_of(priv)).token)
+    code, welcome = post("hello", h.packet)
+    assert code == "200" and post("hello", h.packet) == ("200", welcome) and len(s.sessions) == 1
+    sid, k_out, k_in = h.finish(welcome)
+
+    def packet(n, path="/a"):
+        hdr = sid + struct.pack("!Q", n)
+        return hdr + b"".join(link.seal_frames(k_out, hdr, [json.dumps(
+            {"method": "POST", "path": path, "headers": []}).encode(), b"body"]))
+    good = packet(0)
+    assert post("req", good)[0] == "200" and ran == ["/a"]
+    assert post("req", good)[0] == "400", "replayed"
+    p = packet(1)
+    assert post("req", p[:8] + struct.pack("!Q", 9) + p[16:])[0] == "400", "another number"
+    assert post("req", p[:-21])[0] == "400", "its last frame cut"
+    flipped = bytearray(packet(2))
+    flipped[40] ^= 1
+    assert post("req", bytes(flipped))[0] == "400"
+    assert post("req", os.urandom(8) + p[8:])[0] == "410"
+    assert ran == ["/a"], "none of them ran"
+    stranger = _priv()
+    h = link.Hello(stranger, link.pub_of(priv), link.PairKeys(stranger, link.pub_of(priv), link.pub_of(priv)).token)
+    assert post("hello", h.packet)[0] == "403"
+
+
+def test_the_desktop_goes_through_the_url_without_udp_or_the_dht(app, host, client, tmp_path, monkeypatch):
+    """! @brief A paired desktop app and the real app: the URL answers, so the link is inside it
+    (no UDP tunnel is even made), the sign-in and every path work, and a key whose check words are
+    not confirmed is told so at once."""
+    web = make_server("127.0.0.1", 0, app.app, threaded=True)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    svc = host.get_service("remote_access")
+    lpath = str(tmp_path / "link.json")
+    url = "http://127.0.0.1:%d" % web.server_port
+    j = client.post("/api/family_share/devices/save", json={"name": "sealdesk", "pairing_code": route.own_code(lpath)}).get_json()
+    assert j["ok"], j
+    try:
+        code = client.post("/api/family_share/devices/key", json={"id": j["id"]}).get_json()["pairing_code"]
+        route.take_code(lpath, code)
+
+        def no_udp(*a, **k):
+            raise AssertionError("UDP link used")
+        monkeypatch.setattr(up, "LinkTunnel", no_udp)
+        svc["devices_changed"]()
+        began = time.time()
+        base, tunnel, err = route.open_route(url, "on", lpath)
+        assert tunnel is None and "does not let this app in" in err and "check words" in err
+        assert time.time() - began < 5
+        assert client.post("/api/family_share/devices/confirm", json={"id": j["id"]}).get_json()["ok"]
+        base, tunnel, err = route.open_route(url, "on", lpath)
+        assert not err and tunnel is not None and base != url, err
+        try:
+            from desktop.client import Client
+            c = Client(base)
+            c.connect()
+            assert c.get("/api/list")["files"] is not None and c.get("/api/desktop_code").get("files") is not None
+        finally:
+            tunnel.close()
+    finally:
+        client.post("/api/family_share/devices/delete", json={"id": j["id"]})
+        svc["stop"]()
+        web.shutdown()
+
+
+def test_dht_keeps_a_long_list_and_survives_being_offline(tmp_path):
+    """! @brief One lookup fills the saved list with nodes only heard of too, saves it at once, and
+    a lookup nobody answers (no network) loses none of it."""
+    async def go():
+        loop = asyncio.get_running_loop()
+        path = str(tmp_path / "dht.json")
+        heard = b"".join(os.urandom(20) + socket.inet_aton("127.1.%d.%d" % (i // 200, i % 200 + 1))
+                         + struct.pack("!H", 7000) for i in range(300))
+
+        class Net(asyncio.DatagramProtocol):            # one of K nodes next to the target
+            def __init__(self, nid):
+                self.nid = nid
+
+            def connection_made(self, tr):
+                self.tr = tr
+
+            def datagram_received(self, data, a):
+                m = dhtmod.bdecode(data)
+                self.tr.sendto(dhtmod.bencode({"t": m[b"t"], "y": "r", "r": {"id": self.nid, "nodes": heard}}), a)
+
+        class Sink(asyncio.DatagramProtocol):
+            to = None
+
+            def datagram_received(self, data, a):
+                self.to.handle(data, a)
+        ids = [b"t" * 19 + bytes([i]) for i in range(dhtmod.K)]
+        nets = [(await loop.create_datagram_endpoint(lambda n=n: Net(n), local_addr=("127.0.0.1", 0)))[0] for n in ids]
+        me, sink = await loop.create_datagram_endpoint(Sink, local_addr=("127.0.0.1", 0))
+        monkey = dhtmod.QUERY_TIMEOUT
+        dhtmod.QUERY_TIMEOUT = 0.05
+        try:
+            async def resolve(h, p):
+                return []
+            d = sink.to = dhtmod.Dht(me.sendto, resolve, allow_private=True, state_path=path, qps=5000, burst=500)
+            for nid, net in zip(ids, nets):
+                d.good[nid] = (net.get_extra_info("sockname"), time.monotonic())
+            await d.lookup(b"t" * 20)
+            with open(path) as f:
+                assert len(json.load(f)["nodes"]) == dhtmod.KEEP_NODES, "saved by the lookup, not only on close"
+            off = dhtmod.Dht(lambda data, a: None, resolve, allow_private=True, state_path=path, qps=5000, burst=500)
+            assert off.id == d.id and off.node_count() == dhtmod.KEEP_NODES
+            assert await off.lookup(b"t" * 20) == [] and off.node_count() == dhtmod.KEEP_NODES
+        finally:
+            dhtmod.QUERY_TIMEOUT = monkey
+        for net in nets:
+            net.close()
+        me.close()
+    run(go())

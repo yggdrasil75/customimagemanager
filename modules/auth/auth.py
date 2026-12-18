@@ -22,6 +22,7 @@ import time
 import secrets
 import functools
 import logging
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from datetime import datetime
 
 from flask import request, jsonify, redirect, g, render_template
@@ -37,6 +38,9 @@ if not log.handlers:
 log.setLevel(logging.INFO)
 
 COOKIE_NAME = "cim_session"
+# How long a sign-in waits for the database to take its session before going on without
+# (the write lock may be held for minutes by indexing or a bulk job): Auth._new_session.
+_WRITE_WAIT = 0.5
 # Usernames reach password backends' queries (directory DN templates and filters): this
 # allowlist is the injection defence; external_username() applies it to names from elsewhere.
 _USERNAME_RE = re.compile(r"^[\w.@+-]{1,128}$")
@@ -262,6 +266,10 @@ class Auth:
         self._get_cfg = get_cfg
         self._save_cfg = save_cfg
         self._init_db()
+        # sessions signed in to but not in the table yet (token -> row), and the one thread
+        # that writes them
+        self._pending = {}
+        self._writer = ThreadPoolExecutor(1, thread_name_prefix="auth-writes")
         # module authenticators (host.register_authenticator), tried before the cookie
         self.authenticators = []
         # fn(event, **kw) for account lifecycle: "user.deleted" (user_id, username) and
@@ -751,29 +759,68 @@ class Auth:
         if not r["password_hash"] or not check_password_hash(
                 r["password_hash"], password):
             return None
-        self._db().execute("UPDATE auth_users SET last_login=? WHERE id=?",
-                           (datetime.utcnow().isoformat(), r["id"]))
-        self._db().commit()
-        return self.get_user(username)
+        self._writer.submit(self._write, [self._login_stamp(r["id"])])
+        return r
+
+    @staticmethod
+    def _login_stamp(user_id):
+        return ("UPDATE auth_users SET last_login=? WHERE id=?", (datetime.utcnow().isoformat(), user_id))
+
+    def _write(self, statements):
+        """! @brief (writer thread) Run [(sql, args)] in one transaction, again while the
+        database is locked. @return True once committed."""
+        db = self._db()
+        for attempt in range(10):
+            try:
+                for sql, args in statements:
+                    db.execute(sql, args)
+                db.commit()
+                return True
+            except Exception as e:
+                db.rollback()
+                if "locked" not in str(e).lower() and "busy" not in str(e).lower():
+                    log.error("auth write failed: %s", e)
+                    return False
+                time.sleep(0.5)
+        log.error("auth write failed: the database stayed locked")
+        return False
 
     def _new_session(self, user_id):
-        token = secrets.token_urlsafe(32)
-        csrf = secrets.token_urlsafe(24)
+        """! @brief A new session, last_login stamped with it; (token, csrf). It is valid at
+        once: when the database is busy it is served from memory until it is written."""
         now = time.time()
-        exp = now + self.cfg().get("session_days", 14) * 86400
-        self._db().execute(
-            "INSERT INTO auth_sessions(token,user_id,csrf,created_at,expires_at,"
-            "user_agent,ip) VALUES(?,?,?,?,?,?,?)",
-            (token, user_id, csrf, now, exp,
-             request.headers.get("User-Agent", "")[:255],
-             request.remote_addr))
-        self._db().commit()
-        return token, csrf
+        row = {"token": secrets.token_urlsafe(32), "user_id": user_id,
+               "csrf": secrets.token_urlsafe(24), "created_at": now,
+               "expires_at": now + self.cfg().get("session_days", 14) * 86400,
+               "user_agent": request.headers.get("User-Agent", "")[:255], "ip": request.remote_addr}
+        self._pending[row["token"]] = row
+        try:
+            self._writer.submit(self._store_session, row).result(_WRITE_WAIT)
+        except FutureTimeout:
+            log.info("sign-in: the database is busy; the session is saved when it is free")
+        return row["token"], row["csrf"]
+
+    def _store_session(self, row):
+        """! @brief (writer thread) Write a pending session."""
+        if row["token"] not in self._pending:
+            return                                  # signed out already
+        if not self._write([("INSERT INTO auth_sessions(token,user_id,csrf,created_at,expires_at,"
+                             "user_agent,ip) VALUES(:token,:user_id,:csrf,:created_at,:expires_at,"
+                             ":user_agent,:ip)", row), self._login_stamp(row["user_id"])]):
+            return                                  # stays valid in memory until a restart
+        if self._pending.pop(row["token"], None) is None:      # revoked while it was being written
+            self._write([("DELETE FROM auth_sessions WHERE token=?", (row["token"],))])
+
+    def drop_pending(self, user_id, keep=None):
+        """! @brief Forget a user's sessions not written yet, except token `keep`."""
+        for t, row in list(self._pending.items()):
+            if row["user_id"] == user_id and t != keep:
+                self._pending.pop(t, None)
 
     def _session(self, token):
         if not token:
             return None
-        r = self._db().execute(
+        r = self._pending.get(token) or self._db().execute(
             "SELECT * FROM auth_sessions WHERE token=?", (token,)).fetchone()
         if not r:
             return None
@@ -789,17 +836,9 @@ class Auth:
         who the user is themselves; the password route uses it too.
         @return the CSRF token of the new session.
         """
-        token, csrf = self._open_session(user_row)
+        token, csrf = self._new_session(user_row["id"])
         self._set_session_cookie(resp, token)
         return csrf
-
-    def _open_session(self, user_row):
-        """! @brief A new session for the user, last_login stamped; (token, csrf)."""
-        token, csrf = self._new_session(user_row["id"])
-        self._db().execute("UPDATE auth_users SET last_login=? WHERE id=?",
-                           (datetime.utcnow().isoformat(), user_row["id"]))
-        self._db().commit()
-        return token, csrf
 
     def _set_session_cookie(self, resp, token):
         secure = (request.is_secure or
@@ -819,10 +858,12 @@ class Auth:
         return out
 
     def revoke(self, token):
+        self._pending.pop(token, None)
         self._db().execute("DELETE FROM auth_sessions WHERE token=?", (token,))
         self._db().commit()
 
     def revoke_user_sessions(self, user_id):
+        self.drop_pending(user_id)
         self._db().execute("DELETE FROM auth_sessions WHERE user_id=?", (user_id,))
         self._db().commit()
 
@@ -938,7 +979,7 @@ class Auth:
                         _note_failure(client, username, now)
                     return jsonify(body), status
             _LOGIN_FAILS.pop(key, None)
-            token, csrf = self._open_session(u)
+            token, csrf = self._new_session(u["id"])
             resp = jsonify({"ok": True, "user": self._row_to_user(u), "csrf": csrf})
             self._set_session_cookie(resp, token)
             return resp
@@ -977,6 +1018,7 @@ class Auth:
                 return jsonify({"error": "new password required"}), 400
             self.set_password(g.user["id"], new)
             # end the user's other sessions
+            self.drop_pending(g.user["id"], keep=g.session["token"])
             self._db().execute("DELETE FROM auth_sessions WHERE user_id=? AND token<>?",
                                (g.user["id"], g.session["token"]))
             self._db().commit()

@@ -106,7 +106,8 @@ def lookup(conn, c, username):
 
 def server_of(c):
     """! @brief The ldap3 Server for the settings."""
-    return ldap3.Server(c["server"], use_ssl=bool(c.get("use_ssl")), get_info=ldap3.NONE)
+    return ldap3.Server(c["server"], use_ssl=bool(c.get("use_ssl")), get_info=ldap3.NONE,
+                        connect_timeout=5)       # a directory that is down must not hang every sign-in
 
 
 def check(c, username, password, log):
