@@ -11,7 +11,9 @@ The rest of the app reaches these through the `encoding` service.
 """
 from __future__ import annotations
 
+import io
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -27,6 +29,7 @@ from . import settings as S
 
 cv2, _ = optional_import("cv2")
 Image, _HAVE_PIL = optional_import("PIL.Image")
+ImageCms, _ = optional_import("PIL.ImageCms", quiet=True)
 ImageOps, _ = optional_import("PIL.ImageOps")
 ImageSequence, _ = optional_import("PIL.ImageSequence")
 PngImagePlugin, _ = optional_import("PIL.PngImagePlugin")
@@ -300,10 +303,115 @@ def _resize_png16(src: str, out: str, max_dim: int) -> bool:
     return True
 
 
-def encode_jxl(src: str, out: str, jpeg_source: bool = False, threads: int = 1) -> str | None:
+def _jpeg_layout(data: bytes):
+    """! @brief Walk a JPEG's markers. @return (end, whole): the offset just past its
+    end-of-image marker (None when it has none), and whether every coefficient's last
+    scan is there (a progressive file cut between two scans decodes, but blurred)."""
+    pos, comps, need, progressive = 2, [], {}, False
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        m = data[pos + 1]
+        if m == 0xFF:
+            pos += 1
+            continue
+        if m == 0xD9:
+            return pos + 2, not any(need.values())
+        if m == 0x01 or 0xD0 <= m <= 0xD7:
+            pos += 2
+            continue
+        seg = data[pos + 4:pos + 2 + int.from_bytes(data[pos + 2:pos + 4], 'big')]
+        pos += 4 + len(seg)
+        if m in (0xC0, 0xC1, 0xC2) and len(seg) >= 6:
+            progressive = m == 0xC2
+            comps = [seg[6 + 3 * i] for i in range(min(seg[5], (len(seg) - 6) // 3))]
+            need = {c: set(range(64)) for c in comps}
+        elif m == 0xDA and len(seg) >= 4 and len(seg) == 4 + 2 * seg[0]:
+            first, last, approx = seg[-3:]
+            for c in seg[1:1 + 2 * seg[0]:2]:
+                if not progressive:
+                    need[c] = set()
+                elif approx & 15 == 0:
+                    need.get(c, set()).difference_update(range(first, last + 1))
+            nxt = _JPEG_SCAN_END.search(data, pos)
+            if nxt is None:
+                break
+            pos = nxt.start()
+    if pos + 2 == len(data) and data[pos:] == b'\xff\xd9':
+        return len(data), bool(need) and not any(need.values())
+    return None, bool(need) and not any(need.values())
+
+
+## @brief The first marker after a scan's data (not a stuffed 0xFF, a restart or a fill byte).
+_JPEG_SCAN_END = re.compile(rb'\xff[^\x00\xd0-\xd7\xff]')
+## @brief Chunks carried into a rebuilt PNG.
+_PNG_CHUNKS = re.compile(rb'PLTE|tRNS|cICP|iCCP|sRGB|gAMA|cHRM|sBIT|bKGD|pHYs|tIME|eXIf|tEXt|zTXt|iTXt|IDAT')
+
+
+def clean_copy(src: str, out: str, drop_tail: bool = False) -> bool:
+    """! @brief Write a copy of a JPEG / PNG whose picture is whole but whose file is not well
+    formed, without touching the compressed pixels: a JPEG without its end marker (zero
+    filled, or a Samsung trailer right after the scan), a PNG with junk between or after its
+    chunks.
+    @param drop_tail  also cut what follows a JPEG's end marker (a motion photo's video the
+                      caller saved already; cjxl refuses more than 4 MB of it).
+    @return False when there is nothing to clean or picture data is missing. A JPEG scan cut
+            short is not noticed here: cjxl refuses it.
+    """
+    with open(src, 'rb') as f:
+        data = f.read()
+    if data[:2] == b'\xff\xd8':
+        end, whole = _jpeg_layout(data)
+        if end is None and whole:
+            # zeros are cut, so cjxl can't read the filling as picture data
+            body = data.rstrip(b'\0')
+            fixed = body + (b'\0' if body.endswith(b'\xff') else b'') + b'\xff\xd9'
+        elif end is not None and drop_tail and end < len(data):
+            fixed = data[:end]
+        else:
+            return False
+    elif data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR' and b'acTL' not in data[:4096]:
+        parts, stream, done = [data[:33]], zlib.decompressobj(), 33
+        for m in _PNG_CHUNKS.finditer(data, 33):
+            s = m.start()
+            e = s + 4 + int.from_bytes(data[s - 4:s], 'big')
+            if s - 4 < done or e + 4 > len(data) or zlib.crc32(data[s:e]) != int.from_bytes(data[e:e + 4], 'big'):
+                continue
+            parts.append(data[s - 4:e + 4])
+            done = e + 4
+            if m.group() == b'IDAT':
+                try:
+                    feed = data[s + 4:e]
+                    while feed and not stream.eof:
+                        stream.decompress(feed, 1 << 20)
+                        feed = stream.unconsumed_tail
+                except zlib.error:
+                    return False
+        if not stream.eof:      # the checksum at the stream's end was read and matched
+            return False
+        fixed = b''.join(parts) + b'\0\0\0\0IEND\xaeB`\x82'
+    else:
+        return False
+    if fixed == data:
+        return False
+    with open(out, 'wb') as f:
+        f.write(fixed)
+    return True
+
+
+def _is_cmyk(path: str) -> bool:
+    try:
+        with Image.open(path) as im:
+            return im.mode == 'CMYK'
+    except Exception:
+        return False
+
+
+def encode_jxl(src: str, out: str, jpeg_source: bool = False, threads: int = 1,
+               drop_tail: bool = False) -> str | None:
     """! @brief Encode an image as .jxl with cjxl per Settings > Media: inputs cjxl can't
-    read (WebP, AVIF, BMP, JXL, ...) and images over the downscale limit go through a
-    PNG first (a JPEG then loses its bit-exact transcode).
+    read (WebP, AVIF, BMP, JXL, CMYK JPEG, ...) and images over the downscale limit go
+    through a PNG first (a JPEG then loses its bit-exact transcode). A file cjxl refuses
+    is tried once more from clean_copy(); a picture with data missing stays an error.
+    @param drop_tail  see clean_copy().
     @return None on success, else the error.
     """
     if not mt._have('cjxl'):
@@ -313,7 +421,7 @@ def encode_jxl(src: str, out: str, jpeg_source: bool = False, threads: int = 1) 
     resize = bool(md and size and max(size) > md)
     feed, tmp = src, None
     try:
-        if resize or _ext(src) not in _CJXL_INPUTS:
+        if resize or _ext(src) not in _CJXL_INPUTS or (jpeg_source and _is_cmyk(src)):
             tmp = out + '.src.png'
             if not (resize and _resize_png16(src, tmp, md)):
                 err = convert_image(src, tmp, png_level=1)
@@ -323,7 +431,15 @@ def encode_jxl(src: str, out: str, jpeg_source: bool = False, threads: int = 1) 
         p = subprocess.run(cjxl_cmd(feed, out, jpeg_source, threads, resize),
                            capture_output=True, text=True)
         if p.returncode != 0 or not os.path.exists(out):
-            return (p.stderr or '').strip()[-500:] or f"cjxl exit {p.returncode}"
+            err = (p.stderr or '').strip()[-500:] or f"cjxl exit {p.returncode}"
+            if tmp is None:
+                tmp = out + '.clean' + _ext(src)
+                if clean_copy(src, tmp, drop_tail):
+                    p = subprocess.run(cjxl_cmd(tmp, out, jpeg_source, threads),
+                                       capture_output=True, text=True)
+                    if p.returncode == 0 and os.path.exists(out):
+                        return None
+            return err
         return None
     except Exception as e:
         return str(e) or e.__class__.__name__
@@ -358,6 +474,25 @@ def _carry_metadata(frame, info, fmt, kw):
         kw['xmp'] = xmp
 
 
+def _cmyk_to_rgb(frame, icc):
+    """! @brief A CMYK frame as sRGB through its own profile when that works, else Pillow's
+    plain conversion; other modes unchanged. The EXIF goes along."""
+    if frame.mode != 'CMYK':
+        return frame
+    exif, rgb = frame.getexif(), None
+    if icc and ImageCms is not None:
+        try:
+            rgb = ImageCms.profileToProfile(frame, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
+                                            ImageCms.createProfile('sRGB'), outputMode='RGB')
+        except Exception:
+            rgb = None
+    rgb = rgb or frame.convert('RGB')
+    rgb.info.pop('icc_profile', None)
+    if exif:
+        rgb.info['exif'] = exif.tobytes()
+    return rgb
+
+
 def convert_image(src: str, out: str, delays_ms=None, png_level=None) -> str | None:
     """! @brief Convert an image to `out`'s format with Pillow (lossless where possible),
     downscaled and with metadata kept or stripped per Settings > Media; JXL sources
@@ -379,11 +514,14 @@ def convert_image(src: str, out: str, delays_ms=None, png_level=None) -> str | N
             im = Image.open(src)
             info = im.info
             frames, durs = [], []
+            icc = info.get('icc_profile')
+            if im.mode == 'CMYK':
+                info = {k: v for k, v in info.items() if k != 'icc_profile'}  # not an RGB profile
             for f in ImageSequence.Iterator(im):
                 durs.append(int(f.info.get('duration', 100) or 100))
                 frames.append(f.copy())
             if len(frames) == 1:
-                frames = [ImageOps.exif_transpose(frames[0])]
+                frames = [ImageOps.exif_transpose(_cmyk_to_rgb(frames[0], icc))]
         md = S.max_dim()
         if md:
             for f in frames:

@@ -8,3 +8,7 @@
 ## 1.1.0
 
 - Live is a declared button shown only for a file with motion (`when="motion"`); the page plays the clip over the picture as before, other front ends get it from `/api/motion_photos/play`. The script no longer registers the button.
+
+## 1.1.1
+
+- A motion photo whose video is over 4 MB converts to JXL: the encoder is told the video was saved.

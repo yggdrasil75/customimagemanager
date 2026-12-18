@@ -262,7 +262,9 @@ The core emits, modules react; the core never names a module.
 | `file.index` | `rel_path, abs_path, force` -> truthy if handled | index a file of a kind you own; core skips its image path |
 | `upload.check` | `folder, filename, size` -> a reason string to refuse | veto an upload before it is written (quotas); the client gets 413. A chunked upload (`POST /api/upload/session`) asks once, with the full size, before any byte arrives. |
 | `upload.duplicate_check` | `sha, filename` -> existing rel_path or None | veto an upload as a duplicate |
-| `upload.before_convert` | `spool_path, filename, rel_path` | the spooled original before it is converted (and `rel_path` it will be stored as); keep what conversion drops (motion photos extract their video) |
+| `upload.before_convert` | `spool_path, filename, rel_path` | the spooled original before it is converted (and `rel_path` it will be stored as); keep what conversion drops (motion photos extract their video); return True once you saved the data behind a JPEG's end marker, so the encoder may cut it |
+| `upload.unconvertible` | `spool_path, filename, error` -> truthy to keep it | the encoder refused a picture: keep it in the library as uploaded instead of failing the upload (integrity does when part of it still shows) |
+| `upload.stored_damaged` | `rel_path, error` | a picture kept that way is stored and indexed; `error` is the encoder's message |
 | `upload.stored` | `rel_path, filename` | index a file you own after upload; `host.upload_context()` says who sent it (`{"user": name, ...}`), in the request and in the queue worker alike |
 | `file.renamed` | `old_rel, new_rel` | repoint your tables |
 | `folder.renamed` | `old_folder, new_folder` | a whole folder moved (each file already had its `file.renamed`): repoint rows keyed by the folder itself (folder comics) |

@@ -5115,7 +5115,27 @@ def _run_upload():
                 rel_path   = _rel(store_path)
 
         # the spooled original before conversion may drop parts of it (a motion photo's video)
-        module_host.emit("upload.before_convert", spool_path=orig, filename=fname, rel_path=rel_path)
+        # (a handler returns True once it saved what follows the picture)
+        tail_saved = any(module_host.emit("upload.before_convert", spool_path=orig, filename=fname,
+                                          rel_path=rel_path))
+        damaged = None  # the converter's error when a damaged picture is kept as uploaded
+
+        def _keep_damaged(err):
+            """! @brief A picture the converter refuses but that still shows in part is stored as
+            uploaded when a module takes it on (upload.unconvertible). False: the upload fails."""
+            nonlocal store_path, store_name, store_ext, rel_path, out, damaged
+            if not mt.is_library_file(fname) or not any(module_host.emit(
+                    "upload.unconvertible", spool_path=orig, filename=fname, error=err)):
+                return False
+            store_path = _free_store_path(os.path.join(tdir, fname)) \
+                if os.path.exists(os.path.join(tdir, fname)) else os.path.join(tdir, fname)
+            store_name, store_ext = os.path.basename(store_path), in_ext
+            rel_path = _rel(store_path)
+            out = os.path.join(tmp, "out" + store_ext)
+            shutil.copy(orig, out)
+            damaged = err
+            access_logger.warning(f"upload: '{fname}' is damaged, stored as uploaded: {err[-200:]}")
+            return True
 
         try:
             if transcode_to_video:
@@ -5173,7 +5193,8 @@ def _run_upload():
                         return jsonify({
                             "success": False, "error_code": "conversion_failed",
                             "error": _tr("errors.raw_development_failed"),
-                            "detail": f"Could not develop '{fname}' with rawpy."
+                            "detail": f"Could not develop '{fname}' with rawpy: "
+                                      f"{mt.raw_error(orig) or 'writing the PNG failed'}"
                         }), 422
                     cjxl_src = dev_png
                 elif is_heif_src:
@@ -5196,7 +5217,7 @@ def _run_upload():
                         err = media_encoding.convert_image(
                             cjxl_src, out,
                             delays_ms=(anim_delays or {}).get("delays_ms"))
-                    if err:
+                    if err and not _keep_damaged(err):
                         return jsonify({
                             "success": False, "error_code": "conversion_failed",
                             "error": _tr("errors.conversion_failed", ext=store_ext),
@@ -5205,8 +5226,9 @@ def _run_upload():
                     # --lossless_jpeg only for a real JPEG bitstream; codec arguments from the encoding module
                     # (inputs cjxl can't read and downscaled images go through a PNG first)
                     jpeg_source = not is_raw_src and not is_heif_src and in_ext in ('.jpg', '.jpeg')
-                    err = media_encoding.encode_jxl(cjxl_src, out, jpeg_source, state["cjxl_threads"])
-                    if err:
+                    err = media_encoding.encode_jxl(cjxl_src, out, jpeg_source, state["cjxl_threads"],
+                                                    drop_tail=tail_saved)
+                    if err and not _keep_damaged(err):
                         return jsonify({
                             "success": False, "error_code": "conversion_failed",
                             "error": _tr("errors.cjxl_conversion_failed"),
@@ -5381,6 +5403,9 @@ def _run_upload():
                 _set_compressed_bpp(store_path, _row["width"], _row["height"])
             module_host.emit("upload.stored", rel_path=rel_path, filename=fname)
             resp = {"success": True, "filename": rel_path}
+            if damaged is not None:
+                resp["damaged"] = True
+                module_host.emit("upload.stored_damaged", rel_path=rel_path, error=damaged)
             if corrected_from is not None:
                 resp["corrected_extension"] = {"from": corrected_from,
                                                "to": in_ext}

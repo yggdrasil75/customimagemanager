@@ -13,3 +13,8 @@
 
 - Settings -> Integrity checks' tools are a declared panel every front end draws: the passes' progress, the media walk, open issue counts, Check everything now, Show issues in Review and Database backups.
 - integrity.js is no longer loaded; `/api/integrity/recheck` answers with a message.
+
+## 1.3.0
+
+- Damaged pictures the encoder refuses are kept as uploaded when part of them still shows, and listed in Review -> Corrupt files at once.
+- Repairing a picture keeps its EXIF and turns it upright.

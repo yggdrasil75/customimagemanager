@@ -27,7 +27,7 @@ from . import detect
 MANIFEST = {
     "id":          "motion_photos",
     "name":        "Motion & live photos",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Plays motion photos and Live Photos, keeps their video through conversion and "
                    "hides it from the gallery.",
     "core":        False,
@@ -335,7 +335,7 @@ def register(host):
             for k in [k for k, v in pending.items() if not os.path.exists(v)]:
                 pending.pop(k, None)      # uploads that never got stored
             pending[rel_path] = tmp
-        return None
+        return True                       # saved: the converter may drop the trailer
 
     def on_stored(rel_path, filename=None, **_kw):
         """! @brief Put an extracted video next to its freshly stored still."""

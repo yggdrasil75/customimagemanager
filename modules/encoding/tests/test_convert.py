@@ -4,6 +4,7 @@ names, target extensions per Settings -> Media, the stored-image policy it insta
 into media_types, and a Pillow round trip."""
 import io
 import os
+import shutil
 import tarfile
 import zipfile
 
@@ -168,3 +169,69 @@ def test_unreadable_archive_is_refused(client, tmp_path):
                     content_type="multipart/form-data")
     j = r.get_json()
     assert r.status_code == 422 and j["error_code"] == "conversion_failed" and "unpack" in j["error"]
+
+# -- files cjxl refuses ------------------------------------------------------------------
+needs_cjxl = pytest.mark.skipif(shutil.which("cjxl") is None, reason="cjxl not installed")
+
+
+def _photo(fmt, **kw):
+    im = Image.effect_mandelbrot((320, 240), (-2, -1.2, 1, 1.2), 80)
+    b = io.BytesIO()
+    Image.merge("RGB", (im, im.rotate(90, expand=False), im.rotate(180))).save(b, fmt, **kw)
+    return b.getvalue()
+
+
+def _clean(tmp_path, data, ext, **kw):
+    src, out = tmp_path / ("in" + ext), tmp_path / ("clean" + ext)
+    src.write_bytes(data)
+    return out.read_bytes() if C.clean_copy(str(src), str(out), **kw) else None
+
+
+def _pixels(data):
+    return Image.open(io.BytesIO(data)).convert("RGB").tobytes()
+
+
+@pytest.mark.parametrize("progressive", [False, True])
+def test_clean_copy_jpeg(tmp_path, progressive):
+    whole = _photo("JPEG", progressive=progressive)
+    assert _clean(tmp_path, whole, ".jpg") is None
+    assert _clean(tmp_path, whole[:-2] + bytes(3000), ".jpg") == whole
+    trailer = bytes(50) + b"SEFHxxxxSEFT"
+    assert _clean(tmp_path, whole[:-2] + trailer, ".jpg") == whole[:-2] + trailer + b"\xff\xd9"
+    # what follows the end marker goes only when the caller saved it
+    assert _clean(tmp_path, whole + b"video", ".jpg") is None
+    assert _clean(tmp_path, whole + b"video", ".jpg", drop_tail=True) == whole
+
+
+def test_clean_copy_refuses_a_progressive_jpeg_missing_scans(tmp_path):
+    whole = _photo("JPEG", progressive=True)
+    last_scan = whole.rindex(b"\xff\xda")
+    last_scan = whole.rindex(b"\xff\xc4", 0, last_scan)  # its Huffman table comes first
+    assert _clean(tmp_path, whole[:last_scan] + bytes(500), ".jpg") is None
+
+
+def test_clean_copy_png(tmp_path):
+    whole = _photo("PNG")
+    for bad in (whole + bytes(4000), whole[:-12] + bytes(300), whole[:-12],
+                whole[:33] + bytes(64) + whole[33:]):
+        fixed = _clean(tmp_path, bad, ".png")
+        assert fixed is not None and _pixels(fixed) == _pixels(whole)
+    half = len(whole) // 2
+    assert _clean(tmp_path, whole[:half], ".png") is None
+    assert _clean(tmp_path, whole[:half] + bytes(len(whole) - half), ".png") is None
+
+
+@needs_cjxl
+def test_encode_jxl_recovers_whole_pictures_only(tmp_path):
+    jpg, png = _photo("JPEG"), _photo("PNG")
+    b = io.BytesIO()
+    Image.open(io.BytesIO(jpg)).convert("CMYK").save(b, "JPEG")
+    for name, data, ok in (("eoi.jpg", jpg[:-2] + bytes(3000), True), ("cmyk.jpg", b.getvalue(), True),
+                           ("tail.png", png[:-12] + bytes(4096), True),
+                           ("cut.jpg", jpg[:len(jpg) // 2], False),
+                           ("zeros.jpg", jpg[:len(jpg) // 2] + bytes(len(jpg) // 2), False)):
+        src, out = tmp_path / name, tmp_path / (name + ".jxl")
+        src.write_bytes(data)
+        err = C.encode_jxl(str(src), str(out), name.endswith(".jpg"))
+        assert (err is None) == ok, (name, err)
+        assert [p.name for p in tmp_path.iterdir() if ".clean" in p.name or ".src" in p.name] == []

@@ -211,6 +211,25 @@ def test_trash_restore_brings_companion_back(app, client, host, upload, monkeypa
         assert fh.read() == vid
 
 
+def test_upload_with_a_video_over_4_mb(app, client, host, upload, monkeypatch):
+    """! @brief cjxl refuses more than 4 MB behind a JPEG: the saved video is cut off first;
+    with extraction off nothing may be lost, so the photo stays as uploaded."""
+    mp4 = synthetic_mp4() + _box(b"mdat", os.urandom(5 << 20))
+    data, _ = google_motion_jpeg(mp4, seed=7)
+    j = upload._post({"file": (io.BytesIO(data), "big_motion.jpg"), "mode": "sync", "folder": "mp_big"},
+                     "big_motion.jpg")
+    assert j["filename"].endswith(".jxl") and not j.get("damaged"), j
+    with open(_media(app, "mp_big/.big_motion.motion.mp4"), "rb") as fh:
+        assert fh.read() == mp4
+    monkeypatch.setitem(host.config, "motion_extract_on_upload", False)
+    data, _ = google_motion_jpeg(mp4, seed=8)
+    j = upload._post({"file": (io.BytesIO(data), "big_off.jpg"), "mode": "sync", "folder": "mp_big"},
+                     "big_off.jpg")
+    if j["filename"].endswith(".jpg"):       # an older cjxl has no limit and keeps it all
+        with open(_media(app, j["filename"]), "rb") as fh:
+            assert fh.read().endswith(mp4)
+
+
 def test_extract_setting_off(app, host, upload):
     host.set_config("motion_extract_on_upload", False, save=False)
     try:

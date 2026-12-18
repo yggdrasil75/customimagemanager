@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from cimtest import media_path
+from cimtest import drain_uploads, media_path
 
 from modules.integrity import damage
 
@@ -665,3 +665,67 @@ def test_repair_of_a_damaged_video_keeps_only_a_better_result(host, tmp_path):
     finally:
         _cleanup(host, [rel])
         shutil.rmtree(os.path.dirname(fp), ignore_errors=True)
+
+
+@pytest.mark.skipif(shutil.which("cjxl") is None, reason="cjxl not installed")
+@pytest.mark.parametrize("ext", ["jpg", "png"])
+def test_damaged_upload_is_kept_listed_and_repaired(app, client, host, tmp_path, ext):
+    from PIL import Image
+    im = Image.effect_mandelbrot((320, 240), (-2, -1.2, 1, 1.2), 80).convert("RGB")
+    exif = Image.Exif()
+    exif[0x0112], exif[0x010F] = 6, "Maker"
+    b = io.BytesIO()
+    im.save(b, "JPEG" if ext == "jpg" else "PNG", exif=exif)
+    data = b.getvalue()
+    half = len(data) // 2
+    data = data[:half] + bytes(len(data) - half)   # an interrupted copy: zeros to the end
+    svc, new = host.get_service("integrity.health"), None
+    r = client.post("/api/upload", data={"file": (io.BytesIO(data), "zeros." + ext), "folder": "cf_up"},
+                    content_type="multipart/form-data")
+    assert r.status_code < 300, r.get_json()
+    drain_uploads(app)
+    rel = "cf_up/zeros." + ext
+    try:
+        with open(media_path(rel), "rb") as f:
+            assert f.read()[:half] == data[:half]
+        row = host.db().execute("SELECT damage FROM corrupt_files WHERE rel_path=?", (rel,)).fetchone()
+        assert row is not None and 0.2 < row["damage"] < 1
+        res = svc["repair"](rel)
+        new = res.get("new_rel")
+        assert res["repaired"] and res["after"] == 0, res
+        w, h = host.db().execute("SELECT width, height FROM files WHERE rel_path=?", (new,)).fetchone()
+        assert h == 320 and 40 < w < 240     # cropped at the stored bottom, then turned upright
+    finally:
+        _cleanup(host, [rel, new or rel])
+        shutil.rmtree(os.path.dirname(media_path(rel)), ignore_errors=True)
+
+
+@pytest.mark.skipif(shutil.which("cjxl") is None, reason="cjxl not installed")
+def test_unreadable_upload_still_fails(app, client, host):
+    client.post("/api/upload", data={"file": (io.BytesIO(bytes(5000)), "nothing.jpg"), "folder": "cf_up"},
+                content_type="multipart/form-data")
+    drain_uploads(app)
+    assert not os.path.exists(media_path("cf_up/nothing.jpg"))
+
+
+def test_only_the_files_own_fault_keeps_an_upload(host, tmp_path):
+    whole, half = _img(tmp_path, "jpg", 1.0), _img(tmp_path, "jpg", 0.5)
+    def keeps(fp, err):
+        return any(host.emit("upload.unconvertible", spool_path=fp, filename="x.jpg", error=err))
+    assert not keeps(whole, "cjxl not installed")
+    assert not keeps(whole, "No space left on device")
+    assert keeps(whole, "Error while decoding the JPEG image. It may be corrupt")
+    assert keeps(half, "Error while decoding the JPEG image. It may be corrupt")
+
+
+def test_refused_upload_that_decodes_is_listed_as_unknown(host, tmp_path):
+    rel = "cf_up/odd.jpg"
+    _place(rel, _img(tmp_path, "jpg", 1.0))
+    host.core.index_file(rel, force=True)
+    try:
+        host.emit("upload.stored_damaged", rel_path=rel, error="x.cc:559: JXL_FAILURE: Invalid DC coefficient")
+        row = host.db().execute("SELECT * FROM corrupt_files WHERE rel_path=?", (rel,)).fetchone()
+        assert row["level"] == "unknown" and "Invalid DC coefficient" in row["detail"]
+    finally:
+        _cleanup(host, [rel])
+        shutil.rmtree(os.path.dirname(media_path(rel)), ignore_errors=True)

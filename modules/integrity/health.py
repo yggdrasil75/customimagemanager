@@ -31,6 +31,10 @@ library row whose stored size is wrong (0x0 from a failed decode) is re-indexed 
 the spot. This step keeps its own "seen" record, so it sweeps a library already
 checked for damage without decoding every video again. See meta_check.py.
 
+An upload the encoder refuses (upload.unconvertible) is kept as sent when part of it
+still shows, and listed as soon as it is stored; Repair then works on it like on any
+other damaged file. One nothing can open fails as before.
+
 The tables keep the names they had as the separate corruption module (corrupt_*,
 meta_*), so nothing is migrated.
 
@@ -42,6 +46,7 @@ POST /api/corrupt/meta/fix {filenames | all}, POST /api/corrupt/meta/ignore.
 import collections
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -50,7 +55,7 @@ import time
 from flask import jsonify, request
 
 from . import checks, damage, meta_check
-from PIL import Image, ImageFile
+from PIL import Image, ImageFile, ImageOps
 import numpy as np
 
 FEATURE = "tab.review"
@@ -59,6 +64,8 @@ UNKNOWN = -1.0
 ## @brief Bump to have every listed file checked again once (the rules for what counts
 # as damage changed).
 RULES_VERSION = "3"
+## @brief cjxl's words for an input it read but could not decode or carry over.
+_REFUSED = re.compile(r"decod|pixel data|reconstruction data", re.I)
 ## @brief Files a /api/corrupt/check call checks inline.
 CHECK_MAX = 20
 
@@ -404,7 +411,9 @@ def register(host, tab, deep):
             if 0 < rows < img.height:
                 img = img.crop((0, 0, img.width, img.height - rows))
             how = "cropped the %d lost rows" % rows if rows else "re-encoded"
-        img.save(png)
+            # upright, with its EXIF: the rotation tag would not survive the re-encode
+            img = ImageOps.exif_transpose(img)
+        img.save(png, exif=img.getexif().tobytes())
         enc = host.get_service("encoding")
         target = enc.target_ext(rel, fp) if enc is not None else ext
         if target in (".jpg", ".jpeg") and ext in (".jpg", ".jpeg"):
@@ -683,6 +692,29 @@ def register(host, tab, deep):
         d.commit()
         return res
 
+    def _on_unconvertible(spool_path, error="", **_kw):
+        """! @brief upload.unconvertible: True (keep it as sent) when the picture still shows
+        in part; _on_stored_damaged lists it then. One that decodes cleanly is kept only when
+        the encoder could not read it, not when the encoder is missing or the disk is full."""
+        dmg = damage.image_damage(spool_path).get("damage")
+        if dmg is None or dmg >= 1 or (dmg == 0 and not _REFUSED.search(error or "")):
+            return None
+        return True
+
+    def _on_stored_damaged(rel_path, error="", **_kw):
+        """! @brief upload.stored_damaged: list the file now, not at the next deep pass. When
+        the decoder notices nothing (libjpeg skips over damage inside a scan) it is listed as
+        "?" with the converter's reason: it cannot be measured, nor repaired."""
+        res = check_file(rel_path)
+        if res is not None and res.get("damage") == 0:
+            why = [ln for ln in (error or "").splitlines() if "FAILURE" in ln]
+            d = host.db()
+            d.execute("INSERT OR REPLACE INTO corrupt_files(rel_path, damage, level, detail, checked_at, "
+                      "ignored) VALUES(?,?,?,?,?,0)",
+                      (rel_path, UNKNOWN, "unknown", ("opens, but the converter refused it, so parts may look wrong"
+                       " (%s)" % (why[0] if why else (error or "?")).split("FAILURE: ")[-1])[:1000], time.time()))
+            d.commit()
+
     def next_pending(cursor):
         """! @brief The next image / video after `cursor` not checked since its last change."""
         r = host.db().execute(
@@ -733,6 +765,8 @@ def register(host, tab, deep):
 
     host.on("file.deleted", _on_deleted)
     host.on("file.renamed", _on_renamed)
+    host.on("upload.unconvertible", _on_unconvertible)
+    host.on("upload.stored_damaged", _on_stored_damaged)
 
     # -- routes ------------------------------------------------------------------------
     def progress():

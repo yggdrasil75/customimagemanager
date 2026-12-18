@@ -1422,6 +1422,18 @@ def develop_raw(raw_path: str, out_png_path: str, options=None) -> bool:
     except Exception:
         return False
 
+def raw_error(path: str) -> str:
+    """! @brief Why rawpy can't read a camera raw ("" when it can)."""
+    if not _HAVE_RAWPY:
+        return "rawpy not installed"
+    try:
+        with rawpy.imread(path) as raw:
+            raw.postprocess(half_size=True)
+        return ""
+    except Exception as e:
+        why = e.args[0] if e.args else e
+        return "%s: %s" % (type(e).__name__, why.decode("utf-8", "replace") if isinstance(why, bytes) else why)
+
 def decode_raw(path: str):
     """! @brief A camera raw as 8-bit RGB for display and indexing (rawpy half-size
     develop, camera white balance): a raw found on disk is shown in place.

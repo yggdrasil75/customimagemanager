@@ -29,7 +29,7 @@ from . import checks, health
 MANIFEST = {
     "id":          "integrity",
     "name":        "Integrity checks",
-    "version":     "1.2.0",
+    "version":     "1.3.0",
     "description": "Background checks for missing, changed and corrupted files, wrong size metadata"
                    " and broken sidecars. Findings show in Review.",
     "core":        False,
