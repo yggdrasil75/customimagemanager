@@ -11,6 +11,7 @@ callbacks are run by that same loop (manual callback management), so all widget
 work happens on one thread.
 """
 
+import hashlib
 import heapq
 import inspect
 import json
@@ -25,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dearpygui.dearpygui as dpg
 
 import upload
-from . import extensions, imaging, layout, panels, route, schema, theme
+from . import extensions, imaging, layout, panels, route, saved, schema, theme
 from .actions_ui import Actions
 from .client import AuthError, Client, SecondFactorRequired
 from .controls import ControlsPane
@@ -126,6 +127,9 @@ class Desktop:
         # tunnel and its 127.0.0.1 address, which every request then goes to (api_url)
         self.link_mode = route.mode_of(link or self.cfg.get("link") or "auto")
         self.link_path = link_path or route.default_path(CONFIG_PATH)
+        self.link_pub = ""                # the key of the server the link is known to reach (saved.py)
+        self.saved_path = os.path.join(os.path.dirname(CONFIG_PATH), "servers.json")
+        self.library = None               # (url, username) of the library the window shows
         self.tunnel = None
         self.api_url = self.url
         self.start_local = self.cfg.get("start_local", False) if start_local is None else start_local
@@ -173,17 +177,27 @@ class Desktop:
         self._theme_items = {}            # theme tag -> {colour constant: theme colour item}
 
     # -- plumbing ------------------------------------------------------------------
+    def keep(self, **choices):
+        """! @brief Remember the window's choices in config.json."""
+        self.cfg.update(choices)
+        save_config(self.cfg)
+
     def bg(self, fn, then=None, fail=None, pool=None):
-        """! @brief Run fn() on a worker; then(result) / fail(exc) back on the GUI thread."""
+        """! @brief Run fn() on a worker; then(result) / fail(exc) back on the GUI thread.
+        @return the job's future (done once fn has run)."""
+        c = self.client
+
         def job():
             try:
                 r = fn()
             except Exception as e:      # reported in the window, never lost
+                if isinstance(e, AuthError) and c is not None and self.client is not c:
+                    return              # of a session already left: not this one's to end
                 self.q.put(lambda e=e: (fail or self.fail)(e))   # bound now: `e` is cleared after except
                 return
             if then:
                 self.q.put(lambda: then(r))
-        (pool or self.pool).submit(job)
+        return (pool or self.pool).submit(job)
 
     def ui(self, fn):
         """! @brief Queue fn for the GUI thread (from a worker)."""
@@ -581,10 +595,14 @@ class Desktop:
                     dpg.add_menu_item(label="Quit", callback=dpg.stop_dearpygui)
                 with dpg.menu(label="View"):
                     dpg.add_menu_item(label="Refresh", shortcut="F5", callback=self.reload_all)
+                    dpg.add_menu_item(label="Folder view", check=True, tag="mi_folder_view",
+                                      default_value=self.gallery.folder_view,
+                                      callback=lambda s, a: self.gallery.set_folder_view(a))
                 with dpg.menu(label="Settings"):
                     dpg.add_menu_item(label="Settings...", callback=self.open_settings)
                     dpg.add_menu_item(label="Modules...", callback=self.open_modules)
                 with dpg.menu(label="Server"):
+                    dpg.add_menu(label="Saved servers", tag="menu_saved")
                     dpg.add_menu_item(label="Open the web app", callback=lambda: webbrowser.open(self.api_url))
                     dpg.add_menu_item(label="Pair this app for the encrypted link", callback=self.pair_from_app)
                     dpg.add_menu_item(label="Run this server's desktop code", check=True, tag="mi_code_trust",
@@ -615,6 +633,8 @@ class Desktop:
         with dpg.handler_registry():
             dpg.add_key_press_handler(callback=lambda s, k: self.on_key(k))
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=lambda: self.on_click())
+            dpg.add_mouse_double_click_handler(button=dpg.mvMouseButton_Left,
+                                               callback=lambda: self.client and self.gallery.double_click())
             dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Left,
                                           callback=lambda: self.client and self.gallery.release())
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right,
@@ -634,10 +654,12 @@ class Desktop:
             # Simple / Intermediate: the gallery is the window; an open file covers it, with
             # its controls beside it while Meta is on
             meta = self.viewing and self.meta_shown
+            folder = not self.viewing and bool(self.gallery.picked)    # its controls beside the grid
             for item, on in (("left_pane", not self.viewing), ("left_splitter", False),
-                             ("editor_region", self.viewing), ("controls_splitter", meta), ("controls_pane", meta)):
+                             ("editor_region", self.viewing), ("controls_splitter", meta or folder),
+                             ("controls_pane", meta or folder)):
                 dpg.configure_item(item, show=on)
-            dpg.configure_item("left_pane", width=-1)
+            dpg.configure_item("left_pane", width=-(self.right_w + SPLIT_W) if folder else -1)
             dpg.configure_item("controls_pane", width=self.right_w)
             dpg.configure_item("editor_region", width=-(self.right_w + SPLIT_W) if meta else -1)
             return
@@ -692,6 +714,12 @@ class Desktop:
         if key == dpg.mvKey_F5:
             self.reload_all()
             return
+        if key == dpg.mvKey_Escape and self.gallery.press:     # a drag under way
+            self.gallery.press = None
+            return
+        if key == dpg.mvKey_Escape and self.gallery.picked:
+            self.gallery.pick_folder(None)
+            return
         if key == dpg.mvKey_Escape and self.selected:
             self.set_selection(set())
             return
@@ -701,7 +729,7 @@ class Desktop:
         if key == dpg.mvKey_Delete:
             if self.selected:
                 self.gallery.bulk_delete()
-            elif self.current:
+            elif self.current and not self.gallery.picked:     # not the file behind a folder's controls
                 self.controls.delete_current()
             return
         ctrl = any(dpg.is_key_down(k) for k in (dpg.mvKey_LControl, dpg.mvKey_RControl, dpg.mvKey_LShift,
@@ -712,7 +740,7 @@ class Desktop:
             return
         letter = next((c for c in "abcdefghijklmnopqrstuvwxyz0123456789"
                        if key == getattr(dpg, "mvKey_" + c.upper(), None)), None)
-        if letter and not ctrl:
+        if letter and not ctrl and not self.gallery.picked:
             panels.strip_key(self, letter)
 
     def nav(self, key):
@@ -738,7 +766,11 @@ class Desktop:
     def build_login(self):
         """! @brief The sign-in window (also where the server URL and local start are chosen)."""
         with dpg.window(tag="login", label="Connect to customimagemanager", no_close=True, no_collapse=True,
-                        width=480, height=360, pos=(500, 200)):
+                        width=480, height=440, pos=(500, 200)):
+            with dpg.group(tag="lg_saved_box", show=False):
+                dpg.add_text("Saved servers", color=MUTED)
+                dpg.add_group(tag="lg_saved")
+                dpg.add_separator()
             dpg.add_input_text(tag="lg_url", label="Server", default_value=self.url, width=320)
             dpg.add_checkbox(tag="lg_local", label="Start a local server when none is running",
                              default_value=self.start_local)
@@ -748,6 +780,11 @@ class Desktop:
                                callback=self.do_login)
             dpg.add_input_text(tag="lg_totp", label="Code", width=160, show=False, on_enter=True,
                                callback=self.do_login, hint="authenticator code")
+            dpg.add_checkbox(tag="lg_stay", label="Stay signed in on this computer",
+                             default_value=self.cfg.get("stay_signed_in", True))
+            with dpg.tooltip("lg_stay"):
+                dpg.add_text("Keeps this server's sign-in (not the password) until it expires or you sign out.",
+                             wrap=320)
             with dpg.collapsing_header(label="Sign in with an API key instead"):
                 dpg.add_input_text(tag="lg_key", label="API key", password=True, width=320,
                                    default_value=self.api_key, hint="cim_... (Settings > API keys)")
@@ -755,7 +792,7 @@ class Desktop:
                                        default_open=self.link_mode == "on"):
                 dpg.add_combo(list(route.LABELS), tag="lg_link", label="Use", width=360,
                               default_value=route.label_of(self.link_mode), callback=self._link_mode_changed)
-                dpg.add_text(route.status(self.link_path), tag="lg_link_state", wrap=450, color=MUTED)
+                dpg.add_text(route.status(self.link_file(self.url)), tag="lg_link_state", wrap=450, color=MUTED)
                 with dpg.tree_node(label="Pair by code", tag="lg_code_node"):
                     dpg.add_text("1. Copy this app's code.\n2. In the web app, over HTTPS: Settings > "
                                  "My devices > Add, paste it.\n3. Paste the server's \"Code for the "
@@ -773,6 +810,7 @@ class Desktop:
                 dpg.add_button(label="Connect", tag="lg_go", width=120, callback=self.do_login)
                 dpg.add_button(label="Server log", callback=self.open_log)
             dpg.add_text("", tag="lg_msg", wrap=450)
+        self.render_saved()
 
     @staticmethod
     def _viewport_size():
@@ -803,7 +841,7 @@ class Desktop:
 
     def shutdown(self):
         """! @brief Close the session; stop the server this app started unless told to keep it."""
-        if self.client:
+        if self.client and not self.remember():
             try:
                 self.client.logout()
             except Exception:
@@ -838,12 +876,13 @@ class Desktop:
         self._login_msg("looking for a server at " + url, MUTED)
         say = lambda t: self.ui(lambda: self._login_msg(t.replace("[*] ", ""), MUTED))
         old_tunnel, self.tunnel = self.tunnel, None
-        self.api_url = url
+        self.api_url, self.link_pub = url, ""
+        link_file = self.link_file(url)
 
         def work():
             if old_tunnel is not None:
                 old_tunnel.close()
-            base, tunnel, err = route.open_route(url, mode, self.link_path, say)
+            base, tunnel, err = route.open_route(url, mode, link_file, say)
             if err:
                 return {"error": err}
             if tunnel is not None:
@@ -854,7 +893,7 @@ class Desktop:
         def done(r):
             dpg.configure_item("lg_go", enabled=True)
             if r.get("error"):
-                dpg.set_value("lg_link_state", route.status(self.link_path))
+                dpg.set_value("lg_link_state", route.status(link_file))
                 self.server.state, self.server.message = "failed", r["error"]
                 self._server_label()
                 self._login_msg(r["error"], ERR)
@@ -864,7 +903,8 @@ class Desktop:
                 self.server = ServerManager(r["base"])      # never started: it is the link's port
                 self.server.state = "linked"
                 self.server.message = "connected over the encrypted link ({})".format(r["tunnel"].via)
-                dpg.set_value("lg_link_state", route.status(self.link_path))   # confirmed, evidently
+                self.link_pub = upload.read_link_config(link_file).get("server_pub") or ""
+                dpg.set_value("lg_link_state", route.status(link_file))   # confirmed, evidently
             elif not r.get("ok"):
                 self._server_label()
                 self._login_msg(self.server.message, ERR)
@@ -875,6 +915,112 @@ class Desktop:
             self._login_msg(self.server.message, OK)
             then()
         self.bg(work, done)
+
+    def link_file(self, url, pairing=False):
+        """! @brief The pairing file `url` uses: link.json holds one server, so each server paired
+        after that one gets a file of its own. @param pairing  the file is about to be written."""
+        own = os.path.join(os.path.dirname(self.link_path),
+                           "link-{}.json".format(hashlib.sha256(url.encode()).hexdigest()[:12]))
+        if route.paired(own) or (pairing and url not in self.cfg.get("link_always", [])
+                                 and route.paired(self.link_path)):
+            return own
+        return self.link_path
+
+    @staticmethod
+    def _typed_url():
+        """! @brief The sign-in window's server URL."""
+        return dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL
+
+    # -- saved servers (saved.py) ------------------------------------------------------
+    def remember(self):
+        """! @brief Save the signed-in server, with its session when the user stays signed in.
+        @return True when the session was kept (closing must not end it)."""
+        c = self.client
+        token = c.token() if dpg.get_value("lg_stay") and not c.api_key else ""
+        old = saved.find(self.saved_path, self.url, c.username) or {}
+        try:
+            saved.put(self.saved_path, {"url": self.url, "username": c.username, "auth": c.auth_enabled,
+                                        "token": token, "link": self.link_pub or old.get("link") or ""})
+        except OSError as e:
+            self.notify("the server could not be saved: {}".format(e), WARN)
+            return False
+        self.render_saved()
+        return bool(token)
+
+    def render_saved(self):
+        """! @brief The saved servers: a button each in the sign-in window and the Server menu."""
+        rows = saved.load(self.saved_path)
+        dpg.delete_item("lg_saved", children_only=True)
+        dpg.delete_item("menu_saved", children_only=True)
+        dpg.configure_item("lg_saved_box", show=bool(rows))
+        dpg.configure_item("menu_saved", enabled=bool(rows))
+        for s in rows:
+            label = s["url"] + ("  ({})".format(s["username"]) if s.get("username") else "")
+            if s.get("auth") and not s.get("token"):
+                label += "  - sign in"
+            dpg.add_menu_item(label=label, parent="menu_saved", callback=lambda _s, _a, u=s: self.connect_saved(u))
+            with dpg.group(horizontal=True, parent="lg_saved"):
+                dpg.add_button(label=label, width=-40, callback=lambda _s, _a, u=s: self.connect_saved(u))
+                x = dpg.add_button(label="x", callback=lambda _s, _a, u=s: self.forget_saved(u))
+                with dpg.tooltip(x):
+                    dpg.add_text("Forget this server")
+
+    def forget_saved(self, s):
+        saved.forget(self.saved_path, s["url"], s.get("username"))
+        self.render_saved()
+
+    def connect_saved(self, s):
+        """! @brief Go to a saved server: the one open is left (its session kept when saved), then
+        the saved session is resumed, else the sign-in window waits with the name filled in."""
+        if not dpg.get_item_configuration("lg_go")["enabled"]:
+            return                          # still reaching the last one picked
+        if self.client and self.library == (s["url"], s.get("username") or ""):
+            return
+        if self.client:
+            c, edit, kept = self.client, self.controls.flush(), self.remember()
+
+            def leave():
+                if edit:
+                    edit.result()           # the last edit is in before the session ends
+                if not kept:
+                    c.logout()
+            self.bg(leave)
+        self.show_login()
+        self.api_key = ""                   # the other server's: never sent to this one
+        for item in ("lg_key", "lg_pass", "lg_totp"):
+            dpg.set_value(item, "")
+        dpg.configure_item("lg_totp", show=False)
+        dpg.set_value("lg_url", s["url"])
+        dpg.set_value("lg_user", s.get("username") or "")
+        dpg.set_value("lg_link_state", route.status(self.link_file(s["url"])))
+        self.ensure_server(then=self._after_server)
+
+    def _resumable(self):
+        """! @brief The saved session for the server just reached, or None. It goes only to the
+        server it came from (over the link: the same key) and never over plain HTTP unless the
+        user accepted that for this server."""
+        s = saved.find(self.saved_path, self.url, dpg.get_value("lg_user").strip())
+        if not s or not s.get("token"):
+            return None
+        if self.tunnel is not None:
+            return s if s.get("link") and s["link"] == self.link_pub else None
+        if upload.plain_http_warning(self.url) and self.url not in self.cfg.get("plain_http_ok", []):
+            return None
+        return s
+
+    def _resume(self, s):
+        """! @brief Sign in with a saved session; one that has ended is dropped from the list."""
+        client = Client(self.api_url, s.get("username") or "")
+        self._login_msg("reconnecting...", MUTED)
+
+        def failed(e):
+            if isinstance(e, AuthError):
+                saved.put(self.saved_path, dict(s, token=""))
+                self.render_saved()
+                dpg.set_value("lg_user", s.get("username") or "")
+                dpg.focus_item("lg_pass")
+            self._login_msg(str(e), WARN)
+        self.bg(lambda: client.resume(s["token"]), lambda u: self._signed_in(client, u), failed)
 
     def close_link(self):
         """! @brief Take the encrypted link down (requests go to the URL again)."""
@@ -900,15 +1046,16 @@ class Desktop:
 
     def show_link_code(self, *_):
         """! @brief Show (making it on first use) this app's pairing code for My devices."""
+        path = self.link_file(self._typed_url(), pairing=True)
         try:
-            code = route.own_code(self.link_path)
+            code = route.own_code(path)
         except RuntimeError as e:
             self._login_msg(str(e), ERR)
             return
         dpg.set_value("lg_link_mine", code)
         dpg.configure_item("lg_link_mine", show=True)
         dpg.configure_item("lg_link_copy", show=True)
-        dpg.set_value("lg_link_state", route.status(self.link_path) + "  In the server's Settings -> My "
+        dpg.set_value("lg_link_state", route.status(path) + "  In the server's Settings -> My "
                       "devices, add a device with this code, then paste its \"Code for the app\" below.")
 
     def pair_from_app(self, *_):
@@ -925,12 +1072,16 @@ class Desktop:
             self.notify("Not over plain HTTP. Pair by code: sign out, then Encrypted link > "
                         "Pair by code.", WARN)
             return
-        c = self.client
+        c, url = self.client, self.url
+        path = self.link_file(url, pairing=True)
 
         def done(cfg):
-            self._use_link_for(self.url)
-            dpg.set_value("lg_link_state", route.status(self.link_path))
-            self.show_check_words(cfg.get("note"))
+            self._use_link_for(url)
+            if self.client is c:
+                self.link_pub = cfg.get("server_pub") or ""      # this very server: its session may use the link
+                self.remember()
+            dpg.set_value("lg_link_state", route.status(path))
+            self.show_check_words(cfg.get("note"), path)
 
         def check(ui):
             # asked now: the declarations the library loaded with may be missing (a reload
@@ -940,15 +1091,15 @@ class Desktop:
             if not svc:
                 self.notify("this server offers no device pairing (a module that provides it is off)", WARN)
                 return
-            self.bg(lambda: route.pair_with_server(c, self.link_path, svc), done,
+            self.bg(lambda: route.pair_with_server(c, path, svc), done,
                     lambda e: self.notify("pairing failed: {}".format(e), ERR))
         self.bg(lambda: c.get("/api/module_ui"), check,
                 lambda e: self.notify("could not ask the server what it offers: {}".format(e), ERR))
 
-    def show_check_words(self, note=""):
+    def show_check_words(self, note="", path=None):
         """! @brief The pairing's four check words, and what to do with them: the server holds
         this app's key until they are confirmed on its row in My devices."""
-        ws = route.words(self.link_path)
+        ws = route.words(path or self.link_path)
         if not ws:
             return
         if dpg.does_item_exist("check_words_win"):
@@ -977,20 +1128,23 @@ class Desktop:
 
     def pair_link(self, *_):
         """! @brief Store the server's "Code for the app": this app is paired."""
+        url = self._typed_url()
+        path = self.link_file(url, pairing=True)
         try:
-            route.take_code(self.link_path, dpg.get_value("lg_link_code"))
+            route.take_code(path, dpg.get_value("lg_link_code"))
         except (ValueError, RuntimeError) as e:
             self._login_msg(str(e), ERR)
             return
         dpg.set_value("lg_link_code", "")
-        self._use_link_for(dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL)
-        dpg.set_value("lg_link_state", route.status(self.link_path))
+        self._use_link_for(url)
+        dpg.set_value("lg_link_state", route.status(path))
         self._login_msg("Paired. Confirm the words in the web app, then press Connect.", WARN)
         self.server.state = "idle"          # the next Connect may route over it
-        self.show_check_words()
+        self.show_check_words(path=path)
 
     def _after_server(self):
-        """! @brief Server reachable: sign straight in when auth is off or a key is set, else wait for the user."""
+        """! @brief Server reachable: sign straight in when auth is off, a key is set or a saved
+        session is there (saved.py), else wait for the user."""
         if self.api_key or dpg.get_value("lg_key"):
             self.do_login()
             return
@@ -1001,6 +1155,10 @@ class Desktop:
         def done(cfg):
             if not cfg.get("enabled"):
                 self.do_login()
+                return
+            s = self._resumable()
+            if s:
+                self._resume(s)
             else:
                 dpg.focus_item("lg_pass" if dpg.get_value("lg_user") else "lg_user")
         self.bg(probe, done)
@@ -1014,6 +1172,7 @@ class Desktop:
         """! @brief Sign in with what the sign-in window holds (reaching the server first if needed)."""
         url = dpg.get_value("lg_url").strip().rstrip("/") or DEFAULT_URL
         self.cfg["start_local"] = dpg.get_value("lg_local")    # kept even if this connect fails
+        self.cfg["stay_signed_in"] = dpg.get_value("lg_stay")
         save_config(self.cfg)
         linked_here = self.tunnel is not None and url == self.url   # server.url is the link's port
         if (url != self.server.url and not linked_here) \
@@ -1035,18 +1194,6 @@ class Desktop:
         client = Client(self.api_url, user, pw, api_key=key, totp=totp)
         self._login_msg("signing in...", MUTED)
 
-        def done(u):
-            self.client, self.user = client, u
-            self.cfg.update(url=url, username=user, start_local=dpg.get_value("lg_local"))
-            save_config(self.cfg)
-            dpg.set_value("lg_totp", "")
-            dpg.configure_item("lg_totp", show=False)
-            dpg.set_value("lg_pass", "")
-            dpg.hide_item("login")
-            self._server_label()
-            self.reload_all()
-            self.after(1.0, self.poll_status)
-
         def failed(e):
             if isinstance(e, SecondFactorRequired):
                 dpg.configure_item("lg_totp", show=True)
@@ -1054,7 +1201,43 @@ class Desktop:
                 self._login_msg(str(e), WARN)
             else:
                 self._login_msg(str(e), ERR)
-        self.bg(client.connect, done, failed)
+        self.bg(client.connect, lambda u: self._signed_in(client, u), failed)
+
+    def _signed_in(self, client, user):
+        """! @brief A session is there (signed in or resumed): remember it and show the library."""
+        if client.base_url != self.api_url.rstrip("/"):
+            return                          # another server was picked meanwhile
+        self.client, self.user = client, user
+        self.cfg.update(url=self.url, username=client.username, start_local=dpg.get_value("lg_local"))
+        save_config(self.cfg)
+        self.remember()
+        dpg.set_value("lg_totp", "")
+        dpg.configure_item("lg_totp", show=False)
+        dpg.set_value("lg_pass", "")
+        dpg.hide_item("login")
+        if self.library not in (None, (self.url, client.username)):
+            self._forget_library()
+        self.library = (self.url, client.username)
+        self._server_label()
+        self.reload_all()
+        self.after(1.0, lambda: self.poll_status(client))
+
+    def _forget_library(self):
+        """! @brief Another server or user: nothing of the last library stays open, so no edit,
+        selection or thumbnail of its files can meet a file of the same name here."""
+        for win in ("settings_win", "modules_win"):
+            if dpg.does_item_exist(win):
+                dpg.delete_item(win)
+        panels.close_windows()
+        self.current, self.meta, self.meta_for, self.anchor = None, {}, None, None
+        self.regions, self.region_idx, self.regions_saved = [], -1, "[]"
+        self.state = {}
+        self.viewer.clear()
+        self.controls.load({})
+        self.set_selection(set())
+        if self.viewing:
+            self.close_viewer()
+        self.gallery.forget()
 
     def _plain_http_ok(self, url):
         """! @brief The user accepted plain HTTP to this server: remember, then sign in."""
@@ -1077,6 +1260,10 @@ class Desktop:
         """! @brief End the server session and go back to the sign-in window."""
         if self.client:
             c = self.client
+            s = saved.find(self.saved_path, self.url, c.username)
+            if s:
+                saved.put(self.saved_path, dict(s, token=""))
+                self.render_saved()
             self.bg(c.logout)
         self.show_login("signed out")
 
@@ -1133,23 +1320,34 @@ class Desktop:
                 self.notify(self.server.message, ERR)
         self.bg(lambda: self.server.await_restart(lambda t: self.ui(lambda: self.notify(t, MUTED))), done)
 
-    def poll_status(self):
-        """! @brief Header status line (a long job's progress), every few seconds."""
-        if not self.client:
+    def poll_status(self, c):
+        """! @brief Header status line (a long job's progress), every few seconds while `c` is
+        the session."""
+        if self.client is not c:
             return
+        again = lambda: self.poll_status(c)
         if self.restarting:
-            self.after(4.0, self.poll_status)
+            self.after(4.0, again)
             return
 
         def done(st):
+            if self.client is not c:
+                return
             self.status_text = st.get("status_text") or ""
             dpg.set_value("sb_status", _short(self.status_text, 120))
             if st.get("thumb_v") and st.get("thumb_v") != self.state.get("thumb_v"):
                 self.state["thumb_v"] = st["thumb_v"]
                 self.gallery.reset_textures()
-            self.after(4.0, self.poll_status)
-        self.bg(lambda: self.client.get("/api/state"), done, lambda e: self.after(8.0, self.poll_status)
-                if not isinstance(e, AuthError) else self.fail(e))
+            self.after(4.0, again)
+
+        def failed(e):
+            if self.client is not c:
+                return                      # a session left or ended already
+            if isinstance(e, AuthError):
+                self.fail(e)
+            else:
+                self.after(8.0, again)
+        self.bg(lambda: c.get("/api/state"), done, failed)
 
     # -- the library ---------------------------------------------------------------------
     def code_trusted(self):
@@ -1196,6 +1394,8 @@ class Desktop:
                     "code_from": where, "code": code}
 
         def done(d):
+            if self.client is not c:
+                return                        # another server was picked meanwhile
             schema.set_strings(d["i18n"].get("strings") if d["i18n"].get("success") else None)
             self.state, self.module_ui = d["state"], d["ui"]
             self.modules = {m["id"]: m for m in d["modules"].get("modules", [])}
@@ -1236,6 +1436,7 @@ class Desktop:
     def open_file(self, key):
         """! @brief Open a file in the viewer and the editor (gallery.js selectFile)."""
         self.controls.flush()
+        self.gallery.pick_folder(None)
         self.current = key
         if self.look.gallery_only and not self.viewing:
             self.viewing = True
@@ -1323,11 +1524,14 @@ class Desktop:
         if spec is None:
             self.notify("{}: not available on this server".format(pid), WARN)
             return None
+        if self.controls.show_panel(spec, context):      # placed in the right pane
+            return None
         return panels.open_dialog(self, spec, context)
 
     def open_button_panel(self, b):
         """! @brief A declared button with `opens`: its dialog, given what the button needs."""
-        body, err = schema.button_body(b, self.current, sorted(self.selected), dict(self.gallery.scopes, folder=self.gallery.folder),
+        body, err = schema.button_body(b, self.current, sorted(self.selected),
+                                       dict(self.gallery.scopes, folder=self.gallery.picked or self.gallery.folder),
                                        module_ui=self.module_ui)
         if err:
             self.notify(err, WARN)
@@ -1386,7 +1590,8 @@ class Desktop:
         option = None
         if opt is not None:
             option = schema.option_value(dpg.get_item_user_data(opt), dpg.get_value(opt))
-        body, err = schema.button_body(b, self.current, sorted(self.selected), dict(self.gallery.scopes, folder=self.gallery.folder), option,
+        body, err = schema.button_body(b, self.current, sorted(self.selected),
+                                       dict(self.gallery.scopes, folder=self.gallery.picked or self.gallery.folder), option,
                                        module_ui=self.module_ui)
         if err:
             self.notify("{}: {}".format(b.get("label"), err), WARN)

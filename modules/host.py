@@ -778,7 +778,8 @@ class Host:
         @param opens    instead of a POST: open the dialog panel with this id (add_panel,
                         place="dialog") in every front end, with what `needs` names
                         (filename / filenames / the scope argument) as the dialog's context.
-        @param desktop  with web_call: the dialog panel the desktop app opens instead. A
+        @param desktop  with web_call: the dialog panel the desktop app opens instead, or a
+                        place="controls" one it brings forward in its right pane. A
                         web_call with url / run instead: the page runs its call, the other
                         front ends post (Live: the page plays the clip over the picture, the
                         desktop app gets the clip to play).

@@ -46,6 +46,7 @@ class ControlsPane:
 
     def build(self, parent):
         a = self.app
+        self.build_folder(parent)
         self.build_top(parent)
         with dpg.tab_bar(tag="controls_tabs", parent=parent, callback=lambda s, v: self.on_tab(v)):
             with dpg.tab(label="Edit", tag="controls_tab_main"):
@@ -56,6 +57,95 @@ class ControlsPane:
             dpg.add_text("Status:", tag="status_label", color=MUTED)
             dpg.add_text("Ready.", tag="status_text", color=AMBER)
         a.label("status_label", "editor.status", "Status:", attr="value")
+
+    # -- the selected folder (the gallery's folder view) ------------------------------------
+    def build_folder(self, parent):
+        """! @brief What shows in place of the file's editor while a folder is selected."""
+        a = self.app
+        g = a.gallery
+        with dpg.child_window(tag="folder_panel", parent=parent, border=False, show=False):
+            dpg.add_text("", tag="folder_name", wrap=0)
+            dpg.add_text("", tag="folder_info", wrap=0, color=MUTED)
+            dpg.add_button(label="Open", tag="btn_folder_open", callback=lambda: g.set_folder(g.picked))
+            with dpg.group(horizontal=True, tag="folder_edit"):
+                dpg.add_button(label="Move", tag="btn_folder_move", callback=self.move_folder)
+                dpg.add_button(label="Rename", tag="btn_folder_rename", callback=self.rename_folder)
+            dpg.add_button(label="Move the selected files here", tag="btn_folder_take", show=False,
+                           callback=lambda: g.move_files(sorted(a.selected), g.picked))
+            dpg.add_button(label="Select its files", tag="btn_folder_select", callback=self.select_folder_files)
+            dpg.add_group(tag="folder_tools")           # the modules' buttons that need a folder
+            for item, key, en in (("btn_folder_open", "desktop.open_folder", "Open"),
+                                  ("btn_folder_move", "editor.move", "Move"),
+                                  ("btn_folder_rename", "common.rename", "Rename"),
+                                  ("btn_folder_take", "desktop.move_selected_here", "Move the selected files here"),
+                                  ("btn_folder_select", "desktop.select_folder_files", "Select its files")):
+                a.label(item, key, en)
+
+    def show_folder(self, e):
+        """! @brief The controls of folder tile `e` in place of the file's (None: the file's again)."""
+        for item in ("editor_panel", "controls_tabs", "editor_footer"):
+            dpg.configure_item(item, show=e is None)
+        dpg.configure_item("folder_panel", show=e is not None)
+        if e is not None:
+            dpg.set_value("folder_name", e["folder"])
+            dpg.set_value("folder_info", schema.t("desktop.folder_counts", "{n} files, {total} with subfolders",
+                                                  n=e.get("count", 0), total=e.get("total", 0)))
+            self.selection_changed()
+
+    def selection_changed(self):
+        """! @brief The multi-selection changed: what speaks of it follows (the folder's "Move the
+        selected files here", a panel a bulk button opened in this pane: show_panel)."""
+        a = self.app
+        dpg.configure_item("btn_folder_take", show=bool(a.selected) and a.may("data.move", "write"))
+        for view in self.panel_views.values():
+            extra = getattr(view, "extra", {})
+            if "filenames" in extra:
+                extra.pop("filenames")
+                if a.selected:
+                    extra["filenames"] = sorted(a.selected)
+                view.reread()
+
+    def rename_folder(self):
+        a, src = self.app, self.app.gallery.picked
+
+        def go(name):
+            name = (name or "").strip()
+            if "/" in name or "\\" in name:
+                a.notify(schema.t("desktop.folder_name_slash", "A folder's name has no slash: use Move."), RED)
+            elif name and name != src.rpartition("/")[2]:
+                a.gallery.move_folder(src, layout.moved_path(name, layout.parent(src)))
+        a.ask(schema.t("desktop.rename_folder", "New name of the folder:"), src.rpartition("/")[2], go)
+
+    def move_folder(self):
+        a, src = self.app, self.app.gallery.picked
+
+        def go(into):
+            into = (into or "").strip().replace("\\", "/").strip("/")
+            if into != layout.parent(src):
+                a.gallery.move_folder(src, layout.moved_path(src, into))
+        a.ask(schema.t("gallery.move_file_prompt", "Move to folder (blank = top level):"), layout.parent(src), go)
+
+    def select_folder_files(self):
+        """! @brief Select every file in the folder and below it: the bulk bar acts on them."""
+        a = self.app
+        c, path = a.client, a.gallery.picked
+        a.bg(lambda: c.get("/api/list_all", folder=path, recursive=1),
+             lambda d: a.set_selection(d.get("filenames") or []))
+
+    def show_panel(self, spec, context=None):
+        """! @brief Bring a panel placed "controls" forward for a button that opens it, with the
+        button's context (the selection: until it changes). @return False when the panel has no
+        tab here now (a layout without this pane): it opens as a dialog then."""
+        tag = "ctab_" + spec["id"]
+        if tag not in self.panel_views or not dpg.get_item_configuration(tag)["show"] \
+                or not dpg.get_item_configuration("controls_pane")["show"]:
+            return False
+        self.app.gallery.pick_folder(None)
+        view = self.panel_views[tag]
+        view.extra = {k: v for k, v in (context or {}).items() if k != "filename"}
+        dpg.set_value("controls_tabs", tag)
+        view.reread()
+        return True
 
     def on_tab(self, tab):
         """! @brief A controls tab shown: a declared panel re-reads its views for the open file."""
@@ -201,6 +291,10 @@ class ControlsPane:
         a.actions.bar("file", "actions_file")
         a.actions.reload()
         dpg.configure_item("btn_move", show=a.may("data.move", "write"))
+        dpg.configure_item("folder_edit", show=a.may("data.move", "write"))
+        dpg.delete_item("folder_tools", children_only=True)
+        for b in schema.buttons_for(a.module_ui, ("gallery_tools", "gallery_bulk"), needs="folder"):
+            a.declared_button(b, "folder_tools")
         dpg.configure_item("btn_delete", show=a.may("data.delete", "write"))
         # module controls tabs: declared panels, a module's own desktop code, else an offer
         # of the web app; which of them shows follows the open file (apply_mode)
@@ -451,6 +545,7 @@ class ControlsPane:
         if not self.pending or self.pending != a.current:
             self.pending = None
             return
+        c = a.client
         key, self.pending = self.pending, None
         payload = {"action": "write", "filename": key,
                    "description": dpg.get_value("meta_desc") or "", "regions": a.regions}
@@ -461,10 +556,14 @@ class ControlsPane:
             dpg.set_value("save_indicator", "saved" if ok else "save failed: " + str(r.get("error") or ""))
             if ok:
                 a.gallery.update_entry(key, description=payload["description"])
-        a.bg(lambda: a.client.post("/api/metadata", payload), done)
+        self.saving = a.bg(lambda: c.post("/api/metadata", payload), done)
+
+    saving = None                 # the last save's future
 
     def flush(self):
-        """! @brief Save an unsaved edit at once (before another file opens)."""
+        """! @brief Save an unsaved edit at once (before another file opens).
+        @return the last save's future, to wait for on a worker, or None."""
         if self.pending:
             self._save_seq += 1
             self.save()
+        return self.saving

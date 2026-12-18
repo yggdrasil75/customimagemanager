@@ -62,7 +62,7 @@ def test_declared_buttons_are_runnable_by_any_front_end(client):
     for b in ui["buttons"]:
         assert b.get("url") or b.get("web_call") or b.get("opens") or b.get("tab"), b
         if b.get("opens"):
-            assert panels[b["opens"]]["where"]["kind"] in ("dialog", "drawer"), b
+            assert panels[b["opens"]]["where"]["kind"] in ("dialog", "drawer", "controls"), b
         assert b.get("on_done") in (None, "apply", "refile", "reload", "show_files"), b
 
 
@@ -1244,3 +1244,268 @@ def test_window_rows_editor_stars_panels_and_locked_rows(window):
     assert out["p1"]["star"] is True
     sent = schema.coerce(schema.field_spec(dict(spec, kind="rows")), sink["actions_list"])
     assert {r["id"]: (r["star"], bool(r.get("locked"))) for r in sent} == {"p1": (True, False), "pose.pose": (False, True)}
+
+
+# -- saved servers, the folder view, Location in the right pane ----------------------------
+def test_saved_servers_file(tmp_path):
+    from desktop import saved
+    p = str(tmp_path / "servers.json")
+    assert saved.load(p) == [] and saved.find(p, "http://a") is None
+    saved.put(p, {"url": "http://a", "username": "Ann", "token": "t1"})
+    saved.put(p, {"url": "http://b", "username": "bob", "token": "t2"})
+    saved.put(p, {"url": "http://a", "username": "ann", "token": "t3"})      # the same user: replaced
+    assert [(s["url"], s["token"]) for s in saved.load(p)] == [("http://a", "t3"), ("http://b", "t2")]
+    assert saved.find(p, "http://b")["token"] == "t2" and saved.find(p, "http://b", "ann") is None
+    if os.name != "nt":
+        assert os.stat(p).st_mode & 0o077 == 0, "holds session tokens: this user's only"
+    saved.forget(p, "http://a", "ANN")
+    assert [s["url"] for s in saved.load(p)] == ["http://b"]
+
+
+@pytest.fixture
+def with_auth(app):
+    """! @brief The test app with sign-in on and one account (desk / desk-pass-1)."""
+    auth = app._authmgr
+    with app.app.app_context():
+        auth.create_local_user("desk", "desk-pass-1", is_admin=True)
+        uid = auth.get_user("desk")["id"]
+    app.state["auth"]["enabled"] = True
+    yield auth
+    app.state["auth"]["enabled"] = False
+    with app.app.app_context():
+        auth.revoke_user_sessions(uid)
+        auth._db().execute("DELETE FROM auth_users WHERE id=?", (uid,))
+        auth._db().commit()
+
+
+def test_saved_server_reconnects_without_a_password(served, with_auth, tmp_path, monkeypatch):
+    pytest.importorskip("dearpygui.dearpygui", exc_type=ImportError)
+    import desktop.app as desktop_app
+    from desktop import saved
+    monkeypatch.setattr(desktop_app, "CONFIG_PATH", str(tmp_path / "config.json"))
+
+    def window():
+        d = desktop_app.Desktop(url=served, start_local=False)
+        d.build(viewport=False)
+        return d
+    d = window()
+    try:
+        d.start()
+        assert _until(d, lambda: d.server.state == "attached")
+        dpg.set_value("lg_user", "desk")
+        dpg.set_value("lg_pass", "desk-pass-1")
+        d.do_login()
+        assert _until(d, lambda: d.client is not None and d.gallery.tree)
+    finally:
+        d.shutdown()
+    assert "desk-pass-1" not in "".join(f.read_text() for f in tmp_path.iterdir() if f.is_file())
+    entry = saved.load(d.saved_path)[0]
+    assert entry["username"] == "desk" and entry["token"]
+    d = window()                                  # the next run: straight in, and it can write
+    try:
+        d.start()
+        assert _until(d, lambda: d.client is not None and d.gallery.tree)
+        assert d.user["username"] == "desk" and not d.client.password
+        assert d.client.post("/api/user/settings", {})["success"], "the session's CSRF token came along"
+        # plain HTTP to another machine: the token is not sent unasked
+        monkeypatch.setattr(desktop_app.upload, "plain_http_warning", lambda url: "plain")
+        assert d._resumable() is None
+        d.cfg["plain_http_ok"] = [d.url]
+        assert d._resumable()
+        d.tunnel = SimpleNamespace(close=lambda: None)          # over the link: the same server only
+        d.link_pub = "someone else"
+        assert d._resumable() is None
+        d.tunnel = None
+        # a session ended on the server: back to the sign-in window, the entry asks again
+        with with_auth.app.app_context():
+            with_auth.revoke_user_sessions(d.user["id"])
+        d.show_login()
+        d.connect_saved(saved.load(d.saved_path)[0])
+        assert _until(d, lambda: "has ended" in (dpg.get_value("lg_msg") or ""))
+        assert d.client is None and not saved.load(d.saved_path)[0]["token"]
+        # signed in again, then signed out: the token goes
+        dpg.set_value("lg_pass", "desk-pass-1")
+        d.do_login()
+        assert _until(d, lambda: d.client is not None)
+        assert saved.load(d.saved_path)[0]["token"]
+        d.sign_out()
+        assert not saved.load(d.saved_path)[0]["token"]
+    finally:
+        d.shutdown()
+
+
+def test_each_server_has_its_own_pairing(window):
+    import upload as upload_mod
+    d = window
+    a, b = "https://a", "https://b"
+    assert d.link_file(a, pairing=True) == d.link_path
+    upload_mod.write_link_config({"priv": "x", "server_pub": "A"}, d.link_path)
+    d._use_link_for(a)
+    assert d.link_file(a, pairing=True) == d.link_path
+    other = d.link_file(b, pairing=True)
+    assert other != d.link_path and d.link_file(b) == d.link_path, "until b is paired"
+    upload_mod.write_link_config({"priv": "y", "server_pub": "B"}, other)
+    assert d.link_file(b) == other and d.link_file(a) == d.link_path
+
+
+def test_changing_the_server_forgets_the_last_library(window, upload):
+    d = window
+    fn = upload("gone.png", seed=91, folder="deskswitch")
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.gallery.entries)
+    d.gallery.set_folder("deskswitch")
+    d.open_file(fn)
+    assert _until(d, lambda: d.meta_for == fn)
+    d.set_selection({fn})
+    d.library = ("http://other", "")
+    d._signed_in(d.client, None)
+    assert d.current is None and not d.selected and d.gallery.folder == "" and d.viewer.key is None
+
+
+def test_folder_tiles():
+    tree = {"count": 1, "children": [
+        {"path": "a", "name": "a", "count": 0, "total": 3, "children": [
+            {"path": "a/b", "name": "b", "count": 3, "total": 3, "children": []}]}]}
+    names = lambda f: [(e["title"], e["folder"]) for e in layout.dir_entries(tree, f)]
+    assert names("") == names("/") == [("a", "a")]
+    assert names("a") == [("..", ""), ("b", "a/b")]
+    assert names("a/b") == [("..", "a")] and names("gone/x") == [("..", "gone")]
+    assert layout.moved_path("a/b/1.jpg", "c") == "c/1.jpg" and layout.moved_path("a/1.jpg", "") == "1.jpg"
+
+
+def test_window_folder_view(window, upload, app, monkeypatch):
+    """Folders before the files with ".." first; one click selects and puts the folder's
+    controls in the right pane, two open it; a drop moves files and folders."""
+    d, g = window, window.gallery
+    top = upload("top.png", seed=61, folder="deskfv")
+    inner = upload("in.png", seed=62, folder="deskfv/one")
+    other = upload("ot.png", seed=63, folder="deskfv/two")
+    d.start()
+    assert _until(d, lambda: d.client is not None and g.entries)
+    g.set_folder("deskfv")
+    g.set_folder_view(True)
+    titles = lambda: [e["title"] for e in g.entries if e.get("kind") == layout.DIR]
+    settled = lambda: not g.loading and g.entries
+    assert _until(d, lambda: settled() and titles() == ["..", "one", "two"])
+    assert g.keys() == [top], "this folder's own files only; folders are no files to walk"
+    assert json.load(open(os.path.join(os.path.dirname(d.saved_path), "config.json")))["folder_view"] is True
+    at = {"i": None}
+    tile = lambda title: next(i for i, e in enumerate(g.entries) if schema.entry_title(e) == title)
+    monkeypatch.setattr(dpg, "is_item_hovered", lambda item: item == "gallery_draw" and at["i"] is not None)
+    monkeypatch.setattr(dpg, "get_drawing_mouse_pos",
+                        lambda: [v + 3 for v in g.masonry.rects[at["i"]][:2]])
+    shown = lambda item: dpg.get_item_configuration(item)["show"]
+
+    def drag(a, b):
+        at["i"] = tile(a)
+        g.click()
+        g.press_y -= 50                              # the pointer has moved: frames pass mid-drag
+        at["i"] = tile(b)
+        d.tick()
+        g.release()
+        at["i"] = None
+
+    # one click selects the folder: its controls, not the file's
+    at["i"] = tile("one")
+    g.click(); g.release()
+    assert g.picked == "deskfv/one" and shown("folder_panel") and not shown("editor_panel")
+    d.on_key(dpg.mvKey_Delete)                        # never the file behind it
+    assert not dpg.does_item_exist("confirm_win")
+    # a click on a file opens it when let go; the file's controls are back
+    base = schema.entry_title(g.entry(top))
+    at["i"] = tile(base)
+    g.click()
+    assert d.current is None
+    g.release()
+    assert d.current == top and g.picked is None and shown("editor_panel") and not shown("folder_panel")
+    # two clicks open, ".." goes up
+    at["i"] = tile("one")
+    g.double_click()
+    at["i"] = None
+    assert _until(d, lambda: settled() and g.keys() == [inner] and titles() == [".."])
+    at["i"] = 0
+    g.double_click()
+    at["i"] = None
+    assert g.folder == "deskfv" and _until(d, lambda: settled() and len(titles()) == 3)
+    # a file dropped on a folder, its unsaved description with it
+    assert _until(d, lambda: d.meta_for == top)
+    dpg.set_value("meta_desc", "moved along")
+    d.controls.changed()
+    drag(base, "one")
+    new = "deskfv/one/" + top.rsplit("/", 1)[1]
+    assert _until(d, lambda: d.current == new and settled() and g.keys() == [])
+    assert d.client.post("/api/metadata", {"action": "read", "filename": new})["metadata"]["description"] == "moved along"
+    # nothing to do: onto itself, a folder onto ".." of where it is not
+    drag("one", "one")
+    assert not dpg.does_item_exist("confirm_win")
+    # a folder dropped on a folder asks, then moves with all it holds; the open file follows
+    drag("one", "two")
+    _confirm_button("Yes")()
+    assert _until(d, lambda: settled() and titles() == ["..", "two"])
+    assert d.current == "deskfv/two/one/" + top.rsplit("/", 1)[1]
+    # rename from the right pane: it stays selected under its new name
+    g.pick_folder("deskfv/two")
+    d.controls.rename_folder()
+    dpg.set_value("ask_input", "three")
+    dpg.get_item_callback("ask_input")()
+    assert _until(d, lambda: settled() and titles() == ["..", "three"])
+    assert g.picked == "deskfv/three" and dpg.get_value("folder_name") == "deskfv/three" and shown("folder_panel")
+    d.controls.select_folder_files()
+    assert _until(d, lambda: len(d.selected) == 3)
+    # files dragged up: the selection, onto ".."
+    d.set_selection(set())
+    g.set_folder("deskfv/three")
+    f = "deskfv/three/" + other.rsplit("/", 1)[1]
+    assert _until(d, lambda: settled() and g.keys() == [f])
+    drag(schema.entry_title(g.entry(f)), "..")
+    assert _until(d, lambda: settled() and g.keys() == [])
+    back = "deskfv/" + other.rsplit("/", 1)[1]
+    assert os.path.exists(os.path.join(app.MEDIA_DIR, back))
+    # a search looks below, without folder tiles; off: the plain listing again
+    g.set_folder("deskfv")
+    g.query = os.path.splitext(inner.rsplit("/", 1)[1])[0]
+    g.load()
+    assert _until(d, lambda: settled() and len(g.keys()) == 1 and not titles())
+    g.query = ""
+    g.set_folder_view(False)
+    assert _until(d, lambda: settled() and g.keys() == [back] and not titles())
+    # put the files back where the fixture deletes them
+    for now, was in ((back, other), ("deskfv/three/one/" + inner.rsplit("/", 1)[1], inner),
+                     ("deskfv/three/one/" + top.rsplit("/", 1)[1], top)):
+        assert d.client.post("/api/move", {"filename": now, "new_folder": os.path.dirname(was)})["success"]
+
+
+def test_window_location_in_the_right_pane(window, upload):
+    d = window
+    a, b = (upload("loc{}.png".format(i), seed=70 + i, folder="deskloc") for i in range(2))
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.gallery.entries)
+    if not schema.panel(d.module_ui, "meta_location"):
+        pytest.skip("meta_editor module off")
+    d.gallery.set_folder("deskloc")
+    d.open_file(a)
+    assert _until(d, lambda: d.meta_for == a)
+    button = next(x for x in d.module_ui["buttons"] if x["opens"] == "meta_location" and x["needs"] == "file")
+    assert d.open_button_panel(button) is None, "no window"
+    view = d.controls.panel_views["ctab_meta_location"]
+    assert dpg.get_item_alias(dpg.get_value("controls_tabs")) == "ctab_meta_location"
+    form = view.forms["where"][0]
+    save = form.spec["actions"][0]
+    pos = lambda f: d.client.get("/api/meta_editor/info", filename=f)["lat"]
+    form.set("text", "48.8584, 2.2945")
+    view.run_action("where", save)
+    assert _until(d, lambda: pos(a) is not None and form.vals["lat"] == 48.8584 and not form.vals["text"])
+    # another file: its own position, nothing typed for the last one left over
+    form.set("text", "1, 2")
+    d.open_file(b)
+    assert _until(d, lambda: form.vals["lat"] == "" and form.vals["text"] == "")
+    # the selection, until it changes
+    d.set_selection({a, b})
+    d.open_button_panel(next(x for x in d.module_ui["buttons"] if x["opens"] == "meta_location"
+                             and x["needs"] == "selection"))
+    assert view.context()["filenames"] == sorted([a, b])
+    form.set("text", "10, 20")
+    view.run_action("where", save)
+    assert _until(d, lambda: pos(a) == pos(b) == 10)
+    d.set_selection(set())
+    assert "filenames" not in view.context()

@@ -7,6 +7,7 @@ GUI needs on top: a second factor at login, an API key instead of a password,
 plain JSON GET / POST helpers and raw bytes for thumbnails and files.
 """
 
+import http.cookiejar
 import json
 import os
 import re
@@ -82,6 +83,8 @@ class Client(upload.Session):
             return
         if not self.username:
             raise AuthError("enter a username")
+        if not self.password:              # also a resumed session that ended: nothing to renew it with
+            raise AuthError("enter your password")
         data = {"username": self.username, "password": self.password}
         if self.totp:
             data["totp"] = self.totp
@@ -113,6 +116,31 @@ class Client(upload.Session):
             return self.user
         if cfg.get("enabled"):
             self.login()
+        return self.user
+
+    def token(self):
+        """! @brief The session cookie's value ("" without one: auth off, an API key)."""
+        return next((c.value for c in self.jar if c.name == upload.COOKIE_NAME), "")
+
+    def resume(self, token):
+        """! @brief Go on with the session `token` of an earlier run instead of signing in.
+        @return the signed-in user dict (None while auth is off on the server).
+        @throws AuthError when the session has ended."""
+        cfg = self.probe()
+        if not cfg.get("enabled"):
+            return None
+        req = urllib.request.Request(self.base_url)
+        host = http.cookiejar.eff_request_host(req)[1]      # what the server's own cookie is filed under
+        self.jar.set_cookie(http.cookiejar.Cookie(
+            0, upload.COOKIE_NAME, token, None, False, host, False, False, "/", True,
+            req.type == "https", None, True, None, None, {}))
+        status, raw = self.raw("GET", "/api/auth/me")
+        if status == 401:
+            raise AuthError("the saved sign-in has ended: enter your password")
+        me = upload._json(raw)
+        if status != 200 or not me.get("user"):
+            raise TransportError("could not check the saved sign-in (HTTP {})".format(status))
+        self.csrf, self.user = me.get("csrf") or "", me["user"]
         return self.user
 
     def needs_bootstrap(self):

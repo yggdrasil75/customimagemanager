@@ -13,3 +13,7 @@
 ## 1.1.1
 
 - Rotate, Crop and Location are in the editor's Edit tab (button area `edit_tools`) instead of under the picture; Original stays under the picture (it only changes what is shown).
+
+## 1.1.2
+
+- The desktop app's Location is a tab of its right pane that follows the open file, not a dialog; from the bulk bar it covers the selection.

@@ -39,7 +39,7 @@ from . import geo_rw
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
@@ -591,14 +591,16 @@ def register(host):
     def location_view():
         names = ui.arg_list(request.args, "filenames") or [request.args.get("filename") or ""]
         names = [n for n in names if n]
+        # the panel stays open from file to file: each view empties what was typed for the last
+        blank = {"lat": "", "lon": "", "text": ""}
         if len(names) != 1:
-            return {"view": {"lines": [ui_tr("location_of", "Location of {n} files", n=len(names))]}}
+            return {"view": {"lines": [ui_tr("location_of", "Location of {n} files", n=len(names))] if names else [],
+                             "forms": {"where": {"values": blank}}}}
         fp = host.safe_path(host.media_dir, names[0])
         pos = _location(fp) if fp and os.path.isfile(fp) else {"lat": None, "lon": None}
         cur = f"{pos['lat']}, {pos['lon']}" if pos["lat"] is not None else ui_tr("none", "none")
         return {"view": {"lines": [ui_tr("current", "Current:") + " " + cur],
-                         "forms": {"where": {"values": {"lat": pos["lat"] if pos["lat"] is not None else "",
-                                                        "lon": pos["lon"] if pos["lon"] is not None else ""}}}}}
+                         "forms": {"where": {"values": dict(blank, **{k: v for k, v in pos.items() if v is not None})}}}}
 
     def dates_run(body):
         b = body or {}
@@ -654,16 +656,16 @@ def register(host):
         return host.core.t("meta_editor.ui." + key, default, **params)
 
     pct = dict(min=0, max=100, step=0.5)
-    host.add_panel("meta_location", ui_tr("location", "Location"), place="dialog", feature=FEATURE, web=False,
+    host.add_panel("meta_location", ui_tr("location", "Location"), place="controls", feature=FEATURE, web=False,
                    blocks=[ui.status(location_view, id="now"),
                            ui.form("where", [ui.field("lat", ui_tr("latitude", "Latitude"), placeholder="48.8584"),
                                              ui.field("lon", ui_tr("longitude", "Longitude"), placeholder="2.2945"),
                                              ui.field("text", ui_tr("paste_hint", "Paste a position or map link"))],
                                    actions=[ui.action("save", core.t("common.save", "Save"), run=location_run,
-                                                      variant="primary", on_done="close"),
+                                                      variant="primary", on_done="clear"),
                                             ui.action("clear", ui_tr("clear_location", "Clear location"),
                                                       run=lambda b: location_run(dict(b or {}, clear=True)),
-                                                      variant="danger", on_done="close",
+                                                      variant="danger", on_done="clear",
                                                       confirm=ui_tr("clear_location", "Clear location") + "?")])])
     host.add_panel("meta_dates", ui_tr("date_taken", "Date taken"), place="dialog", feature=FEATURE, web=False,
                    blocks=[ui.text(ui_tr("dates_hint", "Writes DateTimeOriginal (and its offset) into each file.")),
@@ -697,7 +699,7 @@ def register(host):
                                    title=ui_tr("reset_title", "Remove the crop"))])])
 
     # the buttons (meta_editor.js keeps the web's own dialogs: the Leaflet map, the crop drawn on
-    # the picture; the desktop app opens the panels above)
+    # the picture; the desktop app opens the panels above: Location in its right pane)
     for area, needs, side, label, key in (("edit_tools", "file", "left", "\u21ba", "rotate_left"),
                                           ("edit_tools", "file", "right", "\u21bb", "rotate_right"),
                                           ("gallery_bulk", "selection", "left", "\u21ba", "rotate_sel_left"),

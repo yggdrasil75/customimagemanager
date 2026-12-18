@@ -129,6 +129,32 @@ def folder_node(tree, path):
     return node
 
 
+## @brief The entry kind of a folder tile (dir_entries): the window's own, not a module's.
+DIR = "dir"
+
+
+def dir_entries(tree, folder):
+    """! @brief The folder view's tiles for `folder` ("" or "/": the top), before its files:
+    ".." up to the parent, then its subfolders by name."""
+    folder = folder.strip("/")
+    tile = {"kind": DIR, "width": 130, "height": 56}
+    out = [dict(tile, folder=parent(folder), title="..")] if folder else []
+    for c in (folder_node(tree, folder) or {}).get("children", []):
+        out.append(dict(tile, folder=c["path"], title=c["name"], count=c.get("count", 0), total=c.get("total", 0)))
+    return out
+
+
+def parent(path):
+    """! @brief The folder a path is in ("" for the top)."""
+    return path.rpartition("/")[0]
+
+
+def moved_path(path, folder):
+    """! @brief `path` (a file or a folder) after moving it into `folder` ("": the top)."""
+    folder = folder.strip("/")
+    return (folder + "/" if folder else "") + path.rpartition("/")[2]
+
+
 def recursive_for(tree, folder, include_subfolders):
     """! @brief Whether a folder's listing takes in its subfolders: when asked to, or when
     the folder holds no files of its own but its subfolders do (opening it would

@@ -190,6 +190,8 @@
 - Live photo support
 - A bunch of features for modules to display with that doesnt use arbitrary desktop support.
 - Settings panel actually works properly now.
+- Saved servers
+- Folder view and drag/drop, and folder settings.
 
 - EVENTUAL GOAL: the hope is that the ui toolkit in the core features is well enough developed that someone could make a KDE frontend and just make sure it can handle the functions without individual module support. Or a winforms frontend. Or an android tablet frontend that is full ui instead of the android app, which is limited to make it not unusable.
 

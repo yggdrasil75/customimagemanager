@@ -115,10 +115,22 @@ class PanelView:
                 st.touched = set()
         self.last_file = file
         c, qs = self.app.client, schema.context_query(self.context())
+        about = (file, self.extra.get("filenames"))
+
+        def show(b, g, v):
+            """! @brief Draw the reply, unless another file was opened while it was on its way."""
+            if not self.with_file or about == (self.context().get("filename") or "", self.extra.get("filenames")):
+                self.show_view(b, g, v)
         for b, g in self.status:
             url = b["url"] + (("&" if "?" in b["url"] else "?") + qs if qs else "")
-            self.app.bg(lambda u=url: c.get(u), lambda v, b=b, g=g: self.show_view(b, g, v),
-                        lambda e, g=g: self.show_view(None, g, {"success": False, "error": str(e)}))
+            self.app.bg(lambda u=url: c.get(u), lambda v, b=b, g=g: show(b, g, v),
+                        lambda e, g=g: show(None, g, {"success": False, "error": str(e)}))
+
+    def reread(self):
+        """! @brief Read the views again for another context: what was typed belonged to the last."""
+        for st, _g in self.forms.values():
+            st.touched = set()
+        self.refresh()
 
     def show_view(self, block, g, view):
         """! @brief Redraw a status block's group from a fresh view."""
@@ -280,7 +292,7 @@ class PanelView:
 
         def w(width):
             """! @brief An input width, narrowed for compact forms."""
-            return 110 if compact else width
+            return 110 if compact else min(width, self.width)
         with dpg.group(parent=g, horizontal=compact and kind not in ("textarea", "checks")) as box:
             label = schema.plain(f.get("label") or key)
             if compact and f.get("help"):
@@ -907,6 +919,14 @@ def open_dialog(app, spec, context=None):
         _DRAWERS[spec["id"]] = view
     view.refresh()
     return view
+
+
+def close_windows():
+    """! @brief Close every panel window (another server's library shows from now on)."""
+    _DRAWERS.clear()
+    for win in dpg.get_windows():
+        if str(dpg.get_item_alias(win) or "").startswith(("dialog_", "view_", "ask_")):
+            dpg.delete_item(win)
 
 
 def refresh_drawers():

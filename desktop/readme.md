@@ -33,6 +33,19 @@ On start the app looks for a server at the URL (default: the last one used, else
 A fresh install has no accounts: the sign-in window says so, and the name and
 password entered become the first admin, as on the web login page.
 
+### Saved servers
+
+Every server signed in to is listed in the sign-in window and under Server > Saved servers.
+With "Stay signed in on this computer" on (the default), picking one resumes its session: no
+password, no second factor, until the session ends on the server (`session_days`, 14 by
+default) or File > Sign out ends it. The last server's is resumed at start too, and closing
+the window leaves the session open. The list is `servers.json` beside `config.json`
+(`saved.py`), readable by this user only: it holds the session token a browser would keep as
+a cookie, never a password or an API key (a server used with a key asks for it again). A
+token goes only to the server it came from, over the encrypted link only to the same server
+key. Each paired server has its own pairing: the first in `link.json`, the others in
+`link-<hash>.json`.
+
 ## The window
 
 The same three columns as the web page, resized by dragging the bars between them:
@@ -42,6 +55,12 @@ The same three columns as the web page, resized by dragging the bars between the
   count; "tools" tabs under More) and the gallery.
   - Folder breadcrumb with the folder tree and "Include subfolders". A folder
     with no files of its own shows its subfolders' files.
+  - Folder view (View > Folder view, or the folder popup; off by default): the open
+    folder's subfolders as tiles before its own files, ".." first. One click selects a
+    folder (its controls take the right pane), two open it. Dragging a file, the selection
+    or a folder onto a folder tile or a breadcrumb moves it there (a file opens when the
+    button is let go, not on the press). A search looks through the open folder and below.
+    Folders come from the library's files, so an empty one is not listed.
   - Search, with the quick filters.
   - The bulk bar for the selection (delete, the modules' bulk buttons),
     upload, and select all.
@@ -61,6 +80,11 @@ The same three columns as the web page, resized by dragging the bars between the
     star to keep it), from the actions module (`actions_ui.py`), and the modules' own
     controls of that place (`ai_tools`);
   - a status footer. Sync is in Settings > Storage.
+  - Location (the meta_editor module's panel) is a tab here: it follows the open file, and
+    the bulk bar's Location... shows it for the selection.
+  - While a folder is selected, its controls in place of all that: Open, Move, Rename,
+    Select its files (for the bulk bar), Move the selected files here, and the modules'
+    buttons that need a folder.
   The other tabs show as the page shows them: a mode tab (`mode_tab=True`) only while
   the left tab that claims it is active or the open file is of one of its `kinds`, and
   then without EXIF / IPTC / XMP (`schema.controls_tab_shown`).
@@ -105,6 +129,7 @@ draw each kind of declaration:
 | `host.add_gallery_view` | an entry of the view switcher beside Select all: the grid lists the view's route (paging, Select all with `all=1`); module buttons declared `views=` show in those views only |
 | an entry's `caption` / `actions` | lines drawn on the tile; its buttons in a menu on a right click |
 | an entry's `thumb_url`, an entry kind `opens="select"` | the tile's thumbnail from the module's route; a click only selects it (a packed archive file) |
+| a button's `opens` / `desktop` naming a `place="controls"` panel | brings that tab of the right pane forward, with the button's selection until it changes (`controls.show_panel`); a dialog where the layout has no right pane |
 | `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, a listing scope's `<arg>_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
 | `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |
 | `host.offer_client_service` | what the window can do with the server: `device_pairing` (Server > Pair this app) |
@@ -149,6 +174,7 @@ predate that rule still say "no desktop version yet" and offer the web app
 | file | what | GUI? |
 |---|---|---|
 | `client.py` | session (cookie + CSRF, or API key), JSON / bytes helpers, bulk job follow-up | no |
+| `saved.py` | the saved servers and their sessions (`servers.json`) | no |
 | `server.py` | find, start, stop the local server | no |
 | `schema.py` | API payloads -> widget and status specs, panel form state and view blocks, left tabs, controls tab rules | no |
 | `theme.py` | `/api/theme` -> the window's colours, button variants and the layout's desktop spec | no |

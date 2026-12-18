@@ -16,14 +16,15 @@ import webbrowser
 import dearpygui.dearpygui as dpg
 
 from . import imaging, layout, panels, schema
-from .client import path_url
+from .client import TransportError, path_url
 
 THUMB_CACHE = 600         # thumbnail textures kept (those on screen always are)
 THUMB_INFLIGHT = 24       # thumbnail requests at once
 # the tile, current (app.css .selected-item), multi-selected and hover colours: the
 # palette's (app.colors, theme.py)
 BADGE_BG = (0, 0, 0, 170)
-MUTED = (140, 146, 158)
+MUTED, ERR, OK = (140, 146, 158), (248, 113, 113), (74, 222, 128)
+FOLDER = (234, 179, 8)    # the folder tiles' drawn folder
 
 
 class GalleryPane:
@@ -45,6 +46,12 @@ class GalleryPane:
         self.scope_strips = []
         self.reorder = None          # (url, context) while a scope's banner allows dragging tiles
         self.drag_from = None
+        self.folder_view = bool(app.cfg.get("folder_view"))   # folders as tiles before the files
+        self.ndirs = 0               # how many of `entries` are folder tiles (they come first)
+        self.picked = None           # the selected folder's path (its controls: controls.py)
+        self.press = None            # folder view: the entry the left button went down on
+        self.press_y = 0             # ... and the pointer's height then
+        self.crumbs = []             # (button, path) of the breadcrumb, for dropping onto
         self.view = "grid"           # "grid" or a module's gallery view (add_gallery_view)
         self.view_ids = {"Gallery": "grid"}
         self.tree = {}
@@ -91,6 +98,12 @@ class GalleryPane:
                                    callback=lambda: self.render_tree())
                 dpg.add_checkbox(label="Include subfolders", tag="folder_recursive",
                                  callback=lambda s, v: self.set_subfolders(v))
+                dpg.add_checkbox(label="Folder view", tag="folder_view_chk", default_value=self.folder_view,
+                                 callback=lambda s, v: self.set_folder_view(v))
+                a.label("folder_view_chk", "desktop.folder_view", "Folder view")
+                with dpg.tooltip("folder_view_chk"):
+                    dpg.add_text("Show the folders before the files", tag="folder_view_tip")
+                a.label("folder_view_tip", "desktop.folder_view_tip", "Show the folders before the files", attr="value")
                 dpg.add_group(tag="folder_tree")
         with dpg.group(horizontal=True):
             dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=-60,
@@ -224,9 +237,34 @@ class GalleryPane:
         """! @brief What the grid lists (search, folder, listing scopes): a view strip speaks of it."""
         out = {k: v for k, v in (("q", self.query), ("folder", self.folder)) if v}
         out.update({arg: v for arg, v in self.scopes.items() if v})
-        if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
+        if self.listing()[1]:
             out["recursive"] = 1
         return out
+
+    def foldered(self):
+        """! @brief The grid lists one folder with its subfolders as tiles (the folder view: off
+        while a search, a listing scope or a module's view decides what is listed)."""
+        return self.folder_view and self.view == "grid" and not self.query and not any(self.scopes.values())
+
+    def listing(self):
+        """! @brief (folder, recursive) the listing is asked for. The folder view lists a folder's
+        own files only (the top's are "/"), and a search in it looks through the subfolders."""
+        if self.folder_view and self.view == "grid" and not any(self.scopes.values()):
+            inside = self.folder not in ("", "/")
+            if self.query or self.include_subfolders:
+                return self.folder, inside
+            return self.folder or "/", False
+        return self.folder, layout.recursive_for(self.tree, self.folder, self.include_subfolders)
+
+    def set_folder_view(self, on):
+        """! @brief Switch the folder view (View menu, the folder popup); remembered."""
+        self.folder_view = bool(on)
+        self.app.keep(folder_view=self.folder_view)
+        dpg.set_value("folder_view_chk", self.folder_view)
+        dpg.set_value("mi_folder_view", self.folder_view)
+        self.pick_folder(None)
+        self.render_crumbs()
+        self.load()
 
     def list_url(self):
         """! @brief The listing's route: the core's, or the module view's."""
@@ -343,14 +381,14 @@ class GalleryPane:
             return
         if reset:
             self.gen += 1
-            self.entries, self.total, self.next_page = [], 0, 0
+            self.entries, self.total, self.next_page, self.ndirs = [], 0, 0, 0
             self.masonry = layout.Masonry(self.width or 400)
             self.dirty = True
             dpg.set_y_scroll("gallery_scroll", 0)
         gen, page = self.gen, self.next_page
         self.loading = True
-        rec = layout.recursive_for(self.tree, self.folder, self.include_subfolders)
-        q, folder = self.query, self.folder
+        foldered = self.foldered()
+        q, (folder, rec) = self.query, self.listing()
         searched = q != self.last_search
         self.last_search = q
         params = {"q": q, "folder": folder, "page": page, **{k: v for k, v in self.scopes.items() if v}}
@@ -366,6 +404,11 @@ class GalleryPane:
             if d.get("success") is False:
                 a.notify(d.get("error") or schema.t("gallery.search_failed", "Search failed."), (248, 113, 113))
             new = d.get("files", [])
+            if page == 0 and foldered:
+                self.tree = d.get("tree") or self.tree
+                self.render_tree()
+                dirs = layout.dir_entries(self.tree, self.folder)
+                self.ndirs, new = len(dirs), dirs + new
             self.total = int(d.get("total") or 0)
             self.page_size = int(d.get("page_size") or 200)
             self.next_page = page + 1
@@ -374,6 +417,9 @@ class GalleryPane:
                 self.masonry.add(*layout.tile_size(e, self.kinds()))
             self.dirty = True
             self.update_info()
+            if page == 0 and self.picked:              # its counts may have changed; gone: let go
+                self.pick_folder(self.picked if any(e.get("kind") == layout.DIR and e["folder"] == self.picked
+                                                    and e["title"] != ".." for e in self.entries) else None)
             a.events.emit("listed")
             for v in getattr(self, "view_strips", []):   # a view's totals follow its listing
                 if v.alive():
@@ -394,8 +440,14 @@ class GalleryPane:
         def failed(e):
             self.loading = False
             a.fail(e)
-        url = self.list_url()
-        a.bg(lambda: a.client.get(url, **params), done, failed)
+        url, c = self.list_url(), a.client
+
+        def work():
+            d = c.get(url, **params)
+            if page == 0 and foldered:
+                d["tree"] = c.get("/api/folders", tree=1).get("tree")
+            return d
+        a.bg(work, done, failed)
 
     def show_files(self, files):
         """! @brief A button's result list (on_done "show_files") in place of the listing,
@@ -406,13 +458,14 @@ class GalleryPane:
         for e in files or []:
             self.entries.append(e)
             self.masonry.add(*layout.tile_size(e, self.kinds()))
-        self.total, self.next_page = len(self.entries), 1
+        self.total, self.next_page, self.ndirs = len(self.entries), 1, 0
+        self.pick_folder(None)
         self.dirty = True
         dpg.set_y_scroll("gallery_scroll", 0)
         self.update_info()
 
     def more_to_load(self):
-        return len(self.entries) < self.total and self.next_page * self.page_size < self.total
+        return len(self.entries) - self.ndirs < self.total and self.next_page * self.page_size < self.total
 
     def kinds(self):
         """! @brief {kind: declaration} of the entry kinds modules declared (add_entry_kind)."""
@@ -423,7 +476,7 @@ class GalleryPane:
         the system player), not a module kind that opens some other way."""
         kinds = self.kinds()
         return [schema.entry_key(e) for e in self.entries if not schema.is_container(e)
-                and e.get("kind") != "audio"
+                and e.get("kind") not in ("audio", layout.DIR)
                 and (e.get("kind") not in kinds or kinds[e["kind"]].get("opens") == "viewer")]
 
     def entry(self, key):
@@ -439,11 +492,13 @@ class GalleryPane:
     def update_info(self):
         dpg.set_value("file_count", schema.tn("gallery.files", self.total, "1 file", "{n} files"))
         dpg.set_value("showing_info", schema.t("desktop.loaded", "{n} of {total} loaded",
-                                               n=len(self.entries), total=self.total))
+                                               n=len(self.entries) - self.ndirs, total=self.total))
 
     # -- folder, search, listing scopes -------------------------------------------------------
     def set_folder(self, path):
         self.folder = path or ""
+        self.press = None
+        self.pick_folder(None)
         dpg.configure_item("folder_tree_pop", show=False)
         self.render_crumbs()
         self.load()
@@ -456,12 +511,14 @@ class GalleryPane:
 
     def render_crumbs(self):
         dpg.delete_item("folder_crumbs", children_only=True)
+        self.crumbs = []
         for i, (label, path) in enumerate(layout.crumbs(self.folder)):
             if i:
                 dpg.add_text("/", parent="folder_crumbs", color=MUTED)
-            dpg.add_button(label=label, parent="folder_crumbs", small=True,
-                           callback=lambda s, a, u=path: self.set_folder(u))
-        if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
+            b = dpg.add_button(label=label, parent="folder_crumbs", small=True,
+                               callback=lambda s, a, u=path: self.set_folder(u))
+            self.crumbs.append((b, path.strip("/")))
+        if self.listing()[1]:
             dpg.add_text("+sub", parent="folder_crumbs", color=self.app.colors["accent_text"])
         dpg.set_value("folder_recursive", self.include_subfolders)
 
@@ -555,8 +612,9 @@ class GalleryPane:
     def select_all_matching(self):
         """! @brief Every file the search matches, every page (gallery.js selectAllMatching)."""
         a = self.app
-        params = {"q": self.query, "folder": self.folder, **{k: v for k, v in self.scopes.items() if v}}
-        if layout.recursive_for(self.tree, self.folder, self.include_subfolders):
+        folder, rec = self.listing()
+        params = {"q": self.query, "folder": folder, **{k: v for k, v in self.scopes.items() if v}}
+        if rec:
             params["recursive"] = 1
 
         def done(d):
@@ -573,6 +631,7 @@ class GalleryPane:
         n = len(self.app.selected)
         dpg.configure_item("bulk_bar", show=n > 0)
         dpg.set_value("bulk_count", schema.t("gallery.selected", "{n} selected", n=n))
+        self.app.controls.selection_changed()
         self.dirty = True
 
     # -- the grid -------------------------------------------------------------------------------
@@ -593,6 +652,12 @@ class GalleryPane:
             self.draw(top, max(h, 100))
         if self.more_to_load() and not self.loading and top + 2 * h >= self.masonry.total_height:
             self.load(reset=False)
+        if self.press and abs(dpg.get_mouse_pos(local=False)[1] - self.press_y) > 6:   # a drag near an edge scrolls
+            y, y0 = dpg.get_mouse_pos(local=False)[1], dpg.get_item_rect_min("gallery_draw")[1] + top
+            if y < y0 + 30:
+                dpg.set_y_scroll("gallery_scroll", max(0, top - 18))
+            elif y > y0 + h - 30:
+                dpg.set_y_scroll("gallery_scroll", min(dpg.get_y_scroll_max("gallery_scroll"), top + 18))
         self.track_hover()
 
     def draw(self, top, view_h):
@@ -606,6 +671,9 @@ class GalleryPane:
                 continue
             e = self.entries[i]
             x, y, tw, th = m.rects[i]
+            if e.get("kind") == layout.DIR:
+                self.draw_folder(e, x, y, tw, th)
+                continue
             rel = schema.entry_thumb(e)
             t = self.tex.get(rel)
             if t:
@@ -657,6 +725,23 @@ class GalleryPane:
         self.hover = None
         self.evict(shown)
 
+    def draw_folder(self, e, x, y, tw, th):
+        """! @brief A folder's tile: a drawn folder (no font has to have one), its name, its file count."""
+        col, on = self.app.colors, e["folder"] == self.picked and e["title"] != ".."
+        p = "grid_tiles"
+        dpg.draw_rectangle((x, y), (x + tw, y + th), fill=col["frame"] if on else col["tile"],
+                           color=col["current"] if on else col["border"], thickness=3 if on else 1, rounding=6, parent=p)
+        ix, iy = x + 10, y + th / 2 - 9
+        dpg.draw_rectangle((ix, iy - 3), (ix + 10, iy + 4), fill=FOLDER, color=FOLDER, rounding=2, parent=p)
+        dpg.draw_rectangle((ix, iy), (ix + 24, iy + 18), fill=FOLDER, color=FOLDER, rounding=3, parent=p)
+        up = e["title"] == ".."
+        name, font = schema.fit_text(e["title"])
+        room = max(3, int((tw - 48) // 7))
+        panels.bind_font(dpg.draw_text((x + 42, y + th / 2 - (8 if up else 16)), name if len(name) <= room else name[:room - 1] + "~",
+                                       size=14, color=col["text"], parent=p), font)
+        if not up:
+            dpg.draw_text((x + 42, y + th / 2 + 2), str(e.get("total", 0)), size=12, color=col["muted"], parent=p)
+
     def track_hover(self):
         """! @brief The hovered tile's outline and file name (app.css .gallery-item:hover .label)."""
         i = None
@@ -672,6 +757,10 @@ class GalleryPane:
         x, y, tw, th = self.masonry.rects[i]
         dpg.draw_rectangle((x, y), (x + tw, y + th), color=self.app.colors["hover"], thickness=2, rounding=6, parent="grid_hover")
         name = schema.entry_title(self.entries[i])
+        if self.entries[i].get("kind") == layout.DIR:
+            if not self.press or self.drop(self.entries[i]["folder"], dry=True) is None:
+                return                    # the name is on the tile; a drag over it says what a drop does
+            name = schema.t("desktop.drop_here", "Move here")
         dpg.draw_rectangle((x, y + th - 18), (x + tw, y + th), fill=(0, 0, 0, 200), color=(0, 0, 0, 0),
                            parent="grid_hover")
         dpg.draw_text((x + 5, y + th - 16), name[: max(4, int(tw // 7))], size=13, parent="grid_hover")
@@ -712,6 +801,11 @@ class GalleryPane:
             return
         e, a = self.entries[i], self.app
         self.drag_from = schema.entry_key(e) if self.reorder else None
+        self.press, self.press_y = None, dpg.get_mouse_pos(local=False)[1]
+        if e.get("kind") == layout.DIR:   # one click selects, two open (double_click), a drag moves
+            self.press = e
+            self.pick_folder(e["folder"] if e["title"] != ".." else None)
+            return
         how = (self.kinds().get(e.get("kind")) or {}).get("opens")
         if schema.is_container(e) or (how == "folder" and e.get("folder")):
             self.set_folder(e["folder"])
@@ -724,7 +818,7 @@ class GalleryPane:
         shift = dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
         if how == "select":               # nothing to open (a bin or packed item): it selects
             if shift and a.anchor:
-                every = [schema.entry_key(x) for x in self.entries]
+                every = [schema.entry_key(x) for x in self.entries if x.get("kind") != layout.DIR]
                 a.set_selection(a.selected | set(layout.span(every, a.anchor, key)))
             elif ctrl:
                 a.set_selection(a.selected ^ {key})
@@ -738,16 +832,170 @@ class GalleryPane:
         elif ctrl:
             a.set_selection(a.selected ^ {key})
             a.anchor = key
+        elif self.foldered():             # a press may start a drag: it opens when let go (release)
+            self.press = e
         else:
-            a.anchor = key
-            if a.selected:
-                a.set_selection(set())
-            a.open_file(key)
+            self.open_clicked(key)
+
+    def open_clicked(self, key):
+        """! @brief A plain click on a file: it opens, the multi-selection goes."""
+        a = self.app
+        a.anchor = key
+        if a.selected:
+            a.set_selection(set())
+        a.open_file(key)
+
+    # -- the folder view ------------------------------------------------------------------------
+    def double_click(self):
+        """! @brief Two clicks on a folder tile open it (".." goes up)."""
+        i = self.under_mouse()
+        if i is not None and self.entries[i].get("kind") == layout.DIR:
+            self.set_folder(self.entries[i]["folder"])
+
+    def under_mouse(self):
+        """! @brief The index of the tile at the pointer, or None."""
+        if not dpg.is_item_hovered("gallery_draw"):
+            return None
+        i = self.masonry.hit(*dpg.get_drawing_mouse_pos())
+        return i if i is not None and i < len(self.entries) else None
+
+    def pick_folder(self, path):
+        """! @brief Select a folder tile (None: no folder): the right pane shows its controls."""
+        if path is None and self.picked is None:
+            return
+        was, self.picked, self.dirty = self.picked, path, True
+        self.app.controls.show_folder(next((e for e in self.entries if e.get("kind") == layout.DIR
+                                            and e["folder"] == path), None) if path else None)
+        if bool(was) != bool(path):
+            self.app.layout_columns()
+
+    def drop_folder(self):
+        """! @brief The folder at the pointer, to drop onto: a folder tile's or a breadcrumb's, or None."""
+        i = self.under_mouse()
+        if i is not None:
+            return self.entries[i]["folder"] if self.entries[i].get("kind") == layout.DIR else None
+        mx, my = dpg.get_mouse_pos(local=False)
+        for b, path in self.crumbs:
+            (x, y), (w, h) = dpg.get_item_rect_min(b), dpg.get_item_rect_size(b)
+            if x <= mx <= x + w and y <= my <= y + h:
+                return path
+        return None
+
+    def drop(self, dst, dry=False):
+        """! @brief Move what is dragged (the pressed folder; the selection when the pressed file is
+        part of it, else that file) into folder `dst`. @param dry  only say whether it would move.
+        @return the paths it moves, or None when there is nothing to do there."""
+        e, a = self.press, self.app
+        if not a.may("data.move", "write") or not e:
+            return None
+        if e.get("kind") == layout.DIR:
+            src = e["folder"]
+            if e["title"] == ".." or layout.parent(src) == dst or (dst + "/").startswith(src + "/"):
+                return None
+            if not dry:
+                a.confirm(schema.t("desktop.move_folder_confirm", "Move the folder {folder} into {into}?", folder=src,
+                                   into=dst or schema.t("desktop.top_level", "the top level")),
+                          lambda: self.move_folder(src, layout.moved_path(src, dst)))
+            return [src]
+        key = schema.entry_key(e)
+        names = [n for n in (sorted(a.selected) if key in a.selected else [key]) if layout.parent(n) != dst]
+        if names and not dry:
+            self.move_files(names, dst)
+        return names or None
+
+    def move_files(self, names, dst):
+        """! @brief Move library files into folder `dst` ("": the top), then list again."""
+        a = self.app
+        c, edit = a.client, a.controls.flush()
+        names = [n for n in names if layout.parent(n) != dst]
+
+        def work():
+            if edit:
+                edit.result()             # the open file's last edit is written before it moves
+            moved, errors = {}, []
+            for i, n in enumerate(names):
+                try:
+                    r = c.post("/api/move", {"filename": n, "new_folder": dst})
+                except TransportError as e:
+                    errors.append(str(e))
+                    break                 # the server is gone: what moved so far still counts
+                if schema.reply_ok(r):
+                    moved[n] = layout.moved_path(n, dst)
+                else:
+                    errors.append("{}: {}".format(n, r.get("error") or "failed"))
+                a.ui(lambda i=i: a.notify("{} {}/{}".format(schema.t("editor.move", "Move"), i + 1, len(names))))
+            return moved, errors
+        a.bg(work, lambda r: self.moved(len(r[0]), r[1], r[0].get(a.current)))
+
+    def move_folder(self, src, dst):
+        """! @brief Move or rename a folder: `src` becomes `dst` (POST /api/move_folder)."""
+        a = self.app
+        c, edit = a.client, a.controls.flush()
+        a.notify("{} {}...".format(schema.t("editor.move", "Move"), src))
+
+        def work():
+            if edit:
+                edit.result()
+            # a big folder takes a while: every file in it is moved and read again
+            return c.post_any("/api/move_folder", {"folder": src, "new_folder": dst}, timeout=3600)[0]
+
+        def done(r):
+            if not schema.reply_ok(r):
+                a.notify("{}: {}".format(src, r.get("error") or "failed"), ERR)
+                return
+            stayed = {s["rel_path"]: s.get("error") for s in r.get("skipped") or []}
+            cur = a.current or ""
+            if self.picked == src:
+                self.picked = r.get("folder") or dst       # still selected when it is listed here (a rename)
+            self.moved(r.get("moved", 0), ["{}: {}".format(k, v) for k, v in stayed.items()],
+                       dst + cur[len(src):] if cur.startswith(src + "/") and cur not in stayed else None)
+        a.bg(work, done)
+
+    def moved(self, n, errors, current):
+        """! @brief After a move: say how it went, follow the open file to `current`, list again."""
+        a = self.app
+        text = schema.t("desktop.moved", "{n} moved", n=n)
+        if errors:
+            text += ", " + schema.t("desktop.not_moved", "{n} not moved: {error}", n=len(errors), error=errors[0])
+        a.notify(text, ERR if errors else OK)
+        if a.selected:
+            a.set_selection(set())
+        if current:
+            picked = self.picked
+            if a.look.gallery_only and not a.viewing:
+                a.current = None          # opening it would cover the gallery
+            else:
+                a.open_file(current)
+            self.picked = picked          # opening a file lets go of the folder; the listing picks it again
+        self.load()
+
+    def forget(self):
+        """! @brief Another library: no folder, search, scope, tile or thumbnail of the last one."""
+        self.folder = self.query = self.last_search = ""
+        self.scopes, self.tree, self.view, self.press, self.reorder = {}, {}, "grid", None, None
+        self.pick_folder(None)
+        dpg.set_value("search_input", "")
+        self.wanted.clear()
+        self.reset_textures()
+        self.show_files([])
 
     def release(self):
         """! @brief The left button let go: a tile dragged onto another while a scope's
         banner allows it (a manual order) moves there; the loaded files' new order
         goes to the banner's reorder route."""
+        press, self.press = self.press, None
+        if press:
+            dst = self.drop_folder()
+            i = self.under_mouse()
+            if i is not None and schema.entry_key(self.entries[i]) == schema.entry_key(press):
+                if press.get("kind") != layout.DIR:       # let go where it was pressed: a click
+                    self.open_clicked(schema.entry_key(press))
+            elif dst is not None:
+                self.press = press
+                self.drop(dst)
+                self.press = None
+            self.hover = -1               # drawn again without the drop hint
+            return
         src, self.drag_from = self.drag_from, None
         if not src or not self.reorder or not dpg.is_item_hovered("gallery_draw"):
             return
@@ -791,6 +1039,8 @@ class GalleryPane:
             return imaging.to_texture(im) if im is not None else None
 
         def done(r):
+            if a.client is not c:
+                return                    # the last library's picture
             self.wanted.discard(rel)
             if r is None or rel in self.tex:
                 return
