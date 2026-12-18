@@ -872,7 +872,7 @@ def view_window(app, title, view):
     """! @brief A view shown in its own window (an action replied `view`)."""
     win = _tag("view")
     vw, vh = app._viewport_size()
-    with dpg.window(tag=win, label=schema.plain(title), width=640, height=420,
+    with dpg.window(tag=win, label=schema.plain(title), width=640, height=420, min_size=(420, 240),
                     pos=(vw // 2 - 320, vh // 2 - 210), on_close=lambda: dpg.delete_item(win)):
         draw_blocks(app, win, schema.view_blocks(view)["blocks"], None, 600)
 
@@ -909,7 +909,7 @@ def open_dialog(app, spec, context=None):
         _DRAWERS.pop(spec["id"], None)
         dpg.delete_item(win)
     with dpg.window(tag=win, label=schema.plain(spec.get("title") or spec["id"]), width=w, height=h,
-                    pos=pos, on_close=closed):
+                    min_size=(360, 280), pos=pos, on_close=closed):
         pass
     ctx = dict(context or {})
     with_file = drawer or "filename" in ctx
@@ -989,9 +989,23 @@ def build_scope_strips(app, arg, parent):
     return views
 
 
+def build_area(app, area, parent):
+    """! @brief What modules' own desktop code draws in a button area (ext.area), ahead of what
+    the area already holds."""
+    for mid, build in app.ext.areas.get(area, []):
+        first = (dpg.get_item_children(parent, 1) or [0])[0]
+        g = dpg.add_group(before=first) if first else dpg.add_group(parent=parent)
+        try:
+            build(app, g)
+        except Exception as e:             # a module's bug is reported, the window lives on
+            app.notify("{}: {}".format(mid, e), (248, 113, 113))
+
+
 def build_strips(app, area, parent):
-    """! @brief The area strips (add_panel place "area:<area>") into a button area.
+    """! @brief The area's module code (build_area) and its strips (add_panel place
+    "area:<area>") into a button area.
     @return their PanelViews (refresh them when the file or a listing scope changes)."""
+    build_area(app, area, parent)
     views = []
     for spec in schema.panels_at(app.module_ui, "area"):
         if (spec.get("where") or {}).get("arg") == area and app.may(spec.get("feature")):
@@ -1002,7 +1016,7 @@ def build_strips(app, area, parent):
             if full:
                 holder = dpg.add_group(parent=parent)
                 add_fitted_text(spec.get("title") or spec["id"], parent=holder, color=app.colors["text"])
-            v = PanelView(app, spec, holder, with_file=True, compact=not full, width=400)
+            v = PanelView(app, spec, holder, with_file=True, compact=not full, width=380)
             v.holder = holder if full else None
             v.refresh()
             views.append(v)

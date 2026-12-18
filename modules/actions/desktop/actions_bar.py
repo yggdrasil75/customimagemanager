@@ -1,20 +1,21 @@
 """! @file
-@brief The "action_picker" client service in the window: the user's starred actions
+@brief The actions in the desktop window (the page's actions.js): the user's starred actions
 as one-click buttons, then a picker (group -> action -> Run, a star to keep the picked one
-as a favorite) - the page's actions.js. Two bars: the editor's Edit tab (the open file) and
-the bulk bar's More (the selection). Every action is a declared button's spec, so
+as a favorite). Two bars: the editor's Edit tab (the open file) and the bulk bar's More (the
+selection). Every action is a declared button's spec, so
 app.declared_button / app.run_button run it like any declared button (the same body,
-confirm, reply handling and job following). The service names its list route and the
-per-user setting a star is saved in (through /api/user/settings); without the service
-(the module that offers it is off) nothing is drawn.
+confirm, reply handling and job following). The module's client service "action_picker"
+names the list route and the per-user setting a star is saved in (through
+/api/user/settings); without it (no permission) nothing is drawn.
 """
 
 import dearpygui.dearpygui as dpg
 
-from desktop import schema
+from desktop import layout, schema
 
-## @brief Favorites per row (a DearPyGui row does not wrap).
-PER_ROW = 3
+## @brief How wide a row of favorites gets (a DearPyGui row does not wrap): what the
+#  narrowest editor pane shows.
+ROW_W = layout.MIN_RIGHT - 40
 
 
 class Actions:
@@ -28,10 +29,10 @@ class Actions:
     def service(self):
         return schema.client_service(self.app.module_ui or {}, "action_picker")
 
-    def bar(self, scope, holder):
-        """! @brief A bar for `scope` ("file" / "selection") drawn into `holder`."""
-        self.bars = [b for b in self.bars if dpg.does_item_exist(b.holder) and b.holder != holder]
-        b = Bar(self, scope, holder)
+    def bar(self, scope, parent):
+        """! @brief A bar for `scope` ("file" / "selection") drawn into a group of its own in `parent`."""
+        self.bars = [b for b in self.bars if dpg.does_item_exist(b.holder)]
+        b = Bar(self, scope, dpg.add_group(parent=parent))
         self.bars.append(b)
         b.draw()
         return b
@@ -98,11 +99,12 @@ class Bar:
         acts = [x for x in d.get("actions") or [] if self.spec(x)]
         starred = [self.owner.by_id(i) for i in d.get("starred") or []]
         starred = [x for x in starred if x and self.spec(x)]
-        row = None
-        for i, act in enumerate(starred):
-            if i % PER_ROW == 0:
-                row = dpg.add_group(horizontal=True, parent=self.holder)
-            a.declared_button(dict(self.spec(act), variant="tertiary"), row)
+        # ponytail: 8 px a letter (there is no text size before the first frame); measure if rows get cut
+        widths = [8 * len(schema.plain(self.spec(x).get("label") or x["label"])) + 18 for x in starred]
+        for line in layout.rows(widths, ROW_W):
+            row = dpg.add_group(horizontal=True, parent=self.holder)
+            for i in line:
+                a.declared_button(dict(self.spec(starred[i]), variant="tertiary"), row)
         groups = [g for g in d.get("groups") or [] if any(x["group"] == g["id"] for x in acts)]
         if not groups:
             return
@@ -147,3 +149,11 @@ class Bar:
         x = next((x for x in acts if schema.plain(x["label"]) == label), None)
         self.action = x["id"] if x else None
         self.draw()
+
+
+def register(ext):
+    actions = Actions(ext.app)
+    ext.provide("actions", actions)
+    ext.area("ai_tools", lambda app, parent: actions.bar("file", parent))            # the Edit tab
+    ext.area("gallery_bulk", lambda app, parent: actions.bar("selection", parent))   # the bulk bar's More
+    actions.reload()

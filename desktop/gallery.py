@@ -69,6 +69,7 @@ class GalleryPane:
         a = self.app
         with dpg.group(parent=parent):
             with dpg.group(horizontal=True):
+                dpg.add_button(label="::", tag="left_grip", small=True)      # drag it: the pane moves (app.drag)
                 dpg.add_text("CIM", tag="brand_name", color=(147, 197, 253))
                 dpg.add_spacer(width=10)
                 dpg.add_group(tag="header_tools", horizontal=True)   # module buttons (area header_tools)
@@ -106,7 +107,7 @@ class GalleryPane:
                 a.label("folder_view_tip", "desktop.folder_view_tip", "Show the folders before the files", attr="value")
                 dpg.add_group(tag="folder_tree")
         with dpg.group(horizontal=True):
-            dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=-60,
+            dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=-76,
                          callback=lambda s, v: self.search_typed(v))
             dpg.add_button(label="Filters", tag="quick_btn", small=True)
             a.label("quick_btn", "desktop.filters", "Filters")
@@ -124,8 +125,7 @@ class GalleryPane:
                 dpg.add_button(label="Delete selected", tag="bulk_delete_btn", callback=self.bulk_delete)
                 a.button_theme("bulk_delete_btn", "danger")
                 dpg.add_separator()
-                dpg.add_group(tag="actions_bulk")          # the actions on the selection (actions_ui.py)
-                dpg.add_group(tag="gallery_bulk")          # module buttons (area gallery_bulk)
+                dpg.add_group(tag="gallery_bulk")          # the modules' (area gallery_bulk)
         with dpg.group(horizontal=True):
             dpg.add_button(label="Upload files", tag="btn_upload_files", small=True, callback=lambda: a.pick("dlg_files"))
             dpg.add_button(label="Upload folder", tag="btn_upload_folder", small=True, callback=lambda: a.pick("dlg_folder"))
@@ -137,6 +137,7 @@ class GalleryPane:
                                   ("bulk_delete_btn", "desktop.delete_selected", "Delete selected")):
                 a.label(item, key, en)
             dpg.add_group(tag="gallery_tools", horizontal=True)   # module buttons on the folder / listing
+        with dpg.group(horizontal=True):
             # the gallery's view switcher: the plain listing and the modules' views
             dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=110,
                           show=False, callback=lambda s, a: self.set_view(self.view_ids.get(a, "grid")))
@@ -210,11 +211,12 @@ class GalleryPane:
         for b in schema.buttons_for(ui, ("gallery_tools",), view=view):
             if b.get("needs") != "selection":                 # those are in the bulk bar's More
                 self.app.declared_button(b, "gallery_tools")
-        self.app.actions.bar("selection", "actions_bulk")
         dpg.delete_item("gallery_bulk", children_only=True)
         for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
             with dpg.group(horizontal=True, parent="gallery_bulk"):
                 self.app.declared_button(b, dpg.last_container())
+        for area in ("header_tools", "bulk_primary", "gallery_tools", "gallery_bulk"):
+            panels.build_area(self.app, area, area)
 
     def set_view(self, vid):
         """! @brief Show the plain listing ("grid") or a module's gallery view: the grid
@@ -308,6 +310,7 @@ class GalleryPane:
             if tools:
                 more.append(t)
             self.panel_views[tag] = self.left_view(t, box)
+        a.order_tabs("left_tabs")
         if more and not look.hidden("more"):
             dpg.add_tab_button(label=schema.t("tabs.more", "More") + " v", parent="left_tabs", tag="left_more",
                                trailing=True, callback=self.open_more)

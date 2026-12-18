@@ -10,6 +10,8 @@ in the module's desktop/ folder instead. Each file there defines
         ext.left_tab("map", build)           # the left tab the module registered
         ext.controls_tab("person", build)    # a controls tab (register_controls_pane)
         ext.centre("book", build)            # what opens a gallery entry of that kind
+        ext.area("ai_tools", build)          # in a button area, ahead of its declared buttons
+                                             # (the page's registerControlButton)
         ext.layout("intermediate", Layout)   # a theming layout's window: Layout(app) with
                                              # apply() / release(), optional toggle_meta(), tick()
         ext.provide("people", helpers)       # an object other modules' desktop code uses
@@ -79,6 +81,9 @@ class Ext:
     def centre(self, kind, build):
         self._r.centre[str(kind)] = (self.module_id, build)
 
+    def area(self, area, build):
+        self._r.areas.setdefault(str(area), []).append((self.module_id, build))
+
     def layout(self, layout_id, factory):
         self._r.layouts[str(layout_id)] = (self.module_id, factory)
 
@@ -97,6 +102,7 @@ class Registry:
     def __init__(self, root=ROOT):
         self.root = root
         self.left, self.controls, self.centre, self.layouts, self.services = {}, {}, {}, {}, {}
+        self.areas = {}              # button area -> [(module id, build)]
         self.loaded, self.errors = [], {}
         self._mods = {}
 
@@ -116,6 +122,7 @@ class Registry:
                         SERVER) - only the listed modules' files run, and a file whose
                         sha256 does not match its source is refused."""
         self.left, self.controls, self.centre, self.layouts, self.services = {}, {}, {}, {}, {}
+        self.areas = {}
         self.loaded, self.errors = [], {}
         wanted = set(module_ids)
         for mid, base, origin, text in self._code(module_ids, sources):

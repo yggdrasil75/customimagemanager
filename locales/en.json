@@ -991,6 +991,8 @@
     "upload_folder": "Upload folder",
     "filters": "Filters",
     "delete_selected": "Delete selected",
-    "meta": "Meta"
+    "meta": "Meta",
+    "drag_gallery": "Drag to the other side of the window",
+    "drag_controls": "Drag to the left, the right or the bottom of the window"
   }
 }

@@ -68,11 +68,11 @@ class SharedViewer:
             with dpg.group(tag="sv_meta_simple", show=False):
                 dpg.add_separator()
                 dpg.add_text("DESCRIPTION", color=a.colors["muted"])
-                dpg.add_text("-", tag="sv_desc", wrap=SIDE_W - 20)
+                dpg.add_text("-", tag="sv_desc", wrap=0)
                 dpg.add_text("TAGS", tag="sv_tags_title", color=a.colors["muted"])
-                dpg.add_text("", tag="sv_tags", wrap=SIDE_W - 20)
+                dpg.add_text("", tag="sv_tags", wrap=0)
                 dpg.add_text("ALBUMS", tag="sv_albums_title", color=a.colors["muted"])
-                dpg.add_text("", tag="sv_albums", wrap=SIDE_W - 20)
+                dpg.add_text("", tag="sv_albums", wrap=0)
         a.viewer.set_side(SIDE_W)
         if self.albums_strip:
             self.load_albums()

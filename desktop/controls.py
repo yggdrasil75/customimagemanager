@@ -8,8 +8,8 @@ parts:
     it (description_fields: the taken date);
   - the controls tabs, the first ("Edit") holding the actions for an image or a video:
     the edit tools (ext area edit_tools: rotate, crop, location...), Confirm all, the
-    regions with the region editor, then the actions (the actions module's favorites and
-    picker: actions_ui.py) and the modules' own controls of that place (ext area ai_tools);
+    regions with the region editor, then Actions: the modules' own controls of that place
+    (ext area ai_tools);
   - a footer under the tabs: the status line.
 Edits save by themselves a moment after the last change (gallery.js triggerAutosave).
 Sync is in Settings > Storage (app.py).
@@ -41,22 +41,33 @@ class ControlsPane:
         self.panel_views = {}
         self.tab_ids = {}            # dpg tab tag -> the controls tab / panel id it shows
 
-    TOP_HEIGHT = 300          # the top's height; it scrolls inside
     FOOTER = 30               # what the tabs leave under them for the status footer
 
     def build(self, parent):
         a = self.app
         self.build_folder(parent)
-        self.build_top(parent)
-        with dpg.tab_bar(tag="controls_tabs", parent=parent, callback=lambda s, v: self.on_tab(v)):
-            with dpg.tab(label="Edit", tag="controls_tab_main"):
-                self.build_editor()
+        # the top over the tabs, or beside them under a wide picture (arrange)
+        with dpg.group(parent=parent, tag="controls_parts", horizontal_spacing=8):
+            self.build_top("controls_parts")
+            dpg.add_button(tag="top_splitter", width=-1, height=6)
+            with dpg.group(tag="controls_rest"):
+                with dpg.tab_bar(tag="controls_tabs", callback=lambda s, v: self.on_tab(v)):
+                    with dpg.tab(label="Edit", tag="controls_tab_main"):
+                        self.build_editor()
+                # the footer, pinned under the tabs (each tab's body leaves FOOTER px for it)
+                with dpg.group(horizontal=True, tag="editor_footer"):
+                    dpg.add_text("Status:", tag="status_label", color=MUTED)
+                    dpg.add_text("Ready.", tag="status_text", color=AMBER)
         a.label("controls_tab_main", "common.edit", "Edit")
-        # the footer, pinned under the tabs (each tab's body leaves FOOTER px for it)
-        with dpg.group(horizontal=True, parent=parent, tag="editor_footer"):
-            dpg.add_text("Status:", tag="status_label", color=MUTED)
-            dpg.add_text("Ready.", tag="status_text", color=AMBER)
         a.label("status_label", "editor.status", "Status:", attr="value")
+
+    def arrange(self, stacked, sizes):
+        """! @brief The top and the tabs one over the other, or side by side while the pane is
+        under the picture (app.css #editor_region.horizontal #controls_pane)."""
+        dpg.configure_item("controls_parts", horizontal=stacked)
+        dpg.configure_item("editor_panel", width=sizes["top_w"] if stacked else -1,
+                           height=-1 if stacked else sizes["top_h"])
+        dpg.configure_item("top_splitter", width=6 if stacked else -1, height=-1 if stacked else 6)
 
     # -- the selected folder (the gallery's folder view) ------------------------------------
     def build_folder(self, parent):
@@ -83,7 +94,7 @@ class ControlsPane:
 
     def show_folder(self, e):
         """! @brief The controls of folder tile `e` in place of the file's (None: the file's again)."""
-        for item in ("editor_panel", "controls_tabs", "editor_footer"):
+        for item in ("editor_panel", "top_splitter", "controls_tabs", "editor_footer"):
             dpg.configure_item(item, show=e is None)
         dpg.configure_item("folder_panel", show=e is not None)
         if e is not None:
@@ -201,10 +212,11 @@ class ControlsPane:
     def build_top(self, parent):
         """! @brief The top: what every file has, above the tabs (the page's #editor_panel)."""
         a = self.app
-        with dpg.child_window(tag="editor_panel", parent=parent, border=False, height=self.TOP_HEIGHT):
+        with dpg.child_window(tag="editor_panel", parent=parent, border=False, height=300):
             # the header: the file's actions (editor_actions), Move, Delete
             # (two rows: a DearPyGui row doesn't wrap as the page's flex-wrap does)
             with dpg.group(horizontal=True):
+                dpg.add_button(label="::", tag="controls_grip", small=True)      # drag it: the pane moves (app.drag)
                 dpg.add_text("Editor", tag="editor_title")
                 dpg.add_button(label="Move", tag="btn_move", small=True, callback=self.move_current)
                 dpg.add_button(label="Delete", tag="btn_delete", small=True, callback=self.delete_current)
@@ -259,13 +271,11 @@ class ControlsPane:
             a.label("region_tag_add_input", "editor.add_region_tag_s_comma", "Add region tag(s), comma-separated",
                     attr="hint")
             a.label("region_desc", "editor.region_description", "Region Description", attr="hint")
-            # Actions (controls_pane.html): the favorites and the picker of the actions module
-            # (actions_ui.py), then the modules' own controls of the area (ai_tools)
+            # Actions (controls_pane.html): the modules' own controls of the area (ai_tools)
             dpg.add_separator()
             with dpg.group(tag="ai_tooling"):
                 dpg.add_text("Actions", tag="ai_tooling_title")
                 a.label("ai_tooling_title", "editor.actions_title", "Actions", attr="value")
-                dpg.add_group(tag="actions_file")
                 dpg.add_group(tag="ext_ai_tools")
 
     # -- what the modules declare -------------------------------------------------------
@@ -287,9 +297,8 @@ class ControlsPane:
         for b in schema.buttons_for(a.module_ui, ("ai_tools",), needs="file"):
             a.declared_button(b, "ext_ai_tools", block=True)
         self.strips += panels.build_strips(a, "ai_tools", "ext_ai_tools")
-        dpg.configure_item("ai_tooling", show=a.may("ai_tooling"))
-        a.actions.bar("file", "actions_file")
-        a.actions.reload()
+        # no heading over nothing (app.css #actions_section)
+        dpg.configure_item("ai_tooling", show=a.may("ai_tooling") and bool(dpg.get_item_children("ext_ai_tools", 1)))
         dpg.configure_item("btn_move", show=a.may("data.move", "write"))
         dpg.configure_item("folder_edit", show=a.may("data.move", "write"))
         dpg.delete_item("folder_tools", children_only=True)
@@ -324,6 +333,7 @@ class ControlsPane:
                     pass
             self.tab_ids[tag] = spec["id"]
             self.panel_views[tag] = panels.PanelView(a, spec, box, with_file=True, width=300)
+        a.order_tabs("controls_tabs")
         self.apply_mode()
 
     # -- the open file ----------------------------------------------------------------------

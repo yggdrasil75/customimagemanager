@@ -2,7 +2,8 @@
 @brief The desktop window (DearPyGui): the web page's layout drawn natively.
 Left column: the gallery and the left tabs (gallery.py); centre: the media viewer
 (viewer.py); right: the controls pane with the editor (controls.py); the columns
-are resized by dragging the bars between them, as on the web page. Settings and
+are resized by dragging the bars between them, as on the web page; a wide picture
+takes the controls pane under it, and a pane's grip moves it. Settings and
 Modules are drawn from what the server declares (schema.py).
 
 Threading: every HTTP call runs on a worker pool; its result comes back to the
@@ -27,7 +28,6 @@ import dearpygui.dearpygui as dpg
 
 import upload
 from . import extensions, imaging, layout, panels, route, saved, schema, theme
-from .actions_ui import Actions
 from .client import AuthError, Client, SecondFactorRequired
 from .controls import ControlsPane
 from .gallery import GalleryPane
@@ -37,6 +37,13 @@ from .viewer import ViewerPane, download_to_temp
 DEFAULT_URL = "http://127.0.0.1:8000"
 PUMP_PER_FRAME = 40          # queued GUI updates applied per frame
 SPLIT_W = 6                  # the drag bars between the columns (app.css .pane-splitter)
+SPLITTERS = ("left_splitter", "controls_splitter", "top_splitter", "side_splitter")
+GRIPS = {"left_grip": "left", "controls_grip": "controls"}      # drag one: its pane moves
+TAB_BARS = ("left_tabs", "controls_tabs")
+STATUS_H = 26                # what the columns leave for the status bar
+CHROME_H = 60                # the menu bar, the status bar and the window's padding
+DOCKS = {"auto": "Below wide pictures, beside the others", "side": "Always beside the picture",
+         "bottom": "Always below the picture"}                  # where the controls pane goes
 NAV_KEYS = {"left": "mvKey_Left", "right": "mvKey_Right", "home": "mvKey_Home", "end": "mvKey_End"}
 CONFIG_PATH = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~/.config"),
                            "cim-desktop", "config.json")
@@ -153,12 +160,19 @@ class Desktop:
         self.regions_saved = "[]"             # self.regions as read from the file (JSON)
         # server data
         self.state, self.module_ui, self.modules = {}, {}, {}
-        # the three columns (sizes in pixels; 0 = the web page's defaults)
-        self.left_w, self.right_w = int(self.cfg.get("left_w", 0)), int(self.cfg.get("right_w", 0))
-        self._drag = None
+        # the panes: the sizes dragged to (pixels; layout.pane_sizes), the ones shown, where the
+        # controls go (DOCKS) and whether the columns are mirrored (the gallery on the right)
+        self.sizes = {k: int(self.cfg.get(k) or 0) for k in ("left_w", "right_w", "bottom_h", "top_w",
+                                                             "top_h", "side_w")}
+        self.shown = {}
+        self.dock = self.cfg.get("dock") if self.cfg.get("dock") in DOCKS else "auto"
+        self.flip = bool(self.cfg.get("flip"))
+        self.stacked = False                  # the controls are under the picture now
+        self._drag = None                     # (bar or grip, x, y, the sizes at its start)
+        self._drop = None                     # the side a dragged pane would land on
+        self._tab_drag = None                 # (tab bar, tab) pressed
         self._nav_after_load = None
         self.gallery, self.viewer, self.controls = GalleryPane(self), ViewerPane(self), ControlsPane(self)
-        self.actions = Actions(self)          # the actions module's list, for the bars (actions_ui.py)
         # settings
         self.pages, self.page_id, self.pending, self.user_pending = [], None, {}, {}
         self.status_text = ""
@@ -340,7 +354,8 @@ class Desktop:
             dpg.configure_item("bulk_bar", show=False)
         if not look.gallery_only:
             self.viewing = self.meta_shown = False
-        for b in ("btn_viewer_back", "btn_viewer_meta"):
+        # (viewer_nav too: empty after hidden buttons it would take the whole row, and the file's name go out of view)
+        for b in ("btn_viewer_back", "btn_viewer_meta", "viewer_nav"):
             if dpg.does_item_exist(b):
                 dpg.configure_item(b, show=look.gallery_only)
         self.layout_columns()
@@ -366,6 +381,81 @@ class Desktop:
         except Exception as e:
             self.layout_obj = None
             self.notify("layout {}: {}".format(want, e), ERR)
+
+    # -- the panes' places -------------------------------------------------------------------
+    def place_panes(self, dock=None, flip=None):
+        """! @brief Move the panes and remember it: the controls (DOCKS) and the columns' order."""
+        self.dock = self.dock if dock is None else dock
+        self.flip = self.flip if flip is None else bool(flip)
+        dpg.set_value("mi_dock", DOCKS[self.dock])
+        dpg.set_value("mi_flip", self.flip)
+        self.keep(dock=self.dock, flip=self.flip)
+        self.layout_columns()
+
+    def reset_panes(self):
+        """! @brief View > Reset the layout: the sizes, places and tab order the window came with."""
+        self.sizes = dict.fromkeys(self.sizes, 0)
+        self.keep(tabs={}, **self.sizes)
+        self.place_panes("auto", False)
+        if self.client:
+            self.gallery.build_panel_tabs()
+            self.controls.declared()
+
+    def drop_pane(self, pane, side):
+        """! @brief The pane dragged by its grip was let go on `side` (layout.drop_side); where
+        it already is, nothing changes."""
+        here = ("right" if self.flip else "left") if pane == "left" else \
+            "bottom" if self.stacked else "left" if self.flip else "right"
+        if side == here:
+            return
+        if pane == "left":
+            self.place_panes(flip=side == "right")
+        elif side == "bottom":
+            self.place_panes(dock="bottom")
+        else:
+            self.place_panes(dock="side", flip=side == "left")
+
+    def tab_under_mouse(self):
+        """! @brief (tab bar, tab) of the movable tab at the pointer, or None. By its rectangle:
+        nothing else counts as hovered while a tab is held."""
+        x, y = dpg.get_mouse_pos(local=False)
+        # a window over the panes (a dialog, a menu) takes the click, not the tab under it
+        if self._tab_drag is None and not any(dpg.is_item_hovered(p) for p in ("left_pane", "controls_pane")):
+            return None
+        for bar, pane in zip(TAB_BARS, ("left_pane", "controls_pane")):
+            if not dpg.is_item_shown(pane) or not dpg.is_item_shown(bar):
+                continue
+            for t in dpg.get_item_children(bar, 1) or []:
+                st = dpg.get_item_state(t)
+                if not dpg.get_item_type(t).endswith("mvTab") or not dpg.is_item_shown(t) or not st.get("visible"):
+                    continue
+                (x0, y0), (x1, y1) = st.get("rect_min", (0, 0)), st.get("rect_max", (0, 0))
+                if x0 <= x < x1 and y0 <= y < y1:
+                    return bar, dpg.get_item_alias(t)
+        return None
+
+    def order_tabs(self, bar):
+        """! @brief Put a tab bar's tabs in the order the user dragged them to."""
+        saved = (self.cfg.get("tabs") or {}).get(bar)
+        if saved:
+            have = {dpg.get_item_alias(t) or str(t): t for t in dpg.get_item_children(bar, 1) or []}
+            dpg.reorder_items(bar, 1, [have[a] for a in layout.saved_order(list(have), saved)])
+
+    def move_tab(self, bar, tab, target):
+        """! @brief A tab was dropped on another: it takes that place, and the order is remembered."""
+        have = [dpg.get_item_alias(t) or str(t) for t in dpg.get_item_children(bar, 1) or []]
+        self.keep(tabs=dict(self.cfg.get("tabs") or {}, **{bar: layout.move_over(have, tab, target)}))
+        self.order_tabs(bar)
+
+    def on_release(self):
+        """! @brief The left button let go: a dragged tab lands; then the gallery's own drags."""
+        if self._tab_drag:
+            over = self.tab_under_mouse()
+            if over and over[0] == self._tab_drag[0] and over != self._tab_drag:
+                self.move_tab(*self._tab_drag, over[1])
+            self._tab_drag = None
+        if self.client:
+            self.gallery.release()
 
     def close_viewer(self):
         """! @brief Back to the gallery (layout columns "gallery")."""
@@ -491,11 +581,12 @@ class Desktop:
         self._theme()
         if not viewport:
             return
-        dpg.create_viewport(title="CIM", width=1500, height=950, min_width=900, min_height=600)
+        dpg.create_viewport(title="CIM", width=1500, height=950, min_width=1270, min_height=700)
         dpg.set_viewport_resize_callback(lambda: self.layout_columns())
         dpg.setup_dearpygui()
         dpg.show_viewport()
         dpg.set_primary_window("main", True)
+        dpg.configure_item("main", no_scrollbar=True, no_scroll_with_mouse=True)     # the panes scroll, it does not
         self.layout_columns()
 
     def _font(self):
@@ -564,7 +655,7 @@ class Desktop:
         self._themed("theme_splitter", dpg.mvButton, [
             (dpg.mvThemeCol_Button, col["border"]), (dpg.mvThemeCol_ButtonHovered, col["accent_text"]),
             (dpg.mvThemeCol_ButtonActive, col["accent"])], styles=[(dpg.mvStyleVar_FrameRounding, (0,))])
-        for sp in ("left_splitter", "controls_splitter"):
+        for sp in SPLITTERS:
             if dpg.does_item_exist(sp):
                 dpg.bind_item_theme(sp, "theme_splitter")
         # the media stage stays dark in either scheme (gen_palette_light ISLANDS: bg-black)
@@ -599,6 +690,14 @@ class Desktop:
                     dpg.add_menu_item(label="Folder view", check=True, tag="mi_folder_view",
                                       default_value=self.gallery.folder_view,
                                       callback=lambda s, a: self.gallery.set_folder_view(a))
+                    dpg.add_separator()
+                    with dpg.menu(label="Editor pane"):
+                        dpg.add_radio_button(list(DOCKS.values()), tag="mi_dock", default_value=DOCKS[self.dock],
+                                             callback=lambda s, a: self.place_panes(
+                                                 dock=next(k for k, v in DOCKS.items() if v == a)))
+                    dpg.add_menu_item(label="Gallery on the right", check=True, tag="mi_flip", default_value=self.flip,
+                                      callback=lambda s, a: self.place_panes(flip=a))
+                    dpg.add_menu_item(label="Reset the layout", callback=self.reset_panes)
                 with dpg.menu(label="Settings"):
                     dpg.add_menu_item(label="Settings...", callback=self.open_settings)
                     dpg.add_menu_item(label="Modules...", callback=self.open_modules)
@@ -616,15 +715,24 @@ class Desktop:
                                       callback=lambda s, a: setattr(self, "keep_server", a))
                 with dpg.menu(label="Help"):
                     dpg.add_menu_item(label="About", callback=self.about)
-            with dpg.group(horizontal=True, horizontal_spacing=0):
-                with dpg.child_window(tag="left_pane", width=400, height=-26, border=False):
+            # (a pane without a border has no padding unless asked: its widgets would touch the bars)
+            pane = {"height": -STATUS_H, "border": False, "always_use_window_padding": True}
+            with dpg.group(tag="columns", horizontal=True, horizontal_spacing=0):
+                with dpg.child_window(tag="left_pane", width=layout.MIN_LEFT, **pane):
                     self.gallery.build("left_pane")
-                dpg.add_button(tag="left_splitter", width=SPLIT_W, height=-26)
-                with dpg.child_window(tag="editor_region", width=-400, height=-26, border=False):
-                    self.viewer.build("editor_region")
-                dpg.add_button(tag="controls_splitter", width=SPLIT_W, height=-26)
-                with dpg.child_window(tag="controls_pane", width=360, height=-26, border=False):
-                    self.controls.build("controls_pane")
+                dpg.add_button(tag="left_splitter", width=SPLIT_W, height=-STATUS_H)
+                with dpg.group(tag="file_side", horizontal=True, horizontal_spacing=0):
+                    with dpg.child_window(tag="editor_region", width=-layout.MIN_RIGHT, **pane):
+                        self.viewer.build("editor_region")
+                    dpg.add_button(tag="controls_splitter", width=SPLIT_W, height=-STATUS_H)
+                    with dpg.child_window(tag="controls_pane", width=layout.MIN_RIGHT, **pane):
+                        self.controls.build("controls_pane")
+            for grip in GRIPS:
+                with dpg.tooltip(grip):
+                    dpg.add_text("", tag=grip + "_tip")
+            self.label("left_grip_tip", "desktop.drag_gallery", "Drag to the other side of the window", attr="value")
+            self.label("controls_grip_tip", "desktop.drag_controls",
+                       "Drag to the left, the right or the bottom of the window", attr="value")
             with dpg.group(horizontal=True):
                 dpg.add_text("", tag="sb_msg")
                 dpg.add_spacer(width=30)
@@ -636,66 +744,113 @@ class Desktop:
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=lambda: self.on_click())
             dpg.add_mouse_double_click_handler(button=dpg.mvMouseButton_Left,
                                                callback=lambda: self.client and self.gallery.double_click())
-            dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Left,
-                                          callback=lambda: self.client and self.gallery.release())
+            dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Left, callback=lambda: self.on_release())
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right,
                                         callback=lambda: self.client and self.gallery.right_click())
+        dpg.add_viewport_drawlist(tag="drop_marks", front=True)      # where a dragged pane or tab lands
 
     # -- columns and keys -------------------------------------------------------------
     def layout_columns(self):
-        """! @brief Size the columns: left 32% (300 px .. 60%), controls 360 px, the viewer the rest."""
-        vw = self._viewport_size()[0]
-        if not self.left_w:
-            self.left_w = max(300, int(vw * 0.32))
-        if not self.right_w:
-            self.right_w = 360
-        self.left_w = max(260, min(self.left_w, int(vw * 0.6)))
-        self.right_w = max(240, min(self.right_w, vw - self.left_w - 200))
-        if self.look.gallery_only:
-            # Simple / Intermediate: the gallery is the window; an open file covers it, with
-            # its controls beside it while Meta is on
-            meta = self.viewing and self.meta_shown
-            folder = not self.viewing and bool(self.gallery.picked)    # its controls beside the grid
-            for item, on in (("left_pane", not self.viewing), ("left_splitter", False),
-                             ("editor_region", self.viewing), ("controls_splitter", meta or folder),
-                             ("controls_pane", meta or folder)):
-                dpg.configure_item(item, show=on)
-            dpg.configure_item("left_pane", width=-(self.right_w + SPLIT_W) if folder else -1)
-            dpg.configure_item("controls_pane", width=self.right_w)
-            dpg.configure_item("editor_region", width=-(self.right_w + SPLIT_W) if meta else -1)
-            return
-        for item in ("left_pane", "left_splitter", "editor_region", "controls_splitter", "controls_pane"):
-            dpg.configure_item(item, show=True)
-        dpg.configure_item("left_pane", width=self.left_w)
-        dpg.configure_item("controls_pane", width=self.right_w)
-        dpg.configure_item("editor_region", width=-(self.right_w + SPLIT_W))
+        """! @brief Place and size the panes (layout.pane_sizes): the gallery, the picture and the
+        controls beside it or, for a wide picture, under it (viewer.js applyMediaLayout)."""
+        vw, vh = self._viewport_size()
+        simple = self.look.gallery_only
+        # Simple / Intermediate: the gallery is the window; an open file covers it, with its
+        # controls while Meta is on
+        folder = simple and not self.viewing and bool(self.gallery.picked)    # its controls beside the grid
+        controls = not simple or folder or (self.viewing and self.meta_shown)
+        self.stacked = stacked = not folder and (
+            self.dock == "bottom" or (self.dock == "auto" and layout.is_wide(*self.viewer.size)))
+        s = self.shown = layout.pane_sizes(self.sizes, vw - 16, vh - CHROME_H, stacked, has_left=not simple,
+                                           scale=float(self.look.layout.get("scale") or 1.0), bar=SPLIT_W)
+        for item, on in (("left_pane", not simple or not self.viewing), ("left_splitter", not simple),
+                         ("editor_region", not simple or self.viewing), ("controls_splitter", controls),
+                         ("controls_pane", controls)):
+            dpg.configure_item(item, show=on)
+        self._order("columns", ("left_pane", "left_splitter", "file_side"), self.flip)
+        self._order("file_side", ("editor_region", "controls_splitter", "controls_pane"), self.flip and not stacked)
+        dpg.configure_item("file_side", horizontal=not stacked)
+        # what the last item of the file's side leaves for the gallery on the right of it
+        fill = -(s["left_w"] + SPLIT_W) if self.flip and not simple else -1
+        beside = -(s["right_w"] + SPLIT_W)
+        dpg.configure_item("left_pane", width=s["left_w"] if not simple else beside if folder and not self.flip else -1)
+        if stacked:
+            under = s["bottom_h"] + SPLIT_W + 12 if controls else 0       # 12: the spacing around the bar
+            dpg.configure_item("editor_region", width=fill, height=-(STATUS_H + under))
+            dpg.configure_item("controls_splitter", width=fill, height=SPLIT_W)
+            dpg.configure_item("controls_pane", width=fill)
+        else:
+            dpg.configure_item("editor_region", width=beside if controls and not self.flip else fill, height=-STATUS_H)
+            dpg.configure_item("controls_splitter", width=SPLIT_W, height=-STATUS_H)
+            dpg.configure_item("controls_pane", width=s["right_w"])
+        self.controls.arrange(stacked, s)
+        self.viewer.size_side(s["side_w"])
+
+    @staticmethod
+    def _order(group, items, mirrored):
+        """! @brief Put a group's items in this order (or mirrored)."""
+        want = [dpg.get_alias_id(i) for i in (reversed(items) if mirrored else items)]
+        if list(dpg.get_item_children(group, 1)) != want:
+            dpg.reorder_items(group, 1, want)
 
     def tick(self):
-        """! @brief Once per frame: a drag on a column bar, then the panes' own upkeep."""
+        """! @brief Once per frame: a drag on a bar, a grip or a tab, then the panes' own upkeep."""
         if not dpg.does_item_exist("left_splitter"):
             return
-        x = dpg.get_mouse_pos(local=False)[0]
-        for sp in ("left_splitter", "controls_splitter"):
-            if dpg.is_item_active(sp):
-                if self._drag is None or self._drag[0] != sp:
-                    self._drag = (sp, x, self.left_w, self.right_w)
-                _, x0, lw, rw = self._drag
-                if sp == "left_splitter":
-                    self.left_w = int(lw + x - x0)
-                else:
-                    self.right_w = int(rw - (x - x0))
-                self.layout_columns()
-                break
-        else:
-            if self._drag is not None:
-                self._drag = None
-                self.cfg.update(left_w=self.left_w, right_w=self.right_w)
-                save_config(self.cfg)
+        self.drag(next((i for i in SPLITTERS + tuple(GRIPS) if dpg.is_item_active(i)), None),
+                  *dpg.get_mouse_pos(local=False))
         self.gallery.tick()
         self.viewer.tick()
         if self.layout_obj is not None and hasattr(self.layout_obj, "tick"):
             self.layout_obj.tick()
         self.events.emit("tick")
+
+    def drag(self, held, x, y):
+        """! @brief Follow the pointer with the bar or grip held (None: none is, the last drag ends)."""
+        if self._drag is not None and self._drag[0] != held:
+            was, self._drag = self._drag[0], None
+            if was in GRIPS and self._drop:
+                self.drop_pane(GRIPS[was], self._drop)
+            elif was in SPLITTERS:
+                self.keep(**self.sizes)
+            self._drop = None
+        if held and self._drag is None:
+            self._drag = (held, x, y, dict(self.shown))
+        if held in SPLITTERS:
+            _, x0, y0, start = self._drag
+            out = -1 if self.flip else 1
+            name, by = {
+                "left_splitter": ("left_w", (x - x0) * out),
+                "controls_splitter": ("bottom_h", y0 - y) if self.stacked else ("right_w", (x0 - x) * out),
+                "top_splitter": ("top_w", x - x0) if self.stacked else ("top_h", y - y0),
+                "side_splitter": ("side_w", x0 - x)}[held]
+            if by or self.sizes[name]:
+                self.sizes[name] = int(start[name] + by)
+                self.layout_columns()
+                self.sizes[name] = self.shown[name]        # as far as it went
+        elif held in GRIPS:
+            vw, vh = self._viewport_size()
+            # a click on the grip is not a drag
+            moved = abs(x - self._drag[1]) + abs(y - self._drag[2]) > 20
+            self._drop = layout.drop_side(GRIPS[held], x, y, vw, vh) if moved else None
+        self.mark_drop(held)
+
+    def mark_drop(self, held):
+        """! @brief Show where the dragged pane or tab would land."""
+        dpg.delete_item("drop_marks", children_only=True)
+        box = None
+        if held in GRIPS and self._drop:
+            vw, vh = self._viewport_size()
+            w = self.shown["left_w" if held == "left_grip" else "right_w"]
+            box = {"left": ((0, 30), (w, vh - STATUS_H)), "right": ((vw - w, 30), (vw, vh - STATUS_H)),
+                   "bottom": ((0, vh - STATUS_H - self.shown["bottom_h"]), (vw, vh - STATUS_H))}[self._drop]
+        elif self._tab_drag:
+            over = self.tab_under_mouse()
+            if over and over[0] == self._tab_drag[0] and over != self._tab_drag:
+                box = (dpg.get_item_rect_min(over[1]), dpg.get_item_rect_max(over[1]))
+        if box:
+            col = tuple(self.colors["accent_text"][:3])
+            dpg.draw_rectangle(*box, color=col + (255,), fill=col + (60,), thickness=2, parent="drop_marks")
 
     def typing(self):
         """! @brief True while a text box has the keyboard (keys are text then, not commands)."""
@@ -760,6 +915,7 @@ class Desktop:
             self.open_file(target)
 
     def on_click(self):
+        self._tab_drag = self.tab_under_mouse()
         if self.client:
             self.gallery.click()
             self.viewer.click()
@@ -767,7 +923,7 @@ class Desktop:
     def build_login(self):
         """! @brief The sign-in window (also where the server URL and local start are chosen)."""
         with dpg.window(tag="login", label="Connect to customimagemanager", no_close=True, no_collapse=True,
-                        width=480, height=440, pos=(500, 200)):
+                        width=480, height=440, min_size=(480, 300), pos=(500, 200)):
             with dpg.group(tag="lg_saved_box", show=False):
                 dpg.add_text("Saved servers", color=MUTED)
                 dpg.add_group(tag="lg_saved")
@@ -1779,7 +1935,7 @@ class Desktop:
             dpg.delete_item("settings_win")
         vw, vh = self._viewport_size()
         with dpg.window(tag="settings_win", label="Settings", width=min(1100, vw - 60), height=min(760, vh - 60),
-                        pos=(30, 30), on_close=lambda: dpg.delete_item("settings_win")):
+                        min_size=(760, 420), pos=(30, 30), on_close=lambda: dpg.delete_item("settings_win")):
             with dpg.group(horizontal=True):
                 with dpg.child_window(width=230, height=-36):
                     group = None
@@ -2265,6 +2421,7 @@ class Desktop:
             dpg.delete_item("modules_win")
         vw, vh = self._viewport_size()
         with dpg.window(tag="modules_win", label="Modules", width=min(1000, vw - 60), height=min(720, vh - 60),
+                        min_size=(640, 360),
                         pos=(50, 40), on_close=lambda: dpg.delete_item("modules_win")):
             with dpg.group(horizontal=True):
                 dpg.add_input_text(tag="mod_filter", hint="filter", width=240,
@@ -2310,7 +2467,7 @@ class Desktop:
             dpg.set_value("log_text", text)
             dpg.show_item("log_win")
             return
-        with dpg.window(tag="log_win", label="Server log", width=900, height=520, pos=(80, 80)):
+        with dpg.window(tag="log_win", label="Server log", width=900, height=520, min_size=(480, 240), pos=(80, 80)):
             dpg.add_button(label="Refresh", callback=lambda: dpg.set_value(
                 "log_text", self.server.log_tail() or "(empty)"))
             dpg.add_input_text(tag="log_text", default_value=text, multiline=True, readonly=True,

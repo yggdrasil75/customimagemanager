@@ -44,6 +44,7 @@ class ViewerPane:
         self.providers = []         # [{name, label, layer}] the last reply listed
         self._ov, self._ov_want = None, None   # the service's last draw list / what was asked
         self._ov_got = None         # what the last draw list answers
+        self.side = False           # a layout's panel shows beside the picture
 
     def build(self, parent):
         a = self.app
@@ -63,6 +64,7 @@ class ViewerPane:
                         dpg.add_draw_layer(tag="media_image")
                         dpg.add_draw_layer(tag="media_boxes")
                 # a layout's side panel beside the picture (the shared viewer's people / Meta)
+                dpg.add_button(tag="side_splitter", width=6, height=-64, show=False)
                 dpg.add_child_window(tag="viewer_side", width=300, height=-64, show=False)
             with dpg.group(horizontal=True):
                 # the master switch: off hides everything drawn over the picture
@@ -81,16 +83,24 @@ class ViewerPane:
                     dpg.add_text("Show segmentation masks", tag="toggle_masks_tip")
                 a.label("toggle_masks_tip", "viewer.masks_title", "Show segmentation masks", attr="value")
                 dpg.add_group(tag="overlay_layers", horizontal=True)
+            # the modules' buttons on a second row (the page wraps its toolbar)
+            with dpg.group(horizontal=True):
                 dpg.add_button(label="Open in system viewer", tag="btn_open_external", callback=a.open_external)
                 dpg.add_text("", tag="viewer_note", color=MUTED)
-            # the modules' buttons on a row of their own (the page wraps its toolbar)
-            dpg.add_group(tag="viewer_toggles", horizontal=True)
+                dpg.add_group(tag="viewer_toggles", horizontal=True)
 
     def set_side(self, width):
-        """! @brief Show the side panel `width` px wide beside the picture (0 hides it)."""
-        dpg.configure_item("viewer_side", show=width > 0, width=max(1, int(width)))
-        dpg.configure_item("canvas_container", width=-(int(width) + 8) if width > 0 else -1)
-        self.dirty = True
+        """! @brief Show the side panel beside the picture, `width` px wide until the user drags
+        its bar (0 hides it)."""
+        self.side = width > 0
+        self.size_side(self.app.sizes["side_w"] or width)
+
+    def size_side(self, width):
+        """! @brief Give the side panel its width, when a layout shows one (app.layout_columns)."""
+        for item in ("viewer_side", "side_splitter"):
+            dpg.configure_item(item, show=self.side)
+        dpg.configure_item("viewer_side", width=int(width))
+        dpg.configure_item("canvas_container", width=-(int(width) + 18) if self.side else -1)   # the bar and its spacing
 
     def declared(self):
         dpg.delete_item("viewer_toggles", children_only=True)
@@ -133,6 +143,7 @@ class ViewerPane:
             self.dirty = True
             if old:
                 dpg.delete_item(old)
+            a.layout_columns()            # a wide picture has its controls under it
         a.bg(work, done)
 
     def clear(self):

@@ -194,6 +194,7 @@
 - Folder view and drag/drop, and folder settings.
 - Fixed some issues with encryption and DHT linking. should now apply encryption if encrypted across http links, https links, and dht links (not just dht).
 - Allows using local links directly more efficiently. 
+- DPG draggable panes.
 
 - EVENTUAL GOAL: the hope is that the ui toolkit in the core features is well enough developed that someone could make a KDE frontend and just make sure it can handle the functions without individual module support. Or a winforms frontend. Or an android tablet frontend that is full ui instead of the android app, which is limited to make it not unusable.
 

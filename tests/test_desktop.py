@@ -1122,7 +1122,7 @@ def test_window_editor_parts_and_sync_in_settings(window, upload):
     top = _ancestors("meta_desc")
     assert "editor_panel" in top and "controls_tabs" not in top, "the description is above the tabs"
     assert "controls_tabs" not in _ancestors("editor_fields")
-    assert "controls_tab_main" in _ancestors("edit_tools") and "controls_tab_main" in _ancestors("actions_file")
+    assert "controls_tab_main" in _ancestors("edit_tools") and "controls_tab_main" in _ancestors("ext_ai_tools")
     assert "controls_tab_main" in _ancestors("regions_list")
     assert "controls_tabs" not in _ancestors("status_text") and "editor_footer" in _ancestors("status_text")
     assert dpg.get_item_label("controls_tab_main") == schema.t("common.edit", "Edit")
@@ -1158,30 +1158,35 @@ def test_window_actions_bars_run_and_star(window, upload, app):
     fn = upload("act pic.png", seed=5, folder="deskact")
     d.start()
     assert _until(d, lambda: d.client is not None and d.gallery.entries)
-    assert _until(d, lambda: d.actions.data.get("actions"))
-    labels = {a["label"] for a in d.actions.data["actions"]}
+    assert _until(d, lambda: d.ext.service("actions") and d.ext.service("actions").data.get("actions"))
+    actions = d.ext.service("actions")                 # modules/actions/desktop/actions_bar.py
+    labels = {a["label"] for a in actions.data["actions"]}
     assert {"Sepia", "Posterize (4 levels)"} <= labels
     kids = lambda tag: dpg.get_item_children(tag, 1) or []
-    assert kids("actions_file"), "the Edit tab's bar is drawn"
-    assert kids("actions_bulk"), "the bulk bar's"
+    assert kids(kids("ext_ai_tools")[0]), "the Edit tab's bar is drawn, first in its area"
+    assert kids(kids("gallery_bulk")[0]), "the bulk bar's"
     # run a tool on the open file the way the bar's Run does
     d.open_file(fn)
     assert _until(d, lambda: d.meta_for == fn)
-    sepia = next(a for a in d.actions.data["actions"] if a["label"] == "Sepia")
-    btn = dpg.add_button(parent="actions_file", label="t")
+    sepia = next(a for a in actions.data["actions"] if a["label"] == "Sepia")
+    btn = dpg.add_button(parent="ext_ai_tools", label="t")
     d.run_button(sepia["file"], None, btn)
     folder = os.path.join(app.MEDIA_DIR, os.path.dirname(fn))
     before = os.path.getmtime(os.path.join(app.MEDIA_DIR, fn))
     assert _until(d, lambda: os.path.getmtime(os.path.join(app.MEDIA_DIR, fn)) != before
                   or any("sepia" in n for n in os.listdir(folder)), 60)
     # a star: the user's own list
-    d.actions.star(sepia["id"], True)
-    assert _until(d, lambda: sepia["id"] in (d.actions.data.get("starred") or []), 30)
-    d.actions.star(sepia["id"], False)
-    assert _until(d, lambda: sepia["id"] not in (d.actions.data.get("starred") or []), 30)
-    assert d.actions.data.get("own")
-    d.actions.reset()                                   # back to the admin's list
-    assert _until(d, lambda: d.actions.data.get("own") is False, 30)
+    actions.star(sepia["id"], True)
+    assert _until(d, lambda: sepia["id"] in (actions.data.get("starred") or []), 30)
+    actions.star(sepia["id"], False)
+    assert _until(d, lambda: sepia["id"] not in (actions.data.get("starred") or []), 30)
+    assert actions.data.get("own")
+    actions.reset()                                   # back to the admin's list
+    assert _until(d, lambda: actions.data.get("own") is False, 30)
+    # module code off for this server: no bar, and no heading over nothing
+    d.set_code_trusted(False)
+    assert _until(d, lambda: d.ext.service("actions") is None)
+    assert dpg.is_item_shown("ai_tooling") == bool(kids("ext_ai_tools"))
 
 
 def test_window_rows_editor_stars_panels_and_locked_rows(window):
@@ -1542,3 +1547,65 @@ def test_a_paired_server_is_linked_only_over_plain_http(window, monkeypatch):
     assert connect(plain) == "off"
     d._use_link_for(plain)                      # paired again: the link again
     assert connect(plain) == "on"
+
+
+# -- the panes ---------------------------------------------------------------------------
+def test_pane_sizes_keep_their_minimums():
+    """Whatever was dragged to, every pane fits the smallest window; wide pictures stack."""
+    lay = layout
+    w, h = 1270 - 16, 700 - 60
+    for want in ({}, {"left_w": 10, "right_w": 10, "bottom_h": 10, "top_h": 10, "top_w": 10},
+                 {"left_w": 9999, "right_w": 9999, "bottom_h": 9999, "top_h": 9999, "top_w": 9999}):
+        for stacked in (False, True):
+            s = lay.pane_sizes(want, w, h, stacked)
+            assert s["left_w"] >= lay.MIN_LEFT and s["right_w"] >= lay.MIN_RIGHT and s["bottom_h"] >= lay.MIN_BOTTOM
+            assert w - s["left_w"] - 6 - (0 if stacked else s["right_w"] + 6) >= lay.MIN_VIEW
+            assert h - s["bottom_h"] - 6 >= lay.MIN_VIEW_H and h - s["top_h"] >= lay.MIN_TABS_H
+            assert lay.MIN_HALF <= s["top_w"] <= w - s["left_w"] - 6 - lay.MIN_HALF
+    assert lay.is_wide(1200, 600) and not lay.is_wide(600, 600) and not lay.is_wide(0, 0)
+    assert lay.drop_side("left", 1200, 900, 1500, 950) == "right"
+    assert lay.drop_side("controls", 1200, 900, 1500, 950) == "bottom"
+    assert lay.move_over(list("abcd"), "a", "c") == list("bcad") and lay.move_over(list("abcd"), "d", "b") == list("adbc")
+    assert lay.saved_order(list("axbc"), list("cab")) == list("caxb")      # a new tab stays behind its neighbor
+    assert lay.rows([100, 100, 300, 50], 250) == [[0, 1], [2], [3]]
+
+
+def test_window_panes_stack_move_and_are_remembered(window):
+    """A wide picture puts the controls under it; bars resize, grips and dropped tabs move, and
+    config.json keeps it; Reset the layout takes it all back."""
+    import desktop.app as desktop_app
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and dpg.does_item_exist("ltab_review"))
+    names = lambda g: [dpg.get_item_alias(i) for i in dpg.get_item_children(g, 1)]
+    across = lambda g: dpg.get_item_configuration(g)["horizontal"]
+    d.viewer.size = (600, 900)
+    d.layout_columns()
+    assert across("file_side") and not across("controls_parts")
+    d.viewer.size = (1200, 600)
+    d.layout_columns()
+    assert d.stacked and not across("file_side") and across("controls_parts")
+    # a bar drag: 50 px up, then let go
+    was = d.shown["bottom_h"]
+    d.drag("controls_splitter", 700, 500)
+    d.drag("controls_splitter", 700, 450)
+    d.drag(None, 700, 450)
+    assert desktop_app.load_config()["bottom_h"] == was + 50
+    # the controls' grip to the left: beside the picture, the columns mirrored
+    d.drag("controls_grip", 700, 500)
+    d.drag("controls_grip", 100, 300)
+    d.drag(None, 100, 300)
+    assert not d.stacked and names("columns") == ["file_side", "left_splitter", "left_pane"]
+    assert names("file_side") == ["controls_pane", "controls_splitter", "editor_region"]
+    assert desktop_app.load_config()["dock"] == "side" and desktop_app.load_config()["flip"]
+    # a click on a grip moves nothing
+    d.drag("left_grip", 30, 40)
+    d.drag(None, 30, 40)
+    assert d.flip
+    # a tab dropped on another keeps its place when the tabs are built again
+    tabs = names("left_tabs")
+    d.move_tab("left_tabs", tabs[1], tabs[3])
+    d.gallery.build_panel_tabs()
+    assert names("left_tabs")[1:4] == [tabs[2], tabs[3], tabs[1]]
+    d.reset_panes()
+    assert names("left_tabs") == tabs and d.stacked and not d.flip and d.shown["bottom_h"] == was

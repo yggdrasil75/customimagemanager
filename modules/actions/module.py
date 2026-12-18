@@ -643,7 +643,7 @@ def register(host):
 
     host.provide_service("actions", {"list": all_actions, "resolve": resolve, "favorites": user_favorites})
     # what front ends do with the actions: the page's side is actions.js; the desktop app
-    # (actions_ui.py) reads the list, runs through the specs and saves the favorites setting
+    # (desktop/actions_bar.py) reads the list, runs through the specs and saves the favorites setting
     host.offer_client_service("action_picker", feature=FEATURE, list_url="/api/actions",
                               setting="actions_favorites", script="actions.js")
     host.add_asset("actions.js")

@@ -200,3 +200,81 @@ def tag_list(tags):
 def stored_tags(pairs):
     """! @brief [(name, confirmed)] -> a region's stored region_tags (unconfirmed keep their "?")."""
     return [n if ok else "?" + n for n, ok in pairs]
+
+
+# -- the panes -------------------------------------------------------------------------------
+## @brief The panes' smallest sizes (pixels at scale 1): the rows of buttons each one holds fit in them.
+MIN_LEFT, MIN_VIEW, MIN_RIGHT = 460, 360, 420
+MIN_BOTTOM, MIN_VIEW_H = 220, 220           # the controls under a wide picture, the picture over them
+MIN_TOP_H, MIN_TABS_H, MIN_HALF = 120, 180, 320     # the controls' two parts, one over the other / side by side
+MIN_SIDE = 200                              # a layout's panel beside the picture
+
+
+def clamp(v, lo, hi):
+    """! @brief `v` within lo..hi; `lo` wins where there is no room for both."""
+    return int(max(lo, min(v, hi)))
+
+
+def is_wide(w, h):
+    """! @brief Whether the controls go under a picture of this size (viewer.js applyMediaLayout:
+    portrait, square and unknown keep them beside it)."""
+    return bool(w and h) and w > h
+
+
+def pane_sizes(want, w, h, stacked, has_left=True, scale=1.0, bar=6):
+    """! @brief The panes' sizes in a window whose columns have w x h pixels.
+    @param want     {name: pixels} the user dragged to; missing or 0: the default.
+    @param stacked  the controls are under the picture, their two parts side by side.
+    @return {left_w, right_w, bottom_h, top_w, top_h, side_w}, each kept to its minimum."""
+    def m(v):
+        return int(v * scale)
+    gaps = bar + 32                 # the pane's padding and the spacing around the bar between its parts
+    beside = 2 * m(MIN_HALF) + gaps if stacked else m(MIN_VIEW) + bar + m(MIN_RIGHT)
+    left = clamp(want.get("left_w") or w * 0.32, m(MIN_LEFT), min(w * 0.6, w - bar - beside))
+    rest = w - (left + bar if has_left else 0)             # the picture and the controls
+    right = clamp(want.get("right_w") or m(440), m(MIN_RIGHT), rest - bar - m(MIN_VIEW))
+    bottom = clamp(want.get("bottom_h") or h * 0.4, m(MIN_BOTTOM), h - bar - m(MIN_VIEW_H))
+    return {"left_w": left, "right_w": right, "bottom_h": bottom,
+            "top_w": clamp(want.get("top_w") or rest * 0.54, m(MIN_HALF), rest - gaps - m(MIN_HALF)),
+            "top_h": clamp(want.get("top_h") or m(300), m(MIN_TOP_H), h - m(MIN_TABS_H)),
+            "side_w": clamp(want.get("side_w") or m(300), m(MIN_SIDE), (rest if stacked else rest - right) * 0.6)}
+
+
+def drop_side(pane, x, y, w, h):
+    """! @brief Where a pane dragged to (x, y) in a w x h window lands: "left" or "right", and for
+    the controls "bottom"."""
+    if pane == "controls" and y > h * 0.65:
+        return "bottom"
+    return "left" if x < w / 2 else "right"
+
+
+def move_over(order, item, target):
+    """! @brief `order` after `item` is dropped on `target`: it takes that place."""
+    if item == target or item not in order or target not in order:
+        return list(order)
+    out = [i for i in order if i != item]
+    out.insert(order.index(target), item)
+    return out
+
+
+def saved_order(have, saved):
+    """! @brief `have` in the remembered order; what is not in it keeps its place behind its neighbor."""
+    out = [i for i in saved if i in have]
+    for n, i in enumerate(have):
+        if i not in out:
+            out.insert(out.index(have[n - 1]) + 1 if n else 0, i)
+    return out
+
+
+def rows(widths, limit, gap=6):
+    """! @brief Indices of items of these widths dealt into rows no wider than `limit` (a
+    DearPyGui row does not wrap)."""
+    out, used = [], 0
+    for i, w in enumerate(widths):
+        if not out or used + gap + w > limit:
+            out.append([i])
+            used = w
+        else:
+            out[-1].append(i)
+            used += gap + w
+    return out
