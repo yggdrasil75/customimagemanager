@@ -25,7 +25,9 @@
     "restore_confirm": "Make this version the current one? The current content stays in the history.",
     "restore_failed": "Restore failed.",
     "delete_confirm": "Delete this version for good?",
-    "open_file": "Open a file to see its versions."
+    "open_file": "Open a file to see its versions.",
+    "view": "View",
+    "view_tip": "Look at this version"
   },
   "fields": {
     "revisions_keep": {

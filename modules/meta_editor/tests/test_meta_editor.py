@@ -1,6 +1,9 @@
 """! @file
 @brief meta_editor: location, bulk dates, rotate, crop, export, input checks."""
 import io
+import os
+import shutil
+import subprocess
 import time
 
 import numpy as np
@@ -8,6 +11,7 @@ import pytest
 from PIL import Image
 
 from cimtest import box, media_path, read_meta, write_meta
+from modules.meta_editor import video_rotate
 
 FOLDER = "me_test"
 
@@ -246,3 +250,84 @@ def test_rotate_and_mirror_carry_pose_polygon_and_obb(client, host, upload):
 
 def pytest_approx(v):
     return pytest.approx(v, abs=2e-4)
+
+# -- videos ---------------------------------------------------------------------------------
+def _clip(path, w=64, h=32):
+    """! @brief A clip with a red left half, and a sound track."""
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"color=blue:s={w}x{h}:d=1,drawbox=w={w // 2}:h={h}:c=red:t=fill", "-f", "lavfi", "-i",
+                    "sine=d=1", "-pix_fmt", "yuv420p", str(path)], check=True)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_a_video_turns_losslessly(client, host):
+    rel, fp = "turn_t/clip.mp4", media_path("turn_t/clip.mp4")
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    _clip(fp)
+    host.core.index_file(rel, force=True)
+    frame = lambda: host.media.video_poster_frame(fp, 0).astype(int)
+    red = lambda px: px[0] > 150 and px[2] < 100
+    try:
+        size = os.path.getsize(fp)
+        with open(fp, "rb") as f:
+            was = f.read()
+        ui = {b["id"]: b for b in client.get("/api/module_ui").get_json()["buttons"] if b["module_id"] == "meta_editor"}
+        assert ui["rotate_left"]["kinds"] == ["image", "video"]
+        assert ui["crop"]["kinds"] == ["image"] and ui["location"]["kinds"] == ["image", "video"]
+        r = client.post(ui["rotate_right"]["url"], json={"filename": rel}).get_json()
+        assert r["success"] and not r.get("errors"), r
+        f = frame()
+        assert f.shape[:2] == (64, 32) and red(f[4, 16]) and not red(f[60, 16])     # the left went up
+        assert os.path.getsize(fp) == size
+        for _ in range(3):
+            assert client.post("/api/meta_editor/rotate", json={"filename": rel, "direction": "right"}).get_json()["success"]
+        with open(fp, "rb") as f:
+            assert f.read() == was                                               # a full turn: the same bytes
+        client.post("/api/meta_editor/rotate", json={"filename": rel, "direction": "left"})
+        f = frame()
+        assert f.shape[:2] == (64, 32) and red(f[60, 16]) and not red(f[4, 16])
+        j = client.post("/api/meta_editor/rotate", json={"filename": rel, "direction": "flip"}).get_json()
+        assert not j["success"] and "mirror" in j["errors"][rel]
+        assert os.listdir(os.path.dirname(fp)).count("clip.mp4") == 1 and not [
+            n for n in os.listdir(os.path.dirname(fp)) if n.startswith(".turn-")]
+        # a crop is a picture's
+        assert client.post("/api/meta_editor/crop", json={"filename": rel, "crop": None}).status_code == 400
+    finally:
+        host.core.delete_file(rel, permanent=True)
+        shutil.rmtree(os.path.dirname(fp), ignore_errors=True)
+
+
+def test_a_broken_mp4_is_refused(tmp_path):
+    p = tmp_path / "x.mp4"
+    for data in (b"", b"\0\0\0\x08moov", b"\0\0\xff\xffmoovxx", b"\0\0\0\x04ftyp"):
+        p.write_bytes(data)
+        with pytest.raises(video_rotate.RotateError):
+            video_rotate.rotate(str(p), 90)
+        assert p.read_bytes() == data
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("camera", [False, True])
+def test_a_video_takes_a_location(client, host, camera):
+    rel, fp = "loc_t/clip.mp4", media_path("loc_t/clip.mp4")
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:s=64x32:d=1"]
+                   + (["-metadata", "location=+10.0000+020.0000/"] if camera else []) + [fp], check=True)
+    host.core.index_file(rel, force=True)
+    try:
+        with open(fp, "rb") as f:
+            was = f.read()
+        assert _info(client, rel)["lat"] == (10.0 if camera else None)
+        j = _post(client, "/api/meta_editor/location", {"filename": rel, "lat": 48.8584, "lon": 2.2945})
+        assert j["success"], j
+        assert abs(_info(client, rel)["lat"] - 48.8584) < 1e-4
+        m = client.get("/api/map/file", query_string={"filename": rel}).get_json()
+        assert abs(m["lat"] - 48.8584) < 1e-4 and abs(m["lon"] - 2.2945) < 1e-4
+        with open(fp, "rb") as f:
+            assert f.read() == was                                   # the sidecar holds it
+        j = _post(client, "/api/meta_editor/location", {"filename": rel, "clear": True})
+        assert j["success"] is not camera                            # the camera's own one is not erased, and it says so
+        assert _info(client, rel)["lat"] == (10.0 if camera else None)
+    finally:
+        host.core.delete_file(rel, permanent=True)
+        shutil.rmtree(os.path.dirname(fp), ignore_errors=True)

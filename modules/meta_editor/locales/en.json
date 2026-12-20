@@ -88,6 +88,10 @@
     "angle_range": "angle must be within -45..45 degrees",
     "not_still": "not a still image",
     "no_editable": "no editable images",
-    "no_such_job": "no such job"
+    "no_such_job": "no such job",
+    "not_picture": "not a picture or a video",
+    "video_mirror": "a video can be turned, not mirrored",
+    "video_container": "only MP4 and MOV videos can be turned without re-encoding, not {ext}",
+    "video_own_position": "the position the camera recorded in the video itself stays"
   }
 }

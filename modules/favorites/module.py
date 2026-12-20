@@ -31,10 +31,11 @@ Favorite / Unfavorite buttons in the bulk bar and a Favorites gallery view.
 Routes (feature "favorites")
   POST /api/favorites/set   {filenames: [...], favorite: true|false}
   GET  /api/favorites/list  ?q=&folder=&album=&offset=&limit=
-                            -> {files: [{filename, width, height, kind, added}], total}
+                            -> {files: [gallery entry + {added}], total}
   GET  /api/favorites/count -> {count}
 """
 
+import os
 import time
 
 from flask import g, jsonify, request
@@ -44,7 +45,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "favorites",
     "name":        "Favorites",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Per-user favorites: hearts on tiles and in the viewer, bulk favorite, a "
                    "Favorites view and the fav: search token.",
     "core":        False,
@@ -126,7 +127,9 @@ def register(host):
         """
         db = host.db()
         if rel_paths is None:
-            rel_paths = [r["rel_path"] for r in db.execute("SELECT rel_path FROM files").fetchall()]
+            # books and songs have no files row, and a .txt book is known to its shelf only
+            rel_paths = set(host.core.enumerate_library()) | {
+                e["filename"] for e in host.core.provider_entries() if e.get("filename")}
         changed, now = 0, time.time()
         for rel in rel_paths:
             listed = set(_file_list(rel))
@@ -178,7 +181,7 @@ def register(host):
     def _check(db):
         """! @brief Seed admin rows from the files' data when the table is empty, then
         (legacy) rows (username '') for files carrying the mirror tag but no row,
-        and drop rows whose file is gone from the index."""
+        and drop rows whose file is gone."""
         if db.execute("SELECT 1 FROM favorites LIMIT 1").fetchone() is None:
             n = _pull(None)
             if n:
@@ -199,8 +202,14 @@ def register(host):
                                  set={"added": now}, dont_write=True, commit=False)
             if rows:
                 host.logger.info(f"favorites: seeded {len(rows)} favorites from tag '{tag}'")
-        host.update_file(table="favorites", where=("rel_path NOT IN (SELECT rel_path FROM files)", ()),
-                         remove=True, dont_write=True, commit=False)
+        for r in db.execute("SELECT DISTINCT rel_path FROM favorites WHERE rel_path NOT IN "
+                            "(SELECT rel_path FROM files)").fetchall():
+            fp = host.safe_path(host.media_dir, r["rel_path"])
+            # a book or a song has no files row, so the disk decides; its folder gone too may
+            # be a drive that is not mounted yet
+            if not fp or (os.path.isdir(os.path.dirname(fp)) and not os.path.exists(fp)):
+                host.update_file(r["rel_path"], table="favorites", where=("1=1", ()), remove=True,
+                                 dont_write=True, commit=False)
         db.commit()
 
     # "state": non-admin rows exist only in the DB; admin rows are mirrored in the files.
@@ -246,19 +255,25 @@ def register(host):
         body = request.json or {}
         return jsonify(_set_many(body, bool(body.get("favorite", True))))
 
+    def _is_media(fn):
+        """! @brief Whether the library holds files of this type, a module's kinds included
+        (a book may be a .txt or a .pdf, which the index leaves to its module)."""
+        return host.media.is_library_file(fn) or \
+            os.path.splitext(fn)[1].lower() in host.media.registered_exts()
+
     def _set_many(body, favorite):
         """! @brief Set or clear the flag on body's filenames. @return the reply."""
         names = body.get("filenames") or []
         if isinstance(names, str):
             names = [names]
         user = _user()
-        db = host.db()
         done = []
         for fn in names:
             fn = str(fn or "").replace("\\", "/").strip("/")
-            if not fn or not host.safe_path(host.media_dir, fn):
-                continue
-            if db.execute("SELECT 1 FROM files WHERE rel_path=?", (fn,)).fetchone() is None:
+            # any library file: books and songs live in their modules' tables, not in files
+            fp = host.safe_path(host.media_dir, fn) if fn else None
+            if not fp or not os.path.isfile(fp) or not _is_media(fn) \
+                    or any(p.startswith(".") for p in fn.split("/")) or not host.check_path(fn):
                 continue
             _set(fn, user, favorite)
             done.append(fn)
@@ -274,6 +289,26 @@ def register(host):
             v = default
         return max(lo, min(hi, v))
 
+    def _elsewhere(rels, q, text, folder, structured):
+        """! @brief The favorites among `rels` the plain gallery leaves out: books, songs and
+        the like, as their module draws them, and (without a search) the pictures and videos
+        of library sections (a movie). Archived files and such stay out, as in the grid.
+        @return {rel: gallery entry}."""
+        filters = [t for t in structured if t[0] != "sort"]
+        out = {e["filename"]: e for e in host.core.provider_entries(text, folder, filters)
+               if e.get("filename") in rels}
+        if q:
+            return out
+        for rel in rels - set(out):
+            row = host.core.get_file_row(rel)
+            if row is None or not host.core.library_section(rel)[0] or not host.check_path(rel) \
+                    or not (rel + "/").startswith(folder.strip("/") + "/" if folder.strip("/") else ""):
+                continue
+            if (row["media_kind"] or "image") in ("image", "video"):
+                out[rel] = {"filename": rel, "width": row["width"], "height": row["height"],
+                            "kind": row["media_kind"] or "image"}
+        return out
+
     def api_list():
         """! @brief GET: the current user's favorites (_list) for the request's arguments."""
         return _list(request.args)
@@ -285,8 +320,8 @@ def register(host):
         if q.lower().startswith("sem:") or q.startswith("~"):
             return jsonify({"success": False,
                             "error": tr("msg.no_semantic")}), 400
-        where_sql, params, _text, _structured = files_where(
-            q, (args.get("folder") or "").strip(), (args.get("album") or "").strip())
+        folder, album = (args.get("folder") or "").strip(), (args.get("album") or "").strip()
+        where_sql, params, text, structured = files_where(q, folder, album)
         params = list(params)
         mine = "files.rel_path IN (SELECT rel_path FROM favorites WHERE username=?)"
         where_sql = (where_sql + " AND " if where_sql else " WHERE ") + _MEDIA + " AND " + mine
@@ -294,15 +329,17 @@ def register(host):
         offset = _int(args, "offset", 0, 0, 10 ** 9)
         limit = _int(args, "limit", 500, 1, MAX_LIMIT)
         db = host.db()
-        total = db.execute(f"SELECT COUNT(*) FROM files{where_sql}", params).fetchone()[0]
-        rows = db.execute(
-            f"SELECT files.rel_path, files.width, files.height, COALESCE(files.media_kind,'image') AS kind, "
-            f"(SELECT added FROM favorites WHERE favorites.rel_path=files.rel_path AND username=?) AS added "
-            f"FROM files{where_sql} ORDER BY added DESC, files.rel_path LIMIT ? OFFSET ?",
-            [_user()] + params + [limit, offset]).fetchall()
-        files = [{"filename": r["rel_path"], "width": r["width"], "height": r["height"],
-                  "kind": r["kind"], "added": r["added"]} for r in rows]
-        return jsonify({"success": True, "files": files, "total": total,
+        added = {r["rel_path"]: r["added"] or 0 for r in db.execute(
+            "SELECT rel_path, added FROM favorites WHERE username=?", (_user(),))}
+        found = {r["rel_path"]: {"filename": r["rel_path"], "width": r["width"], "height": r["height"],
+                                 "kind": r["kind"]} for r in db.execute(
+            f"SELECT files.rel_path, files.width, files.height, COALESCE(files.media_kind,'image') AS kind "
+            f"FROM files{where_sql}", params)}
+        if not album and set(added) - set(found):
+            found.update(_elsewhere(set(added) - set(found), q, text, folder, structured))
+        order = sorted(found, key=lambda rel: (-added[rel], rel))
+        files = [dict(found[rel], added=added[rel]) for rel in order[offset:offset + limit]]
+        return jsonify({"success": True, "files": files, "total": len(order),
                         "offset": offset, "limit": limit})
 
     def api_count():

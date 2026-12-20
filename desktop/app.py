@@ -1630,11 +1630,17 @@ class Desktop:
         self.events.emit("file_opened", key)
 
     def sync_when(self):
-        """! @brief The when= buttons follow the open file's metadata (add_button when=)."""
+        """! @brief The when= / kinds= buttons follow the open file's metadata (add_button)."""
         meta = self.meta if self.meta_for == self.current else {}
-        for item, field in getattr(self, "_when", []):
-            if dpg.does_item_exist(item):
-                dpg.configure_item(item, show=bool((meta or {}).get(field)))
+        for item, opt, b in getattr(self, "_when", []):
+            if not dpg.does_item_exist(item):
+                continue
+            dpg.configure_item(item, show=schema.button_fits(b, meta))
+            if opt is not None:            # its select: the options for this kind of file
+                labels = [lab for _, lab in schema._options([o for o in b["options"] if schema.button_fits(o, meta)])]
+                dpg.configure_item(opt, items=labels)
+                if labels and dpg.get_value(opt) not in labels:
+                    dpg.set_value(opt, labels[0])
 
     def reopen(self, forget=True):
         """! @brief Read the open file's metadata again (after a module or bulk action changed it).
@@ -1724,7 +1730,7 @@ class Desktop:
         if not self.may(b.get("feature"), b.get("level") or "write"):
             return None                     # what the page hides from the features map
         width = -1 if block else 0
-        holder = parent
+        holder, opt = parent, None
         if block and b.get("options"):
             holder = dpg.add_group(horizontal=True, parent=parent)
         if b.get("tab"):
@@ -1743,7 +1749,6 @@ class Desktop:
             tip = "{}{}".format(b["title"] + " - " if b.get("title") else "",
                                 schema.t("desktop.opens_in_web", "Opens in the web app."))
         else:
-            opt = None
             if b.get("options"):
                 spec = {"options": schema._options(b["options"])}
                 opt = dpg.add_combo([lab for _, lab in spec["options"]], parent=holder, width=110,
@@ -1753,10 +1758,12 @@ class Desktop:
             tip = b.get("title")
         if block:
             dpg.configure_item(btn, height=28)
-        if b.get("when"):                  # shown while that field of the open file is set
-            self._when = [(i, f) for i, f in getattr(self, "_when", []) if dpg.does_item_exist(i)]
-            self._when.append((btn, b["when"]))
-            dpg.configure_item(btn, show=bool((self.meta or {}).get(b["when"])) and self.meta_for == self.current)
+        by_kind = opt is not None and b.get("needs") == "file" and any(
+            isinstance(o, dict) and o.get("kinds") for o in b["options"])
+        if b.get("when") or b.get("kinds") or by_kind:      # follows the open file
+            self._when = [w for w in getattr(self, "_when", []) if dpg.does_item_exist(w[0])]
+            self._when.append((btn, opt if by_kind else None, b))
+            self.sync_when()
         self.button_theme(btn, b.get("variant") or "secondary")
         if tip:
             with dpg.tooltip(btn):

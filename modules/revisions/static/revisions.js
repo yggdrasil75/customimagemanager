@@ -44,7 +44,8 @@
           <td>${esc(new Date(r.ts * 1000).toLocaleString())}<div class="text-gray-400">${esc(r.username || '')} ${esc(size(r.size))}</div>
             ${r.comment ? `<div class="text-gray-300">${esc(r.comment)}</div>` : ''}</td>
           <td class="text-right whitespace-nowrap">
-            ${r.stored ? `<a class="acl-btn" href="/api/revisions/${r.id}/download" title="${H('download_tip')}">&#8595;</a>` : `<span class="text-gray-500">${H('gone')}</span>`}
+            ${r.stored ? `<a class="acl-btn" href="/api/revisions/${r.id}/view" target="_blank" title="${H('view_tip')}">${H('view')}</a>
+            <a class="acl-btn" href="/api/revisions/${r.id}/download" title="${H('download_tip')}">&#8595;</a>` : `<span class="text-gray-500">${H('gone')}</span>`}
             ${w && !r.current && r.stored ? `<button class="acl-btn" data-restore="${r.id}" title="${H('restore_tip')}">${H('restore')}</button>` : ''}
             ${w && !r.current ? `<button class="acl-btn" data-del="${r.id}" title="${H('delete_tip')}">&times;</button>` : ''}
           </td></tr>`).join('')}</table>

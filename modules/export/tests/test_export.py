@@ -5,6 +5,7 @@ the app's private mm:* blobs; the module reads no metadata package file itself."
 import io
 import os
 import shutil
+import wave
 
 import pytest
 
@@ -58,4 +59,33 @@ def test_png_export_embeds_the_sidecar_packet(client, host):
     finally:
         host.db().execute("DELETE FROM files WHERE rel_path=?", (rel,))
         host.db().commit()
+        shutil.rmtree(os.path.dirname(fp), ignore_errors=True)
+
+
+def test_each_kind_has_its_own_formats(client):
+    b = next(b for b in client.get("/api/module_ui").get_json()["buttons"] if b["id"] == "export_file")
+    of = lambda kind: [o["value"] for o in b["options"] if not o.get("kinds") or kind in o["kinds"]]
+    assert of("image") == ["jpg", "png", "original", "stored", "jxl"]
+    assert of("video") == ["original", "stored", "mp4", "webm"]
+    assert of("audio") == ["original", "stored", "mp3", "flac"]
+    assert of("book")[:2] == ["original", "stored"] and "jpg" not in of("book")
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_songs_convert_and_other_kinds_go_out_as_stored(client):
+    rel = "export_kinds/tone.wav"
+    fp = media_path(rel)
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with wave.open(fp, "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(b"\0\1" * 8000)
+    try:
+        ex = lambda f: client.post("/api/export", json={"files": [rel], "format": f})
+        r = ex("flac")
+        assert r.data[:4] == b"fLaC" and "tone.flac" in r.headers["Content-Disposition"], r.data[:300]
+        with open(fp, "rb") as f:
+            was = f.read()
+        assert ex("jpg").data == was and ex("original").data == was
+        assert ex("exe").status_code == 400
+    finally:
         shutil.rmtree(os.path.dirname(fp), ignore_errors=True)

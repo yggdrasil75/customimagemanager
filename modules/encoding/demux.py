@@ -688,6 +688,7 @@ class Demuxer:
         self.host = host
         self.scopes = scopes
         self.after = after or (lambda rel, ap: None)
+        self.originals = None       # originals.Originals, set by register()
         cim = os.path.abspath(os.path.join(host.media_dir, ".cim"))
         self.work = os.path.join(cim, "demux_tmp")
         self.play = os.path.join(cim, "play")
@@ -802,10 +803,7 @@ class Demuxer:
                 dst = os.path.join(d, name)        # then the picture replaces the file
                 shutil.move(p, dst)
                 placed.append(dst)
-            if keep_original:
-                bak = os.path.join(host.media_dir, ".cim", "reencoded", rel)
-                os.makedirs(os.path.dirname(bak), exist_ok=True)
-                shutil.copy2(ap, bak)
+            bak = self.originals.keep(rel, ap, ".cim/reencoded") if keep_original else None
             write_manifest(os.path.join(d, stem + MANIFEST_EXT), m)
             placed.append(os.path.join(d, stem + MANIFEST_EXT))
             new_rel = os.path.splitext(rel)[0] + os.path.splitext(m["video"]["file"])[1]
@@ -813,6 +811,7 @@ class Demuxer:
             if not ok:
                 raise DemuxError(err or "replace failed")
             placed = []
+            self.originals.link(new_rel, bak)
             return new_rel
         finally:
             for p in placed:                       # failed: the folder as it was

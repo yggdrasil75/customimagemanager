@@ -33,19 +33,23 @@ after each position scan and on a sync pull, and per file when it is indexed.
 
 Leaflet itself comes from pip (XStatic-Leaflet, XStatic-Leaflet-MarkerCluster)
 and is served from site-packages by /api/map/vendor/<lib>/<file>; nothing is
-fetched from a CDN. Map tiles come from the configured tile URL.
+fetched from a CDN. Map tiles come through this server, which keeps them (tiles.py);
+an offline map of the world and of the places in the library can be downloaded, and
+kept up to date, in Settings -> Map.
 """
 
 import os
 import re
 import threading
 import time
+import zlib
+from urllib.parse import urlsplit
 
-from flask import abort, jsonify, request, send_from_directory
+from flask import Response, abort, jsonify, request, send_from_directory
 
 from optional_deps import optional_import
 
-from . import geo, places
+from . import geo, places, tiles
 
 xs_leaflet, _HAVE_LEAFLET = optional_import("xstatic.pkg.leaflet")
 xs_cluster, _HAVE_CLUSTER = optional_import("xstatic.pkg.leaflet_markercluster")
@@ -53,7 +57,7 @@ xs_cluster, _HAVE_CLUSTER = optional_import("xstatic.pkg.leaflet_markercluster")
 MANIFEST = {
     "id":          "map",
     "name":        "Map",
-    "version":     "1.1.1",
+    "version":     "1.2.0",
     "description": "World map of geotagged photos and videos, offline place names, "
                    "plus gps:/near:/bbox:/location: search.",
     "core":        False,
@@ -61,6 +65,7 @@ MANIFEST = {
     "pip":         ["XStatic-Leaflet:xstatic.pkg.leaflet",
                     "XStatic-Leaflet-MarkerCluster:xstatic.pkg.leaflet_markercluster",
                     "reverse_geocode"],
+    "pip_optional": ["pmtiles"],         # downloading the offline map; showing it needs none
     "assets":      ["map.js", "map.css"],
 }
 
@@ -113,6 +118,9 @@ _APPROX_DEBOUNCE = 2.0
 _DEFAULT_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 _DEFAULT_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
 
+## @brief Seconds between the checks whether the offline map is due for an update.
+_UPDATE_CHECK = 3600
+
 _VENDOR_EXT = (".js", ".css", ".png", ".map")
 
 
@@ -152,9 +160,23 @@ def register(host):
                         on_change=lambda new, old: _approx_toggled(new))
     host.add_config_key("map_location_aliases", default=places.DEFAULT_ALIASES,
                         validate=places.clean_aliases)
+    host.add_config_key("map_source", default="online", validate=lambda v: v if v in ("online", "offline") else "online")
+    host.add_config_key("map_offline_auto", default=False,
+                        validate=lambda v: str(v).strip().lower() not in ("0", "false", "no", "off", ""))
+    for key, default, lo, hi in (("map_offline_days", 30, 1, 365), ("map_offline_world", 6, 1, 8),
+                                 ("map_offline_detail", 13, 0, tiles.MAX_ZOOM),
+                                 ("map_offline_max_mb", 2000, 10, 200000)):
+        host.add_config_key(key, default=default,
+                            validate=lambda v, lo=lo, hi=hi: max(lo, min(hi, int(float(v)))))
+    host.add_config_key("map_offline_url", default=tiles.BUILDS,
+                        validate=lambda v: str(v).strip() or tiles.BUILDS)
     host.add_settings_tab("map", "Map")
+    host.add_settings_field(key="map_source", label="Map", kind="select", pane="map",
+                            options=[{"value": "online", "label": "Online; the offline map without a connection"},
+                                     {"value": "offline", "label": "Offline map only"}],
+                            help="Online until an offline map is downloaded.")
     host.add_settings_field(key="map_tile_url", label="Tile URL ({z}/{x}/{y})", kind="text", pane="map",
-                            help="Any XYZ raster tile server. Default is OpenStreetMap.")
+                            help="Any XYZ raster tile server. Tiles you look at are kept on this server.")
     host.add_settings_field(key="map_tile_attribution", label="Tile attribution (HTML)", kind="text",
                             pane="map")
     host.add_settings_field(key="map_max_zoom", label="Max zoom", kind="number", pane="map")
@@ -170,6 +192,19 @@ def register(host):
                             help="location:<alias> searches for what it means: a place name, "
                                  "a country code (UK -> GB) or a country name.")
 
+    host.add_settings_field(key="map_offline_auto", label="Keep the offline map updated", kind="toggle", pane="map",
+                            help="Downloads a new one in the background when it is due, the first one too.")
+    host.add_settings_field(key="map_offline_days", label="Update it every (days)", kind="number", pane="map")
+    host.add_settings_field(key="map_offline_world", label="Offline: whole world up to zoom", kind="number",
+                            pane="map", help="1-8. 6 shows countries and larger cities.")
+    host.add_settings_field(key="map_offline_detail", label="Offline: around your photos up to zoom",
+                            kind="number", pane="map", help="0-15. 13 shows streets; each step about doubles the size.")
+    host.add_settings_field(key="map_offline_max_mb", label="Offline: largest download (MB)", kind="number",
+                            pane="map")
+    host.add_settings_field(key="map_offline_url", label="Offline map source", kind="text", pane="map",
+                            help="A PMTiles archive of Protomaps vector tiles; {date} tries the latest days.")
+
+    store = tiles.Tiles(host.media_dir, host.logger)
     vendor_dirs = {"leaflet": xs_leaflet.BASE_DIR, "markercluster": xs_cluster.BASE_DIR}
     scan = {"running": False, "done": 0, "total": 0, "found": 0, "finished": 0.0}
     scan_lock = threading.Lock()
@@ -608,7 +643,13 @@ def register(host):
     def _tiles():
         """! @brief The tile server settings the browser needs."""
         cfg = host.config
-        return {"url": cfg.get("map_tile_url") or _DEFAULT_TILES,
+        url = cfg.get("map_tile_url") or _DEFAULT_TILES
+        if re.match(r"https?://", url, re.I):       # through this server's cache; v: a changed server
+            url = "/api/map/tile/{z}/{x}/{y}?v=%08x" % zlib.crc32(url.encode("utf-8"))
+        info = store.info()
+        return {"url": url, "source": cfg.get("map_source") or "online",
+                "offline": {"url": "/api/map/offline/{z}/{x}/{y}?v=" + info["build"], "world": int(info["world"]),
+                            "detail": int(info["detail"])} if info.get("build") else None,
                 "attribution": cfg.get("map_tile_attribution") or "",
                 "max_zoom": int(cfg.get("map_max_zoom") or 19)}
 
@@ -708,6 +749,108 @@ def register(host):
             abort(404)
         return send_from_directory(root, filename, max_age=86400)
 
+    def api_tiles():
+        """! @brief GET /api/map/tiles: where a map gets its tiles from."""
+        return jsonify({"success": True, "tiles": _tiles()})
+
+    def _tile_ok(z, x, y):
+        """! @brief Whether such a tile exists at all."""
+        return 0 <= z <= 22 and 0 <= x < 1 << z and 0 <= y < 1 << z
+
+    def api_tile(z, x, y):
+        """! @brief GET /api/map/tile/<z>/<x>/<y>: a picture of the configured tile server, from
+        this server's cache when it can."""
+        url = host.config.get("map_tile_url") or _DEFAULT_TILES
+        if not _tile_ok(z, x, y) or not re.match(r"https?://", url, re.I):
+            abort(404)
+        site = urlsplit(request.referrer or "")
+        got = store.online(url, z, x, y, referer=f"{site.scheme}://{site.netloc}/" if site.netloc else None)
+        if got is None:
+            return Response(status=504)
+        resp = Response(got[0], mimetype=got[1])
+        resp.headers["Cache-Control"] = f"private, max-age={int(got[2])}"
+        return resp
+
+    def api_offline(z, x, y):
+        """! @brief GET /api/map/offline/<z>/<x>/<y>: a vector tile of the offline map (204: the
+        map holds none there)."""
+        data = store.offline(z, x, y) if _tile_ok(z, x, y) else None
+        resp = Response(data, mimetype="application/vnd.mapbox-vector-tile") if data else Response(status=204)
+        if data:
+            resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Cache-Control"] = "private, max-age=2592000"
+        return resp
+
+    # -- the offline map -----------------------------------------------------
+    def offline_start():
+        """! @brief Start the download with the settings and the library's places.
+        @return an error or None."""
+        if not tiles.HAVE_PMTILES:
+            return tr("msg.no_pmtiles")
+        cfg = host.config
+        points = [tuple(r) for r in host.db().execute(
+            "SELECT DISTINCT ROUND(lat, 2), ROUND(lon, 2) FROM geo WHERE lat IS NOT NULL UNION "
+            "SELECT DISTINCT ROUND(lat, 2), ROUND(lon, 2) FROM geo_approx WHERE lat IS NOT NULL")]
+        ok = store.start(source=cfg["map_offline_url"], points=points, world_zoom=cfg["map_offline_world"],
+                         detail_zoom=cfg["map_offline_detail"], max_mb=cfg["map_offline_max_mb"])
+        return None if ok else tr("msg.download_running")
+
+    def offline_view():
+        """! @brief The offline map's line in Settings: what is there, or how far the download is."""
+        info, job = store.info(), store.job
+        rows = [{"label": tr("ui.offline.map"), "value": tr(
+            "ui.offline.have", date=time.strftime("%Y-%m-%d", time.localtime(info["updated"])),
+            mb=round(info["bytes"] / 1e6), world=int(info["world"]), detail=int(info["detail"]))
+            if info.get("build") else tr("ui.offline.none")}]
+        if job["running"]:
+            rows.append({"label": tr("ui.offline.download"), "value": tr(
+                "ui.offline.progress", pct=100 * job["done"] // job["total"], mb=round(job["bytes"] / 1e6))
+                if job["total"] else tr("ui.offline.looking")})
+        if job["error"]:
+            rows.append({"label": tr("ui.offline.failed"), "value": job["error"], "tone": "danger"})
+        return {"rows": rows, "busy": job["running"], "note": job["note"]}
+
+    def offline_run(body):
+        err = offline_start()
+        return {"success": False, "error": err} if err else {"success": True, "message": tr("ui.offline.started")}
+
+    def offline_stop(body):
+        store.stop.set()
+        return {"success": True}
+
+    def offline_delete(body):
+        if store.job["running"]:
+            return {"success": False, "error": tr("msg.download_running")}
+        store.forget()
+        return {"success": True}
+
+    def offline_due():
+        """! @brief Whether the automatic update should run now."""
+        return bool(host.config.get("map_offline_auto")) and not store.job["running"] and \
+            time.time() - store.info().get("updated", 0) > host.config["map_offline_days"] * 86400
+
+    def _updater():
+        """! @brief Daemon thread: download the offline map again when it is due."""
+        while True:
+            time.sleep(_UPDATE_CHECK)
+            try:
+                err = offline_start() if offline_due() else None
+                if err:
+                    host.logger.warning(f"map: offline map update: {err}")
+            except Exception as e:
+                host.logger.error(f"map: offline map update: {e}")
+
+    host.on_startup(lambda: threading.Thread(target=_updater, name="map-offline-updates", daemon=True).start())
+    host.add_settings_section("map", "offline", title="Offline map", status=offline_view, poll=2, text=(
+        "OpenStreetMap data from Protomaps: the whole world in outline, and streets around your photos."),
+        actions=[{"id": "download", "label": "Download / update now", "run": offline_run, "variant": "primary"},
+                 {"id": "stop", "label": "Stop", "run": offline_stop},
+                 {"id": "delete", "label": "Delete", "run": offline_delete, "variant": "danger",
+                  "confirm": "Delete the offline map?"}])
+
+    host.add_route("/api/map/tiles", api_tiles, feature="tab.map")
+    host.add_route("/api/map/tile/<int:z>/<int:x>/<int:y>", api_tile, feature="tab.map")
+    host.add_route("/api/map/offline/<int:z>/<int:x>/<int:y>", api_offline, feature="tab.map")
     host.add_route("/api/map/points", api_points, feature="tab.map")
     host.add_route("/api/map/file", api_file, feature="tab.map")
     host.add_route("/api/map/places", api_places, feature="tab.map")
@@ -721,7 +864,8 @@ def register(host):
     host.register_left_pane("map_pane.html", tab_id="map", label="Map", feature="tab.map")
     host.provide_service("geo", {"refresh": refresh, "rescan": _scan_async,
                                  "place_of": _place_of, "resolve": places.resolve,
-                                 "locate": _locate, "forward": places.forward})
+                                 "locate": _locate, "forward": places.forward,
+                                 "offline_due": offline_due, "tile_store": store})
     host.logger.info("map module: geo + places caches, Map tab, Places view, "
                      "gps:/near:/bbox:/location: search registered"
                      + ("" if places.available() else " (place names unavailable)"))

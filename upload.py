@@ -921,12 +921,112 @@ def _human(n):
     return "{} B".format(int(n))
 
 
+## @brief How many example files the on-screen summary shows per reason.
+SUMMARY_EXAMPLES = 5
+
+_QUOTED_NAME = re.compile(r"'[^'\s]*\.\w{2,5}'")
+
+
+def _one_line(msg):
+    """! @brief A (possibly multi-line) server message as one line."""
+    return " ".join(str(msg or "").split())
+
+
+def _reason(msg, filepath):
+    """! @brief A message with the file's own name taken out, so the same
+    failure on many files groups as one reason."""
+    msg = _one_line(msg)
+    base = os.path.basename(filepath)
+    if base:
+        msg = msg.replace(base, "<file>")
+    return _QUOTED_NAME.sub("'<file>'", msg)
+
+
+def _display_path(path):
+    return path if "/" in path and not os.path.isabs(path) else os.path.basename(path)
+
+
+def _grouped(items):
+    """! @brief [(reason, path)] -> [(reason, [paths])], largest group first."""
+    groups = {}
+    order = []
+    for reason, path in items:
+        if reason not in groups:
+            groups[reason] = []
+            order.append(reason)
+        groups[reason].append(path)
+    order.sort(key=lambda k: -len(groups[k]))
+    return [(k, groups[k]) for k in order]
+
+
+def _section(title, items, limit):
+    """! @brief One summary section, grouped by reason.
+    @param items  [(reason, path)].
+    @param limit  example files per reason (None: every file).
+    @return (lines, truncated)."""
+    if not items:
+        return [], False
+    groups = _grouped(items)
+    lines = ["", "{} ({} file{}, {} reason{}):".format(
+        title, len(items), "" if len(items) == 1 else "s",
+        len(groups), "" if len(groups) == 1 else "s")]
+    truncated = False
+    for reason, paths in groups:
+        lines.append("  {}x  {}".format(len(paths), reason))
+        shown = paths if limit is None else paths[:limit]
+        for path in shown:
+            lines.append("        {}".format(_display_path(path)))
+        if len(shown) < len(paths):
+            truncated = True
+            lines.append("        ... and {} more".format(len(paths) - len(shown)))
+    return lines, truncated
+
+
+def _summary_details(by_outcome, verbose_duplicates, not_allowed, deleted, limit):
+    """! @brief The per-file part of the report. @return (lines, truncated)."""
+    lines = []
+    truncated = False
+
+    def add(section):
+        nonlocal truncated
+        lines.extend(section[0])
+        truncated = truncated or section[1]
+
+    add(_section("Not sent", [(why, path) for path, why in not_allowed], limit))
+    if deleted is not None:
+        add(_section("Source files kept",
+                     [(why, path) for path, why in deleted.get("kept", [])], limit))
+    if verbose_duplicates and by_outcome[Outcome.DUPLICATE]:
+        lines.extend(["", "Duplicate files:"])
+        for r in by_outcome[Outcome.DUPLICATE]:
+            fname = os.path.basename(r.filepath)
+            if r.existing_file:
+                lines.append("  {}  ->  exists as  {}".format(fname, r.existing_file))
+            else:
+                lines.append("  {}  (filename conflict)".format(fname))
+    add(_section("Permanently rejected",
+                 [("[{}] {}".format(r.error_code, _reason(r.message, r.filepath)), r.filepath)
+                  for r in by_outcome[Outcome.SKIPPED]], limit))
+    add(_section("Failed after all retries",
+                 [(_reason(r.message, r.filepath), r.filepath)
+                  for r in by_outcome[Outcome.FAILED]], limit))
+    return lines, truncated
+
+
 def print_summary(results, verbose_duplicates, elapsed=None, not_allowed=None,
-                  deleted=None):
+                  deleted=None, report_path=None):
     """! @brief The end-of-run report.
+
+    The per-file problems come first, grouped by reason with a few example
+    files each; the totals come last so they stay on screen however many
+    files went wrong. When an on-screen group is cut short (or report_path is
+    given) every file is written to a report file.
     @param not_allowed  files not sent because the section does not take their
                         kind: [(filepath, reason)].
     @param deleted      --delete-source's tally: {"deleted": [paths], "kept": [(path, why)]}.
+    @param report_path  where to write the full report (None: a timestamped
+                        file in the current folder, only when needed).
+    @return the report file's path, or None.
     """
     by_outcome = dict((o, []) for o in Outcome)
     for r in results:
@@ -942,57 +1042,51 @@ def print_summary(results, verbose_duplicates, elapsed=None, not_allowed=None,
     chunked   = sum(1 for r in results if r.chunked)
     not_allowed = not_allowed or []
 
-    print("\n" + "-" * 60)
-    print("  Total:      {}".format(total))
-    print("  Uploaded:   {}".format(succeeded))
+    totals = ["-" * 60]
+    totals.append("  Total:      {}".format(total))
+    totals.append("  Uploaded:   {}".format(succeeded))
     if queued:
-        print("  Queued:     {}  (spooled on server; converts later)".format(queued))
-    print("  Duplicates: {}  (skipped - already on server)".format(dupes))
-    print("  Skipped:    {}  (permanent rejection)".format(skipped))
+        totals.append("  Queued:     {}  (spooled on server; converts later)".format(queued))
+    totals.append("  Duplicates: {}  (skipped - already on server)".format(dupes))
+    totals.append("  Skipped:    {}  (permanent rejection)".format(skipped))
     if not_allowed:
-        print("  Not sent:   {}  (listed below)".format(len(not_allowed)))
-    print("  Failed:     {}  (gave up after retries)".format(failed))
+        totals.append("  Not sent:   {}  (kind the section does not take)".format(len(not_allowed)))
+    totals.append("  Failed:     {}  (gave up after retries)".format(failed))
     if chunked:
-        print("  Chunked:    {}  (resumable sessions)".format(chunked))
+        totals.append("  Chunked:    {}  (resumable sessions)".format(chunked))
     if deleted is not None:
-        print("  Deleted:    {}  (source files removed after a verified receipt)".format(
+        totals.append("  Deleted:    {}  (source files removed after a verified receipt)".format(
             len(deleted.get("deleted", []))))
-        print("  Kept:       {}  (source files left in place)".format(
+        totals.append("  Kept:       {}  (source files left in place)".format(
             len(deleted.get("kept", []))))
     if elapsed:
         rate = sent / elapsed if elapsed > 0 else 0
-        print("  Sent:       {} in {:.1f}s ({}/s)".format(_human(sent), elapsed, _human(rate)))
+        totals.append("  Sent:       {} in {:.1f}s ({}/s)".format(_human(sent), elapsed, _human(rate)))
+
+    details, truncated = _summary_details(by_outcome, verbose_duplicates, not_allowed,
+                                          deleted, SUMMARY_EXAMPLES)
+
+    written = None
+    if truncated or report_path:
+        path = report_path or os.path.abspath(
+            time.strftime("upload-report-%Y%m%d-%H%M%S.txt"))
+        full, _ = _summary_details(by_outcome, True, not_allowed, deleted, None)
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(full[1:] + [""] + totals + ["-" * 60]) + "\n")
+            written = path
+        except OSError as e:
+            log_error("Could not write the report {}: {}".format(path, e))
+
+    for line in details:
+        print(line)
+    print()
+    for line in totals:
+        print(line)
+    if written:
+        print("  Report:     {}  (every file, by reason)".format(written))
     print("-" * 60)
-
-    if not_allowed:
-        print("\nNot sent:")
-        for path, why in not_allowed:
-            print("  {}: {}".format(path if "/" in path and not os.path.isabs(path)
-                                    else os.path.basename(path), why))
-
-    if deleted is not None and deleted.get("kept"):
-        print("\nSource files kept:")
-        for path, why in deleted["kept"]:
-            print("  {}: {}".format(os.path.basename(path), why))
-
-    if verbose_duplicates and by_outcome[Outcome.DUPLICATE]:
-        print("\nDuplicate files:")
-        for r in by_outcome[Outcome.DUPLICATE]:
-            fname = os.path.basename(r.filepath)
-            if r.existing_file:
-                print("  {}  ->  exists as  {}".format(fname, r.existing_file))
-            else:
-                print("  {}  (filename conflict)".format(fname))
-
-    if by_outcome[Outcome.SKIPPED]:
-        print("\nPermanently rejected files:")
-        for r in by_outcome[Outcome.SKIPPED]:
-            print("  {}: [{}] {}".format(os.path.basename(r.filepath), r.error_code, r.message))
-
-    if by_outcome[Outcome.FAILED]:
-        print("\nFiles that failed after all retries:")
-        for r in by_outcome[Outcome.FAILED]:
-            print("  {}: {}".format(os.path.basename(r.filepath), r.message))
+    return written
 
 
 def _should_upload(fname, aggressive):
@@ -1208,7 +1302,8 @@ def _print_dry_run(source_dir, to_send, not_allowed, dest, delete_source):
 def bulk_upload(source_dir, server_url, workers, max_attempts, initial_backoff,
                 verbose_dupes, aggressive=False, username="", password="",
                 verify_tls=True, dest="", mode="auto", chunked="auto", validate=False,
-                delete_source=False, dry_run=False, takeout=False, takeout_edited="both"):
+                delete_source=False, dry_run=False, takeout=False, takeout_edited="both",
+                report=None):
     """! @brief Upload a folder tree (or, with takeout, a Google Takeout). @return the exit code."""
     source_dir = _long_path(os.path.abspath(source_dir))
     if not os.path.isdir(source_dir):
@@ -1343,13 +1438,13 @@ def bulk_upload(source_dir, server_url, workers, max_attempts, initial_backoff,
             fname = os.path.basename(r.filepath)
             atts  = " (attempt {})".format(r.attempts) if r.attempts > 1 else ""
             print("  [{:>{w}}/{}] {} {}{}  {}".format(completed, total, icon, fname, atts,
-                                                     r.message, w=len(str(total))))
+                                                     _one_line(r.message), w=len(str(total))))
 
     session.logout()
 
     tally = apply_delete_source(results, all_files) if delete_source else None
     print_summary(results, verbose_dupes, elapsed=time.time() - started,
-                  not_allowed=not_allowed, deleted=tally)
+                  not_allowed=not_allowed, deleted=tally, report_path=report)
 
     failed_count = sum(1 for r in results if r.outcome == Outcome.FAILED)
     if failed_count == total:
@@ -2247,6 +2342,10 @@ def main():
         help="Ingest mode.")
     parser.add_argument("--verbose-duplicates", action="store_true",
         help="List every duplicate with its existing server path in the summary.")
+    parser.add_argument("--report", default=None, metavar="FILE",
+        help="Write every skipped / failed / not-sent file, grouped by reason, to FILE. "
+             "Without it a report is written to the current folder only when the "
+             "on-screen summary has to cut a list short.")
     parser.add_argument("--aggressive", action="store_true",
         help="Upload every file (except sidecars), including ones with a wrong "
              "or missing extension, and let the server try to convert them. "
@@ -2381,6 +2480,7 @@ def main():
             dry_run         = args.dry_run,
             takeout         = args.takeout,
             takeout_edited  = args.takeout_edited,
+            report          = args.report,
         )
     finally:
         if tunnel is not None:

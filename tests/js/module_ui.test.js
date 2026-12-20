@@ -161,3 +161,29 @@ test("an on_done show_files button fills the gallery unless a module takes the r
   assert.equal(shown, null);
   assert.deepEqual(taken, [{ filename: "y.jxl" }]);
 });
+
+test("kinds= buttons and options follow the open file's media kind", async () => {
+  const b = page({});
+  const btn = { url: "/x", needs: "file", feature: null, variant: null, title: null, confirm: null, on_done: null,
+                busy: null, module_id: "t" };
+  b.api.on("/api/module_ui", { ...UI, buttons: [
+    { ...btn, area: "edit_tools", id: "crop", label: "Crop", options: [], kinds: ["image"] },
+    { ...btn, area: "edit_tools", id: "track", label: "Track", options: [], kinds: ["video"], when: "is_split" },
+    { ...btn, area: "editor_actions", id: "exp", label: "Export", options: [
+      { value: "jpg", label: "jpg", kinds: ["image"] }, { value: "original", label: "original" },
+      { value: "mp4", label: "mp4", kinds: ["video"] }] }] });
+  await b.tick(30);
+  const open = meta => b.window.runFileMetaHooks(meta, "x");
+  const shown = id => b.document.getElementById("ui_btn_t_" + id).style.display !== "none";
+  const sel = b.document.querySelector('select[data-ui-option-of="ui_btn_t_exp"]');
+  const opts = () => [...sel.options].map(o => o.value);
+  open({ media_kind: "image" });
+  assert.deepEqual([shown("crop"), shown("track"), opts(), sel.value], [true, false, ["jpg", "original"], "jpg"]);
+  open({ media_kind: "video", is_split: true });
+  assert.deepEqual([shown("crop"), shown("track"), opts(), sel.value], [false, true, ["original", "mp4"], "original"]);
+  sel.value = "mp4";
+  open({ media_kind: "video" });
+  assert.deepEqual([shown("track"), sel.value], [false, "mp4"]);        // a pick stays for the next video
+  open({ media_kind: "book" });
+  assert.deepEqual([shown("crop"), opts()], [false, ["original"]]);
+});

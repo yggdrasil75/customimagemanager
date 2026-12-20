@@ -9,7 +9,7 @@
   "fields": {
     "map_tile_url": {
       "label": "Tile URL ({z}/{x}/{y})",
-      "help": "Any XYZ raster tile server. Default is OpenStreetMap."
+      "help": "Any XYZ raster tile server. Tiles you look at are kept on this server."
     },
     "map_tile_attribution": {
       "label": "Tile attribution (HTML)"
@@ -28,6 +28,36 @@
     "map_location_aliases": {
       "label": "location: aliases",
       "help": "location:<alias> searches for what it means: a place name, a country code (UK -> GB) or a country name."
+    },
+    "map_source": {
+      "label": "Map",
+      "help": "Online until an offline map is downloaded.",
+      "options": {
+        "online": "Online; the offline map without a connection",
+        "offline": "Offline map only"
+      }
+    },
+    "map_offline_auto": {
+      "label": "Keep the offline map updated",
+      "help": "Downloads a new one in the background when it is due, the first one too."
+    },
+    "map_offline_days": {
+      "label": "Update it every (days)"
+    },
+    "map_offline_world": {
+      "label": "Offline: whole world up to zoom",
+      "help": "1-8. 6 shows countries and larger cities."
+    },
+    "map_offline_detail": {
+      "label": "Offline: around your photos up to zoom",
+      "help": "0-15. 13 shows streets; each step about doubles the size."
+    },
+    "map_offline_max_mb": {
+      "label": "Offline: largest download (MB)"
+    },
+    "map_offline_url": {
+      "label": "Offline map source",
+      "help": "A PMTiles archive of Protomaps vector tiles; {date} tries the latest days."
     }
   },
   "ui": {
@@ -59,10 +89,40 @@
     "places": "Places",
     "places_tip": "Places: countries, regions and cities (click one to search it)",
     "location": "Location",
-    "open_on_map": "Open on the map"
+    "open_on_map": "Open on the map",
+    "offline": {
+      "map": "Offline map",
+      "none": "not downloaded",
+      "have": "{date}, {mb} MB (world to zoom {world}, your places to zoom {detail})",
+      "download": "Download",
+      "looking": "looking up tiles...",
+      "progress": "{pct}% ({mb} MB)",
+      "failed": "Last download failed",
+      "started": "Downloading the offline map..."
+    }
   },
   "msg": {
     "no_reverse_geocode": "Place names are unavailable: {why}",
-    "filename_required": "filename required"
+    "filename_required": "filename required",
+    "no_pmtiles": "The pmtiles package is not installed (pip install pmtiles).",
+    "download_running": "The offline map is being downloaded."
+  },
+  "sections": {
+    "offline": {
+      "title": "Offline map",
+      "text": "OpenStreetMap data from Protomaps: the whole world in outline, and streets around your photos.",
+      "actions": {
+        "download": {
+          "label": "Download / update now"
+        },
+        "stop": {
+          "label": "Stop"
+        },
+        "delete": {
+          "label": "Delete",
+          "confirm": "Delete the offline map?"
+        }
+      }
+    }
   }
 }

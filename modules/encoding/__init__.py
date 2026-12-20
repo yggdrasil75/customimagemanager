@@ -14,7 +14,8 @@ Options whose tool is missing (probe.py) are hidden. Admins can re-encode
 existing files and regenerate thumbnails as cancellable background jobs.
 demux.py stores videos as separate raw streams when "Store as separate streams"
 is on (new uploads; existing videos with a job), and rebuilds them for playing,
-downloading and publishing. Core module, registered by manager.py before the plugins.
+downloading and publishing. originals.py keeps, links and shows what a file was
+before the app changed it. Core module, registered by manager.py before the plugins.
 """
 import json
 import os
@@ -25,7 +26,7 @@ from flask import jsonify, request
 
 from modules import ui_kit as ui
 
-from . import convert, demux, playback, probe, schema, song_art
+from . import convert, demux, originals, playback, probe, schema, song_art
 from .jobs import Jobs, REENCODE_KINDS
 from .schema import DEFAULTS
 from .settings import _state, needs_av_work, thumb_params, values
@@ -33,7 +34,7 @@ from .settings import _state, needs_av_work, thumb_params, values
 MANIFEST = {
     "id":          "encoding",
     "name":        "Encoding",
-    "version":     "2.1.1",
+    "version":     "2.2.0",
     "description": "Storage format, codecs, quality and thumbnails per media kind (Settings -> Media).",
     "core":        True,
     "requires":    [],
@@ -123,7 +124,12 @@ def service():
         video_original_path=lambda rel, abs_path: _demuxer().source(abs_path),
         stream_tracks=lambda rel: _demuxer().tracks(rel),
         mux_in_place=lambda rel: _demuxer().mux_rel(rel) if demux.is_demuxed(
-            _state["host"].safe_path(_state["host"].media_dir, rel) or "") else rel)
+            _state["host"].safe_path(_state["host"].media_dir, rel) or "") else rel,
+        # what a file was before the app changed it (originals.py)
+        originals=lambda rel: _state["originals"].find(rel),
+        view_original=lambda path, name: _state["originals"].view(path, name),
+        keep_original=lambda rel, abs_path, store: _state["originals"].keep(rel, abs_path, store),
+        link_original=lambda rel, link: _state["originals"].link(rel, link))
 
 
 def _demuxer():
@@ -144,6 +150,8 @@ def register(host):
         host, scopes=lambda: schema.clean("enc_video_demux", host.config.get("enc_video_demux")),
         after=lambda rel, ap: pb.enqueue(rel, ap) if ap else None)
     jobs.demuxer = dm
+    kept = _state["originals"] = jobs.originals = dm.originals = originals.Originals(host, convert.develop_raw)
+    originals.register(host, kept)
     pb.source = dm.source
     convert.set_playability(lambda abs_path: pb.check(abs_path)[0] == "ok")
     host.provide_service("encoding", service())

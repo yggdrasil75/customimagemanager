@@ -138,6 +138,12 @@
 - Fix a bug with ORT by pinning a version.
 - "Confirm all" (boxes) did nothing: its script was not loaded on the page.
 - Description edits dont get lost
+- Crop removed from non-images.
+- rotate and location work on videos.
+- several OSM issues.
+- export offers formats based on open file type, not just image.
+- Favorites works on every file.
+- Kept originals are able to be viewed.
 
 ### UI Changes
 
@@ -158,6 +164,8 @@
 - Settings > Actions is one list of every action with a star beside each. A preset's arrow opens just what its tool takes: a filter and its strength, the levels, or a prompt in a large box.
 - Editor top shows the same common fields for all files.
 - Files with no picture no longer keep previous file on screen.
+- Upload less verbose when verbose not enabled.
+
 
 ### New modules
 
@@ -209,6 +217,7 @@
 - Improved VLM tags (thanks @jabberjabberjabber) 
 - Improved module translation, started keeping per-module changelogs.
 - uploads improperly imported due to lost connection can be recovered better.
+- Map can be used offline after initial download.
 
 ### For module authors
 

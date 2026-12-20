@@ -17,3 +17,10 @@
 ## 1.1.2
 
 - The desktop app's Location is a tab of its right pane that follows the open file, not a dialog; from the bulk bar it covers the selection.
+
+## 1.2.0
+
+- Rotate works on MP4 and MOV videos, losslessly (the display matrix; the streams are not touched). Other containers say why not.
+- Location works on videos: it is kept in the sidecar, over the position the camera recorded.
+- Crop is offered on pictures only; Rotate and Location on pictures and videos.
+- The Location picker uses the map module's tiles (its cache and its offline map), so OpenStreetMap no longer blocks it; picking for a selection follows the tile server in Settings too.

@@ -100,7 +100,9 @@
     },
     "auto_progress": "Auto-resolve: page {page}/{pages} | {resolved} merged, {skipped} skipped...",
     "resolved": "Resolved {n} group(s).",
-    "skipped_below": "Skipped {n} below {pct}%."
+    "skipped_below": "Skipped {n} below {pct}%.",
+    "original": "Original",
+    "original_tip": "View or download the kept original"
   },
   "msg": {
     "missing_file": "Missing file or db_id",

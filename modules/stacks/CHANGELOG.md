@@ -14,3 +14,7 @@
 ## 1.1.1
 
 - Split is in the editor's Edit tab (button area `edit_tools`) instead of under the picture; Open stack stays under the picture.
+
+## 1.1.2
+
+- The stack window offers each member's kept original.

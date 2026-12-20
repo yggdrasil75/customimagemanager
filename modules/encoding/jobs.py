@@ -327,13 +327,11 @@ class Jobs:
                 err = convert_av(ap, out)
             if err:
                 raise RuntimeError(err)
-            if keep:
-                bak = os.path.join(host.media_dir, ".cim", "reencoded", rel)
-                os.makedirs(os.path.dirname(bak), exist_ok=True)
-                shutil.copy2(ap, bak)
+            bak = self.originals.keep(rel, ap, ".cim/reencoded") if keep else None
             ok, err = host.core.move_file(rel, new_rel, content=out)
             if not ok:
                 raise RuntimeError(err or "replace failed")
+            self.originals.link(new_rel, bak)
             return True
         finally:
             if os.path.exists(out):

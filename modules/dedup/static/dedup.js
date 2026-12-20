@@ -258,6 +258,8 @@ function renderDedupGroup(group){
         <span class="${item.quality==='Lossless'?'text-green-400':'text-amber-400'}" title="${_ddH('quality_tip')}">${item.quality}</span>
         ${item.size_h ? `<span class="text-gray-500">${item.size_h}</span>` : ''}</p>
       ${scoreBadge ? `<p class="mb-1">${scoreBadge}</p>` : ''}
+      ${item.original ? `<button class="w-full bg-gray-700 hover:bg-gray-600 text-xs py-0.5 rounded mb-1" title="${_ddH('original_tip')}"
+        onclick="CIMPanels.open('originals',{filename:this.closest('[data-file]').dataset.file})">${_ddH('original')}</button>` : ''}
       <button class="w-full bg-green-700 hover:bg-green-600 text-xs font-bold py-1 rounded mb-1"
         onclick="keepAndMerge(this)">${_ddH('keep_merge')}</button>
       <button class="w-full bg-gray-700 hover:bg-red-700 text-xs py-0.5 rounded mb-1"

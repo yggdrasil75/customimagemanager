@@ -127,6 +127,14 @@ def test_button_bodies():
     assert not schema.reply_ok({"success": False}) and schema.reply_ok({})
 
 
+def test_buttons_and_options_fit_the_open_file():
+    fits = schema.button_fits
+    crop, live = {"kinds": ["image"]}, {"when": "motion", "kinds": ["image"]}
+    assert fits({}, None) and fits(crop, {"media_kind": "image"}) and not fits(crop, {"media_kind": "video"})
+    assert fits(crop, {})                                    # not known yet
+    assert not fits(live, {"media_kind": "image"}) and fits(live, {"media_kind": "image", "motion": 1})
+
+
 def test_gallery_entries():
     comic = {"kind": "comic", "folder": "c/one", "cover": "c/one/01.jpg", "title": "One"}
     assert schema.is_container(comic) and schema.entry_key(comic) == "c/one"

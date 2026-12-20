@@ -187,6 +187,44 @@
     } catch (e) { console.error(e); }
   }
 
+  // -- tiles -------------------------------------------------------------
+  /** @brief Draw the offline map into `group`: the whole world, and over it the detail of
+   *  the places it holds (a tile it lacks stays clear, so the world shows through). */
+  async function addOffline(group, tiles) {
+    await loadJs("/modules/map/static/protomaps-leaflet.js");
+    const off = tiles.offline;
+    const opt = { url: off.url, flavor: "light", lang: document.documentElement.lang || "en" };
+    group.addLayer(protomapsL.leafletLayer({ ...opt, maxDataZoom: off.world, maxZoom: tiles.max_zoom || 19 }));
+    if (off.detail <= off.world) return;
+    const detail = protomapsL.leafletLayer({ ...opt, maxDataZoom: off.detail, maxZoom: tiles.max_zoom || 19,
+                                             minZoom: off.world + 2, attribution: "" });
+    detail.backgroundColor = undefined;
+    group.addLayer(detail);
+  }
+
+  /** @brief Add the map's pictures to a Leaflet map, as Settings -> Map says: the online tiles
+   *  (kept on this server), the offline map when there is no connection, or that one alone.
+   *  Every map of the app goes through here (the Location picker too: CIMMap.addTiles).
+   *  @param tiles  a reply's `tiles` (default: asked for). @return the layer group. */
+  async function addTiles(map, tiles) {
+    const t = tiles || (await fetch("/api/map/tiles").then(r => r.json())).tiles;
+    const group = L.layerGroup().addTo(map);
+    if (t.offline && t.source === "offline") { await addOffline(group, t); return group; }
+    const online = L.tileLayer(t.url, {
+      maxZoom: t.max_zoom || 19,
+      attribution: t.attribution || "",
+      // only for a tile URL the browser asks itself: the app sends Referrer-Policy:
+      // same-origin (modules/auth), and OSM's tile usage policy blocks requests without one
+      referrerPolicy: "strict-origin-when-cross-origin",
+    });
+    if (t.offline) online.once("tileerror", () => {
+      group.removeLayer(online);
+      addOffline(group, t).catch(e => console.error(e));
+    });
+    group.addLayer(online);
+    return group;
+  }
+
   // -- map setup ---------------------------------------------------------
   /** @brief Create the map the first time the tab shows. */
   async function init() {
@@ -196,14 +234,7 @@
     if (!host) return;
     S.map = L.map(host, { worldCopyJump: true, zoomControl: true, preferCanvas: false })
       .setView([20, 0], 2);
-    L.tileLayer(d.tiles.url, {
-      maxZoom: d.tiles.max_zoom || 19,
-      attribution: d.tiles.attribution || "",
-      // The app sends Referrer-Policy: same-origin (modules/auth), so tile
-      // requests to another host would carry no Referer, and OSM's tile usage
-      // policy blocks those. Send the origin only, never the page path.
-      referrerPolicy: "strict-origin-when-cross-origin",
-    }).addTo(S.map);
+    await addTiles(S.map, d.tiles);
     S.cluster = L.markerClusterGroup({
       chunkedLoading: true,
       showCoverageOnHover: false,
@@ -524,13 +555,13 @@
                           keyboard: false, touchZoom: false });
       M.layer = null;
     }
-    if (!M.layer || M.tilesUrl !== tiles.url) {
-      if (M.layer) M.map.removeLayer(M.layer);
-      M.layer = L.tileLayer(tiles.url, { maxZoom: tiles.max_zoom || 19,
-                                         referrerPolicy: "strict-origin-when-cross-origin" }).addTo(M.map);
-      M.tilesUrl = tiles.url;
-    }
     M.map.setView([lat, lon], Math.min(13, tiles.max_zoom || 19));
+    const key = JSON.stringify(tiles);
+    if (!M.layer || M.tilesKey !== key) {
+      if (M.layer) M.map.removeLayer(M.layer);
+      M.tilesKey = key;
+      M.layer = await addTiles(M.map, tiles);
+    }
     if (M.marker) M.marker.setLatLng([lat, lon]);
     else M.marker = L.circleMarker([lat, lon], { radius: 6, weight: 2, interactive: false }).addTo(M.map);
     M.map.invalidateSize();
@@ -563,7 +594,7 @@
   if (window.registerFileMetaHook) registerFileMetaHook((meta, rel) => { updateMinimap(rel); });
 
   Object.assign(window, { mapFitAll, mapShowInGallery, mapRescan, mapFilterChanged, mapClearDates, mapOpenAt });
-  window.CIMMap = { searchTokens, locationToken, updateMinimap, mapOpenAt };
+  window.CIMMap = { addTiles, searchTokens, locationToken, updateMinimap, mapOpenAt };
 
   /** @brief Register the Map left tab and the Places gallery view. */
   function register() {

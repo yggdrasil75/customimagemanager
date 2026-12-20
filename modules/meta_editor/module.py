@@ -6,13 +6,15 @@ so it travels with the picture and survives a DB rebuild:
 
   * Location: the EXIF GPS tags (GPSLatitude / Ref, GPSLongitude / Ref); a file
     with an XMP sidecar (every JXL) also gets exif:GPSLatitude / GPSLongitude in
-    the sidecar, which is what the map module reads first. One file or many; a
-    clear removes the tags.
+    the sidecar, which is what the map module reads first. A video keeps it in the
+    sidecar only (over the position its camera recorded). One file or many; a clear
+    removes the tags.
   * Dates: set DateTimeOriginal (+ OffsetTimeOriginal) on many files, or shift
     each file's own original date by a delta. The metadata module's
     `set_date` service does the write when it is there.
   * Rotate: lossless and metadata-only - the EXIF Orientation turns a quarter
-    left / right or mirrors (regions on the picture turn with it).
+    left / right or mirrors (regions on the picture turn with it). An MP4 / MOV
+    video turns through its display matrix (video_rotate.py).
   * Crop: non-destructive, Camera Raw's crs:HasCrop / CropTop / CropLeft /
     CropBottom / CropRight / CropAngle (0..1 of the unrotated frame, Adobe
     semantics). Thumbnails, `/api/file/<rel>?crop=1` and the export module show
@@ -23,6 +25,8 @@ More than 50 files run as a background job with progress in the header status.
 
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -34,12 +38,12 @@ import common
 
 from modules import ui_kit as ui
 
-from . import geo_rw
+from . import geo_rw, video_rotate
 
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.1.2",
+    "version":     "1.2.0",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
@@ -174,8 +178,9 @@ def register(host):
         """! @brief This module's text `key` ("meta_editor.<key>" in locales/) in the request's language."""
         return core.t("meta_editor." + key, None, **params)
 
-    def _items(data):
-        """! @brief [(rel, abs)] of the request's images, or (None, error response)."""
+    def _items(data, kinds=("image",)):
+        """! @brief [(rel, abs)] of the request's files of these media kinds, or (None, error
+        response)."""
         names = data.get("filenames")
         if names is None and data.get("filename"):
             names = [data.get("filename")]
@@ -190,8 +195,8 @@ def register(host):
             if not fp or not os.path.isfile(fp):
                 errors[rel] = core.t("errors.file_not_found", None)
                 missing += 1
-            elif host.media.kind(fp) != "image":
-                errors[rel] = tr("msg.not_still")
+            elif (host.media.input_kind(fp) or host.media.kind(fp)) not in kinds:
+                errors[rel] = tr("msg.not_still" if kinds == ("image",) else "msg.not_picture")
             else:
                 items.append((rel, fp))
         if not items:
@@ -278,12 +283,26 @@ def register(host):
         return None
 
     def _location(fp):
-        pos = geo_rw.read_location(fp)
+        geo = host.get_service("geo")
+        if host.media.is_video(fp) and geo:       # the map module reads a camera's own position too
+            pos = geo["refresh"](core.rel(fp), fp)
+        else:
+            pos = geo_rw.read_location(fp)
         return {"lat": round(pos[0], 7), "lon": round(pos[1], 7)} if pos else {"lat": None, "lon": None}
 
     # -- location ----------------------------------------------------------
     def write_location(rel, fp, pos):
         """! @brief Set (pos = (lat, lon)) or clear (pos None) a file's GPS position."""
+        if host.media.is_video(fp):
+            r = host.update_file(rel, force=True) if not os.path.exists(os.path.splitext(fp)[0] + ".xmp") \
+                else {"success": True}
+            if r.get("success"):
+                r = host.update_file(rel, xmp=geo_rw.xmp_patch(*pos) if pos else {
+                    "Xmp.exif.GPSLatitude": None, "Xmp.exif.GPSLongitude": None})
+            if not r.get("success"):
+                return r.get("error") or "sidecar GPS write failed"
+            left = _geo_refresh(rel, fp)
+            return tr("msg.video_own_position") if left and not pos else None
         exif = geo_rw.exif_patch(*pos) if pos else {t: None for t in geo_rw.GPS_TAGS}
         r = host.update_file(rel, exif=exif)
         if not r.get("success"):
@@ -302,7 +321,7 @@ def register(host):
 
     def api_location():
         data = request.get_json(silent=True) or {}
-        got, err = _items(data)
+        got, err = _items(data, ("image", "video"))
         if err:
             return err
         items, errors = got
@@ -420,8 +439,34 @@ def register(host):
         return _run("Shift dates", items, errors, shift)
 
     # -- rotate ------------------------------------------------------------
+    def _turn_video(rel, fp, op):
+        """! @brief Turn a video's display matrix in a copy that then replaces the file.
+        @return an error or None."""
+        ext = os.path.splitext(fp)[1].lower()
+        if op not in (6, 8):
+            return tr("msg.video_mirror")
+        if ext not in video_rotate.EXTS:
+            return tr("msg.video_container", ext=ext)
+        fd, tmp = tempfile.mkstemp(suffix=ext, prefix=".turn-", dir=os.path.dirname(fp))
+        os.close(fd)
+        try:
+            shutil.copyfile(fp, tmp)
+            video_rotate.rotate(tmp, 90 if op == 6 else 270)
+            ok, err = core.move_file(rel, rel, content=tmp)
+            return None if ok else err
+        except video_rotate.RotateError as e:
+            return str(e)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
     def turn(rel, fp, op):
         """! @brief Turn a file by `op` (an orientation applied to its displayed frame)."""
+        if host.media.is_video(fp):
+            err = _turn_video(rel, fp, op)
+            if not err:
+                _bump(rel)
+            return err
         before = core.image_adjust(fp)["orientation"]
         new = common.orient_then(before, op)
         r = host.update_file(rel, exif={"Orientation": new})
@@ -455,7 +500,7 @@ def register(host):
         op = _TURNS.get(str(data.get("direction") or "").lower())
         if op is None:
             return _bad(tr("msg.direction_values"))
-        got, err = _items(data)
+        got, err = _items(data, ("image", "video"))
         if err:
             return err
         items, errors = got
@@ -509,22 +554,18 @@ def register(host):
 
     # -- read / jobs -------------------------------------------------------
     def api_info():
-        got, err = _items({"filename": request.args.get("filename") or ""})
+        got, err = _items({"filename": request.args.get("filename") or ""}, ("image", "video"))
         if err:
             return err
         (items, _errors) = got
         rel, fp = items[0]
-        adj = core.image_adjust(fp)
+        adj = {"orientation": 1, "crop": None, "angle": 0.0} if host.media.is_video(fp) else core.image_adjust(fp)
         dt, off = original_date(rel, fp)
-        cfg = host.config
         return jsonify({"success": True, "filename": rel, **_location(fp),
                         "orientation": adj["orientation"], "crop": adj["crop"],
                         "angle": adj["angle"],
                         "date": dt.strftime("%Y-%m-%dT%H:%M:%S") if dt else None, "offset": off,
-                        "version": _versions([rel]).get(rel, 0),
-                        "tiles": {"url": cfg.get("map_tile_url") or "",
-                                  "attribution": cfg.get("map_tile_attribution") or "",
-                                  "max_zoom": cfg.get("map_max_zoom") or 19}})
+                        "version": _versions([rel]).get(rel, 0)})
 
     def api_job(job_id):
         job = jobs.get(job_id)
@@ -550,10 +591,10 @@ def register(host):
     host.on("file.renamed", _on_renamed)
 
     # -- declared UI: the buttons every front end draws, the desktop's dialogs ------------
-    def _declared(label, body, fn):
+    def _declared(label, body, fn, kinds=("image",)):
         """! @brief Run fn(rel, abs) -> error or None over the button's file / selection
         through the core's bulk runner (its job is followed by every front end)."""
-        got, err = _items(body or {})
+        got, err = _items(body or {}, kinds)
         if err:
             return err
         items, errors = got
@@ -569,7 +610,7 @@ def register(host):
 
     def rotate_run(direction):
         op = _TURNS[direction]
-        return lambda body: _declared("Rotate", body, lambda rel, fp: turn(rel, fp, op))
+        return lambda body: _declared("Rotate", body, lambda rel, fp: turn(rel, fp, op), ("image", "video"))
 
     def location_run(body):
         b = body or {}
@@ -586,7 +627,7 @@ def register(host):
                 return {"success": False, "error": tr("msg.latlon_required")}
             if not geo_rw.valid(*pos):
                 return {"success": False, "error": tr("msg.latlon_range")}
-        return _declared("Location", b, lambda rel, fp: write_location(rel, fp, pos))
+        return _declared("Location", b, lambda rel, fp: write_location(rel, fp, pos), ("image", "video"))
 
     def location_view():
         names = ui.arg_list(request.args, "filenames") or [request.args.get("filename") or ""]
@@ -705,12 +746,14 @@ def register(host):
                                           ("gallery_bulk", "selection", "left", "\u21ba", "rotate_sel_left"),
                                           ("gallery_bulk", "selection", "right", "\u21bb", "rotate_sel_right")):
         host.add_button(area, key, label, run=rotate_run(side), needs=needs, feature=FEATURE,
-                        title=ui_tr("btn." + key, key), on_done="refile" if needs == "file" else "reload")
+                        title=ui_tr("btn." + key, key), on_done="refile" if needs == "file" else "reload",
+                        kinds=("image", "video") if needs == "file" else None)
     host.add_button("edit_tools", "crop", ui_tr("btn.crop", "Crop"), needs="file", feature=FEATURE,
-                    title=ui_tr("btn.crop_title", "Crop"), web_call="metaCropStart()", desktop="meta_crop")
+                    title=ui_tr("btn.crop_title", "Crop"), web_call="metaCropStart()", desktop="meta_crop",
+                    kinds=("image",))
     host.add_button("edit_tools", "location", ui_tr("location", "Location"), needs="file", feature=FEATURE,
                     title=ui_tr("btn.location_title", "Where this was taken"),
-                    web_call="metaLocation('current')", desktop="meta_location")
+                    web_call="metaLocation('current')", desktop="meta_location", kinds=("image", "video"))
     host.add_button("gallery_bulk", "date", ui_tr("btn.date", "Date..."), needs="selection", feature=FEATURE,
                     title=ui_tr("btn.date_title", "Set or shift the date taken"),
                     web_call="metaDates('selection')", desktop="meta_dates")

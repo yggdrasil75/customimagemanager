@@ -73,7 +73,7 @@ from . import stacks_core as sc
 MANIFEST = {
     "id":          "stacks",
     "name":        "Stacks",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Stacks raws with their JPEGs and burst shots into one tile; merge and split "
                    "stacks.",
     "core":        False,
@@ -812,6 +812,10 @@ def register(host):
             return None
         return rel
 
+    def _has_original(rel):
+        """! @brief Whether an earlier original than the stored file is kept (encoding)."""
+        return bool(host.get_service("encoding").originals(rel))
+
     def _payload(sid):
         """! @brief A stack for the client: kind, cover, members with size, capture time and raw link."""
         row = _stack_row(sid)
@@ -833,6 +837,7 @@ def register(host):
         for m in mem:
             w, h, ep = dims.get(m, (0, 0, None))
             out.append({"filename": m, "width": w, "height": h, "epoch": ep, "cover": m == row["cover"],
+                        "original": _has_original(m),
                         "raw": raws.get(m) or ({"uid": None, "orig_name": names[m]} if m in names else None)})
         return {"id": sid, "kind": row["kind"], "cover": row["cover"], "auto": bool(row["auto"]),
                 "count": len(mem), "members": out}
@@ -1130,6 +1135,9 @@ def register(host):
         items = []
         for m in p["members"]:
             acts = [ui.row_action(T("open"), file=m["filename"])]
+            if m["original"]:
+                acts.append(ui.row_action(T("original"), open="originals", context={"filename": m["filename"]},
+                                          title=T("original_title")))
             if write and not m["cover"]:
                 acts.append(ui.row_action(T("set_cover"), url=f"/api/stacks/{sid}/cover", body={"filename": m["filename"]}))
             if write:

@@ -63,3 +63,38 @@ test("the minimap shows for a geotagged file and hides for one without GPS", { s
   await b.tick(20);
   assert.ok(box.classList.contains("hidden"));
 });
+
+// -- tiles: a stand-in for Leaflet that records the layers -----------------------------
+/** @brief The layers CIMMap.addTiles puts on a map for a tiles reply; `fail` fires the online
+ *  layer's tileerror first. */
+async function layers(tiles, fail) {
+  const b = await boot();
+  b.run(`window.L = { layerGroup: () => ({ list: [], addTo() { return this; }, addLayer(l) { this.list.push(l); },
+      removeLayer(l) { this.list = this.list.filter(x => x !== l); } }),
+      tileLayer: (url, o) => ({ url, ...o, once(ev, fn) { this.fire = fn; } }) };
+    window.protomapsL = { leafletLayer: o => ({ ...o, vector: true, backgroundColor: "#ccc" }) };
+    document.head.appendChild(Object.assign(document.createElement("script"), { src: "/modules/map/static/protomaps-leaflet.js" }));
+    window._p = CIMMap.addTiles({}, ${JSON.stringify(tiles)});`);
+  await b.tick(20);
+  if (fail) { b.run(`_p.then(g => g.list[0].fire && g.list[0].fire())`); await b.tick(20); }
+  b.run(`_p.then(g => { window._out = JSON.parse(JSON.stringify(g.list)); })`);
+  await b.tick(20);
+  return b.val("_out");
+}
+const ONLINE = { url: "/api/map/tile/{z}/{x}/{y}?v=1", max_zoom: 19, source: "online", offline: null };
+const OFFLINE = { url: "/o/{z}/{x}/{y}", world: 6, detail: 13 };
+
+test("online tiles send a referrer, and give way to the offline map without a connection", { skip }, async () => {
+  let l = await layers(ONLINE, true);
+  assert.equal(l.length, 1);
+  assert.equal(l[0].referrerPolicy, "strict-origin-when-cross-origin");
+  l = await layers({ ...ONLINE, offline: OFFLINE }, false);
+  assert.deepEqual(l.map(x => !!x.vector), [false]);
+  l = await layers({ ...ONLINE, offline: OFFLINE }, true);
+  assert.deepEqual(l.map(x => [x.maxDataZoom, x.minZoom, x.backgroundColor]), [[6, undefined, "#ccc"], [13, 8, undefined]]);
+});
+
+test("offline only: the online server is never asked", { skip }, async () => {
+  const l = await layers({ ...ONLINE, source: "offline", offline: OFFLINE });
+  assert.deepEqual(l.map(x => !!x.vector), [true, true]);
+});

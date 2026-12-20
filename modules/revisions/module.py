@@ -44,7 +44,7 @@ from flask import jsonify, request, send_file
 MANIFEST = {
     "id":          "revisions",
     "name":        "Revision history",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Versions of documents and media: upload a new version of a file, "
                    "see who changed it when, download or restore any earlier version.",
     "core":        False,
@@ -272,6 +272,30 @@ def register(host):
         _audit("revision.download", rel, f"v{r['rev']}")
         return send_file(blob, mimetype=host.media.mime_for(rel) or "application/octet-stream",
                          as_attachment=True, download_name=f"{base} (v{r['rev']}){ext}")
+
+    @host.route("/api/revisions/<int:rid>/view", feature=FEATURE)
+    def rev_view(rid):
+        """! @brief GET: a stored version as the browser can show it."""
+        r = host.db().execute("SELECT * FROM file_revisions WHERE id=?", (rid,)).fetchone()
+        rel, fp = _file(r["rel_path"]) if r is not None else ("", None)
+        if not fp or not host.check_path(rel):
+            return _err(tr("msg.no_version"), 404)
+        blob = store.blob(r["sha256"])
+        if not os.path.exists(blob):
+            return _err(tr("msg.gone"), 410)
+        return host.get_service("encoding").view_original(blob, os.path.basename(rel))
+
+    def _originals(rel_path):
+        """! @brief file.originals: the first version still stored, when the file has changed
+        since (encoding shows and exports it with the originals other tools kept)."""
+        rows = store.rows(rel_path) if host.can(FEATURE) else []
+        if len(rows) < 2 or rows[-1]["sha256"] == rows[0]["sha256"] or \
+                not os.path.exists(store.blob(rows[-1]["sha256"])):
+            return None
+        first, (base, ext) = rows[-1], os.path.splitext(os.path.basename(rel_path))
+        return [{"path": store.blob(first["sha256"]), "name": f"{base} (v{first['rev']}){ext}",
+                 "source": "revisions", "ts": first["ts"], "label": f"v{first['rev']}"}]
+    host.on("file.originals", _originals)
 
     @host.route("/api/revisions/upload", methods=["POST"], feature=FEATURE, level="write")
     def rev_upload():

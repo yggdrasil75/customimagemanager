@@ -131,6 +131,9 @@ sidecar first), `update_file` (below),
 `upload_spool_dir`, `upload_workers_wake`, `api_upload`, `auth`, `features`,
 `object_grouping`, `files_where` (the gallery's WHERE for a `q` / folder /
 album: `(where_sql, params, text, structured)`, so a view lists what the grid would),
+`provider_entries(text, folder, filters)` (the gallery entries of every search provider the
+requester may see: books, songs, which have no `files` row),
+`stored_raw(rel)` (the kept camera raw a picture was developed from),
 `library_section(rel)` / `section_folders(id)` / `section_clause(id, column=)` (see
 "Library sections"),
 `file_data(rel, key=None)` / `set_file_data(rel, key, value)` (per-file module
@@ -163,6 +166,10 @@ the fields as data; `GET /api/encoding/schema` serves them to the module's own
 `static/media_settings.js`). What an upload is stored as and every encoder run (cjxl,
 Pillow, ffmpeg, calibre, raw develop) live in `modules/encoding/convert.py`, published as
 the `encoding` service; `media_types` keeps only the primitives (kinds, sniffing, decoders).
+A module that replaces a file's bytes keeps the old ones with it: `link = enc.keep_original(rel,
+abs, ".cim/<store>")` before (a store listed in `modules/encoding/originals.py`),
+`enc.link_original(new_rel, link)` after; `enc.originals(rel)` lists what is kept, and a row action
+`open="originals", context={"filename": rel}` shows it.
 
 `host.media` - the media-type registry (`kind(path)`, `is_video`, ...) plus
 `host.register_media_type(kind, exts=, mime_map=, ...)` so a module can teach
@@ -177,7 +184,7 @@ touching `media_types.py`.
 | `host.on_setting_change(key, fn)` | side effect when a setting changes |
 | `host.add_settings_field(key=, label=, kind=, pane=, section=, options=, columns=, help=)` | a settings-UI widget bound to a key |
 | `host.add_settings_tab(id, label, icon, admin_only, group=)` | your own Settings tab (fields with `pane=<id>` render in it; gets the permission `settings.<id>`) |
-| `host.add_button(area, id, label, url=, needs=, feature=, level="write", options=, on_done=, opens=, web_call=, desktop=)` | a button every front end draws (the web page and the desktop app) that POSTs to one of your routes, or (`opens=`) opens one of your dialog panels (see "Declared UI"); `level="read"` for one that only looks (a search, a download); a requester without `feature` at `level` is not sent it, and the route it calls must gate on the same feature at least at that level |
+| `host.add_button(area, id, label, url=, needs=, feature=, level="write", options=, kinds=, on_done=, opens=, web_call=, desktop=)` | a button every front end draws (the web page and the desktop app) that POSTs to one of your routes, or (`opens=`) opens one of your dialog panels (see "Declared UI"); `level="read"` for one that only looks (a search, a download); a requester without `feature` at `level` is not sent it, and the route it calls must gate on the same feature at least at that level; `kinds=("image",)`: shown only while the open file is of those media kinds (an option of `options=` may carry `"kinds"` too) |
 | `host.add_panel(id, title, place=, blocks=, feature=)` / `host.extend_panel(id, blocks)` | a panel every front end draws from the declaration: text, a status view, forms with actions, in a left tab, controls tab, Settings tab / pane, dialog or a host such as the trainer's sub-tabs (`modules/ui_kit.py`, see "Declared UI"); add blocks to another module's panel; `feature` defaults to `settings.<tab>` in a Settings tab when the module owns no feature; an action a requester lacks the feature at its `level` for is left out of what they are sent |
 | `host.add_entry_kind(kind, label=, aspect=, opens=)` | how front ends draw and open gallery entries of a kind your search provider lists (a 2:3 book cover; a comic that opens as a folder) |
 | `host.register_overlay(name, provider, feature=, layer=0, label=)` | draw over pictures in every front end (the web viewers, the desktop app): `provider(rel, context)` returns draw items (shapes in 0..1 picture coordinates, semantic tones the theme colors, hit ids, layers: `modules/overlay_kit.py`), `context` is the viewer's live state (regions as edited, the active one, ...); served combined at `GET /api/overlay/<file>` / `POST /api/overlay {filename, context}` |
@@ -272,6 +279,7 @@ The core emits, modules react; the core never names a module.
 | `file.trash` | `rel_path, abs_path, members` -> truthy if moved away | claim a delete: move the file and its sidecars (`members`) out of the library instead of the core removing them (the trash module); DB rows are purged after it either way |
 | `file.deleted` | `rel_path` | drop your rows |
 | `file.revised` | `rel_path` | the revisions module replaced a file's content with a new or restored version (already re-indexed) |
+| `file.originals` | `rel_path` -> `[{"path", "name", "source", "ts", "label"?}]` | earlier contents of the file your module keeps (revisions: its first version); raised by the encoding module, which lists them oldest first under the file's Original button and exports the first as the original |
 | `regions.cached` | `rel_path` -> region dicts | supply cached regions for an image with no sidecar |
 | `labels.pool` | - -> class names | extend the trainer's label pool |
 | `llm.image` | `image` (BGR) -> transformed image | preprocess every image bound for the vision LLM |
@@ -1021,6 +1029,9 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
 - **Folder scope**: `galleryQuery().recursive` is true when "include subfolders"
   is on; forward it as `recursive=1` (`/api/list`, `/api/folders?tree=1` for the
   nested tree) - `core.files_where` reads it from the request when not passed.
+- **Maps**: a module's own Leaflet map takes its tiles from the map module,
+  `CIMMap.addTiles(map)` (kept on the server, the offline map without a connection),
+  never from a tile server itself; `window.CIMMap` is missing while that module is off.
 - **Drawing over pictures**: `host.register_overlay` (see "What the host gives you");
   the core draws the items in every viewer and the desktop app (pose's skeletons,
   the trainer's validation boxes). `registerCanvasOverlay(fn)` is legacy, web-only and

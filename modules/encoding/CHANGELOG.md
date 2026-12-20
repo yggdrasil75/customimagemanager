@@ -19,3 +19,10 @@
 - JPEGs without their end marker (zero filled at the end, or a Samsung trailer right after the picture) and PNGs with junk after or between their chunks convert to JXL again, losslessly, when no picture data is missing.
 - A motion photo with more than 4 MB of video converts once the motion photos module has saved the video.
 - CMYK JPEGs convert, through their own color profile.
+
+## 2.2.0
+
+- Kept originals can be seen and downloaded: an Original button among the file's actions opens a window listing what the file was before the app changed it (the camera raw, before a re-encode, before an upscale, its first version), the true one first.
+- Which copy is a file's original is noted in the file's own data, so it survives renames and a rebuilt database; copies kept earlier are found by name.
+- Re-encoding a file again no longer overwrites the original kept the first time.
+- Service: `originals(rel)`, `view_original(path, name)`, `keep_original(rel, abs, store)`, `link_original(rel, link)`; event `file.originals` for modules that keep earlier contents.

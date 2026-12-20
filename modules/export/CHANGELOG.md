@@ -9,3 +9,8 @@
 ## 1.0.2
 
 - The file's Export button is among the editor's file actions (button area `editor_actions`, the top of the editor, for every kind of file) instead of under the picture.
+
+## 1.1.0
+
+- The format list follows the open file's type: jpg / png / jxl+xmp for a picture, mp4 / webm for a video, mp3 / flac for a song, epub / pdf for a book (with calibre), and original / as stored for all. In a mixed selection, a file the format is not for goes out as stored.
+- original is the true original when one is kept (the camera raw, the file before a re-encode or an upscale, its first version); as stored is the library's file.

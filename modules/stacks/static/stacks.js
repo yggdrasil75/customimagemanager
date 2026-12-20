@@ -125,10 +125,13 @@
     div.innerHTML =
       `<img alt="" loading="lazy" class="loaded" src="/api/thumb/${encodeURIComponent(mem.filename)}">` +
       (mem.cover ? '<span class="cim-stack-cover-mark">cover</span>' : "") + raw +
+      (mem.original ? `<button type="button" class="cim-stack-original" title="${esc(T("original_title"))}">${esc(T("original"))}</button>` : "") +
       `<span class="label">${esc(name)}</span>` +
       '<span class="sel-check hidden absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 border-2 border-white flex items-center justify-center text-[8px] font-bold text-white">&#10003;</span>';
     const a = div.querySelector("a.cim-stack-raw");
     if (a) a.addEventListener("click", (e) => e.stopPropagation());
+    const orig = div.querySelector(".cim-stack-original");
+    if (orig) orig.addEventListener("click", (e) => { e.stopPropagation(); CIMPanels.open("originals", { filename: mem.filename }); });
     div.addEventListener("click", (e) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
         if (typeof handleGalleryClick === "function") handleGalleryClick(e, mem.filename);

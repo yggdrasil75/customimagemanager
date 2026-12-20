@@ -736,7 +736,7 @@ class Host:
     def add_button(self, area, uid, label, *, url=None, run=None, needs="file", feature=None,
                    level="write", variant="secondary", title=None, confirm=None, on_done=None,
                    busy=None, options=None, web_call=None, opens=None, desktop=None, views=None, tab=None,
-                   when=None, ask=None, web=True, body=None):
+                   when=None, kinds=None, ask=None, web=True, body=None):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
         `viewer_toggles`, `gallery_bulk`, `gallery_tools`, a listing scope's `<arg>_tools`, ...)
         that POSTs to
@@ -756,10 +756,14 @@ class Host:
         @param run      fn(body) -> dict | str | None | Response, when no route exists yet.
         @param options  [{"value", "label"}], or fn() -> that list, worked out for each request
                         (the vision LLM's actions): a select next to the button; its value is
-                        `option`.
+                        `option`. An option may carry "kinds": [media kinds] too: it is offered
+                        only while the open file is of one of them (Export: mp4 for a video).
         @param when     a field of the open file's metadata (/api/metadata, enrichers
                         included: "pose", "motion", "stack", "pano"): the button shows only
                         while it is set (Remove skeleton, Live, Stack).
+        @param kinds    the media kinds ("image", "video", "audio", "book": `media_kind` in
+                        /api/metadata) of the open file it works on (Crop: images only);
+                        every kind when None.
         @param ask      {"label", "field", "placeholder"?}: ask for one value first; it goes
                         in the body under `field` (the desktop's Tag... on the selection).
         @param web      False: only front ends other than the page draw it (the page has a
@@ -808,8 +812,9 @@ class Host:
             "area": area, "id": uid, "label": label, "url": url, "needs": needs,
             "feature": feature, "level": level, "variant": variant, "title": title, "confirm": confirm,
             "on_done": on_done, "busy": busy, "options": options if callable(options) else list(options or []),
-            "when": when, "ask": dict(ask) if ask else None, "web": bool(web),
-            "web_call": web_call, "opens": opens or (desktop if web_call else None), "tab": tab,
+            "when": when, "kinds": [str(k) for k in kinds] if kinds else None,
+            "ask": dict(ask) if ask else None, "web": bool(web), "web_call": web_call,
+            "opens": opens or (desktop if web_call else None), "tab": tab,
             "views": list(views) if views else None, "body": dict(body) if body else None,
             "module_id": self._current_module})
 

@@ -283,17 +283,13 @@ class Jobs:
             out, png = self._encode(rel, fp, pixels, target)
             if new_rel != rel and os.path.exists(host.safe_path(host.media_dir, new_rel) or ""):
                 raise RuntimeError(f"{new_rel} already exists")
-            if cfg["upscale_keep_originals"]:
-                bak = os.path.join(host.media_dir, ".cim", "upscale_originals", rel)
-                if os.path.exists(bak):
-                    b, e = os.path.splitext(bak)
-                    bak = "%s.%d%s" % (b, int(time.time()), e)
-                os.makedirs(os.path.dirname(bak), exist_ok=True)
-                shutil.copy2(fp, bak)
+            enc = host.get_service("encoding")
+            bak = enc.keep_original(rel, fp, ".cim/upscale_originals") if cfg["upscale_keep_originals"] else None
             ok, err = core.move_file(rel, new_rel, content=out)
             if not ok:
                 raise RuntimeError(err or "replacing the file failed")
             rel, fp = new_rel, host.safe_path(host.media_dir, new_rel)
+            enc.link_original(rel, bak)
         finally:
             for p in (out, png):
                 if p:

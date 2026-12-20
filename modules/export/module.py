@@ -1,9 +1,10 @@
 """! @file
 @brief export module - Save As / Export.
 
-POST /api/export {files:[rel,...] | album:name, format:"jpg"|"png"|"original"|"jxl"}
+POST /api/export {files:[rel,...] | album:name, format:<see FORMATS>}
 -> one file download, or a .zip when there is more than one item (or format is
-jxl, which always ships the .jxl + its .xmp sidecar).
+jxl, which always ships the .jxl + its .xmp sidecar). Each media kind has its own
+formats (FORMATS); in a mixed selection a file the format is not for goes out as stored.
 
 jpg/png: pixels via the core converter, then the resolved XMP packet (the metadata
 service's `xmp_packet`: the sidecar's, else the embedded one) is embedded into the
@@ -11,9 +12,12 @@ exported copy with pyexiv2 (our private mm:* blobs are stripped; whatever else e
 take is simply dropped). The pixels come out upright and cropped: a still with a
 crs: crop, or a JXL turned by its sidecar's Orientation, is decoded by the core
 (which applies the orientation) and cut to the crop, so the embedded packet
-drops tiff:Orientation and the crs: crop that the pixels already carry out. original: non-JXL files are copied as-is; a JXL that
-carries JPEG-reconstruction data is turned back into the original JPEG by
-djxl, anything else becomes a lossless PNG.
+drops tiff:Orientation and the crs: crop that the pixels already carry out.
+original: what the file was before the app changed it, when that is kept (the encoding
+module's `originals`: the camera raw, before a re-encode...). Else a JXL that carries
+JPEG-reconstruction data is turned back into the original JPEG by djxl, any other JXL
+becomes a lossless PNG, and other files are copied as they are. stored: the library file's
+own bytes. Video, audio and book formats go through the encoding module's converters.
 """
 
 import io
@@ -35,15 +39,19 @@ PILImage, _HAVE_PIL = optional_import("PIL.Image")
 MANIFEST = {
     "id":          "export",
     "name":        "Export / Save As",
-    "version":     "1.0.2",
-    "description": "Export images (and albums) as jpg / png / original / jxl+xmp.",
+    "version":     "1.1.0",
+    "description": "Export files (and albums) in the formats their type has: jpg / png / jxl+xmp, mp4 / webm, "
+                   "mp3 / flac, epub / pdf, or the original.",
     "core":        False,
     "requires":    ["metadata"],
     "after":       ["albums"],      # exporting an album needs it; files export without
     "pip":         [],
 }
 
-FORMATS = ("jpg", "png", "original", "jxl")
+## @brief Export format -> the media kinds it is for (None: any file).
+FORMATS = {"jpg": ("image",), "png": ("image",), "original": None, "stored": None, "jxl": ("image",),
+           "mp4": ("video",), "webm": ("video",), "mp3": ("audio",), "flac": ("audio",),
+           "epub": ("book",), "pdf": ("book",)}
 ## @brief The permission exporting needs at read (a download makes nothing in the library).
 FEATURE = "export"
 
@@ -99,6 +107,14 @@ def _export_one(host, fp, fmt, tmp):
     base = os.path.splitext(os.path.basename(fp))[0]
     ext = os.path.splitext(fp)[1].lower()
     is_jxl = ext == ".jxl"
+    rel, kinds = host.core.rel(fp), FORMATS[fmt]
+    kind = host.media.input_kind(fp) or host.media.kind(fp)
+    if fmt == "stored" or (kinds and kind not in kinds) or (kind != "image" and ext == "." + fmt):
+        return [(os.path.basename(fp), fp)]
+    enc = host.get_service("encoding")
+    if kind == "video" and ext in host.media.STREAM_EXTS:       # stored as separate streams
+        fp = enc.video_original_path(rel, fp) or fp
+        ext = os.path.splitext(fp)[1].lower()
     if fmt == "jxl":
         side = os.path.splitext(fp)[0] + ".xmp"
         out = [(os.path.basename(fp), fp)]
@@ -106,8 +122,11 @@ def _export_one(host, fp, fmt, tmp):
             out.append((os.path.basename(side), side))
         return out
     if fmt == "original":
+        kept = enc.originals(rel)
+        if kept:
+            return [(kept[0]["name"], kept[0]["path"])]
         if not is_jxl:
-            return [(os.path.basename(fp), fp)]
+            return [(base + ext, fp)]
         with open(fp, "rb") as f:
             head = f.read(1 << 20)
         if b"jbrd" in head and shutil.which("djxl"):
@@ -117,9 +136,13 @@ def _export_one(host, fp, fmt, tmp):
                 return [(base + ".jpg", out)]
         fmt = "png"
     out = os.path.join(tmp, base + "." + fmt)
+    if kind != "image":
+        err = enc.convert_book(fp, out) if kind == "book" else enc.convert_av(fp, out)
+        if err:
+            raise RuntimeError(f"{os.path.basename(fp)}: {err}")
+        return [(base + "." + fmt, out)]
     if not _export_adjusted(host, fp, out, fmt):
-        enc = host.get_service("encoding")
-        err = enc.convert_image(fp, out) if enc is not None else "the encoding module is not loaded"
+        err = enc.convert_image(fp, out)
         if err:
             raise RuntimeError(f"{os.path.basename(fp)}: {err}")
     _embed_xmp(host, fp, out)
@@ -141,7 +164,7 @@ def register(host):
         if fmt == "jpeg":
             fmt = "jpg"
         if fmt not in FORMATS:
-            return jsonify({"success": False, "error": f"format must be one of {FORMATS}"}), 400
+            return jsonify({"success": False, "error": f"format must be one of {', '.join(FORMATS)}"}), 400
         album = album or ""
         files = list(files or [])
         if album:
@@ -186,8 +209,11 @@ def register(host):
     def _button(body):
         return _export(body.get("option"), body.get("album"),
                        body.get("filenames") or ([body["filename"]] if body.get("filename") else []))
-    opts = [{"value": "jpg", "label": "jpg"}, {"value": "png", "label": "png"},
-            {"value": "original", "label": "original"}, {"value": "jxl", "label": "jxl+xmp"}]
+    # The open file is offered its own kind's formats (options' kinds); books convert with calibre.
+    labels = {"jxl": "jxl+xmp", "stored": "as stored"}
+    have_calibre = shutil.which("ebook-convert") is not None
+    opts = [{"value": f, "label": labels.get(f, f), **({"kinds": list(k)} if k else {})}
+            for f, k in FORMATS.items() if have_calibre or k != ("book",)]
     targets = [("editor_actions", "file"), ("gallery_bulk", "selection")]
     if host.get_service("albums") is not None:
         targets.append(("album_tools", "album"))

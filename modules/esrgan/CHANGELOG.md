@@ -12,3 +12,7 @@
 ## 1.2.0
 
 - Upscale is an action (group Image tools, starred by default) that opens the Upscale dialog for the file or the selection (desktop: the declared dialog); the Upscale / Upscale selected buttons are gone.
+
+## 1.2.1
+
+- A replaced original is kept through the encoding module, so it shows under the file's Original button.

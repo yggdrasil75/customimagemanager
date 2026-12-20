@@ -808,5 +808,20 @@
       "open_first": "Open a video first.",
       "button_tip": "Audio and subtitle tracks of this video (separate streams)"
     }
+  },
+  "originals": {
+    "title": "Kept originals",
+    "button": "Original",
+    "button_tip": "View or download what this file was before the app changed it",
+    "view": "View",
+    "download": "Download",
+    "none": "No earlier original is kept: the stored file is the original.",
+    "true_original": "The first one kept",
+    "no_view": "This original can't be shown here; download it instead.",
+    "source": {
+      "raw": "Camera raw",
+      "reencoded": "Before re-encoding",
+      "upscaled": "Before upscaling"
+    }
   }
 }

@@ -130,8 +130,8 @@
 
   /** @brief Leaflet when it is on the page, loading the map module's copy if that module is on. */
   function leaflet() {
+    if (!window.CIMMap || !CIMMap.addTiles) return Promise.resolve(null);   // map module off
     if (window.L && window.L.map) return Promise.resolve(window.L);
-    if (typeof window.mapFitAll !== 'function') return Promise.resolve(null);   // map module off
     const add = (tag, attrs) => new Promise((res, rej) => {
       const sel = tag === 'link' ? `link[href="${attrs.href}"]` : `script[src="${attrs.src}"]`;
       if (document.querySelector(sel)) return res();
@@ -207,11 +207,10 @@
     if (!L || !modal || modal.classList.contains('hidden')) return;
     const box = body.querySelector('.me-map');
     box.classList.remove('hidden');
-    const tiles = (info && info.tiles && info.tiles.url) ? info.tiles
-      : { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', attribution: '&copy; OpenStreetMap contributors', max_zoom: 19 };
     const start = (info && info.lat != null) ? [info.lat, info.lon] : [20, 0];
     pick.map = L.map(box, { zoomControl: true }).setView(start, info && info.lat != null ? 13 : 2);
-    L.tileLayer(tiles.url, { maxZoom: tiles.max_zoom || 19, attribution: tiles.attribution || '' }).addTo(pick.map);
+    await CIMMap.addTiles(pick.map);       // the map module's tiles: its cache, its offline map
+    if (!pick.map) return;                 // closed meanwhile
     if (info && info.lat != null) setPoint(info.lat, info.lon, false);
     pick.map.on('click', e => setPoint(e.latlng.lat, e.latlng.lng, false));
     setTimeout(() => pick.map && pick.map.invalidateSize(), 50);

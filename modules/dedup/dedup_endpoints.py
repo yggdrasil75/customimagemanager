@@ -1150,6 +1150,9 @@ def dedup_groups_page():
                             "pixels": w * h,
                             "path_len": len(path),
                             "descriptiveness": len(desc) + tag_count})
+        kept = _HOST.get_service("encoding").originals
+        for d in detail:                          # an earlier original than the stored file is kept
+            d["original"] = bool(kept(d["filename"]))
         detail.sort(key=_dedup_sort_key(sort))
         groups.append({"db_id": row["id"], "kind": row["kind"], "items": detail})
 

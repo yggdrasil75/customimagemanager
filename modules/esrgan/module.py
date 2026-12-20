@@ -47,7 +47,7 @@ if HAVE_TORCH:
 MANIFEST = {
     "id":          "upscale",
     "name":        "Upscale (ESRGAN)",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "AI upscaling with ESRGAN / Real-ESRGAN models, from the viewer and the bulk "
                    "bar.",
     "core":        False,

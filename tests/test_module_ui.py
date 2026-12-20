@@ -53,7 +53,7 @@ def test_button_reuses_the_module_route(client, ungated):
 
 def test_export_button_downloads_a_file(client, upload):
     b = _button(client, "export", "export_file")
-    assert [o["value"] for o in b["options"]] == ["jpg", "png", "original", "jxl"]
+    assert [o["value"] for o in b["options"]] [:5] == ["jpg", "png", "original", "stored", "jxl"]
     fn = upload("ui_export.png", seed=61)
     r = client.post(b["url"], json={"filename": fn, "option": "png"})
     assert r.status_code == 200 and "json" not in r.headers["Content-Type"]

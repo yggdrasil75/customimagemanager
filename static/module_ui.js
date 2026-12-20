@@ -140,12 +140,15 @@
                      : b.opens ? `cimUiOpen('${id}')` : `cimUiRun('${id}', this)`),
         feature: b.feature || undefined, variant: b.variant || "secondary", title: b.title || undefined,
         // when=: shown only while that field of the open file's metadata is set (syncWhen)
-        attrs: b.when ? { "data-ui-when": b.when } : undefined, hidden: !!b.when };
+        // kinds=: shown only for an open file of those media kinds
+        attrs: b.when || b.kinds ? { ...(b.when && { "data-ui-when": b.when }),
+                                     ...(b.kinds && { "data-ui-kinds": b.kinds.join(" ") }) } : undefined,
+        hidden: !!b.when };
       // views: only in those gallery views (gallery.js shows / hides [data-gviews])
       const gv = b.views && b.views.length ? ` data-gviews="${esc(b.views.join(" "))}"` : "";
       if (b.options && b.options.length) {
         // [select][button] as one control; the select is read when the button runs
-        const sel = `<select data-ui-option class="text-xs bg-gray-700 border border-gray-600 rounded px-1 py-1 text-white">`
+        const sel = `<select data-ui-option${b.needs === "file" && b.options.some(o => o.kinds) ? ` data-ui-option-of="${esc(id)}"` : ""} class="text-xs bg-gray-700 border border-gray-600 rounded px-1 py-1 text-white">`
           + b.options.map(o => `<option value="${esc(o.value)}">${esc(o.label || o.value)}</option>`).join("") + `</select>`;
         const html = `<span class="contents"${gv}${b.feature ? ` data-feature="${esc(b.feature)}"` : ""}>${sel}${cimButton({ size: "sm", ...spec })}</span>`;
         registerControlButton(b.area, html);
@@ -161,11 +164,22 @@
       registerFileMetaHook(meta => syncWhen(meta));
     }
   }
-  /** @brief Show the when= buttons whose field the open file's metadata has set. */
+  /** @brief Show the buttons that fit the open file: when= ones whose field its metadata has
+   *  set, kinds= ones made for its media kind; a select offers the options for that kind. */
   function syncWhen(meta) {
-    document.querySelectorAll("[data-ui-when]").forEach(el => {
-      const v = meta ? meta[el.getAttribute("data-ui-when")] : null;
-      el.style.display = v ? "" : "none";
+    const kind = meta && meta.media_kind;
+    const fits = kinds => !kind || !kinds || kinds.includes(kind);
+    document.querySelectorAll("[data-ui-when], [data-ui-kinds]").forEach(el => {
+      const field = el.getAttribute("data-ui-when"), kinds = el.getAttribute("data-ui-kinds");
+      const on = (!field || !!(meta && meta[field])) && fits(kinds && kinds.split(" "));
+      el.style.display = on ? "" : "none";
+    });
+    document.querySelectorAll("select[data-ui-option-of]").forEach(sel => {
+      const b = window._cimUiButtons[sel.dataset.uiOptionOf];
+      if (!b) return;
+      const was = sel.value, opts = b.options.filter(o => fits(o.kinds));
+      sel.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label || o.value)}</option>`).join("");
+      if (opts.some(o => o.value === was)) sel.value = was;
     });
   }
 

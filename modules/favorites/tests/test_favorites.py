@@ -4,6 +4,10 @@ flag on list rows, the tag mirror, row cleanup on delete, and the admin copy in
 the file (written on set, rebuilt by a sync pull, written by a sync push; a
 non-admin's favorite stays DB-only). `as_` swaps g.user for a real account."""
 import contextlib
+import os
+import shutil
+import wave
+import zipfile
 
 import pytest
 from flask import g
@@ -291,3 +295,70 @@ def test_declared_heart_strip_bulk_and_view(client, upload):
     view = next(v for v in ui["gallery_views"] if v["id"] == "favorites")
     assert fn in [f["filename"] for f in client.get(view["url"]).get_json()["files"]]
     assert any(t["field"] == "favorite" for t in ui["tile_badges"])
+
+
+def test_a_book_can_be_favorited_and_shows_in_the_view(client, host):
+    """! A book has no files row: the click said "Favorited 0 files"."""
+    if host.get_service("books") is None:
+        pytest.skip("books module not loaded")
+    rel = "books/fav_book.epub"
+    fp = host.safe_path(host.media_dir, rel)
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with zipfile.ZipFile(fp, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns='
+                   '"urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="c.opf" '
+                   'media-type="application/oebps-package+xml"/></rootfiles></container>')
+        z.writestr("p.xhtml", "<html><body><p>" + "Once upon a time. " * 40 + "</p></body></html>")
+        z.writestr("c.opf", '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+                   '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Fav Test</dc:title></metadata>'
+                   '<manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                   '<spine><itemref idref="p"/></spine></package>')
+    host.get_service("books")["index_one"](rel)
+    try:
+        assert host.core.get_file_row(rel) is None
+        j = _set(client, [rel])
+        assert j["count"] == 1 and _data(host, rel) == [""]
+        mine = lambda **q: {f["filename"]: f for f in client.get("/api/favorites/list", query_string=q).get_json()["files"]}
+        assert mine()[rel]["kind"] == "book" and mine()[rel]["added"]          # as the shelf draws it
+        assert rel in mine(folder="books") and rel not in mine(folder=FOLDER) and rel not in mine(q="zebra")
+        check = next(t["check"] for t in host.db_tables if t["module_id"] == "favorites")
+        check(host.db())                                                        # a restart
+        assert len(_rows(host, rel)) == 1
+        host.db().execute("DELETE FROM favorites WHERE rel_path=?", (rel,))
+        host.db().commit()
+        host.emit("library.sync", direction="pull", rel_paths=None)
+        assert len(_rows(host, rel)) == 1                                       # back from the file
+        os.remove(fp)
+        check(host.db())
+        assert _rows(host, rel) == []
+    finally:
+        host.core.delete_file(rel, permanent=True)
+        for p in (fp, os.path.splitext(fp)[0] + ".xmp"):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def test_only_library_files_can_be_favorited(client, host):
+    for rel in ("library.db", ".cim/last_launch", "books"):
+        assert _set(client, [rel])["count"] == 0
+
+
+def test_a_song_can_be_favorited(client, host):
+    if host.get_service("music") is None:
+        pytest.skip("music module not loaded")
+    rel = "music/Band/Album/01 - Tone.wav"
+    fp = host.safe_path(host.media_dir, rel)
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with wave.open(fp, "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(b"\0\1" * 8000)
+    host.core.index_file(rel, force=True)
+    try:
+        assert _set(client, [rel])["count"] == 1
+        files = {f["filename"]: f for f in client.get("/api/favorites/list").get_json()["files"]}
+        assert files[rel]["kind"] == "audio"
+    finally:
+        _set(client, [rel], favorite=False)
+        host.core.delete_file(rel, permanent=True)
+        shutil.rmtree(host.safe_path(host.media_dir, "music/Band"), ignore_errors=True)

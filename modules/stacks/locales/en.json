@@ -68,7 +68,9 @@
       "split": "Split to stack",
       "split_title": "Store every frame of this animation as a still and stack them"
     },
-    "open": "Open"
+    "open": "Open",
+    "original": "ORIG",
+    "original_title": "View or download the kept original"
   },
   "msg": {
     "no_such_stack": "no such stack",

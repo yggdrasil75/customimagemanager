@@ -1,7 +1,7 @@
 {
   "module": {
     "name": "Export / Save As",
-    "description": "Export images (and albums) as jpg / png / original / jxl+xmp."
+    "description": "Export files (and albums) in the formats their type has: jpg / png / jxl+xmp, mp4 / webm, mp3 / flac, epub / pdf, or the original."
   },
   "msg": {
     "nothing": "nothing to export"
@@ -14,7 +14,14 @@
         "jpg": "jpg",
         "png": "png",
         "original": "original",
-        "jxl": "jxl+xmp"
+        "jxl": "jxl+xmp",
+        "stored": "as stored",
+        "mp4": "mp4",
+        "webm": "webm",
+        "mp3": "mp3",
+        "flac": "flac",
+        "epub": "epub",
+        "pdf": "pdf"
       }
     },
     "export_selection": {
@@ -24,7 +31,14 @@
         "jpg": "jpg",
         "png": "png",
         "original": "original",
-        "jxl": "jxl+xmp"
+        "jxl": "jxl+xmp",
+        "stored": "as stored",
+        "mp4": "mp4",
+        "webm": "webm",
+        "mp3": "mp3",
+        "flac": "flac",
+        "epub": "epub",
+        "pdf": "pdf"
       }
     },
     "export_album": {
@@ -34,7 +48,14 @@
         "jpg": "jpg",
         "png": "png",
         "original": "original",
-        "jxl": "jxl+xmp"
+        "jxl": "jxl+xmp",
+        "stored": "as stored",
+        "mp4": "mp4",
+        "webm": "webm",
+        "mp3": "mp3",
+        "flac": "flac",
+        "epub": "epub",
+        "pdf": "pdf"
       }
     }
   }

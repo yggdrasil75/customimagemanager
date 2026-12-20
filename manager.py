@@ -1263,6 +1263,15 @@ def _raw_uid_for_image(rel_path):
         pass
     return None
 
+def _stored_raw(rel_path):
+    """! @brief The kept camera raw a library image was developed from:
+    {"path" (absolute), "name", "added"}, or None."""
+    row = _raw_by_uid(_raw_uid_for_image(rel_path))
+    fp = get_safe_path(MEDIA_DIR, row["path"]) if row else None
+    if not fp or not os.path.isfile(fp) or not row["path"].startswith(_RAW_STORE_DIRNAME + "/"):
+        return None
+    return {"path": fp, "name": row["orig_name"] or os.path.basename(fp), "added": row["added"]}
+
 def _raw_name_for_image(rel_path):
     """! @brief The name of the raw a library image was developed from (the DB link,
     else its EXIF OriginalRawFileName), or None for an image that is not a developed raw.
@@ -1761,6 +1770,28 @@ def _provider_results_stale(**_kw):
     _PROV_CACHE.clear()
 
 
+def _provider_entries(text="", folder="", filters=None) -> list:
+    """! @brief Every search provider's gallery entries (books, songs...) the requester may
+    see, library sections they keep out of the gallery included."""
+    out = []
+    if 'module_host' not in globals():
+        return out
+    feats = getattr(module_host, "search_provider_features", {})
+    for prov in getattr(module_host, "search_providers", []):
+        need = feats.get(id(prov))
+        if need and not _may_read(need):
+            continue
+        try:
+            got = prov(text, folder, filters) or []
+        except Exception as e:
+            access_logger.error(f"search provider failed: {e}")
+            continue
+        # a provider's results obey the access policies like the files do, whether
+        # or not the provider filtered them itself
+        out += [e for e in got if _entry_visible(e)]
+    return out
+
+
 def _provider_results(search, text, folder, filters, spec, fresh=True) -> list:
     """! @brief [(sort key, entry)] of every search provider's results for this query, in
     the query's order.
@@ -1778,23 +1809,9 @@ def _provider_results(search, text, folder, filters, spec, fresh=True) -> list:
         _PROV_CACHE.move_to_end(key)
         return hit[2]
     gen = _prov_gen[0]
-    extra = []
-    if 'module_host' in globals():
-        feats = getattr(module_host, "search_provider_features", {})
-        for prov in getattr(module_host, "search_providers", []):
-            need = feats.get(id(prov))
-            if need and not _may_read(need):
-                continue
-            try:
-                got = prov(text, folder, filters) or []
-            except Exception as e:
-                access_logger.error(f"search provider failed: {e}")
-                continue
-            # a provider's results obey the access policies like the files do, whether
-            # or not the provider filtered them itself
-            extra += [e for e in got if _entry_visible(e)
-                      and mt.library_section(e.get("rel_path") or e.get("filename")
-                                             or e.get("folder") or "")[0] not in hidden]
+    extra = [e for e in _provider_entries(text, folder, filters)
+             if mt.library_section(e.get("rel_path") or e.get("filename")
+                                   or e.get("folder") or "")[0] not in hidden]
     keyed = sorted(((_entry_key(spec, e), e) for e in extra),
                    key=functools.cmp_to_key(lambda a, b: _sort_cmp(spec, a[0], b[0])))
     if gen == _prov_gen[0]:              # nothing changed while it ran
@@ -7115,6 +7132,8 @@ def api_metadata():
         _rr = [{"filename": fn}]
         module_host.enrich_file_rows(_db(), _rr)
         meta.update({k: v for k, v in _rr[0].items() if k != "filename"})
+        # what the file is, for controls that work on some kinds only (add_button kinds=)
+        meta["media_kind"] = mt.input_kind(fp) or mt.kind(fp)
         return jsonify({"success":True,"metadata":meta})
     elif d.get("action")=="write":
         u = g.get("user") or {}
@@ -7965,7 +7984,8 @@ _core_api = SimpleNamespace(
     delete_file=_delete_file,
     search_catalog=_search_catalog, move_file=_move_file, copy_file=_copy_file, rebuild_sidecar=_rebuild_sidecar, upload_file=_upload_file,
     get_file_row=_get_file_row, thumb_bytes=thumb_bytes, thumb_reset=_thumb_reset,
-    files_where=_files_where,
+    files_where=_files_where, provider_entries=_provider_entries,
+    stored_raw=_stored_raw,
     user_setting=lambda key, username=None: _user_setting(key, username),
     file_data=file_data, set_file_data=set_file_data,
     storage_limit_reason=lambda max_age=60.0: _storage_limit_reason(max_age),

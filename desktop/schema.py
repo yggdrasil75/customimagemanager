@@ -377,6 +377,16 @@ def buttons_for(module_ui, areas, needs=None, view=None):
     return out
 
 
+def button_fits(b, meta):
+    """! @brief Whether a declared button or select option is for the open file: its `when`
+    field is set in the file's metadata, and its `kinds` hold the file's media kind (one not
+    known yet fits)."""
+    meta = meta or {}
+    kind = meta.get("media_kind")
+    return (not b.get("when") or bool(meta.get(b["when"]))) and \
+        (not b.get("kinds") or not kind or kind in b["kinds"])
+
+
 def gallery_view(module_ui, vid):
     """! @brief The declaration of a module's gallery view (host.add_gallery_view), or None."""
     return next((v for v in (module_ui or {}).get("gallery_views", []) if v["id"] == vid), None)
