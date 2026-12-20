@@ -137,6 +137,7 @@
 - Fixed the i18n for search module.
 - Fix a bug with ORT by pinning a version.
 - "Confirm all" (boxes) did nothing: its script was not loaded on the page.
+- Description edits dont get lost
 
 ### UI Changes
 
@@ -155,6 +156,8 @@
 - Image tools as actions: posterize, color filters, adjust, blur, sharpen and auto contrast presets (Settings > Actions), saved as a new version or a copy. Rotate and the other quick tools stay single buttons.
 - Favorites: the admin stars the actions everyone starts with, and each user can star their own.
 - Settings > Actions is one list of every action with a star beside each. A preset's arrow opens just what its tool takes: a filter and its strength, the levels, or a prompt in a large box.
+- Editor top shows the same common fields for all files.
+- Files with no picture no longer keep previous file on screen.
 
 ### New modules
 
