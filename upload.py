@@ -98,6 +98,10 @@ class Session(object):
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
             handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        if is_loopback_url(self.base_url):
+            # this machine (the link's own port too): an http_proxy from the environment
+            # can't reach it, and a proxy refuses such requests (a 403 of its own)
+            handlers.append(urllib.request.ProxyHandler({}))
         self.opener = opener or urllib.request.build_opener(*handlers)
         self.csrf = ""
         self.auth_enabled = False
@@ -163,9 +167,17 @@ class Session(object):
             return {"enabled": False, "mode": "none", "legacy": True}
         cfg = _json(raw)
         if not cfg:
+            said = _one_line((raw or b"")[:160].decode("utf-8", "replace"))
+            hint = "is --url pointing at the Media Manager?"
+            if "not reachable through the link" in said:
+                hint = ("the server lets this app's key reach only its family-share paths; pair it "
+                        "as a device (My devices) with --pair")
+            elif _proxy_env(self.base_url):
+                hint = "an HTTP proxy is set ({}); add this host to no_proxy".format(
+                    _proxy_env(self.base_url))
             raise AuthError(
-                "unexpected response from {}/api/auth/config (HTTP {}); "
-                "is --url pointing at the Media Manager?".format(self.base_url, status))
+                "unexpected response from {}/api/auth/config (HTTP {}{}); {}".format(
+                    self.base_url, status, ": " + said if said else "", hint))
         self.auth_enabled = bool(cfg.get("enabled"))
         return cfg
 
@@ -2047,6 +2059,26 @@ def direct_link_targets(cfg, urls=()):
     return out
 
 
+def _proxy_env(url=""):
+    """! @brief The proxy variables in the environment that a request to `url` would use, by
+    name (for messages), else ""."""
+    scheme = (urllib.parse.urlsplit(url).scheme or "http").lower()
+    names = ("{}_proxy".format(scheme), "all_proxy")
+    if urllib.request.proxy_bypass_environment(urllib.parse.urlsplit(url).hostname or ""):
+        return ""
+    return ", ".join(sorted(k for k in os.environ if k.lower() in names and os.environ[k]))
+
+
+def _urlopen(url, timeout, context=None):
+    """! @brief urlopen, without the environment's proxy for an address on this machine."""
+    if is_loopback_url(url):
+        handlers = [urllib.request.ProxyHandler({})]
+        if context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        return urllib.request.build_opener(*handlers).open(url, timeout=timeout)
+    return urllib.request.urlopen(url, timeout=timeout, context=context)
+
+
 def is_loopback_url(url):
     """! @brief Does `url` point at this machine (nothing crosses a network)?"""
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -2073,8 +2105,7 @@ def transport_policy(url, verify=True, timeout=5.0):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/transport/pub/policy", timeout=timeout,
-                                    context=ctx) as r:
+        with _urlopen(url.rstrip("/") + "/api/transport/pub/policy", timeout, ctx) as r:
             j = _json(r.read())
     except Exception:
         return None
@@ -2101,7 +2132,7 @@ def answers(url, verify=True, timeout=5.0):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/auth/config", timeout=timeout, context=ctx) as r:
+        with _urlopen(url.rstrip("/") + "/api/auth/config", timeout, ctx) as r:
             return "enabled" in _json(r.read())
     except Exception:
         return False
@@ -2115,8 +2146,7 @@ def refresh_link_config(url, cfg, verify=True, path=LINK_CONFIG):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/api/remote_access/pub/client", timeout=5,
-                                    context=ctx) as r:
+        with _urlopen(url.rstrip("/") + "/api/remote_access/pub/client", 5, ctx) as r:
             j = _json(r.read())
     except Exception:
         return
