@@ -73,7 +73,7 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "family_share",
     "name":        "Peer share",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Share folders, albums and tags with other instances and paired devices. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -2028,6 +2028,10 @@ def register(host):
             d = {**d, "name": d.get("name") or pc_["name"], "url": d.get("url") or pc_["url"],
                  "key_out": pc_["key_out"], "pub_key": pc_["pub_key"], "instance_id": pc_["instance_id"],
                  "my_name": pc_["my_name"]}
+            # a client app's code (the upload tool, the desktop app) is a device wherever it was
+            # pasted: as a family peer its key would reach only the inbound API over the link
+            if pc_.get("app"):
+                d["kind"] = "device"
             # the desktop app's code says so: it needs the whole app over the link
             if pc_.get("app") == "desktop" and "link_access" not in d:
                 d["link_access"] = "full"

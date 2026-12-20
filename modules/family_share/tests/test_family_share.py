@@ -3,6 +3,7 @@
 lands under the incoming folder; outbound goes through the worker; revoke
 removes the copy on the other side."""
 import io, json, os, sqlite3, time
+import json
 import pytest
 from cimtest import png_bytes, read_meta, write_meta
 
@@ -335,6 +336,24 @@ def test_pairing_code_carries_row_name_and_outbound_uses_it(client, app, peer, m
     # and my own code for her tells her she is 'sister' here
     mine = fc.parse_pairing_code(_j(client, "/api/family_share/peers/key", {"id": peer["id"]})["pairing_code"])
     assert mine["my_name"] == "sister"
+
+
+def test_a_client_apps_code_is_a_device_wherever_it_is_pasted(client, app):
+    """! @brief The upload tool's code pasted as a family peer is still saved as a device, so
+    its link reaches the login and upload API (a peer's reaches only the inbound API)."""
+    priv = fc.generate_private_key()
+    body = {"v": 1, "name": "upload", "url": "", "pub": fc.public_key(priv), "key": "up-secret",
+            "id": "up-id", "peer_name": "", "app": "upload"}
+    code = "fs1." + fc.b64e(json.dumps(body).encode())
+    pid = _j(client, "/api/family_share/peers/save", {"pairing_code": code})["id"]
+    try:
+        row = app._db().execute("SELECT kind FROM fs_peers WHERE id=?", (pid,)).fetchone()
+        assert row["kind"] == "device"
+        fs = app.module_host.get_service("family_share")
+        assert fc.public_key(priv) in [d["pub_key"] for d in fs["devices"]()]
+        assert fc.public_key(priv) not in [d["pub_key"] for d in fs["peers"]()]
+    finally:
+        _j(client, "/api/family_share/peers/delete", {"id": pid})
 
 
 def test_inbound_requires_key(client, peer):

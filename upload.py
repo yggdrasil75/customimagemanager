@@ -2459,7 +2459,11 @@ def main():
         write_link_config(cfg, args.link_config)
         print("[*] --link defaults to '{}' from now on ({}).".format(args.set_link, args.link_config))
     if args.pair is not None:
-        sys.exit(link_pair(args.pair, args.name, args.link_config))
+        code = link_pair(args.pair, args.name, args.link_config)
+        if code == 0 and args.source_dir:
+            print("[*] Nothing was uploaded: --pair only pairs. Run the same command without "
+                  "--pair to upload {}.".format(args.source_dir))
+        sys.exit(code)
     if not args.source_dir:
         if args.set_link is not None:
             sys.exit(0)

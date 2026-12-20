@@ -6,3 +6,7 @@
 - Descriptions and sidecars go through the metadata service without fallbacks.
 - Load order: loads after albums, model_share and tagging when enabled (none of them is required).
 - The device pairing client service is offered only to requesters who may read `settings.family_devices`, the permission its routes need.
+
+## 1.1.0
+
+- Improved linking to upload script using --pair
