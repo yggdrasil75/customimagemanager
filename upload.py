@@ -947,21 +947,22 @@ def _display_path(path):
 
 
 def _grouped(items):
-    """! @brief [(reason, path)] -> [(reason, [paths])], largest group first."""
+    """! @brief [(reason, path, message)] -> [(reason, [(path, message)])], largest group first."""
     groups = {}
     order = []
-    for reason, path in items:
+    for reason, path, message in items:
         if reason not in groups:
             groups[reason] = []
             order.append(reason)
-        groups[reason].append(path)
+        groups[reason].append((path, message))
     order.sort(key=lambda k: -len(groups[k]))
     return [(k, groups[k]) for k in order]
 
 
 def _section(title, items, limit):
     """! @brief One summary section, grouped by reason.
-    @param items  [(reason, path)].
+    @param items  [(reason, path, message)]: the reason groups files, a file's own
+                  message is shown when its line stands alone.
     @param limit  example files per reason (None: every file).
     @return (lines, truncated)."""
     if not items:
@@ -972,9 +973,14 @@ def _section(title, items, limit):
         len(groups), "" if len(groups) == 1 else "s")]
     truncated = False
     for reason, paths in groups:
+        if len(paths) <= SUMMARY_EXAMPLES:
+            # a few files: one plain "name: reason" line each
+            for path, message in paths:
+                lines.append("  {}: {}".format(_display_path(path), message))
+            continue
         lines.append("  {}x  {}".format(len(paths), reason))
         shown = paths if limit is None else paths[:limit]
-        for path in shown:
+        for path, _message in shown:
             lines.append("        {}".format(_display_path(path)))
         if len(shown) < len(paths):
             truncated = True
@@ -992,10 +998,10 @@ def _summary_details(by_outcome, verbose_duplicates, not_allowed, deleted, limit
         lines.extend(section[0])
         truncated = truncated or section[1]
 
-    add(_section("Not sent", [(why, path) for path, why in not_allowed], limit))
+    add(_section("Not sent", [(why, path, why) for path, why in not_allowed], limit))
     if deleted is not None:
         add(_section("Source files kept",
-                     [(why, path) for path, why in deleted.get("kept", [])], limit))
+                     [(why, path, why) for path, why in deleted.get("kept", [])], limit))
     if verbose_duplicates and by_outcome[Outcome.DUPLICATE]:
         lines.extend(["", "Duplicate files:"])
         for r in by_outcome[Outcome.DUPLICATE]:
@@ -1005,10 +1011,11 @@ def _summary_details(by_outcome, verbose_duplicates, not_allowed, deleted, limit
             else:
                 lines.append("  {}  (filename conflict)".format(fname))
     add(_section("Permanently rejected",
-                 [("[{}] {}".format(r.error_code, _reason(r.message, r.filepath)), r.filepath)
+                 [("[{}] {}".format(r.error_code, _reason(r.message, r.filepath)), r.filepath,
+                   "[{}] {}".format(r.error_code, _one_line(r.message)))
                   for r in by_outcome[Outcome.SKIPPED]], limit))
     add(_section("Failed after all retries",
-                 [(_reason(r.message, r.filepath), r.filepath)
+                 [(_reason(r.message, r.filepath), r.filepath, _one_line(r.message))
                   for r in by_outcome[Outcome.FAILED]], limit))
     return lines, truncated
 

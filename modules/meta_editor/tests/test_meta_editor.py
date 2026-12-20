@@ -309,6 +309,10 @@ def test_a_broken_mp4_is_refused(tmp_path):
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 @pytest.mark.parametrize("camera", [False, True])
 def test_a_video_takes_a_location(client, host, camera):
+    # a camera's own position in a video is read by the map module (its geo service)
+    geo = host.get_service("geo")
+    if camera and not geo:
+        pytest.skip("the map module is off: nothing reads a video's own position")
     rel, fp = "loc_t/clip.mp4", media_path("loc_t/clip.mp4")
     os.makedirs(os.path.dirname(fp), exist_ok=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:s=64x32:d=1"]
@@ -321,8 +325,9 @@ def test_a_video_takes_a_location(client, host, camera):
         j = _post(client, "/api/meta_editor/location", {"filename": rel, "lat": 48.8584, "lon": 2.2945})
         assert j["success"], j
         assert abs(_info(client, rel)["lat"] - 48.8584) < 1e-4
-        m = client.get("/api/map/file", query_string={"filename": rel}).get_json()
-        assert abs(m["lat"] - 48.8584) < 1e-4 and abs(m["lon"] - 2.2945) < 1e-4
+        if geo:
+            m = client.get("/api/map/file", query_string={"filename": rel}).get_json()
+            assert abs(m["lat"] - 48.8584) < 1e-4 and abs(m["lon"] - 2.2945) < 1e-4
         with open(fp, "rb") as f:
             assert f.read() == was                                   # the sidecar holds it
         j = _post(client, "/api/meta_editor/location", {"filename": rel, "clear": True})
