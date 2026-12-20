@@ -1147,6 +1147,39 @@ def test_window_editor_parts_and_sync_in_settings(window, upload):
     assert fn
 
 
+def test_window_shows_files_without_a_picture(window, upload, app):
+    """A file of any kind shows its own fields in the top, and one with nothing to draw (a track
+    or book without a cover) does not keep the last file's picture on screen; with no file
+    open nothing of the last one stays."""
+    d = window
+    pic = upload("shown.png", seed=78, folder="deskkinds")
+    root = os.path.join(app.MEDIA_DIR, "deskkinds")
+    others = ["deskkinds/" + n for n in ("a.mp3", "b.epub", "c.cbz", "d.pdf")]
+    for rel in others:
+        with open(os.path.join(root, os.path.basename(rel)), "wb") as fh:
+            fh.write(b"no picture in here")
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.gallery.entries)
+    d.client.post("/api/metadata", {"action": "write", "filename": pic, "description": "the picture", "regions": []})
+    try:
+        for rel in others:
+            d.open_file(pic)
+            assert _until(d, lambda: d.meta_for == pic and d.viewer.tex)
+            assert dpg.get_value("meta_desc") == "the picture"
+            d.open_file(rel)
+            assert dpg.get_value("meta_desc") == "", "not the last file's while this one's is read"
+            assert _until(d, lambda: d.meta_for == rel and d.viewer.tex is None), rel
+            assert dpg.is_item_shown("editor_panel")
+        d.open_file(pic)
+        assert _until(d, lambda: d.meta_for == pic and dpg.get_value("meta_desc") == "the picture")
+        d.gallery.entries = []                    # the last file listed is deleted: nothing to open next
+        d.after_delete(pic)
+        assert d.current is None and dpg.get_value("meta_desc") == ""
+    finally:
+        for rel in others:
+            os.remove(os.path.join(root, os.path.basename(rel)))
+
+
 def test_window_actions_bars_run_and_star(window, upload, app):
     """The actions module's client service in the window: the Edit tab's bar (starred
     buttons, then group / action / Run) and the bulk bar's, built from the service's list;

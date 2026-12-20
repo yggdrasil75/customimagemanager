@@ -859,8 +859,10 @@ function _markPlayingRow() {
 
 function _audio() { return _mq('audio_el'); }
 
-/** @brief Start playing `list` at index i and bring the player into the centre. */
-function musicPlay(list, i, source) {
+/** @brief Start playing `list` at index i and bring the player into the centre.
+ *  @param ranOn  the music got here by itself (the last track ended), not by the user:
+ *                what they have in the centre and in the editor stays. */
+function musicPlay(list, i, source, ranOn) {
   if (!list || !list.length) return;
   i = Math.max(0, Math.min(list.length - 1, i || 0));
   musicQueue = list;
@@ -869,18 +871,18 @@ function musicPlay(list, i, source) {
     musicQueue = [list[i]].concat(_shuffled(list.filter((_, k) => k !== i)));
     i = 0;
   }
-  musicShowPlayer();
-  playFromQueue(i);
+  if (!ranOn) musicShowPlayer();
+  playFromQueue(i, ranOn);
 }
 
-function playFromQueue(i) {
+function playFromQueue(i, ranOn) {
   const s = musicQueue[i];
   const a = _audio();
   if (!s || !a) return;
   musicQueueIdx = i;
   _visInit();
   _setSource(s);
-  _showNowPlaying(s);
+  _showNowPlaying(s, ranOn);
   if (musicRadio) {
     _musicPost('/api/music/radio/played', { rel_path: s.rel_path });
     const row = _mq('music_radio_pos');
@@ -918,7 +920,22 @@ function _videosButton() {
   b.title = musicVideos ? _musT('videos_on') : _musT('videos_off');
 }
 
-function _showNowPlaying(s) {
+let _musicNowRel = null;      // the track the player last showed as playing
+let _musicEditTouched = false;   // something was typed in the editor since a track was put in it
+document.addEventListener('input', e => {
+  if (e.target.closest && e.target.closest('#controls_pane')) _musicEditTouched = true;
+}, true);
+/** @brief Must the editor stay as it is when the next track starts by itself? Yes once
+ *  something was typed in it, and while it shows anything but the track that was playing
+ *  (another track, an album, another module's item): an edit belongs to the open item. */
+function _musicEditorHeld() {
+  if (!_musicEditSong) return false;
+  return _musicEditTouched || _musicEditSong.rel_path !== _musicNowRel
+    || (typeof _medView !== 'undefined' && _medView !== 'track')
+    || !!document.querySelector('#editor_panel.editor-subject');
+}
+
+function _showNowPlaying(s, ranOn) {
   const artist = songArtist(s);
   const sub = [artist, s.album].filter(Boolean).join(' - ') || '-';
   const set = (id, t) => { const e = _mq(id); if (e) e.textContent = t; };
@@ -947,7 +964,8 @@ function _showNowPlaying(s) {
   }
   _renderQueue();
   _markPlayingRow();
-  fillMusicEditor(s);
+  if (!(ranOn && _musicEditorHeld())) fillMusicEditor(s);
+  _musicNowRel = s.rel_path;
   _mediaSession(s);
 }
 
@@ -957,6 +975,8 @@ function musicShowPlayer() {
     _musicPrevFile = window.currentFile || null;
   if (typeof setMediaMode === 'function') setMediaMode('music');
   if (!_musicEditSong && musicQueue[musicQueueIdx]) fillMusicEditor(musicQueue[musicQueueIdx]);
+  else _musicOpenEdited();
+  if (typeof _medTop === 'function') _medTop();     // an album or artist picked before
   _visResize();
   _visStart();
 }
@@ -982,10 +1002,10 @@ function musicTogglePlay() {
 function playNext(fromEnd) {
   const a = _audio();
   if (fromEnd === true && musicRepeat === 'one' && a) { a.currentTime = 0; a.play().catch(() => {}); return; }
-  if (musicAutoSimilar) { playNextSimilar(); return; }
-  if (musicQueueIdx + 1 < musicQueue.length) { playFromQueue(musicQueueIdx + 1); return; }
-  if (musicRadio) { radioNextRound(true); return; }
-  if (musicRepeat !== 'off' && musicQueue.length) { playFromQueue(0); return; }
+  if (musicAutoSimilar) { playNextSimilar(fromEnd === true); return; }
+  if (musicQueueIdx + 1 < musicQueue.length) { playFromQueue(musicQueueIdx + 1, fromEnd === true); return; }
+  if (musicRadio) { radioNextRound(true, fromEnd === true); return; }
+  if (musicRepeat !== 'off' && musicQueue.length) { playFromQueue(0, fromEnd === true); return; }
   if (fromEnd !== true) showToastM(_musT('end_of_queue'));
 }
 function playPrev() {
@@ -1339,13 +1359,13 @@ function _visDraw(paused) {
 
 /** @brief Play `list` in its own order whatever the shuffle toggle says (a radio
  *  round or a shuffle-by list is already an order). */
-function _playOrdered(list, i, source) {
+function _playOrdered(list, i, source, ranOn) {
   const keep = musicShuffle; musicShuffle = false;
-  musicPlay(list, i, source);
+  musicPlay(list, i, source, ranOn);
   musicShuffle = keep;
 }
 
-async function radioNextRound(autoplay) {
+async function radioNextRound(autoplay, ranOn) {
   const d = await _musicPost('/api/music/radio/next', musicRadioSeason ? { season: musicRadioSeason } : {});
   if (!d.success) { showToastM(d.error || _musT('radio.failed')); musicRadio = false; _radioButton(); return; }
   musicRadio = true; musicAutoSimilar = false; musicRadioInfo = d.info; _autoSimilarButton();
@@ -1357,12 +1377,12 @@ async function radioNextRound(autoplay) {
     (inf.seasonal_skipped ? ' | ' + _musT('radio.seasonal_out', { n: inf.seasonal_skipped }) : '') +
     (inf.rating_skipped ? ' | ' + _musT('radio.sat_out', { n: inf.rating_skipped }) : '') +
     (inf.versions_skipped ? ' | ' + _musT('radio.versions_held', { n: inf.versions_skipped }) : '');
-  _showSpecial(d.songs, label);
+  if (!ranOn || musicActive()) _showSpecial(d.songs, label);   // not over another tab by itself
   _radioButton();
   showToastM(_musT('radio.toast', { round: inf.round, tracks: inf.tracks, hours: inf.hours }) +
     (inf.playlist ? ' | ' + _musT('radio.saved_as', { name: inf.playlist.name }) : ''));
   if (inf.playlist && musicCurrentView === 'playlists' && !_musicPlaylist) loadPlaylists(true);
-  if (autoplay !== false) _playOrdered(d.songs, 0, _musT('radio.round', { round: inf.round }));
+  if (autoplay !== false) _playOrdered(d.songs, 0, _musT('radio.round', { round: inf.round }), ranOn);
 }
 /** @brief Fill the radio picker: the normal radio, then each season (its song count,
  *  "in season" when today is in its range). */
@@ -1424,7 +1444,7 @@ async function fetchSimilar(rel, topK) {
   return d.songs;
 }
 
-async function playNextSimilar() {
+async function playNextSimilar(ranOn) {
   const s = musicQueue[musicQueueIdx];
   if (!s) return;
   _musicPlayed.add(songKey(s));
@@ -1434,7 +1454,7 @@ async function playNextSimilar() {
   const next = songs.find(x => !_musicPlayed.has(songKey(x))) || songs[0];
   if (!next) return;
   musicQueue = musicQueue.slice(0, musicQueueIdx + 1).concat([next]);
-  playFromQueue(musicQueueIdx + 1);
+  playFromQueue(musicQueueIdx + 1, ranOn);
 }
 
 /** @brief Show the tracks nearest to `rel` as the list. */
@@ -1487,9 +1507,21 @@ function musicEditField(k) {
   return inp ? inp.value.trim() : '';
 }
 
+/** @brief The Track tab's song is the open file while the player has the centre, so the
+ *  editor's top (description, tags, albums, quality) shows it. Behind another viewer the
+ *  music plays on without touching the file open there. */
+function _musicOpenEdited() {
+  if (!_musicEditSong || typeof mediaMode === 'undefined' || mediaMode !== 'music') return;
+  if (window.currentFile === _musicEditSong.rel_path) return;
+  window.currentFile = _musicEditSong.rel_path;
+  if (typeof refreshSelectionUI === 'function') refreshSelectionUI();
+}
+
 let _genresLoaded = false;
 function fillMusicEditor(s) {
   _musicEditSong = s || null;
+  _musicEditTouched = false;
+  _musicOpenEdited();
   _mq('music_detail_empty')?.classList.toggle('hidden', !!s);
   _mq('music_detail_body')?.classList.toggle('hidden', !s);
   _mq('music_detail_actions')?.classList.toggle('hidden', !s);

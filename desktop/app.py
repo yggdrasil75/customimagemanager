@@ -1618,6 +1618,7 @@ class Desktop:
             self.viewing = True
             self.layout_columns()
         self.meta, self.meta_for, self.regions, self.region_idx = {}, None, [], -1
+        dpg.set_value("meta_desc", "")     # not the last file's while this one's is read (or cannot be)
         self.gallery.dirty = True
         self.sync_when()                   # until the file's metadata is in
         self.gallery.scroll_to(key)
@@ -1661,8 +1662,9 @@ class Desktop:
         """! @brief The open file was deleted: open its neighbour, list again."""
         keys = self.gallery.keys()
         nxt = layout.step(keys, key, "right") or layout.step(keys, key, "left")
-        self.current = None
+        self.current, self.meta, self.meta_for, self.regions = None, {}, None, []
         self.viewer.clear()
+        self.controls.load({})             # nothing of the deleted file stays in the editor
         self.gallery.load()
         if nxt and nxt != key:
             self.open_file(nxt)

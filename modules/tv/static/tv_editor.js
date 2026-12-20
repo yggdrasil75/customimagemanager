@@ -154,6 +154,26 @@ const tvEditor = (function () {
         ${esc(T('rename_file', { name: d.plex_rel ? d.plex_rel.split('/').pop() : '' }))}</label>`;
   }
 
+  // -- the editor's top ----
+  /** @brief Show the open show in the editor's top (gallery.js showEditorSubject): its title
+   *  and plot, kept in the tvshow.nfo. A season keeps its show there. */
+  function showTop() {
+    if (!cur || cur.kind !== 'show' || typeof showEditorSubject !== 'function') return;
+    const d = cur.data, f = d.fields || {};
+    showEditorSubject({
+      owner: 'tv', pane: 'tv', gate: 'tab.tv', kind: T('kind_show'),
+      title: (f.title || '') + (f.year ? ` (${f.year})` : ''),
+      fields: [{ key: 'plot', label: T('f_plot'), value: f.plot, rows: 4, save: async text => {
+        const r = await postJSON('/api/tv/edit/show/save', { show: d.show, patch: true, fields: { plot: text } });
+        if (!r || !r.success) return false;
+        f.plot = text;
+        const el = cur && cur.data === d && document.querySelector('#tv_edit_form [data-tvk="plot"]');
+        if (el) el.value = text;
+        return true;
+      } }],
+    });
+  }
+
   // -- load / save --------------------------------------------------------------------
   /** @brief Show the editor of a show ({rel_path}), a season ({show, season}) or an episode ({rel_path}). */
   async function load(kind, ctx) {
@@ -186,6 +206,7 @@ const tvEditor = (function () {
     if (window.applyFeatureVisibility) applyFeatureVisibility($('tv_editor'));   // read-only at read
     if (kind === 'show') $('tv_ident_q').value = (d.fields && d.fields.title) || '';
     if (typeof setControlsTab === 'function') setControlsTab('tv');
+    showTop();
   }
 
   async function save() {
@@ -281,7 +302,7 @@ const tvEditor = (function () {
     }));
   }
 
-  return { load, save, search, again };
+  return { load, save, search, again, showTop };
 })();
 
 window.tvEditor = tvEditor;

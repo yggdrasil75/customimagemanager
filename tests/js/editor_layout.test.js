@@ -118,3 +118,20 @@ test("a media mode's own item (set without selectFile) loads into the top; a mod
   assert.deepEqual(b.val("currentRegions"), [], "the track's own boxes, not the photo's");
   b.run(`setMediaMode("image")`);
 });
+
+test("a mode may set its file before it takes the centre; one that keeps the viewer's file keeps the top", async () => {
+  const idle = () => $("editor_panel").classList.contains("editor-idle");
+  b.run(`selectFile("photo.jxl")`);
+  await b.tick(80);
+  b.run(`registerMediaMode({id: "kmode", centreId: "nope", keepsFile: true}); setMediaMode("kmode")`);
+  await b.tick(30);
+  assert.ok(!idle() && $("meta_desc").value === "desc of photo.jxl");
+  b.run(`setMediaMode("image"); $d = document.getElementById("meta_desc"); $d.value = "typed"; triggerAutosave();
+         window.currentFile = "x/own.bin"; refreshSelectionUI(); setMediaMode("zmode")`);
+  await b.tick(60);
+  assert.ok(!idle());
+  assert.equal($("meta_desc").value, "desc of x/own.bin");
+  const w = b.api.find("/api/metadata", "POST").filter(c => c.body.action === "write");
+  assert.deepEqual([w.at(-1).body.filename, w.at(-1).body.description], ["photo.jxl", "typed"], "the waiting edit went to its own file");
+  b.run(`setMediaMode("image")`);
+});

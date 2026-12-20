@@ -307,7 +307,7 @@
     if (S.built) return;
     S.built = true;
     if (typeof registerMediaMode === "function")
-      registerMediaMode({ id: MODE, centreId: "pano_viewer", controlsTab: "main", tabs: ["main", "exif", "iptc", "xmp"] });
+      registerMediaMode({ id: MODE, centreId: "pano_viewer", keepsFile: true, controlsTab: "main", tabs: ["main", "exif", "iptc", "xmp"] });
     if (typeof registerControlButton === "function")
       registerControlButton("viewer_toggles", { label: "360", id: "pano_btn", variant: "tertiary", feature: FEATURE,
         onclick: "CIMPanorama.open()", cls: "pano-btn", title: T("btn_title") });

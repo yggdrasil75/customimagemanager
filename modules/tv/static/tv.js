@@ -260,7 +260,7 @@ window.tvToggleDir = tvToggleDir;
     if (!window.registerLeftTab) return;
     registerLeftTab({
       id: 'tv',
-      onShow: () => { tvRefreshStatus(); tvReload(); },
+      onShow: () => { tvRefreshStatus(); tvReload(); if (window.tvEditor) tvEditor.showTop(); },
     });
   }
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', init);

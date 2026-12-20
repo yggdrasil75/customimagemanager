@@ -365,6 +365,13 @@ canvas {
 #editor_panel.editor-idle > .editor-idle-note { display: block }
 #editor_panel.editor-idle > :not(.editor-idle-note) { display: none !important }
 
+/* Something that is no file is open (showEditorSubject): its fields alone, whatever
+   file state lies under them, so no file action shows over it. */
+#editor_panel:not(.editor-subject) > #editor_subject { display: none }
+#editor_panel.editor-subject { opacity: 1; pointer-events: auto }
+#editor_panel.editor-subject > :not(#editor_subject) { display: none !important }
+#editor_panel.editor-subject > #editor_subject { display: flex !important }
+
 /* Stacked under a wide picture the pane is short and wide: the top and the tabs
    side by side, the status footer across both. */
 #editor_region.horizontal #controls_pane {

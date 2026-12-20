@@ -991,6 +991,14 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   a module that takes over the centre
   (a reader, a person's mesh) pairs `host.register_centre_pane` with
   `registerMediaMode({id, centreId, controlsTab})` and calls `setMediaMode(id)`.
+  `keepsFile: true` for a mode that shows the image viewer's own file (360).
+- **The editor's top**: it follows `window.currentFile`; a mode that opens a file of its
+  own sets it and calls `refreshSelectionUI()`. For something that is no file (a TV show,
+  an album, an artist, a person) call `showEditorSubject({owner, kind, title, fields, gate, pane})`
+  (gallery.js), `fields` being `[{key, label, value, rows, save(text)}]`: the top shows
+  that instead, with no file action over it, until a file opens, the centre changes mode
+  or `clearEditorSubject(owner)`. The core knows neither the thing nor its fields: the
+  labels, the data and the saving are the module's; `save` returns whether it was kept. Web only: the desktop app has no browser for these yet.
 - **Gallery views**: `registerGalleryView({id, label, title, feature, mount(host, ctx),
   refresh(ctx), unmount()})` adds a button to the gallery's view switcher next
   to the search box (Grid is built in). While a view is active the grid's

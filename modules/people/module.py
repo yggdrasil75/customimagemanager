@@ -43,7 +43,7 @@ from . import personlib
 MANIFEST = {
     "id":          "people",
     "name":        "People (faces tab, person records, meshes)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Scans the library for faces/bodies, clusters them into people, "
                    "and provides the People tab, person editor and 3D views.",
     "core":        False,

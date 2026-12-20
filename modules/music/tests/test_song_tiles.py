@@ -215,3 +215,15 @@ def test_turning_covers_on_gives_existing_songs_a_waveform(app, client, host, so
         assert _art_row(app, rel)["ours"] == 1 and _art_row(app, rel)["art"]
         assert _ml().generated_cover(os.path.join(app.MEDIA_DIR, rel))
         _art(client, rel)
+
+
+def test_editing_audio_outside_the_music_folders_does_not_make_it_a_track(app, client, songs):
+    """! A description saved on it (the editor's top) must not list it twice in the gallery."""
+    rel = songs("loose_songs/edited.mp3")
+    r = client.post("/api/metadata", json={"action": "write", "filename": rel, "description": "mine", "regions": []})
+    assert r.get_json()["success"]
+    assert app.module_host.db().execute("SELECT 1 FROM music WHERE rel_path=?", (rel,)).fetchone() is None
+    files = client.get("/api/list?folder=loose_songs").get_json()["files"]
+    assert [f.get("filename") for f in files] == [rel]
+    d = client.post("/api/metadata", json={"action": "read", "filename": rel}).get_json()
+    assert d["metadata"]["description"] == "mine"

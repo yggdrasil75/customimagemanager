@@ -53,7 +53,7 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.2",
+    "version":     "2.1.3",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
@@ -1477,10 +1477,11 @@ def register(host):
                 row["mtime"], row["size"] = os.path.getmtime(ap), os.path.getsize(ap)
             except OSError:
                 pass
-        if not row or (not audited and not db().execute(
-                "SELECT 1 FROM music WHERE rel_path=?", (rp,)).fetchone()):
-            return
-        host.update_file(rp, table="music", set=row, dont_write=True)
+        # audio outside the music sections is not a track: an edit must not make it one
+        # (the gallery would list it twice, as a file and as a track)
+        if row and (db().execute("SELECT 1 FROM music WHERE rel_path=?", (rp,)).fetchone()
+                    or (audited and _in_section(rp))):
+            host.update_file(rp, table="music", set=row, dont_write=True)
         if audited:
             host.core.audit("music_meta", f"file={rp!r} fields={audited}")
     amd.on_written(_mirror_written)

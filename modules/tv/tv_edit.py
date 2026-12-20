@@ -225,45 +225,56 @@ def register(host, *, vm, upsert, tr):
         nfo = tid._parse_nfo(os.path.join(ap, sc["nfo"]), "tvshow") if sc["nfo"] else {}
         return ap, sc, nfo
 
-    def show_get():
-        """! @brief GET ?show= -> the Show editor's fields, art and lock flag."""
-        show_rel = request.args.get("show", "").strip("/")
-        if not _in_tv(show_rel) or not os.path.isdir(_abs(show_rel) or ""):
-            return err("edit_not_found", 404)
-        ap, sc, nfo = _show_nfo(show_rel)
+    def _show_fields(show_rel, nfo):
+        """! @brief The Show editor's fields: the tvshow.nfo's, else what the folder's name says."""
         folder = os.path.basename(show_rel)
         guess_title, guess_year, _rest = movie_import.parse_title_year(tid._ID_TAG.sub("", folder))
         f = {k: nfo.get(k) for k in SHOW_FIELDS if nfo.get(k) not in (None, "", [], {})}
         f.setdefault("title", guess_title)
         f.setdefault("year", guess_year)
         f.setdefault("ids", tid.ids_in(folder))
+        return f
+
+    def show_get():
+        """! @brief GET ?show= -> the Show editor's fields, art and lock flag."""
+        show_rel = request.args.get("show", "").strip("/")
+        if not _in_tv(show_rel) or not os.path.isdir(_abs(show_rel) or ""):
+            return err("edit_not_found", 404)
+        ap, sc, nfo = _show_nfo(show_rel)
+        f = _show_fields(show_rel, nfo)
         return jsonify({"success": True, "show": show_rel, "fields": f, "locked": bool(nfo.get("lockdata")),
                         "has_nfo": bool(sc["nfo"]), "poster_rel": f"{show_rel}/{sc['poster']}" if sc["poster"] else None,
                         "fanart_rel": f"{show_rel}/{sc['fanart']}" if sc["fanart"] else None,
-                        "folder": folder,
-                        "plex_folder": tid.show_folder_name(f.get("title") or guess_title, f.get("year"))})
+                        "folder": os.path.basename(show_rel),
+                        "plex_folder": tid.show_folder_name(f["title"], f.get("year"))})
 
     def show_save():
-        """! @brief POST {show, fields, locked, rename}: write tvshow.nfo and art, optionally rename the folder."""
+        """! @brief POST {show, fields, lock, rename, patch}: write tvshow.nfo and art, optionally rename the folder.
+        With `patch`, `fields` holds only what changes: the others and the lock stay as they are."""
         d = request.get_json(silent=True) or {}
         show_rel = str(d.get("show") or "").strip("/")
         if not _in_tv(show_rel, write=True) or not os.path.isdir(_abs(show_rel) or ""):
             return err("edit_not_found", 404)
         if not _can_write_nfo():
             return err("edit_no_writer", 503)
-        f = clean_show(d.get("fields"))
+        ap, sc, nfo = _show_nfo(show_rel)
+        patch, fields, lock = bool(d.get("patch")), d.get("fields") or {}, d.get("lock")
+        kept = ("tagline", "mpaa", "countries")
+        if patch:
+            kept, lock = kept + ("poster", "fanart"), nfo.get("lockdata")      # the art is not fetched again
+            fields = {**{k: v for k, v in _show_fields(show_rel, nfo).items() if k not in kept}, **fields}
+        f = clean_show(fields)
         if not f["title"]:
             return err("edit_title_required")
-        ap, sc, nfo = _show_nfo(show_rel)
         poster_url, fanart_url = f.pop("poster"), f.pop("fanart")
-        keep = {k: v for k, v in nfo.items() if k in ("tagline", "mpaa", "countries")}
+        keep = {k: v for k, v in nfo.items() if k in kept}
         fields = dict(keep, **{k: v for k, v in f.items() if v not in (None, "", [], {})})
         if poster_url:
             fields["poster"] = poster_url
         if fanart_url:
             fields["fanart"] = fanart_url
         try:
-            _write_nfo(os.path.join(ap, "tvshow.nfo"), "tvshow", fields, d.get("lock"))
+            _write_nfo(os.path.join(ap, "tvshow.nfo"), "tvshow", fields, lock)
             if sc["nfo"] and sc["nfo"] != "tvshow.nfo":
                 os.remove(os.path.join(ap, sc["nfo"]))
             if poster_url and poster_url.startswith(("http://", "https://")):
@@ -284,7 +295,7 @@ def register(host, *, vm, upsert, tr):
                     log.append(tr("msg.edit_left_behind", n=len(left)))
         host.update_file(show_rel, table="tv_shows", remove=True, dont_write=True)   # re-read below
         _reindex(_show_rels(new_rel))
-        host.core.audit("tv_edit_show", f"show={new_rel!r} rename={bool(d.get('rename'))} lock={bool(d.get('lock'))}")
+        host.core.audit("tv_edit_show", f"show={new_rel!r} rename={bool(d.get('rename'))} lock={bool(lock)}")
         return jsonify({"success": True, "show": new_rel, "log": log, "message": tr("msg.edit_saved")})
 
     # -- season ----------------------------------------------------------------------

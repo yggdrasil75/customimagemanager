@@ -12,3 +12,7 @@
 ## 1.1.0
 
 - Desktop helpers (`desktop/people_pick.py`, provided as the `people` desktop service): people chips, avatars and the hover highlight other modules' desktop code uses.
+
+## 1.1.1
+
+- The open person shows in the top of the editor: their tags and notes, editable there.

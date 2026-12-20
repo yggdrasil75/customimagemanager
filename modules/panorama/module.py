@@ -22,7 +22,7 @@ from flask import jsonify
 MANIFEST = {
     "id":          "panorama",
     "name":        "Panorama (360 viewer)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "360 viewer for photo spheres and 360 video; detects GPano and Spherical Video "
                    "metadata.",
     "core":        False,

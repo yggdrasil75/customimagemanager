@@ -45,6 +45,39 @@ async function openPerson(cid) {
   if (window.personView) window.personView.open(cid, d.person);
   // Right pane: the editor.
   _renderPersonEditor(cid, d);
+  _personTop(cid, d.person);
+}
+
+let _personShown = null;     // the open person's record, as the editor's top shows it
+/** @brief The open person in the editor's top (gallery.js showEditorSubject): their own tags
+ *  and their notes, as the Person tab has them. */
+function _personTop(cid, p) {
+  if (typeof showEditorSubject !== 'function' || _openPersonCid !== cid) return;
+  _personShown = p;
+  showEditorSubject({
+    owner: 'people', gate: 'tab.faces', kind: _t('people.controls_tabs.person'), title: p.name || _personT('unnamed'),
+    fields: [{ key: 'tags', label: _personField('tags'), value: ((_personLists[cid] || {}).tags || []).join(', '), save: async text => {
+      const before = _personLists[cid].tags;
+      _personLists[cid].tags = [...new Set(text.split(',').map(t => t.trim()).filter(Boolean))];
+      const ok = await _savePersonList(cid, 'tags', true);
+      if (!ok) { _personLists[cid].tags = before; _renderPersonList(cid, 'tags'); }
+      return ok;
+    } }, { key: 'notes', label: _personField('notes'), value: p.bio.notes, rows: 4, save: async text => {
+      const ok = await _postPersonField(cid, { section: 'bio', key: 'notes', value: text });
+      const box = ok && document.querySelector('#person_editor_body [data-bio="notes"]');
+      if (box && _openPersonCid === cid) box.value = text;
+      if (ok) p.bio.notes = text;
+      return ok;
+    } }],
+  });
+}
+
+/** @brief Save one field of a person. @return whether the server kept it. */
+async function _postPersonField(cid, body) {
+  const r = await fetch('/api/persons/' + cid + '/field', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(x => x.json()).catch(() => null);
+  return !!(r && r.success);
 }
 
 /** @brief Build the person editor markup into the right-pane Person tab body. */
@@ -64,7 +97,7 @@ function _renderPersonEditor(cid, d) {
                class="p-1 bg-gray-700 rounded border border-gray-600 text-xs text-white"></label>`;
     if (_MULTILINE_FIELDS.includes(k))
       return `<label class="flex flex-col gap-0.5 col-span-2">${label}
-        <textarea rows="3" onchange="savePersonField(${cid},'bio','${k}',this.value,null)"
+        <textarea rows="3" data-bio="${k}" onchange="savePersonField(${cid},'bio','${k}',this.value,null)"
                class="p-1 bg-gray-700 rounded border border-gray-600 text-xs text-white">${esc(p.bio[k])}</textarea></label>`;
     if (_CHOICE_FIELDS[k]) {
       const cur = p.bio[k] || '';
@@ -227,14 +260,17 @@ function _renderPersonList(cid, key) {
      </div>`).join('');
 }
 
-async function _savePersonList(cid, key) {
+/** @brief Save a list as the chips hold it. @param fromTop  the edit was made in the editor's
+ *  top, which then needs no redraw. @return whether the server kept it. */
+async function _savePersonList(cid, key, fromTop) {
   const value = (_personLists[cid][key] || []).slice();
-  await fetch('/api/persons/' + cid + '/field', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ section: 'list', key, value })
-  });
+  const ok = await _postPersonField(cid, { section: 'list', key, value });
   _renderPersonList(cid, key);
-  if (key === 'tags') _paintTagSuggestions(cid);   // grey out newly-added ones
+  if (key === 'tags') {
+    _paintTagSuggestions(cid);                     // grey out newly-added ones
+    if (!fromTop && _personShown) _personTop(cid, _personShown);
+  }
+  return ok;
 }
 
 /** @brief Add one or more items (split on comma), case-insensitive dedupe, then persist. */
@@ -443,10 +479,11 @@ async function saveListField(cid, key, raw) {
 
 async function savePersonField(cid, section, key, value, appearance_id) {
   if (section === 'body') { appearance_id = value; value = event.target.value; }
-  await fetch('/api/persons/' + cid + '/field', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ section, key, value, appearance_id })
-  });
+  const ok = await _postPersonField(cid, { section, key, value, appearance_id });
+  if (ok && section === 'bio' && key === 'notes' && _personShown && _openPersonCid === cid) {
+    _personShown.bio.notes = value;
+    _personTop(cid, _personShown);
+  }
 }
 
 async function _personTask(cid, appearanceId, path, label) {

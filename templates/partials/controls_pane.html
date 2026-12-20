@@ -2,7 +2,8 @@
    - the top: what every file has, whatever kind it is and whichever controls tab is
      open (the TV, music, people... tabs too): the file's actions, the flag banner, the
      modules' fields (tags, albums, quality: ext area editor_fields), the description
-     and the fields after it (the taken date);
+     and the fields after it (the taken date); or, for something that is no file, what its
+     module gives showEditorSubject;
    - the bottom: the controls tabs. The first, "Edit", holds the actions for an
      image or a video: the edit tools (rotate, crop, location...: ext area edit_tools),
      the boxes (regions list and the region editor) and the actions; a file of
@@ -13,6 +14,9 @@
       <div id="editor_panel" class="editor-top editor-idle flex-shrink-0 overflow-y-auto p-3 flex flex-col gap-3 border-b border-gray-700 opacity-50 pointer-events-none">
         {# shown instead of the fields while no file is open (setEditorEnabled) #}
         <p class="editor-idle-note text-xs text-gray-500">{{ t('viewer.no_file_selected') }}</p>
+        {# shown instead of the file's fields while a module shows something that is
+           no file (showEditorSubject, gallery.js) #}
+        <div id="editor_subject" class="flex flex-col gap-2"></div>
         <!-- Header: the actions on the current file, whatever its kind. The core's
              (Move, Delete) and the ones modules add with
              registerControlButton("editor_actions", ...) (Similar, the favorite heart). -->

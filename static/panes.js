@@ -242,6 +242,7 @@ function setPane(pane) {
       !window.CIMFeatures.allowed('tab.' + pane)) {
     pane = 'gallery';
   }
+  if (typeof leaveEditorSubjectPane === 'function') leaveEditorSubjectPane(pane);
   // Registered (module-contributed) left tabs are driven generically: hide the
   // built-in panes and any other registered pane, show this one, call onShow.
   if (window._leftTabs && window._leftTabs[pane]) {
@@ -355,12 +356,13 @@ window._mediaModes = window._mediaModes || {};
 const IMAGE_ONLY_TABS = ['main', 'exif', 'iptc', 'xmp'];
 
 function registerMediaMode(spec) {
-  // {id, centreId, controlsTab, tabs}: the mode lands on the module's declared mode tab
+  // {id, centreId, controlsTab, tabs, keepsFile}: the mode lands on the module's declared mode tab
   // of the same id (host.register_controls_pane(id, mode_tab=True, kinds=...): the one
   // declaration every front end reads), or on controlsTab when it names another ('main');
   // tabs (array, or a function of current state) are the other controls tabs it keeps
   // visible - another module's mode tab ('book') or the image tabs ('main','exif',
-  // 'iptc','xmp') when the mode's content is images.
+  // 'iptc','xmp') when the mode's content is images. keepsFile: the mode shows the image
+  // viewer's own file, so the editor's top keeps it.
   window._mediaModes[spec.id] = spec;
 }
 window.registerMediaMode = registerMediaMode;
@@ -393,10 +395,8 @@ window.applyMediaModeTabs = applyMediaModeTabs;
 
 function setMediaMode(mode) {
   if (mode === mediaMode) { applyMediaModeTabs(); return; }
-  // the file open as a mode takes the centre: until the mode opens one of its own, the
-  // editor's top shows none (gallery.js editorTopTarget)
-  if (mediaMode === 'image') window._modeEntryFile = window.currentFile || null;
   mediaMode = mode;
+  if (typeof clearEditorSubject === 'function') clearEditorSubject();
   const isImage = (mode === 'image');
   document.getElementById('image_pane')?.classList.toggle('hidden', !isImage);
   for (const id in window._mediaModes) {

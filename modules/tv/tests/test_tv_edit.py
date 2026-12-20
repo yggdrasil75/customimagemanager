@@ -98,6 +98,21 @@ def test_show_editor_saves_nfo_cast_lock_and_renames(app, client, host, tree):
     assert client.post("/api/tv/edit/show/save", json={"show": "loose/x", "fields": {"title": "x"}}).status_code == 404
 
 
+def test_show_patch_changes_only_what_it_is_given(app, client, host, tree):
+    """! The editor's top saves the plot alone: the cast, ids, genres and the lock stay."""
+    get = lambda: client.get("/api/tv/edit/show", query_string={"show": SHOW}).get_json()
+    r = client.post("/api/tv/edit/show/save", json={"show": SHOW, "lock": True, "fields": {
+        "title": "T", "year": 2015, "plot": "Old", "genres": ["Drama"], "ids": {"imdb": "tt1"},
+        "actors": [{"name": "A", "role": "R"}]}})
+    assert r.get_json()["success"]
+    before = get()
+    r = client.post("/api/tv/edit/show/save", json={"show": SHOW, "patch": True, "fields": {"plot": "New"}})
+    assert r.get_json()["success"] and r.get_json()["show"] == SHOW
+    after = get()
+    assert after["fields"].pop("plot") == "New" and before["fields"].pop("plot") == "Old"
+    assert after["fields"] == before["fields"] and after["locked"]
+
+
 def test_episode_editor_saves_nfo_and_renames(app, client, host, tree):
     rel = tree[0]
     j = client.get("/api/tv/edit/episode", query_string={"rel_path": rel}).get_json()

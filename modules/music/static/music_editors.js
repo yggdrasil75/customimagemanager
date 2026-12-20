@@ -7,6 +7,7 @@ const _medT = (k, p) => _t('music.ui.editor.' + k, p);
 let _medAlbum = null;      // {album, artist} the Album editor shows
 let _medArtist = null;     // the artist name the Artist editor shows
 let _medView = 'track';
+let _medLoaded = {};       // {album, artist}: what those editors show, as the server sent it
 
 /** @brief The element with an id. */
 function _med(id) { return document.getElementById(id); }
@@ -21,6 +22,30 @@ async function _medPost(url, body) {
   } catch (e) { return { success: false, error: String(e) }; }
 }
 
+/** @brief The album or artist the right panel shows goes in the editor's top (gallery.js
+ *  showEditorSubject) with its description, the text file in its folder; on the Track tab
+ *  the top is the track's. */
+function _medTop() {
+  if (typeof showEditorSubject !== 'function') return;
+  const view = _medView, d = _medLoaded[view];
+  const player = typeof mediaMode !== 'undefined' && mediaMode === 'music';
+  if (!d || !(player || currentPane === 'music')) { clearEditorSubject('music'); return; }
+  const album = view === 'album', f = d.fields || {}, of = album ? _medAlbum : { name: _medArtist };
+  showEditorSubject({
+    owner: 'music', pane: player ? null : 'music', gate: 'tab.music', kind: _medT('tab_' + view),
+    title: album ? [f.album || of.album, f.albumartist || of.artist].filter(Boolean).join(' - ') : of.name,
+    // without a folder of its own there is nowhere to keep a description
+    fields: [{ key: 'description', label: _medT(album ? 'description' : 'bio'), value: d.description, rows: 4, save: !d.folder ? null : async text => {
+      const r = await _medPost(`/api/music/editor/${view}/save`, Object.assign({}, of, { description: text }));
+      if (!r.success) return false;
+      d.description = text;
+      const box = _medLoaded[view] === d && _med(album ? 'ma_desc' : 'mr_desc');
+      if (box) box.value = text;
+      return true;
+    } }],
+  });
+}
+
 /** @brief Show one of the three editors (track | album | artist) in the right panel. */
 function musicEditorShow(view) {
   _medView = view;
@@ -32,6 +57,7 @@ function musicEditorShow(view) {
     b.classList.toggle('bg-gray-700', on);
     b.classList.toggle('bg-gray-800', !on);
   });
+  _medTop();
 }
 
 /** @brief The Music tab picked an album or artist: its editor, in the right panel. */
@@ -116,9 +142,13 @@ function _medPickList(sel, images, label) {
 /** @brief Fill the Album editor for one album (as the Albums view groups it). */
 async function musicLoadAlbumEditor(album, artist) {
   _medAlbum = { album, artist };
+  _medLoaded.album = null;
   const p = new URLSearchParams({ album: album || '', artist: artist || '' });
   const d = await fetch('/api/music/editor/album?' + p).then(r => r.json()).catch(() => null);
   const ok = !!(d && d.success);
+  if (!_medAlbum || _medAlbum.album !== album || _medAlbum.artist !== artist) return;   // another picked meanwhile
+  _medLoaded.album = ok ? d : null;
+  if (_medView === 'album') _medTop();
   _med('ma_empty')?.classList.toggle('hidden', ok);
   _med('ma_body')?.classList.toggle('hidden', !ok);
   if (!ok) return;
@@ -179,9 +209,13 @@ async function musicAlbumCoverUpload(input) {
 /** @brief Fill the Artist editor for one artist (as the Artists view groups it). */
 async function musicLoadArtistEditor(name) {
   _medArtist = name;
+  _medLoaded.artist = null;
   const d = await fetch('/api/music/editor/artist?name=' + encodeURIComponent(name || ''))
     .then(r => r.json()).catch(() => null);
   const ok = !!(d && d.success);
+  if (_medArtist !== name) return;           // another picked meanwhile
+  _medLoaded.artist = ok ? d : null;
+  if (_medView === 'artist') _medTop();
   _med('mr_empty')?.classList.toggle('hidden', ok);
   _med('mr_body')?.classList.toggle('hidden', !ok);
   if (!ok) return;

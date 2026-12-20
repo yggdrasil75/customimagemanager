@@ -8,3 +8,10 @@
 ## 2.1.2
 
 - The Track controls tab declares `kinds=("audio",)`; the player's media mode no longer names its tab.
+
+## 2.1.3
+
+- The track playing or edited in the player is the open file: the top of the editor shows its description, tags, albums and quality.
+- A picked album or artist shows in the top of the editor with its description, editable there.
+- Saving only a description (no `fields`) no longer locks fields on every track.
+- Editing a track outside the Music folders no longer adds it to the library, which listed it twice in the gallery.

@@ -8,3 +8,7 @@
 ## 1.2.0
 
 - Desktop viewer code (`desktop/simple_viewer.py`): people chips with hover highlight, a read-only Meta pane, the albums strip and navigation, plus the layout's `desktop=` spec.
+
+## 1.2.1
+
+- Closing the music player goes back to the picture that was open.

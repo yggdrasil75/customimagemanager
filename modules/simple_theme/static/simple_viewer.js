@@ -218,6 +218,7 @@
   }
   function closeReading() {
     if (typeof mediaMode !== "undefined" && mediaMode === "book" && typeof closeBook === "function") closeBook();
+    else if (typeof mediaMode !== "undefined" && mediaMode === "music" && typeof closeMusicPlayer === "function") closeMusicPlayer();
     else if (typeof setMediaMode === "function") setMediaMode("image");
     syncReading();
   }

@@ -136,10 +136,13 @@ class ViewerPane:
             return imaging.to_texture(im) if im is not None else None
 
         def done(r):
-            if self.key != key or r is None:
+            if self.key != key:
                 return
-            w, h, buf = r
-            old, self.tex, self.size = self.tex, dpg.add_static_texture(w, h, buf, parent="texreg"), (w, h)
+            # nothing to show: the last file's picture must not stay up under this one's name
+            old, self.tex, self.size = self.tex, None, (0, 0)
+            if r is not None:
+                w, h, buf = r
+                self.tex, self.size = dpg.add_static_texture(w, h, buf, parent="texreg"), (w, h)
             self.dirty = True
             if old:
                 dpg.delete_item(old)

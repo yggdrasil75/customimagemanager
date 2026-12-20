@@ -3,3 +3,9 @@
 ## 1.0.1
 
 - The TV editor is read-only without write on `tab.tv` (fields, lock, identify).
+
+## 1.0.2
+
+- A picked show shows in the top of the editor: its title and its plot, editable there.
+- `/api/tv/edit/show/save` takes `patch`: only the fields given change.
+- The TV editor tab works again: its script (`tv_editor.js`) was never sent to the page.

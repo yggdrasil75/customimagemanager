@@ -339,7 +339,7 @@ def register(host, *, tr, name_sql, album_sql, section_dirs, folder_info):
             tags["year"] = tags["year"][:4]
         raw = {k: _split_ids(f[k]) for k in ALBUM_RAW if k in f}
         errors, written = [], 0
-        for rel in rels:
+        for rel in rels if "fields" in d else ():      # the description alone touches no track
             cur = _row(rel)
             patch = {k: v for k, v in tags.items() if str(cur.get(k) or "") != v}
             if patch:
@@ -451,7 +451,7 @@ def register(host, *, tr, name_sql, album_sql, section_dirs, folder_info):
         sort = f.get("sort_name")
         mbid = f.get("musicbrainz_artistid")
         errors, written = [], 0
-        for rel in rels:
+        for rel in rels if "fields" in d else ():      # the description alone touches no track
             cur = _row(rel)
             patch = {}
             if new != old:

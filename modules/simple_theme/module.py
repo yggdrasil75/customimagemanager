@@ -14,7 +14,7 @@ activates it in "simple" meta mode (theme_simple.js).
 MANIFEST = {
     "id":          "simple_theme",
     "name":        "Layout: Simple",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Timeline and albums fill the screen; pictures open full screen.",
     "core":        False,
     "requires":    ["theming", "timeline"],

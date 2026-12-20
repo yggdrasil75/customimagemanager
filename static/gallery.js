@@ -889,12 +889,14 @@ document.addEventListener('keydown', e=>{ if(e.key==='Escape') toggleBulkMore(fa
 // over from the gallery is not what the centre shows: the top says no file is open.
 let _topFile;             // the file the top shows (null: none)
 let _topSeq=0;
-/** @brief The file the top should show: the open file, unless a media mode other than
- *  the image viewer is up and has not opened anything since it took the centre. */
+let _viewerFile=null;     // the file selectFile last put in the image viewer
+/** @brief The file the top should show: the open file, unless another media mode has the
+ *  centre and that file is still the image viewer's (the mode opened nothing yet). A mode
+ *  that shows the viewer's own file (registerMediaMode keepsFile) keeps it. */
 function editorTopTarget(){
   const fn=window.currentFile||null;
   const mode=(typeof mediaMode!=='undefined')?mediaMode:'image';
-  if(mode!=='image' && fn && fn===window._modeEntryFile) return null;
+  if(mode!=='image' && fn===_viewerFile && !(window._mediaModes[mode]||{}).keepsFile) return null;
   return fn;
 }
 /** @brief Bring the top in line with editorTopTarget() (no-op when it already is). */
@@ -911,9 +913,15 @@ window.syncEditorTop=syncEditorTop;
  *  file-meta hooks; its boxes and flag too, so an autosave never writes another
  *  file's), or show it empty for null. */
 async function loadEditorTop(fn){
+  const prev=_topFile;
   _topFile=fn; const seq=++_topSeq;
-  if(typeof autosaveTO!=='undefined' && autosaveTO){ clearTimeout(autosaveTO); autosaveTO=null; }
+  if(typeof autosaveTO!=='undefined' && autosaveTO){
+    clearTimeout(autosaveTO); autosaveTO=null;
+    // an edit still waiting goes to the file it was made on, not to the one opening
+    if(prev && prev===currentRegionsFile) saveMetadata(prev).catch(()=>{});
+  }
   if(!fn){ setEditorEnabled(false); return; }
+  clearEditorSubject();
   let d=null;
   try{
     d=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -933,6 +941,67 @@ async function loadEditorTop(fn){
   if(typeof renderRegionsList==='function') renderRegionsList();
   if(typeof renderFlagBanner==='function') renderFlagBanner();
 }
+
+// -- The editor's top for something that is no file ------------------------------------
+let _subject=null;        // what the top shows in place of a file (showEditorSubject's argument)
+/** @brief Show something that is no file in the editor's top, in place of the open file's
+ *  fields, until a file opens, the centre changes mode, or clearEditorSubject. The core
+ *  knows nothing of what it is: it draws the title and the fields a module hands it, and
+ *  hands back what was typed (when a field is left, or when something else opens).
+ *  @param s  {owner: the module's id, kind: a word for what it is, title,
+ *            fields: [{key, label, value (text), rows (a text area of that many lines;
+ *                      none: one line), save(text) (a promise of whether it was kept;
+ *                      none: read-only)}],
+ *            gate: the permission needed at write to edit,
+ *            pane: the left tab it belongs to, when leaving that tab ends it}. */
+function showEditorSubject(s){
+  const box=document.getElementById('editor_subject'); if(!box || !s) return;
+  clearEditorSubject();
+  _subject=s;
+  const el=document.createElement('div');
+  el.className='flex flex-col gap-2';
+  if(s.gate) el.dataset.writeGate=s.gate;
+  const cls='w-full p-2 bg-gray-700 rounded border border-gray-600 text-sm text-white';
+  el.innerHTML=`<div><div class="text-[10px] text-gray-500 uppercase" data-subject="kind">${_esc(s.kind||'')}</div>
+      <div class="text-sm font-bold text-gray-200 break-words" data-subject="title">${_esc(s.title||'')}</div></div>`;
+  const inputs=(s.fields||[]).map(f=>{
+    const row=document.createElement('label');
+    row.innerHTML=`<span class="text-[10px] font-bold text-gray-400 uppercase tracking-wider">${_esc(f.label||'')}</span>`
+      +(f.rows ? `<textarea rows="${+f.rows}" class="${cls} resize-y"></textarea>` : `<input class="${cls}">`);
+    const input=row.lastElementChild;
+    input.dataset.subjectField=f.key;
+    input.value=f.value||''; input.readOnly=!f.save;
+    el.appendChild(row);
+    return {f, input, was:input.value};
+  });
+  const save=async x=>{
+    if(!x.f.save || x.input.value===x.was) return;
+    const before=x.was; x.was=x.input.value;
+    let ok=false;
+    try{ ok=await x.f.save(x.was); }catch(e){ ok=false; }
+    if(!ok) x.was=before;                      // still unsaved: leaving the field tries again
+    if(typeof showToast==='function') showToast(_t(ok?'common.saved':'errors.save_failed'));
+  };
+  s.flush=()=>inputs.forEach(save);
+  el.addEventListener('change',s.flush);
+  box.replaceChildren(el);
+  document.getElementById('editor_panel').classList.add('editor-subject');
+  if(window.CIMFeatures) window.CIMFeatures.apply(el);
+}
+/** @brief Give the top back to the open file (an unsaved edit is saved first).
+ *  @param owner  only when this module's subject shows (default: whoever's). */
+function clearEditorSubject(owner){
+  if(!_subject || (owner && _subject.owner!==owner)) return;
+  const s=_subject; _subject=null;
+  if(s.flush) s.flush();
+  document.getElementById('editor_panel')?.classList.remove('editor-subject');
+  document.getElementById('editor_subject')?.replaceChildren();
+}
+/** @brief The left tab changed: a subject that belongs to another tab goes with it. */
+function leaveEditorSubjectPane(pane){ if(_subject && _subject.pane && _subject.pane!==pane) clearEditorSubject(); }
+window.showEditorSubject=showEditorSubject;
+window.clearEditorSubject=clearEditorSubject;
+window.leaveEditorSubjectPane=leaveEditorSubjectPane;
 
 function refreshSelectionUI(){
   syncEditorTop();
@@ -1019,7 +1088,9 @@ async function selectFile(fn, opts){
   // hidden #image_pane and nothing appears to change.
   if(!opts.keepCentre && typeof setMediaMode==='function') setMediaMode('image');
   const _mySeq=++_selectSeq;
+  clearEditorSubject();
   window.currentFile=fn;
+  _viewerFile=opts.keepCentre ? null : fn;
   _topFile=fn;            // the top shows this file: loaded below, not by syncEditorTop
   if(window.cimOverlay && cimOverlay.forget) cimOverlay.forget(fn);
   if(typeof highlightRegionFile!=='undefined' && highlightRegionFile!==fn){
@@ -1105,13 +1176,15 @@ function triggerAutosave(){
   ind.classList.remove('hidden','text-green-400'); ind.classList.add('text-amber-400');
   ind.innerText=_t('common.saving');
   clearTimeout(autosaveTO);
-  autosaveTO=setTimeout(saveMetadata,900);
+  autosaveTO=setTimeout(()=>{ autosaveTO=null; saveMetadata(); },900);
 }
-async function saveMetadata(){
-  if(!window.currentFile) return;
+/** @brief Save the description and the boxes to `fn` (default: the open file). */
+async function saveMetadata(fn){
+  fn=fn||window.currentFile;
+  if(!fn) return;
   const desc=document.getElementById('meta_desc').value;
   const r=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action:'write',filename:window.currentFile,description:desc,regions:currentRegions})
+    body:JSON.stringify({action:'write',filename:fn,description:desc,regions:currentRegions})
   }).then(r=>r.json());
   if(r.success){
     const ind=document.getElementById('save_indicator');
@@ -1119,7 +1192,7 @@ async function saveMetadata(){
     ind.innerText='✓ '+_t('common.saved');
     setTimeout(()=>{ if(ind.innerText==='✓ '+_t('common.saved')){ ind.classList.remove('text-green-400');
       ind.classList.add('text-gray-500'); } },2000);
-    if(typeof window.onBoxesSaved==='function') window.onBoxesSaved(window.currentFile);
+    if(typeof window.onBoxesSaved==='function') window.onBoxesSaved(fn);
   }
 }
 

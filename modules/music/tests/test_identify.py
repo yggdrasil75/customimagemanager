@@ -278,6 +278,17 @@ def test_artist_editor_renames_the_artist_everywhere(app, client, lib):
     assert g["success"] and g["fields"]["sort_name"] == "Band, The" and g["description"] == "Who they are."
 
 
+def test_a_description_alone_leaves_the_tracks_as_they_are(app, client, lib):
+    a = lib("music/Band/Album/01 - One.wav", title="One", artist="Band", albumartist="Band", album="Album")
+    for kind, who, name in (("album", {"album": "Album", "artist": "Band"}, "Band/Album/album.txt"),
+                            ("artist", {"name": "Band"}, "Band/artist.txt")):
+        r = client.post(f"/api/music/editor/{kind}/save", json={**who, "description": "About " + kind}).get_json()
+        assert r["success"] and r["written"] == 0
+        with open(os.path.join(app.MEDIA_DIR, "music", name), encoding="utf-8") as fh:
+            assert fh.read().strip() == "About " + kind
+    assert not {"album", "albumartist", "artist"} & set(mid.locked_fields(a)[0])
+
+
 # -- the embed and cluster steps ---------------------------------------------------------
 def test_embed_step_uses_its_model_and_clusters_only_at_a_runs_end(lib, monkeypatch):
     rel = lib("music/Band/Album/01 - Song.wav", title="Song", artist="Band", album="Album", track="1")

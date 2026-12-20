@@ -38,7 +38,7 @@ from . import movie_import, tv_edit, tv_identify
 MANIFEST = {
     "id":          "tv",
     "name":        "TV",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "TV library with posters, fanart, .nfo metadata and subtitles; TV tab.",
     "core":        False,
     "requires":    ["video_metadata"],
@@ -143,6 +143,7 @@ def register(host):
     host.register_feature("tab.tv", "TV tab (read=watch, write=reindex)",
                           section="gallery_tabs", section_label="Gallery tabs", default="read")
     host.add_asset("tv.js")
+    host.add_asset("tv_editor.js")
     host.register_left_pane("tv_pane.html", tab_id="tv", label="TV", feature="tab.tv", controls_tab="tv")
     host.register_controls_pane("tv", "tv_editor.html", label="TV", mode_tab=True, feature="tab.tv",
                                 desktop="tv_editor")
