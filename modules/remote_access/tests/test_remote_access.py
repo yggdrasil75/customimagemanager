@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from modules.remote_access import dht as dhtmod
 from modules.remote_access import gateway as gw
+from modules.remote_access import guard as guardmod
 from modules.remote_access import link
 from modules.remote_access import module as ra
 from modules.remote_access import sealed
@@ -1189,6 +1190,7 @@ def test_sealed_requests_cannot_be_replayed_altered_or_cut():
     assert post("req", bytes(flipped))[0] == "400"
     assert post("req", os.urandom(8) + p[8:])[0] == "410"
     assert ran == ["/a"], "none of them ran"
+    assert s.guard.snapshot()[0]["attempts"] == 2, "the altered ones, not the cut or repeated one"
     stranger = _priv()
     h = link.Hello(stranger, link.pub_of(priv), link.PairKeys(stranger, link.pub_of(priv), link.pub_of(priv)).token)
     assert post("hello", h.packet)[0] == "403"
@@ -1281,3 +1283,220 @@ def test_dht_keeps_a_long_list_and_survives_being_offline(tmp_path):
             net.close()
         me.close()
     run(go())
+
+
+# -- several servers on one network ----------------------------------------------
+@pytest.mark.parametrize("way", ["dht", "gateway"])
+def test_servers_on_one_network_are_told_apart(way):
+    """! @brief Two servers share a network, a DHT and a gateway, and a phone is paired with both:
+    each dial finds its own server, and one handed the other server's address never links to it."""
+    async def go():
+        loop = asyncio.get_running_loop()
+        swarm, gtask, gws, opened = [], None, [], []
+        if way == "dht":
+            for _ in range(12):
+                n = FakeNode(swarm)
+                tr, _ = await loop.create_datagram_endpoint(lambda n=n: n, local_addr=("127.0.0.1", 0))
+                n.port = tr.get_extra_info("sockname")[1]
+                swarm.append(n)
+                opened.append(tr)
+            router, rtr = await _start_router(loop, swarm)
+            opened.append(rtr)
+        else:
+            gtask, gspec = await _gateway()
+            gws = [gspec]
+
+        async def up_(node):
+            await node.open()
+            if way == "dht":
+                node.dht = dhtmod.Dht(node.sendto, node.resolve, bootstrap=["127.0.0.1:%d" % router.port],
+                                      allow_private=True, qps=200, burst=200)
+            opened.append(node)
+            return node
+        phone, keys = _priv(), [_priv(), _priv()]
+        servers = []
+        for k in keys:
+            s = await up_(link.Server(k, use_dht=way == "dht", gateways=gws))
+            s.DHT_POLL_EVERY = 0.5
+            s.set_devices([("phone", link.pub_of(phone))])
+            servers.append(s)
+        await asyncio.sleep(1.5)
+        # nothing either one publishes is under a name of the other's
+        a, b = (next(iter(s.pairs.values())).keys for s in servers)
+        assert a.token != b.token and a.box != b.box and a.srv_salt != b.srv_salt
+        assert link.raw_pub(a.srv_key.public_key()) != link.raw_pub(b.srv_key.public_key())
+        for mine, other in ((0, 1), (1, 0)):
+            c = await up_(link.Client(phone, link.pub_of(keys[mine]), use_dht=way == "dht", gateways=gws))
+            # the other server's address first, as a stale address or a shared LAN would give it
+            conn = await c.connect(extra_targets=[("127.0.0.1", servers[other].port)], timeout=20)
+            assert conn.path[1] == servers[mine].port
+            assert [x.sid_local for x in servers[mine].conns.values()] == [conn.sid_remote]
+            assert not any(x.path[1] == c.port for x in servers[other].conns.values())
+            c.close()
+            servers[mine].conns.clear()
+        # paired with the first only: the second refuses it and never answers
+        servers[1].set_devices([("someone else", link.pub_of(_priv()))])
+        c = await up_(link.Client(phone, link.pub_of(keys[0]), use_dht=False))
+        with pytest.raises(link.LinkError):
+            await c.connect(extra_targets=[("127.0.0.1", servers[1].port)], timeout=1)
+        assert not servers[1].conns
+        for x in opened:
+            x.close()
+        if gtask is not None:
+            gtask.cancel()
+    run(go(), timeout=90)
+
+
+# -- failed attempts --------------------------------------------------------------
+class Lines:
+    """! @brief A logger that keeps its lines."""
+
+    def __init__(self):
+        self.all = []
+
+    def info(self, text):
+        self.all.append(text)
+    warning = error = info
+
+    def has(self, *parts):
+        return any(all(p in ln for p in parts) for ln in self.all)
+
+
+def test_a_brute_forcer_is_held_and_a_paired_phone_still_gets_in():
+    async def go():
+        log, alerts = Lines(), []
+        guard = guardmod.Guard(log, lambda kind, info: alerts.append((kind, info)))
+        s_priv, phone = _priv(), _priv()
+        server = link.Server(s_priv, use_dht=False, guard=guard, log=log)
+        await server.open()
+        server.set_devices([("phone", link.pub_of(phone))])
+        token = next(iter(server.pairs))
+        at = ("127.0.0.1", 40001)
+        first = link.Hello(_priv(), link.pub_of(s_priv), token).packet
+        for _ in range(50):                          # one dial, repeated: one attempt
+            server.datagram_received(first, at)
+        assert guard.snapshot()[0]["attempts"] == 1 and not alerts
+        # it knows the phone's token (seen on the wire) but not its key
+        for _ in range(guardmod.LIMIT - 1):
+            server.datagram_received(link.Hello(_priv(), link.pub_of(s_priv), token).packet, at)
+        assert [k for k, _ in alerts] == ["source"] and guard.snapshot()[0]["held_until"]
+        assert log.has("phone", "127.0.0.1 port 40001", "direct", "attempt 1 of 10") and log.has("held for 60 min")
+        # unknown devices from there are dropped unread
+        server.datagram_received(link.Hello(_priv(), link.pub_of(s_priv), os.urandom(16)).packet, at)
+        assert guard.snapshot()[0]["dropped"] == 1 and not server.conns
+        # the phone itself, at that same address, links
+        client = link.Client(phone, link.pub_of(s_priv), use_dht=False)
+        await client.open()
+        await client.connect(extra_targets=[("127.0.0.1", server.port)], timeout=10)
+        assert log.has("link up with phone", link.fingerprint(link.pub_of(phone)), "(direct)")
+        # until the admin blocks the address: the live link closes, and nothing is answered
+        guard.set_blocked("127.0.0.1")
+        server.drop_blocked()
+        assert not server.conns
+        again = link.Client(phone, link.pub_of(s_priv), use_dht=False)
+        await again.open()
+        with pytest.raises(link.LinkError):
+            await again.connect(extra_targets=[("127.0.0.1", server.port)], timeout=1)
+        for n in (client, again, server):
+            n.close()
+    run(go())
+
+
+def test_a_wrong_clock_and_forged_packets_are_told_apart(monkeypatch):
+    async def go():
+        log = Lines()
+        guard = guardmod.Guard(log)
+        s_priv, phone = _priv(), _priv()
+        server = link.Server(s_priv, use_dht=False, guard=guard, log=log)
+        await server.open()
+        server.set_devices([("phone", link.pub_of(phone))])
+        token, now = next(iter(server.pairs)), time.time()
+        with monkeypatch.context() as m:
+            m.setattr(link.time, "time", lambda: now - 3600)
+            late = [link.Hello(phone, link.pub_of(s_priv), token).packet for _ in range(guardmod.LIMIT + 5)]
+        for p in late:
+            server.datagram_received(p, ("192.0.2.1", 1))
+        assert log.has("phone", "clock is -60 min off") and guard.snapshot()[0]["held_until"] is None
+        client = link.Client(phone, link.pub_of(s_priv), use_dht=False)
+        await client.open()
+        await client.connect(extra_targets=[("127.0.0.1", server.port)], timeout=10)
+        sid = next(iter(server.conns))
+        for i in range(guardmod.LIMIT):
+            server.datagram_received(bytes([link.T_DATA]) + sid + os.urandom(60), ("192.0.2.2", 1))
+        assert next(s for s in guard.snapshot() if s["address"] == "192.0.2.2")["held_until"]
+        assert len(server.conns) == 1, "the link they were aimed at lives on"
+        client.close()
+        server.close()
+    run(go())
+
+
+def test_sealed_attempts_count_by_the_real_client():
+    dev, priv = _priv(), _priv()
+    guard = guardmod.Guard()
+    s = sealed.Sealed(None, link.SEALED_PREFIX, lambda: priv, lambda: [("d", link.pub_of(dev), link.FULL_ACCESS)],
+                      guard, lambda e: tm.client_ip(e, tm.parse_networks("127.0.0.1")))
+    token = link.PairKeys(dev, link.pub_of(priv), link.pub_of(priv)).token
+
+    def hello(key, tok, client):
+        out, body = [], link.Hello(key, link.pub_of(priv), tok).packet
+        list(s({"REQUEST_METHOD": "POST", "PATH_INFO": link.SEALED_PREFIX + "hello", "CONTENT_LENGTH": str(len(body)),
+                "wsgi.input": io.BytesIO(body), "REMOTE_ADDR": "127.0.0.1",
+                "HTTP_X_FORWARDED_FOR": "10.9.9.9, " + client}, lambda st, h: out.append(st[:3])))
+        return out[0]
+    for _ in range(guardmod.LIMIT):
+        assert hello(_priv(), token, "203.0.113.7") == "400"
+    row, = guard.snapshot()
+    assert row["address"] == "203.0.113.7" and row["held_until"] and row["how"] == "URL" and row["who"] == "d"
+    assert hello(dev, token, "203.0.113.7") == "200", "the paired app behind the same address"
+    assert hello(_priv(), token, "203.0.113.7") == "429" and hello(dev, token, "198.51.100.1") == "200"
+    guard.set_blocked("203.0.113.0/24")
+    assert hello(dev, token, "203.0.113.7") == "403" and hello(dev, token, "198.51.100.1") == "200"
+
+
+def test_blocking_from_settings_and_the_admin_notice(app, host, client):
+    svc_guard = next(c.cell_contents for c in host.get_service("remote_access")["apply"].__closure__
+                     if isinstance(c.cell_contents, guardmod.Guard))
+    before = host.config.get("remote_access_blocked") or ""
+    try:
+        r = client.post("/api/remote_access/block", json={"address": "203.0.113.9/24"}).get_json()
+        assert r["success"] and svc_guard.barred("203.0.113.77") and "203.0.113.0/24" in r["message"]
+        for bad in ("127.0.0.1", "0.0.0.0/0", "nope", "", "1.1.1.1 2.2.2.2"):
+            assert client.post("/api/remote_access/block", json={"address": bad}).status_code == 400, bad
+        for i in range(guardmod.LIMIT):
+            svc_guard.fail(("198.51.100.9", 5), "DHT", "unknown device aa", "not paired", b"%d" % i)
+        j = client.get("/api/remote_access/attempts").get_json()
+        cells = {row["cells"][0]: row for row in j["view"]["table"]["rows"]}
+        assert cells["203.0.113.0/24"]["tone"] == "danger" and len(cells["198.51.100.9"]["actions"]) == 2
+        for _ in range(50):
+            got = [n for n in client.get("/api/notifications").get_json().get("items", [])
+                   if "198.51.100.9" in n["title"]]
+            if got:
+                break
+            time.sleep(0.1)
+        assert got and got[0]["level"] == "warn" and "same device" in got[0]["body"] and "{" not in got[0]["body"]
+        assert client.post("/api/remote_access/unblock", json={"address": "203.0.113.0/24"}).get_json()["success"]
+        assert client.post("/api/remote_access/unblock", json={"address": "198.51.100.9"}).get_json()["success"]
+        assert not svc_guard.barred("203.0.113.77")
+        assert "198.51.100.9" not in [s["address"] for s in svc_guard.snapshot()]
+    finally:
+        host.set_config("remote_access_blocked", before)
+
+
+def test_guard_forgets_groups_ipv6_and_notices_a_spread_out_attack():
+    now, alerts, log = [1e6], [], Lines()
+    g = guardmod.Guard(log, lambda k, i: alerts.append(k), clock=lambda: now[0])
+    for i in range(guardmod.LIMIT):                       # a new address of one /64 every time
+        g.fail(("2001:db8::%x" % (i + 1), 1), "direct", "x", "y", b"%d" % i)
+    assert not g.allow("2001:db8::ffff", False) and g.allow("2001:db8:0:1::1", False)
+    assert g.allow("2001:db8::ffff", True) and not g.allow("2001:db8::ffff", True), "a paired one, once per second"
+    now[0] += guardmod.HOLD + 1
+    assert g.allow("2001:db8::ffff", False)
+    for i in range(guardmod.LIMIT * 2):                   # slower than the window: never held
+        now[0] += guardmod.WINDOW / (guardmod.LIMIT - 2)
+        g.fail(("192.0.2.1", 1), "direct", "x", "y", b"s%d" % i)
+    assert g.allow("192.0.2.1", False) and alerts == ["source"]
+    del log.all[:]
+    for i in range(guardmod.MAX_SOURCES + 200):
+        g.fail(("10.0.%d.%d" % (i // 250, i % 250), 1), "direct", "x", "y", b"f")
+    assert alerts == ["source", "flood"]
+    assert len(g.sources) == guardmod.MAX_SOURCES and len(log.all) < guardmod.LINES_PER_MINUTE + 20

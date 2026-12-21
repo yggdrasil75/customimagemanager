@@ -26,6 +26,10 @@
     "remote_access_target": {
       "label": "This app's address (for the link)",
       "help": "Where link connections are delivered; the app listens on 127.0.0.1:8000 by default."
+    },
+    "remote_access_blocked": {
+      "label": "Blocked addresses",
+      "help": "One address or network (203.0.113.0/24) per line: never answered by the link, paired or not. Addresses that keep failing are held for a while without being listed here. The sign-in page is not affected."
     }
   },
   "status": {
@@ -56,5 +60,51 @@
   "info": {
     "title": "Remote access",
     "description": "The direct link to paired phones and family peers."
+  },
+  "alert": {
+    "source_title": "Remote access: possible attack from {address}",
+    "source": "{n} failed attempts to open the encrypted link from {address} ({how}); the last as {who}: {why}. The address is held for {minutes} minutes. Settings > Info > Remote access lists it and can block it for good.",
+    "one_device": "All of them came as the same device, so it may just be one that was removed or is not confirmed yet.",
+    "flood_title": "Remote access: possible attack from many addresses",
+    "flood": "{n} failed attempts to open the encrypted link within minutes, spread over several addresses. Settings > Info > Remote access lists them."
+  },
+  "attempts": {
+    "blocked": "blocked",
+    "held": "held until {until}",
+    "watched": "watched",
+    "none": "No failed attempts since the server started.",
+    "block": "Block",
+    "unblock": "Unblock",
+    "one_address": "Give one address or network.",
+    "now_blocked": "{address} is blocked.",
+    "now_unblocked": "{address} is no longer blocked.",
+    "head": {
+      "address": "Address",
+      "state": "State",
+      "attempts": "Attempts",
+      "last": "Last attempt",
+      "when": "When"
+    }
+  },
+  "panels": {
+    "remote_access_attempts": {
+      "title": "Remote access: failed attempts",
+      "blocks": {
+        "intro": {
+          "text": "Devices that tried the encrypted link without proving a paired key. An address that keeps failing is held for an hour; Block refuses it for good."
+        }
+      },
+      "fields": {
+        "address": {
+          "label": "Address or network",
+          "placeholder": "203.0.113.7"
+        }
+      },
+      "actions": {
+        "add": {
+          "label": "Block"
+        }
+      }
+    }
   }
 }

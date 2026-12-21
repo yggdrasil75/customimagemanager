@@ -56,7 +56,7 @@ from flask import g, has_request_context, jsonify, request
 MANIFEST = {
     "id":          "transport",
     "name":        "Connection security",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Refuse plain HTTP from other machines, trust only listed proxies, HSTS.",
     "core":        False,
     "requires":    ["auth"],
@@ -282,6 +282,21 @@ def is_local(ip, policy, nets):
 
 
 # -- trusted proxies ------------------------------------------------------------
+def client_ip(environ, trusted):
+    """! @brief The client's address: the peer's, or behind a trusted proxy the right-most
+    X-Forwarded-For entry that is not itself a trusted proxy."""
+    addr = environ.get("REMOTE_ADDR", "")
+    if in_any(parse_ip(addr), trusted):
+        for h in reversed([h for h in environ.get("HTTP_X_FORWARDED_FOR", "").split(",") if h.strip()]):
+            ip = parse_ip(h)
+            if ip is None:
+                break                       # garbage: keep the last good address
+            addr = str(ip)
+            if not in_any(ip, trusted):
+                break
+    return addr
+
+
 class ProxyHeaders:
     """! @brief WSGI middleware, outermost: believe X-Forwarded-For / -Proto only from a
     trusted proxy, and remove them (and Forwarded / X-Real-IP) from anyone else.
@@ -307,14 +322,8 @@ class ProxyHeaders:
         environ["cim.peer"] = peer
         trusted = self.proxies()
         if in_any(parse_ip(peer), trusted):
-            hops = [h.strip() for h in environ.get("HTTP_X_FORWARDED_FOR", "").split(",") if h.strip()]
-            for h in reversed(hops):
-                ip = parse_ip(h)
-                if ip is None:
-                    break                   # garbage: keep the last good address
-                environ["REMOTE_ADDR"] = str(ip)
-                if not in_any(ip, trusted):
-                    break
+            hops = environ.get("HTTP_X_FORWARDED_FOR", "").replace(",", " ").strip()
+            environ["REMOTE_ADDR"] = client_ip(environ, trusted)
             proto = environ.get("HTTP_X_FORWARDED_PROTO", "").split(",")[-1].strip().lower()
             if proto in ("http", "https"):
                 environ["wsgi.url_scheme"] = proto
@@ -473,7 +482,9 @@ def register(host):
     host.add_public_prefix(PUB_PREFIX)
     host.add_route(PUB_PREFIX + "policy", api_policy, methods=["GET"])
     host.provide_service("transport", {"policy": policy, "verdict": verdict, "exempt": add_exempt,
-                                       "protected": protected, "untrusted_proxy": untrusted_proxy})
+                                       "protected": protected, "untrusted_proxy": untrusted_proxy,
+                                       # for a WSGI wrapper outside the one above (remote_access)
+                                       "client_ip": lambda environ: client_ip(environ, nets(PROXIES_KEY))})
 
 
 def _policy_validator(host, tr):

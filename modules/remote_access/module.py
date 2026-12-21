@@ -39,6 +39,9 @@ through it (an account password is still needed for an upload); a device marked
 "full app" (the desktop app's code marks itself) every path, behind the same login
 as on the LAN; family peers only the inbound API.
 
+Whoever fails to prove a paired key, on either way in, is logged, counted and held (guard.py);
+Settings -> Info lists those addresses, blocks one by hand, and admins get a notification.
+
 Nothing is announced and no socket is opened until at least one phone or
 peer is paired in family_share.
 """
@@ -49,16 +52,19 @@ import os
 import threading
 import time
 
-from flask import jsonify
+from flask import jsonify, request
+
+from modules import ui_kit as ui
 
 from . import dht as dhtmod
+from . import guard as guardmod
 from . import link
 from . import sealed
 
 MANIFEST = {
     "id":          "remote_access",
     "name":        "Remote access",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Reach this server from paired phones anywhere, without port forwarding. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -87,6 +93,7 @@ DEFAULTS = {
     "remote_access_stun": "\n".join(DEFAULT_STUN),
     "remote_access_port": 47100,
     "remote_access_target": "127.0.0.1:8000",
+    "remote_access_blocked": "",
 }
 
 
@@ -129,8 +136,8 @@ def _b64d(s):
 class Runner:
     """! @brief The link server on its own asyncio loop thread."""
 
-    def __init__(self, log):
-        self.log = log
+    def __init__(self, log, guard=None):
+        self.log, self.guard = log, guard
         self.loop = None
         self.thread = None
         self.server = None
@@ -157,7 +164,8 @@ class Runner:
                 async def boot():
                     srv = link.Server(priv_raw, target=link.split_hostport(cfg["remote_access_target"], 8000),
                                       use_dht=bool(cfg["remote_access_dht"]), port=int(cfg["remote_access_port"]),
-                                      stun=cfg["stun"], gateways=cfg["gateways"], log=self.log)
+                                      stun=cfg["stun"], gateways=cfg["gateways"], log=self.log,
+                                      guard=self.guard)
                     await srv.open()
                     if cfg["remote_access_dht"]:
                         # node id + node cache kept across restarts: a warm start, no router walk
@@ -234,7 +242,28 @@ def register(host):
     def tr(key, **params):
         """! @brief This module's text `key` ("remote_access.<key>" in locales/) in the request's language."""
         return host.core.t("remote_access." + key, None, **params)
-    runner = Runner(log)
+    def alert(kind, info):
+        """! @brief Tell the admins (guard.Guard's on_alert), on a thread of its own: it writes to
+        the database, and the link's loop must not wait for that."""
+        def tell():
+            try:
+                if kind == "flood":
+                    title, body = tr("alert.flood_title"), tr("alert.flood", n=info["n"])
+                else:
+                    title = tr("alert.source_title", address=info["address"])
+                    body = tr("alert.source", n=info["attempts"], address=info["address"], how=info["how"],
+                              who=info["who"], why=info["why"], minutes=int(guardmod.HOLD // 60))
+                    if info["devices"] == 1:
+                        body += " " + tr("alert.one_device")
+                host.core.audit("remote_access_attack", " ".join("%s=%r" % kv for kv in info.items()))
+                host.emit("notify", username="admins", title=title, body=body, kind="security", level="warn",
+                          dedupe_key="remote_access:" + info.get("address", kind))
+            finally:
+                host.core.db_close()
+        threading.Thread(target=tell, name="remote_access_alert", daemon=True).start()
+
+    guard = guardmod.Guard(log, alert)
+    runner = Runner(log, guard)
     # beside library.db (a dot-file: the library scan skips it)
     runner.dht_state_path = os.path.join(os.path.abspath(host.media_dir), ".remote_access_dht.json")
     state = {"timer": None, "devices_at": 0.0, "devices": [], "note": "", "lock": threading.Lock()}
@@ -246,6 +275,7 @@ def register(host):
         "remote_access_stun": _lines,
         "remote_access_port": _port,
         "remote_access_target": _target,
+        "remote_access_blocked": guardmod.clean_blocked,
     }
 
     def changed(new, old):
@@ -257,8 +287,14 @@ def register(host):
         state["timer"].daemon = True
         state["timer"].start()
 
+    def blocked_changed(new, old):
+        """! @brief The blocklist applies at once, without restarting the link."""
+        guard.set_blocked(new)
+        runner.call(lambda srv: srv.drop_blocked())
+
     for key, dflt in DEFAULTS.items():
-        host.add_config_key(key, default=dflt, validate=validators[key], on_change=changed)
+        host.add_config_key(key, default=dflt, validate=validators[key],
+                            on_change=blocked_changed if key == "remote_access_blocked" else changed)
 
     builtin = ", ".join(DEFAULT_GATEWAYS) or "none in this build"
     fields = [
@@ -279,6 +315,10 @@ def register(host):
                   "UDP port makes every connection succeed."}),
         ("remote_access_target", "This app's address (for the link)", "text",
          {"help": "Where link connections are delivered; the app listens on 127.0.0.1:8000 by default."}),
+        ("remote_access_blocked", "Blocked addresses", "textarea",
+         {"help": "One address or network (203.0.113.0/24) per line: never answered by the link, paired or not. "
+                  "Addresses that keep failing are held for a while without being listed here. The sign-in "
+                  "page is not affected."}),
     ]
     for key, label, kind, extra in fields:
         host.add_settings_field(key=key, label=label, kind=kind, pane="module", **extra)
@@ -323,6 +363,7 @@ def register(host):
         runner.error = ""
         state["note"] = ""
         c = cfg()
+        guard.set_blocked(c["remote_access_blocked"])
         devs = devices()
         state["devices"], state["devices_at"] = devs, time.monotonic()
         if not devs:
@@ -334,7 +375,8 @@ def register(host):
             runner.error = "family_share is off: it holds the keys the link uses"
             return
         if runner.start(c, priv, devs):
-            log.info("remote_access: link listening on UDP %s for %d key(s)" % (runner.server.port, len(devs)))
+            log.info("remote_access: link listening on UDP %s for %d key(s), as server key %s"
+                     % (runner.server.port, len(devs), link.fingerprint(runner.server.pub)))
         else:
             log.error("remote_access: did not start: %s" % runner.error)
 
@@ -366,9 +408,15 @@ def register(host):
         threading.Thread(target=refresh_devices, name="remote_access_devices", daemon=True).start()
 
     host.on_startup(on_startup)
+    transport = host.get_service("transport")          # optional: None while off
+
+    def client_ip(environ):
+        """! @brief Who sent a request: this wrapper sits outside the transport module's, which
+        is what puts a trusted proxy's client into REMOTE_ADDR."""
+        return transport["client_ip"](environ) if transport is not None else environ.get("REMOTE_ADDR", "")
     # the link inside requests to this server's own URL: the first way in for a paired app
     host.app.wsgi_app = sealed.Sealed(host.app.wsgi_app, link.SEALED_PREFIX, private_key,
-                                      lambda: state["devices"])
+                                      lambda: state["devices"], guard, client_ip)
 
     def status_rows():
         """! @brief The link's state as label / value rows (Settings -> Info, /api/remote_access/status)."""
@@ -434,10 +482,80 @@ def register(host):
                         "gateways": c["gateways"], "stun": c["stun"], "dht": bool(c["remote_access_dht"]),
                         "port": port})
 
+    # -- attempts and blocking (Settings -> Info) -----------------------------------
+    def blocked():
+        return str(host.config.get("remote_access_blocked") or "").split()
+
+    def attempts_view():
+        """! @brief The panel's view: blocked addresses, then those that failed since the start."""
+        def button(what, address):
+            return ui.row_action(tr("attempts." + what), url="/api/remote_access/" + what,
+                                 body={"address": address}, variant="danger" if what == "block" else "secondary")
+
+        def when(t):
+            return time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+        listed = blocked()
+        rows = [{"cells": [a, tr("attempts.blocked"), "", "", ""], "tone": "danger",
+                 "actions": [button("unblock", a)]} for a in listed]
+        for s in guard.snapshot()[:100]:
+            if s["address"] in listed:
+                continue
+            held = s["held_until"]
+            acts = [button("block", s["address"])] if s["address"] != "?" else []
+            rows.append({"cells": [s["address"], tr("attempts.held", until=when(held)) if held else tr("attempts.watched"),
+                                   s["attempts"], "%s (%s): %s" % (s["who"], s["how"], s["why"]), when(s["last"])],
+                         "tone": "warn" if held else None,
+                         "actions": acts + ([button("unblock", s["address"])] if held else [])})
+        if not rows:
+            return {"lines": [tr("attempts.none")]}
+        return {"table": {"head": [tr("attempts.head." + h) for h in ("address", "state", "attempts", "last", "when")],
+                          "rows": rows}}
+
+    def api_attempts():
+        """! @brief The addresses that failed to prove a paired key, and the blocked ones."""
+        return jsonify({"success": True, "blocked": blocked(), "attempts": guard.snapshot(),
+                        "view": attempts_view()})
+
+    def set_blocked(address, on):
+        """! @brief Add / remove one entry of the blocklist. @throws ValueError for a bad address."""
+        one = guardmod.clean_blocked(address)
+        if not one or "\n" in one:
+            raise ValueError(tr("attempts.one_address"))
+        rest = [a for a in blocked() if a != one]
+        host.set_config("remote_access_blocked", "\n".join(rest + [one] if on else rest))
+        if not on:
+            guard.release(one)
+        host.core.audit("remote_access_" + ("block" if on else "unblock"), "address=%s" % one)
+        return one
+
+    def block_route(on):
+        def view():
+            try:
+                one = set_blocked((request.get_json(silent=True) or {}).get("address"), on)
+            except ValueError as e:
+                return jsonify({"success": False, "error": str(e)}), 400
+            return jsonify({"success": True, "message": tr("attempts.now_" + ("blocked" if on else "unblocked"),
+                                                           address=one)})
+        view.__name__ = "api_block" if on else "api_unblock"
+        return view
+
+    host.add_route("/api/remote_access/attempts", api_attempts, feature="settings.modules")
+    host.add_route("/api/remote_access/block", block_route(True), methods=["POST"], feature="settings.modules",
+                   level="write")
+    host.add_route("/api/remote_access/unblock", block_route(False), methods=["POST"], feature="settings.modules",
+                   level="write")
+    host.add_panel("remote_access_attempts", "Remote access: failed attempts", place="settings:info",
+                   feature="settings.modules", blocks=[
+                       ui.text("Devices that tried the encrypted link without proving a paired key. An address "
+                               "that keeps failing is held for an hour; Block refuses it for good.", id="intro"),
+                       ui.status("/api/remote_access/attempts"),
+                       ui.form("block", [ui.field("address", "Address or network", placeholder="203.0.113.7")],
+                               actions=[ui.action("add", "Block", url="/api/remote_access/block", variant="danger",
+                                                  on_done="clear")])])
+
     host.add_public_prefix(PUB_PREFIX)
     # public and secret-free (how a device finds this server): served whatever plain-HTTP policy the
-    # transport module enforces (it is optional: None while off)
-    transport = host.get_service("transport")
+    # transport module enforces
     if transport is not None:
         transport["exempt"](PUB_PREFIX)
     host.add_route(PUB_PREFIX + "client", api_client, methods=["GET"])

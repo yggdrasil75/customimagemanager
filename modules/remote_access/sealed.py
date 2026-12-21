@@ -22,6 +22,7 @@ gate and the same sign-in.
 """
 
 import json
+import os
 import tempfile
 import threading
 import urllib.parse
@@ -30,6 +31,7 @@ from collections import OrderedDict
 from werkzeug.wsgi import ClosingIterator
 
 from . import link
+from .guard import Guard
 
 MAX_SESSIONS = 1024
 REPLAY_WINDOW = 4096
@@ -60,10 +62,14 @@ class Session:
 class Sealed:
     """! @brief WSGI wrapper: answers `prefix`, passes everything else to `app`.
     @param private_key  fn() -> this server's raw key, or None.
-    @param devices      fn() -> [(name, raw public key, allowed paths)] let in right now."""
+    @param devices      fn() -> [(name, raw public key, allowed paths)] let in right now.
+    @param guard        counts and holds the addresses that fail (guard.py).
+    @param client       fn(environ) -> the client's address (behind a trusted proxy, its client)."""
 
-    def __init__(self, app, prefix, private_key, devices):
+    def __init__(self, app, prefix, private_key, devices, guard=None,
+                 client=lambda environ: environ.get("REMOTE_ADDR", "")):
         self.app, self.prefix = app, prefix
+        self.guard, self.client = guard or Guard(), client
         self.private_key, self.devices = private_key, devices
         self.sessions = OrderedDict()      # sid -> Session, the least recently used first
         self.hellos = OrderedDict()        # a hello's ephemeral key -> the answer it got
@@ -77,6 +83,8 @@ class Sealed:
         step = path[len(self.prefix):]
         if environ.get("REQUEST_METHOD") != "POST" or step not in ("hello", "req"):
             return _say(start_response, "404 Not Found", "nothing")
+        if self.guard.barred(self.client(environ)):
+            return _say(start_response, "403 Forbidden", "refused")
         try:
             return (self.hello if step == "hello" else self.request)(environ, start_response)
         except link.LinkError:
@@ -98,19 +106,32 @@ class Sealed:
             self.tokens = (list(devs), tokens)
         return tokens.get(token)
 
+    def _name(self, pub):
+        return next((d[0] for d in self.devices() if d[1] == pub), "a device")
+
     def hello(self, environ, start_response):
         data = environ["wsgi.input"].read(min(1024, int(environ.get("CONTENT_LENGTH") or 0)))
         if len(data) < link.HELLO_MIN or data[0] != link.T_HELLO or data[1] != link.VER:
             raise link.LinkError("not a hello")
-        pub = self._paired(data[10:26])
+        ip, pub = self.client(environ), self._paired(data[10:26])
         if pub is None:
+            if self.guard.allow(ip, False):
+                self.guard.fail((ip, None), "URL", "unknown device %s" % data[10:26].hex()[:8],
+                                "not paired with this server, removed, or not confirmed", data)
             return _say(start_response, "403 Forbidden", "refused")
         e_i = data[26:58]
         with self.lock:
             pkt = self.hellos.get(e_i)         # sent again, or replayed: the same session
             if pkt is None:
-                got = link.answer_hello(self.private_key(), pub, data)
+                if not self.guard.allow(ip, True):
+                    return _say(start_response, "429 Too Many Requests", "slow down")
+                try:
+                    got = link.answer_hello(self.private_key(), pub, data)
+                except link.Stale as e:
+                    self.guard.fail((ip, None), "URL", self._name(pub), str(e), data, counts=False)
+                    raise
                 if got is None:
+                    self.guard.fail((ip, None), "URL", self._name(pub), "it does not have that device's key", data)
                     raise link.LinkError("bad hello")
                 pkt, sid, k_i2r, k_r2i = got
                 self.sessions[sid] = Session(pub, k_i2r, k_r2i)
@@ -122,8 +143,17 @@ class Sealed:
         return _reply(start_response, "200 OK", pkt)
 
     def request(self, environ, start_response):
+        hdr = link.read_exact(environ["wsgi.input"], 16)
+        try:
+            return self._request(environ, start_response, hdr)
+        except link.Forged:
+            s = self.sessions.get(hdr[:8])
+            self.guard.fail((self.client(environ), None), "URL", self._name(s.pub) if s else "a device",
+                            "a request its key does not open", hdr + os.urandom(8))   # each is an attempt
+            raise
+
+    def _request(self, environ, start_response, hdr):
         src = environ["wsgi.input"]
-        hdr = link.read_exact(src, 16)
         sid, n = hdr[:8], int.from_bytes(hdr[8:], "big")
         with self.lock:
             s = self.sessions.get(sid)

@@ -54,6 +54,7 @@ Rendezvous packets (plain, they carry addresses only):
 
 import asyncio
 import bisect
+import hashlib
 import http.server
 import ipaddress
 import json
@@ -124,6 +125,14 @@ class LinkError(Exception):
     pass
 
 
+class Forged(LinkError):
+    """! @brief Sealed data that does not authenticate: altered, or made without the key."""
+
+
+class Stale(LinkError):
+    """! @brief A HELLO made with the right key but at another time: a wrong clock, or a replay."""
+
+
 # -- keys --------------------------------------------------------------------
 def hkdf(ikm, salt, info, n=32):
     """! @brief HKDF-SHA256."""
@@ -142,6 +151,12 @@ def raw_pub(pub):
 def pub_of(priv_raw):
     """! @brief X25519 public key of a raw private key."""
     return raw_pub(X25519PrivateKey.from_private_bytes(priv_raw).public_key())
+
+
+def fingerprint(pub_raw):
+    """! @brief A public key as My devices and the apps show it (family_share crypto.fingerprint)."""
+    h = hashlib.sha256(pub_raw).hexdigest()[:16]
+    return " ".join(h[i:i + 4] for i in range(0, 16, 4))
 
 
 def dh(priv_raw, pub_raw):
@@ -204,7 +219,7 @@ class Hello:
 
 def answer_hello(priv, dev_pub, data):
     """! @brief The answering end: a HELLO that must come from `dev_pub`.
-    @return (WELCOME packet, sid_r, k_i2r, k_r2i), or None."""
+    @return (WELCOME packet, sid_r, k_i2r, k_r2i), or None. @throws Stale."""
     sid_i, e_i = bytes(data[2:10]), bytes(data[26:58])
     try:
         dh1, dh2 = dh(priv, e_i), dh(priv, dev_pub)
@@ -212,8 +227,11 @@ def answer_hello(priv, dev_pub, data):
         pt = AESGCM(k1).decrypt(bytes(12), bytes(data[58:]), bytes(data[:58]))
     except Exception:
         return None
-    if pt[:32] != dev_pub or abs(struct.unpack_from("!Q", pt, 32)[0] - time.time() * 1000) > HELLO_SKEW_MS:
+    if pt[:32] != dev_pub:
         return None
+    off = struct.unpack_from("!Q", pt, 32)[0] - time.time() * 1000
+    if abs(off) > HELLO_SKEW_MS:
+        raise Stale("its clock is %d min off (or an old packet was sent again)" % (off / 60000))
     e_r = X25519PrivateKey.generate()
     e_r_raw, e_r_pub = raw_priv(e_r), raw_pub(e_r.public_key())
     okm = hkdf(dh1 + dh2 + dh(e_r_raw, e_i) + dh(e_r_raw, dev_pub), e_i + e_r_pub, b"cimlink/v1/session", 64)
@@ -675,6 +693,7 @@ class Conn:
         try:
             pt = self.rx.decrypt(b"\0\0\0\0" + struct.pack("!Q", pn), bytes(data[HDR_DATA:]), bytes(data[:HDR_DATA]))
         except Exception:
+            self.node.on_forged(self, data, addr)
             return
         now = time.monotonic()
         self.last_recv = now
@@ -1162,7 +1181,7 @@ class Node(asyncio.DatagramProtocol):
         self.stun_pending = {}
         self.gw_seen = {}              # gateway "host:port" -> last answer time
         self.gw_addr = {}              # gateway "host:port" -> resolved sockaddr
-        self.punching = {}             # (ip, port) -> (until, token)
+        self.punching = {}             # (ip, port) -> (until, token, how it was learnt)
         self.dialers = {}              # sid_i -> Dialer in progress
         self.dial_tokens = {}          # token -> Dialer in progress
         self.loop = None
@@ -1304,15 +1323,15 @@ class Node(asyncio.DatagramProtocol):
         return out
 
     # -- punching ----------------------------------------------------------------
-    def punch(self, token, cands):
+    def punch(self, token, cands, how=""):
         until = time.monotonic() + PUNCH_FOR
         for a in cands:
             if usable(a):
-                self.punching[a] = (until, token)
+                self.punching[a] = (until, token, how)
                 self.sendto(bytes([T_PUNCH, VER]) + token, a)
 
     def _punch_tick(self, now):
-        for a, (until, token) in list(self.punching.items()):
+        for a, (until, token, _) in list(self.punching.items()):
             if now > until:
                 self.punching.pop(a, None)
             else:
@@ -1371,6 +1390,9 @@ class Node(asyncio.DatagramProtocol):
 
     def on_hello(self, data, a):
         pass
+
+    def on_forged(self, conn, data, a):
+        """! @brief A packet for link `conn` that its key does not open."""
 
     def on_gateway(self, t, data, a):
         if t == T_ANSWER:
@@ -1558,8 +1580,13 @@ class Server(Node):
     DHT_POLL_EVERY = 30.0
     DIAL_RETRY = 300.0
 
-    def __init__(self, priv, target=("127.0.0.1", 8000), use_dht=True, gate_prefixes=GATE_PREFIXES, **kw):
+    def __init__(self, priv, target=("127.0.0.1", 8000), use_dht=True, gate_prefixes=GATE_PREFIXES, guard=None,
+                 **kw):
         super().__init__(**kw)
+        if guard is None:
+            from .guard import Guard       # here: the uploader loads this file alone, for Client
+            guard = Guard(self.log)
+        self.guard = guard
         self.priv = priv
         self.pub = pub_of(priv)
         self.target = target
@@ -1603,13 +1630,39 @@ class Server(Node):
                     o.listener.close()
                 self.out.pop(pub, None)
 
+    # -- who may talk to this server -----------------------------------------------
+    def datagram_received(self, data, addr):
+        if not self.guard.barred(norm(addr)[0]):
+            super().datagram_received(data, addr)
+
+    def drop_blocked(self):
+        """! @brief Close the live links of addresses the admin has just blocked."""
+        for c in list(self.conns.values()):
+            if self.guard.barred(c.path[0]):
+                c.close("blocked")
+
+    def on_forged(self, conn, data, a):
+        self.guard.fail(a, "direct", conn.label, "a packet its key does not open", data)
+
+    def _how(self, token, ip):
+        """! @brief How the device at `ip` found this server, as far as it shows here."""
+        return next((how for (host, _), (_, t, how) in self.punching.items() if t == token and host == ip),
+                    "direct")
+
     # -- handshake ---------------------------------------------------------------
     def on_hello(self, data, a):
+        if bytes(data[2:10]) in self.dialers:
+            return                         # our own: a peer's address that is this machine too
         if len(data) < HELLO_MIN or data[1] != VER:
+            if self.guard.allow(a[0], False):
+                self.guard.fail(a, "direct", "a device", "not a HELLO this version understands", data)
             return
         sid_i, token, e_i = bytes(data[2:10]), bytes(data[10:26]), bytes(data[26:58])
         pair = self.pairs.get(token)
         if pair is None:
+            if self.guard.allow(a[0], False):
+                self.guard.fail(a, "direct", "unknown device %s" % token.hex()[:8],
+                                "not paired with this server, removed, or not confirmed", data)
             return
         cached = self.hellos.get(e_i)
         if cached is not None:
@@ -1617,8 +1670,16 @@ class Server(Node):
             if not conn.closed:
                 self.sendto(pkt, a)
                 return
-        got = answer_hello(self.priv, pair.dev_pub, data)
+        if not self.guard.allow(a[0], True):
+            return
+        how = self._how(token, a[0])
+        try:
+            got = answer_hello(self.priv, pair.dev_pub, data)
+        except Stale as e:
+            self.guard.fail(a, how, pair.name, str(e), data, counts=False)
+            return
         if got is None:
+            self.guard.fail(a, how, pair.name, "it does not have that device's key", data)
             return
         pkt, sid_r, k_i2r, k_r2i = got
         conn = Conn(self, False, sid_r, sid_i, k_r2i, k_i2r, a, label=pair.name)
@@ -1631,7 +1692,8 @@ class Server(Node):
             self.hellos.popitem(last=False)
         self.punching = {k: v for k, v in self.punching.items() if v[1] != token}
         if self.log:
-            self.log.info("remote_access: link up with %s from %s:%s" % (pair.name, a[0], a[1]))
+            self.log.info("remote_access: link up with %s (key %s) from %s port %s (%s)"
+                          % (pair.name, fingerprint(pair.dev_pub), a[0], a[1], how))
         self.sendto(pkt, a)
 
     def _serve_stream(self, conn, s, prefixes):
@@ -1664,10 +1726,13 @@ class Server(Node):
                     o.conn = await d.connect(extra_targets=extra_targets, timeout=timeout)
                 except LinkError as e:
                     o.failed_at, o.error = time.monotonic(), str(e)
+                    if self.log:
+                        self.log.warning("remote_access: no link to peer %s (key %s): %s" % (name, fingerprint(pub), e))
                     raise
                 o.failed_at, o.error, o.path_note = 0.0, "", d.path_note
                 if self.log:
-                    self.log.info("remote_access: linked to peer %s via %s" % (name, d.path_note))
+                    self.log.info("remote_access: linked to peer %s (key %s) via %s"
+                                  % (name, fingerprint(pub), d.path_note))
             if o.listener is None:
                 o.listener = await serve_streams(self, lambda o=o: o.conn)
                 o.port = o.listener.sockets[0].getsockname()[1]
@@ -1694,7 +1759,14 @@ class Server(Node):
                 return
             peer, off = dec_addr(data, 18)
             cands, _ = dec_cands(data, off)
-            self.punch(token, [peer] + cands)
+            self._asked_for(token, [peer] + cands, "gateway")
+
+    def _asked_for(self, token, cands, how):
+        """! @brief A paired device looks for this server through `how`: punch toward it."""
+        if not any(t == token for _, t, _ in self.punching.values()):
+            self.guard.note("%s asks for a link through the %s, from %s"
+                            % (self.pairs[token].name, how, ", ".join("%s port %s" % c for c in cands) or "nowhere"))
+        self.punch(token, cands, how)
 
     async def _register(self):
         tokens = list(self.pairs.keys())
@@ -1759,7 +1831,8 @@ class Server(Node):
                 kc, ts = rec
                 if ts > p.knock_ts and abs(time.time() * 1000 - ts) < 180_000:
                     p.knock_ts = ts
-                    self.punch(token, kc)
+                    if token in self.pairs:        # not unpaired during the lookup
+                        self._asked_for(token, kc, "DHT")
         except Exception as e:
             self.dht_state["error"] = str(e)
         finally:
@@ -1870,7 +1943,7 @@ def open_frames(key, hdr, src):
         except LinkError:
             raise
         except Exception:
-            raise LinkError("a frame failed to authenticate")
+            raise Forged("a frame failed to authenticate")
         if flag:
             return
         yield data
