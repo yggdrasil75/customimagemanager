@@ -22,10 +22,14 @@ import tempfile
 import time
 from urllib.parse import urlencode
 
-import cv2
 from flask import jsonify, request, send_file
 
 from modules import ui_kit as ui
+from optional_deps import optional_import
+
+# the ultralight install has no OpenCV: the view of a kept original is encoded with Pillow then
+cv2, _HAVE_CV2 = optional_import("cv2", quiet=True)
+Image, _HAVE_PIL = optional_import("PIL.Image", quiet=True)
 
 ## @brief Where replaced files are kept, under the media folder, and what put them there.
 STORES = {".cim/reencoded": "reencoded", ".cim/upscale_originals": "upscaled"}
@@ -155,10 +159,26 @@ class Originals:
                 img = core.read_image(png) if self.develop_raw(path, png) else None
         else:
             img = core.read_image(path)
-        ok, buf = cv2.imencode(".jpg", core.to_bgr(img)) if img is not None else (False, None)
-        if not ok:
+        data = _jpeg(core.to_bgr(img)) if img is not None else None
+        if data is None:
             return jsonify({"success": False, "error": core.t("encoding.originals.no_view", None)}), 415
-        return send_file(io.BytesIO(buf.tobytes()), mimetype="image/jpeg")
+        return send_file(io.BytesIO(data), mimetype="image/jpeg")
+
+
+def _jpeg(bgr):
+    """! @brief A BGR(A) or grey frame as JPEG bytes (OpenCV, else Pillow), or None."""
+    if _HAVE_CV2:
+        ok, buf = cv2.imencode(".jpg", bgr)
+        return buf.tobytes() if ok else None
+    if not _HAVE_PIL or bgr is None:
+        return None
+    try:
+        rgb = bgr[..., 2::-1] if getattr(bgr, "ndim", 2) == 3 else bgr
+        out = io.BytesIO()
+        Image.fromarray(rgb).convert("RGB").save(out, "JPEG", quality=90)
+        return out.getvalue()
+    except Exception:
+        return None
 
 
 def _size(n):

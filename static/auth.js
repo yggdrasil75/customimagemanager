@@ -40,8 +40,50 @@
     .then(d => {
       if (d && d.user) { state.user = d.user; state.csrf = d.csrf; }
       renderBadge();
+      if (state.user && state.user.is_admin) showInstallAlerts();
     })
     .catch(() => {});
+
+  /** @brief Admins: the module dependencies that failed to install since they last looked,
+   *  once (the server remembers what each admin was shown). */
+  async function showInstallAlerts() {
+    let d;
+    try {
+      const r = await _fetch('/api/install_alerts');
+      if (!r.ok) return;
+      d = await r.json();
+    } catch (e) { return; }
+    const items = (d && d.failures) || [];
+    if (!items.length) return;
+    if (!document.body) await new Promise(r => document.addEventListener('DOMContentLoaded', r, { once: true }));
+    const tr = (k, p) => (typeof _t === 'function' ? _t('install_alerts.' + k, p) : k);
+    const esc = s => { const e = document.createElement('div'); e.textContent = s == null ? '' : s; return e.innerHTML; };
+    const box = document.createElement('div');
+    box.id = 'cim-install-alerts';
+    box.setAttribute('role', 'alertdialog');
+    box.style.cssText = 'position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6)';
+    box.innerHTML =
+      '<div style="background:var(--cim-gray-800, #1f2937);color:var(--cim-gray-200, #e5e7eb);border:1px solid var(--cim-red-500, #ef4444);' +
+      'border-radius:8px;padding:16px 20px;max-width:min(92vw, 36rem);max-height:80vh;overflow:auto">' +
+      '<h2 style="font-weight:bold;margin:0 0 8px">' + esc(tr('title')) + '</h2>' +
+      '<p style="margin:0 0 8px">' + esc(tr('dialog_intro')) + '</p>' +
+      '<ul style="margin:0 0 8px 18px;list-style:disc">' + items.map(f =>
+        '<li><b>' + esc(f.package) + '</b>' + (f.modules && f.modules.length
+          ? ' - ' + esc(tr('needed_by', { modules: f.modules.join(', ') })) : '') +
+        ' <span style="opacity:.7">(' + esc(new Date(f.ts * 1000).toLocaleString()) + ')</span></li>').join('') +
+      '</ul><p style="margin:0 0 4px">' + esc(tr('retry')) + '</p>' +
+      '<code style="display:block;user-select:all;word-break:break-all;background:var(--cim-gray-900, #111827);padding:6px;border-radius:4px">' +
+      esc(d.retry || '') + '</code>' +
+      '<div style="text-align:right;margin-top:12px"><button id="cim-install-alerts-ok" style="background:var(--cim-gray-600, #4b5563);' +
+      'color:inherit;border:0;border-radius:6px;padding:4px 14px;cursor:pointer">' + esc(tr('ok')) + '</button></div></div>';
+    document.body.appendChild(box);
+    const newest = Math.max.apply(null, items.map(f => f.ts));
+    document.getElementById('cim-install-alerts-ok').onclick = () => {
+      box.remove();
+      window.fetch('/api/install_alerts/seen', { method: 'POST', body: JSON.stringify({ ts: newest }),
+        headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+    };
+  }
 
   state.logout = async function () {
     await window.fetch('/api/auth/logout', { method: 'POST', body: '{}',

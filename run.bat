@@ -19,6 +19,9 @@ set "PATH=%~dp0tools;%PATH%"
 rem mkvtoolnix (winget installs it under Program Files, not on PATH): separate video streams
 if exist "%ProgramFiles%\MKVToolNix\mkvmerge.exe" set "PATH=%ProgramFiles%\MKVToolNix;%PATH%"
 if exist "%LOCALAPPDATA%\Programs\MKVToolNix\mkvmerge.exe" set "PATH=%LOCALAPPDATA%\Programs\MKVToolNix;%PATH%"
+rem calibre's ebook-convert (books), when its installer did not put it on PATH
+if exist "%ProgramFiles%\Calibre2\ebook-convert.exe" set "PATH=%ProgramFiles%\Calibre2;%PATH%"
+if exist "%LOCALAPPDATA%\Programs\Calibre2\ebook-convert.exe" set "PATH=%LOCALAPPDATA%\Programs\Calibre2;%PATH%"
 
 set AUTO=1
 set ARGS=

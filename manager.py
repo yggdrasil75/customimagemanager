@@ -12,6 +12,7 @@ from optional_deps import optional_import
 # The modules package installs the core modules under their old flat names
 # (auth, thread_manager, exif_import, ...), so it must be imported first.
 import model_registry  # first: pins TORCH_HOME / HF_HOME before any library reads them
+import install_mode
 import modules
 from modules import registry as module_registry
 modules.config.declare("install", default={}, owner="core")
@@ -82,7 +83,7 @@ MEDIA_DIR = "media"
 MODELS_DIR = "models"
 DB_PATH   = os.path.join(MEDIA_DIR, "library.db")
 THUMB_DB  = os.path.join(MEDIA_DIR, "thumbs.db")  # disposable BLOB cache
-CFG_FILE  = "app_config.json"
+CFG_FILE  = install_mode.config_path()  # $CIM_CONFIG (docker: in the data/ volume), else app_config.json
 
 
 # Time of the last request: background work waits for the server to be idle.
@@ -112,6 +113,8 @@ state = {
     # {module_id: enabled}; filled by load_config() from the saved file
     # (seeding it here would disable plugins added later).
     "modules": {},
+    # what the installer recorded ({"mode", ...}: install_mode.py); update.sh reads it back
+    "install": {},
     "model_selection": {},
     "search_quick_filters": [
         {"id": "1", "label": "Untagged",   "query": "is:untagged"},
@@ -2402,7 +2405,13 @@ def load_config():
     from the same file, so a saved module setting beats the module's default.
     """
     global _SAVED_CONFIG
-    if os.path.exists(CFG_FILE):
+    if os.path.isdir(CFG_FILE):
+        # docker made it: a bind mount of a host file that did not exist yet becomes a folder
+        access_logger.error(f"load_config: {CFG_FILE} is a folder, not the settings file; settings "
+                            f"can't be saved. Remove the folder (docker: drop the app_config.json "
+                            f"volume line and set CIM_CONFIG=/app/data/app_config.json, as "
+                            f"docker-compose.yml does)")
+    elif os.path.exists(CFG_FILE):
         try:
             with open(CFG_FILE) as f:
                 _SAVED_CONFIG = json.load(f)
@@ -2410,20 +2419,32 @@ def load_config():
                 if k in state: state[k] = v
         except Exception as e:
             access_logger.error(f"load_config: {e}")
+    # the install mode (ultralight: plugins off unless chosen) and what switching it
+    # does to the module map; saved at once so module_deps.py and the app agree
+    mode = install_mode.current_mode(state)
+    changed = install_mode.apply_mode(state, mode)
     # canonical module map: core forced on, unknown ids dropped
-    state["modules"] = module_registry.init_state(state.get("modules"))
+    state["modules"] = module_registry.init_state(state.get("modules"), mode)
+    if changed:
+        try:
+            save_config()
+        except OSError as e:
+            access_logger.error(f"load_config: could not save the install mode: {e}")
 
 def save_config():
     keys = ["remote_ip","keep_raws",
             "brand_name","brand_logo","auth",
-            "page_size","thumb_lru_bytes","meta_cache_max","wsgi_threads","cjxl_threads","search_quick_filters","tiers","modules","model_selection"]
+            "page_size","thumb_lru_bytes","meta_cache_max","wsgi_threads","cjxl_threads","search_quick_filters","tiers","modules","model_selection",
+            "install"]
     # settings modules declared persist too
     try:
         keys = list(dict.fromkeys(keys + modules.config.save_keys()))
     except Exception:
         pass
-    with open(CFG_FILE, 'w') as f:
-        json.dump({k: state[k] for k in keys if k in state}, f, indent=2)
+    out = {k: state[k] for k in keys if k in state}
+    # only the modules someone switched: the rest follow the install mode's default
+    out["modules"] = module_registry.saved_state()
+    install_mode.save(out, CFG_FILE)
 
 def save_classes():
     """! @brief Redirect: the boxes module keeps the class list file (nothing while it is off)."""
@@ -4120,6 +4141,86 @@ def api_modules():
                     "pipeline_stages": stages,
                     "settings_fields": fields,
                     "missing_pip": module_registry.missing_pip()})
+
+## @brief Per admin, the time of the newest failed module install they were shown
+## ({username: ts}; "" holds what the `notify` event already announced).
+INSTALL_ALERTS_SEEN = os.path.join("data", "install_alerts_seen.json")
+
+
+def _install_alerts_seen():
+    try:
+        with open(INSTALL_ALERTS_SEEN, encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _install_alerts_mark(key, ts):
+    """! @brief Remember that `key` (a username, or "" for the notify event) saw failures up to `ts`."""
+    seen = _install_alerts_seen()
+    seen[key] = max(float(seen.get(key) or 0), float(ts or 0))
+    try:
+        os.makedirs(os.path.dirname(INSTALL_ALERTS_SEEN), exist_ok=True)
+        with open(INSTALL_ALERTS_SEEN, "w", encoding="utf-8") as fh:
+            json.dump(seen, fh)
+    except OSError as e:
+        access_logger.error(f"install alerts: {e}")
+
+
+def _install_alerts_for(key):
+    """! @brief The failed module installs newer than what `key` was shown."""
+    since = float(_install_alerts_seen().get(key) or 0)
+    return [f for f in module_registry.install_failures() if f["ts"] > since]
+
+
+def _admin_only(view):
+    """! @brief Answer 403 to everyone but an admin (as host.add_route(admin=True))."""
+    @functools.wraps(view)
+    def wrap(*a, **kw):
+        if not module_host.is_admin():
+            return jsonify({"success": False, "error": _tr("errors.admin_only")}), 403
+        return view(*a, **kw)
+    wrap._cim_admin = True
+    return wrap
+
+
+@app.route("/api/install_alerts")
+@_admin_only
+def api_install_alerts():
+    """! @brief The module dependencies whose automatic install failed since this admin was
+    last told (the page shows them once, at the first visit after a failure)."""
+    items = _install_alerts_for((g.user or {}).get("username") or "")
+    return jsonify({"success": True, "failures": items,
+                    "retry": f"\"{sys.executable}\" module_deps.py --retry"})
+
+
+@app.route("/api/install_alerts/seen", methods=["POST"])
+@_admin_only
+def api_install_alerts_seen():
+    """! @brief Body {"ts"}: this admin saw the failures up to ts."""
+    d = request.get_json(silent=True) or {}
+    try:
+        ts = float(d.get("ts") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "ts must be a number"}), 400
+    _install_alerts_mark((g.user or {}).get("username") or "", ts)
+    return jsonify({"success": True})
+
+
+def _announce_install_failures():
+    """! @brief Startup: post the new failed installs to the admins' notifications (when that
+    module is on; the page's alert does not depend on it)."""
+    new = _install_alerts_for("")
+    if not new:
+        return
+    names = ", ".join(f["package"] + (f" ({', '.join(f['modules'])})" if f["modules"] else "") for f in new)
+    module_host.emit("notify", username="admins", level="error", kind="module_install",
+                     title=_tr("install_alerts.title"),
+                     body=_tr("install_alerts.body", None, names=names),
+                     link="/#settings/modules", dedupe_key=f"module_install:{new[-1]['ts']}")
+    _install_alerts_mark("", new[-1]["ts"])
+
 
 @app.route("/api/modules/toggle", methods=["POST"])
 @_auth.require_feature("settings.modules", level="write", action='toggle_module', fields=())
@@ -8162,6 +8263,7 @@ module_host.add_user_setting(
     default=lambda _u: catalog.best_match(request.accept_languages.values()) if has_request_context()
     else i18n.DEFAULT)
 module_registry.register_all(module_host)
+module_host.on_startup(_announce_install_failures)
 # Libraries in the gallery: which library sections (music, books, movies, ...) the gallery
 # shows. The admin sets the default (Settings -> General, defaults), each user their own.
 modules.config.declare("gallery_libraries", default={}, validate=_clean_gallery_libraries, owner="core")

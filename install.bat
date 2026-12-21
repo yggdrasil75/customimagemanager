@@ -9,6 +9,14 @@ rem                                own deps when you enable them in Settings
 rem   install.bat --no-system      skip the system tools (winget / downloads)
 rem   install.bat --no-compile     skip the native build of the Python modules
 rem   install.bat --no-pause       do not wait for a key at the end (scripts, update.bat)
+rem   install.bat --admin NAME     create the administrator NAME at the first start (when
+rem                                no account exists yet). Do this on a server open to the
+rem                                network: without it the first person to open the login
+rem                                page becomes the administrator. Password:
+rem                                the CIM_ADMIN_PASSWORD variable, else asked, else generated.
+rem
+rem ultralight runs no module until you enable it in Settings -> Modules (their pip
+rem deps are installed then); switching back to a full mode restores your choices.
 rem
 rem Then: run.bat
 rem
@@ -21,8 +29,8 @@ rem changed.
 rem
 rem Tools the app runs (cjxl, ffmpeg, tailwindcss) go into tools\ and run.bat
 rem puts that folder on PATH; nothing is installed system-wide unless winget
-rem is present, in which case Python (when missing) / git / ffmpeg / 7zip / mkvtoolnix go
-rem through it, per user.
+rem is present, in which case Python (when missing) / git / ffmpeg / 7zip / mkvtoolnix /
+rem calibre go through it, per user where the package allows it.
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 set STEP=0
@@ -32,17 +40,30 @@ set MINIMAL=0
 set SYSTEM=1
 set COMPILE=1
 set PAUSE=1
+set ADMIN=
+set WANT_ADMIN=0
+rem (cmd splits --admin=NAME at the = too, so both spellings land here)
 for %%a in (%*) do (
-    if /i "%%a"=="ultralight" set MODE=ultralight
-    if /i "%%a"=="cpu" set MODE=cpu
-    if /i "%%a"=="cuda" set MODE=cuda
-    if /i "%%a"=="rocm" set MODE=rocm
-    if /i "%%a"=="--minimal" set MINIMAL=1
-    if /i "%%a"=="--no-system" set SYSTEM=0
-    if /i "%%a"=="--no-compile" set COMPILE=0
-    if /i "%%a"=="--no-pause" set PAUSE=0
-    if /i "%%a"=="-h" goto :help
-    if /i "%%a"=="--help" goto :help
+    if "!WANT_ADMIN!"=="1" (
+        set "ADMIN=%%~a"
+        set WANT_ADMIN=0
+    ) else (
+        if /i "%%a"=="ultralight" set MODE=ultralight
+        if /i "%%a"=="cpu" set MODE=cpu
+        if /i "%%a"=="cuda" set MODE=cuda
+        if /i "%%a"=="rocm" set MODE=rocm
+        if /i "%%a"=="--minimal" set MINIMAL=1
+        if /i "%%a"=="--no-system" set SYSTEM=0
+        if /i "%%a"=="--no-compile" set COMPILE=0
+        if /i "%%a"=="--no-pause" set PAUSE=0
+        if /i "%%a"=="--admin" set WANT_ADMIN=1
+        if /i "%%a"=="-h" goto :help
+        if /i "%%a"=="--help" goto :help
+    )
+)
+if "%WANT_ADMIN%"=="1" (
+    echo  --admin needs a username ^(--help^)
+    exit /b 1
 )
 
 echo.
@@ -86,17 +107,21 @@ echo      using: %PY%
 
 rem -- system tools (best effort: a missing CLI degrades, it doesn't crash) ----
 if "%SYSTEM%"=="1" (
-    call :step "command-line tools (git, ffmpeg, 7-zip, mkvtoolnix; cjxl into tools\)"
+    call :step "command-line tools (git, ffmpeg, 7-zip, mkvtoolnix, calibre; cjxl into tools\)"
     where winget >nul 2>nul
     if !errorlevel!==0 (
-        for %%p in (Git.Git Gyan.FFmpeg 7zip.7zip MoritzBunkus.MKVToolNix) do (
+        set TOOLS=Git.Git Gyan.FFmpeg 7zip.7zip MoritzBunkus.MKVToolNix
+        rem calibre: its ebook-convert stores and converts books (mobi, azw3, ...); not for ultralight
+        if /i not "%MODE%"=="ultralight" set TOOLS=!TOOLS! calibre.calibre
+        for %%p in (!TOOLS!) do (
             call :have_winget %%p || (
                 echo      winget: %%p
-                winget install --id %%p -e --silent --scope user --disable-interactivity --accept-package-agreements --accept-source-agreements >nul 2>nul || echo      warn: winget could not install %%p; continuing
+                rem per user first; a package with only a machine-wide installer (calibre) then machine-wide
+                winget install --id %%p -e --silent --scope user --disable-interactivity --accept-package-agreements --accept-source-agreements >nul 2>nul || winget install --id %%p -e --silent --disable-interactivity --accept-package-agreements --accept-source-agreements >nul 2>nul || echo      warn: winget could not install %%p; continuing
             )
         )
     ) else (
-        echo      warn: winget not found - install git, ffmpeg, 7-zip and mkvtoolnix yourself and put them on PATH
+        echo      warn: winget not found - install git, ffmpeg, 7-zip, mkvtoolnix and calibre yourself and put them on PATH
     )
     rem cjxl / djxl / jxlinfo: the libjxl release build, into tools\ (run.bat adds tools\ to PATH)
     if not exist tools\cjxl.exe call :get_zip https://github.com/libjxl/libjxl/releases/download/v0.11.1/jxl-x64-windows-static.zip tools\jxl
@@ -174,7 +199,13 @@ if not exist media mkdir media
 if not exist data mkdir data
 if not exist logs mkdir logs
 if not exist models mkdir models
-venv\Scripts\python.exe -c "import json,os,sys; p='app_config.json'; c=json.load(open(p)) if os.path.exists(p) else {}; c['install']={'mode':sys.argv[1]}; json.dump(c,open(p,'w'),indent=2)" %MODE%
+rem the mode (update.bat reads it back; ultralight: modules off until enabled) and the
+rem first administrator when --admin named one
+if defined ADMIN (
+    venv\Scripts\python.exe install_check.py config %MODE% --admin "%ADMIN%"
+) else (
+    venv\Scripts\python.exe install_check.py config %MODE%
+)
 echo.
 echo  ==============================
 echo  DONE. Start the app with run.bat, then open http://localhost:8000

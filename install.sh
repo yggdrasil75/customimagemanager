@@ -13,6 +13,15 @@
 #   ./install.sh --no-compile     skip the native build of the Python modules
 #   ./install.sh --app            also build the Android app (skipped when unchanged)
 #   ./install.sh --app-rebuild    build the Android app even if unchanged
+#   ./install.sh --admin NAME     create the administrator NAME at the first start
+#                                 (when no account exists yet). Do this on a server
+#                                 open to the network: without it the first person
+#                                 to open the login page becomes the administrator.
+#                                 Password: $CIM_ADMIN_PASSWORD, else asked, else
+#                                 generated and printed once.
+#
+# ultralight runs no module until you enable it in Settings -> Modules (their pip
+# deps are installed then); switching back to a full mode restores your choices.
 #
 # The Android app is built by GitHub Actions (android.yml) and attached to the
 # releases, so it is not built here unless asked for. With --app, android/ is
@@ -26,9 +35,13 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-MODE=""; MINIMAL=0; SYSTEM=1; USE_SUDO=0; COMPILE=1; APP=0
-for a in "$@"; do case "$a" in
+MODE=""; MINIMAL=0; SYSTEM=1; USE_SUDO=0; COMPILE=1; APP=0; ADMIN=""; WANT_ADMIN=0
+for a in "$@"; do
+  if [ "$WANT_ADMIN" = 1 ]; then ADMIN="$a"; WANT_ADMIN=0; continue; fi
+  case "$a" in
     ultralight|cpu|cuda|rocm) MODE="$a" ;;
+    --admin) WANT_ADMIN=1 ;;
+    --admin=*) ADMIN="${a#--admin=}" ;;
     --minimal) MINIMAL=1 ;;
     --no-system) SYSTEM=0 ;;
     --sudo) USE_SUDO=1 ;;
@@ -38,7 +51,9 @@ for a in "$@"; do case "$a" in
     --app-rebuild) APP=1 ;;
     -h|--help) sed -n '2,${/^#/!q; s/^# \{0,1\}//p;}' "$0"; exit 0 ;;
     *) echo "unknown arg '$a' (--help)" >&2; exit 1 ;;
-esac; done
+  esac
+done
+[ "$WANT_ADMIN" = 1 ] && { echo "--admin needs a username (--help)" >&2; exit 1; }
 
 if [ -z "$MODE" ]; then
     if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then MODE=cuda
@@ -52,10 +67,10 @@ fi
 
 # -- system packages (best effort: a missing CLI degrades, it doesn't crash) --
 SYS="build-essential python3-venv python3-dev curl git libjxl-tools libexiv2-dev libboost-python-dev libgomp1"
-# (calibre is not needed: the books module reads with its pip packages; its
-#  ebook-convert is picked up when you install it yourself)
 # mkvtoolnix: videos stored as separate streams (Settings -> Media -> Video)
-[ "$MODE" = ultralight ] || SYS="$SYS ffmpeg mkvtoolnix libgl1 libglib2.0-0 p7zip-full unrar-free"
+# calibre: its ebook-convert stores and converts books (mobi, azw3, lit, ...), as in the
+# docker image; the books module reads epub / pdf without it
+[ "$MODE" = ultralight ] || SYS="$SYS ffmpeg mkvtoolnix libgl1 libglib2.0-0 p7zip-full unrar-free calibre"
 [ "$APP" = 0 ] || SYS="$SYS unzip"
 if [ "$SYSTEM" = 1 ]; then
     if ! command -v apt-get >/dev/null; then
@@ -204,10 +219,7 @@ if [ "$APP" != 0 ]; then
 fi
 
 mkdir -p media data logs models
-venv/bin/python - "$MODE" <<'PY'
-import json, os, sys
-cfg = json.load(open("app_config.json")) if os.path.exists("app_config.json") else {}
-cfg["install"] = {"mode": sys.argv[1]}          # update.sh reads this back
-json.dump(cfg, open("app_config.json", "w"), indent=2)
-PY
+# the mode (update.sh reads it back; ultralight: modules off until enabled) and the
+# first administrator when --admin named one
+venv/bin/python install_check.py config "$MODE" ${ADMIN:+--admin "$ADMIN"}
 echo "==> done. start it: ./run.sh"

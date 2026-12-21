@@ -218,6 +218,11 @@
 - Improved module translation, started keeping per-module changelogs.
 - uploads improperly imported due to lost connection can be recovered better.
 - Map can be used offline after initial download.
+- Install changes: can set default admin.
+- Ultralight can disable modules.
+- Failed modules dont fail repeatedly anymore.
+- Docker doesnt break app_config.json anymore.
+- install full installs calibre.
 
 ### For module authors
 

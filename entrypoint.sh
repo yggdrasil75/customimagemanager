@@ -10,6 +10,18 @@ else
     echo "Android app not built into this image (build with --build-arg BUILD_ANDROID=1)"
 fi
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-4}"
+# Settings: $CIM_CONFIG (data/app_config.json). An older docker-compose.yml mounted
+# ./app_config.json on its own: take its settings over once, and say so when docker
+# turned that mount into a folder (the file didn't exist on the host).
+if [ -n "${CIM_CONFIG:-}" ] && [ "$CIM_CONFIG" != /app/app_config.json ]; then
+    if [ -f /app/app_config.json ] && [ -s /app/app_config.json ] && [ ! -e "$CIM_CONFIG" ]; then
+        mkdir -p "$(dirname "$CIM_CONFIG")" && cp /app/app_config.json "$CIM_CONFIG" \
+            && echo "settings: copied the mounted app_config.json to $CIM_CONFIG; drop the app_config.json volume line"
+    elif [ -d /app/app_config.json ]; then
+        echo "settings: /app/app_config.json is a folder (docker made it from a missing host file):" \
+             "remove the app_config.json volume line and that folder; settings are in $CIM_CONFIG" >&2
+    fi
+fi
 # Settings > General > Restart server: the server exits 75 and starts again here. This
 # shell stays PID 1, so it hands `docker stop` (SIGTERM) on to the server as SIGINT, which
 # stops it cleanly.

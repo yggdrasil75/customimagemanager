@@ -16,6 +16,10 @@
 # access alone does nothing without the GPU build of torch/onnxruntime.
 
 x-common: &common
+  environment: &env
+    CIM_CONFIG: /app/data/app_config.json
+    CIM_ADMIN_USER: ${CIM_ADMIN_USER:-}
+    CIM_ADMIN_PASSWORD: ${CIM_ADMIN_PASSWORD:-}
   ports:
     - "8000:8000"
     # remote access: the link to paired phones (Settings -> Remote access -> UDP port).
@@ -27,7 +31,6 @@ x-common: &common
     - ./logs:/app/logs
     - ./models:/app/models
     - ./imports:/app/imports
-    - ./app_config.json:/app/app_config.json
   restart: unless-stopped
 
 services:
@@ -64,9 +67,10 @@ services:
       args:
         GPU_BACKEND: cuda
     environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
-      # - CIM_DEVICE=cuda   # uncomment to force CUDA regardless of detection
+      <<: *env
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # CIM_DEVICE: cuda   # uncomment to force CUDA regardless of detection
     deploy:
       resources:
         reservations:
@@ -86,9 +90,10 @@ services:
       args:
         GPU_BACKEND: rocm
     environment:
-      - CIM_INSIGHT_ALLOW_MIGRAPHX=1
-      # - CIM_DEVICE=rocm   # uncomment to force ROCm regardless of detection
-      # - HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-}
+      <<: *env
+      CIM_INSIGHT_ALLOW_MIGRAPHX: "1"
+      # CIM_DEVICE: rocm   # uncomment to force ROCm regardless of detection
+      # HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION:-}
     devices:
       - /dev/kfd
       - /dev/dri

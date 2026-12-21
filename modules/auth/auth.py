@@ -3,6 +3,13 @@
 sessions, CSRF and per-feature permission gates.
 Configured under "auth" in app_config.json (enabled, mode, session_days).
 
+The first account: while there is none, the first sign-in becomes the administrator,
+which on a server open to the network is whoever finds it first. The installer
+(install.sh / install.bat --admin NAME) closes that window by leaving
+"auth": {"bootstrap": {"username", "password_hash"}} in the settings, and docker by
+CIM_ADMIN_USER / CIM_ADMIN_PASSWORD (or CIM_ADMIN_PASSWORD_HASH) in the environment:
+the account is created at the first start that finds no account (bootstrap_admin).
+
 Other account sources are modules, on equal terms; the core names none of them:
   * a password backend (host.register_password_backend) checks a username and
     password against something else (a directory); `mode` picks which run:
@@ -17,6 +24,7 @@ groups onto local groups with sync_external_groups().
 """
 
 import json
+import os
 import re
 import time
 import secrets
@@ -266,6 +274,7 @@ class Auth:
         self._get_cfg = get_cfg
         self._save_cfg = save_cfg
         self._init_db()
+        self.bootstrap_admin()
         # sessions signed in to but not in the table yet (token -> row), and the one thread
         # that writes them
         self._pending = {}
@@ -503,13 +512,53 @@ class Auth:
         return self._db().execute(
             "SELECT COUNT(*) c FROM auth_users").fetchone()["c"]
 
+    def bootstrap_admin(self):
+        """! @brief Create the first administrator the installer or the environment names
+        (see the file brief), when there is no account yet. The installer's entry is
+        removed from the settings either way.
+        @return the username created, or None.
+        """
+        raw = self._get_cfg()
+        boot = raw.get("bootstrap") if isinstance(raw, dict) else None
+        name = pw_hash = password = None
+        if isinstance(boot, dict):
+            name, pw_hash = boot.get("username"), boot.get("password_hash")
+        elif os.environ.get("CIM_ADMIN_USER"):
+            name = os.environ.get("CIM_ADMIN_USER")
+            pw_hash = os.environ.get("CIM_ADMIN_PASSWORD_HASH") or None
+            password = None if pw_hash else os.environ.get("CIM_ADMIN_PASSWORD")
+        if not name:
+            return None
+        made = None
+        if self.user_count() == 0:
+            try:
+                made = self.create_local_user(name, password, is_admin=True, password_hash=pw_hash)["username"]
+                log.info("bootstrap: created the administrator %r named by the %s", made,
+                         "installer" if boot else "environment")
+                audit("bootstrap_admin", f"user={made!r}")
+            except Exception as e:
+                log.error("bootstrap: could not create the administrator %r: %s", name, e)
+        elif boot:
+            log.info("bootstrap: accounts exist already; the installer's administrator %r was not created", name)
+        if isinstance(boot, dict):
+            raw.pop("bootstrap", None)
+            if self._save_cfg:
+                try:
+                    self._save_cfg()
+                except Exception as e:
+                    log.error("bootstrap: could not save the settings: %s", e)
+        return made
+
     def create_local_user(self, username, password, is_admin=False,
                           display_name=None, email=None, role=None,
-                          group_id=None, perms=None, extra=None, group_ids=None):
+                          group_id=None, perms=None, extra=None, group_ids=None,
+                          password_hash=None):
+        """! @brief A local account. @param password_hash  a werkzeug hash to store instead of
+        hashing `password` (the installer hashes the first admin's password itself)."""
         username = (username or "").strip()
         if not _USERNAME_RE.match(username):
             raise ValueError("invalid username")
-        if not password:
+        if not password and not password_hash:
             raise ValueError("password required")
         if role is None:
             role = "admin" if is_admin else "custom"
@@ -518,7 +567,7 @@ class Auth:
             "INSERT INTO auth_users(username,source,password_hash,display_name,"
             "email,is_admin,role,perms,group_id,created_at,extra) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (username, "local", generate_password_hash(password),
+            (username, "local", password_hash or generate_password_hash(password),
              display_name or username, email, 1 if is_admin else 0,
              role, json.dumps(perms or {}), group_id,
              datetime.utcnow().isoformat(),

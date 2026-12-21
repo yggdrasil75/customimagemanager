@@ -994,5 +994,13 @@
     "meta": "Meta",
     "drag_gallery": "Drag to the other side of the window",
     "drag_controls": "Drag to the left, the right or the bottom of the window"
+  },
+  "install_alerts": {
+    "title": "Module dependencies failed to install",
+    "body": "The automatic install of {names} failed; the modules that need them are off. It is not tried again at every start: enable the module again in Settings > Modules, or run module_deps.py --retry on the server.",
+    "dialog_intro": "These module dependencies failed to install since you last looked. The modules that need them are off.",
+    "needed_by": "needed by {modules}",
+    "retry": "Enable the module again in Settings > Modules to retry, or run on the server:",
+    "ok": "OK"
   }
 }

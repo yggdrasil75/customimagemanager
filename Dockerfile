@@ -21,10 +21,14 @@ RUN --mount=type=cache,target=/build/android/.sdk \
 FROM python:3.12-slim
 ARG GPU_BACKEND=cpu
 
+# CIM_INSTALL_MODE: what this image was built as (ultralight starts every module off,
+# see install_mode.py). CIM_CONFIG: the settings file, in the data/ volume.
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    YOLO_CONFIG_DIR=/app/data
+    YOLO_CONFIG_DIR=/app/data \
+    CIM_INSTALL_MODE=${GPU_BACKEND} \
+    CIM_CONFIG=/app/data/app_config.json
 
 # System deps. The ultralight profile is an image VIEWER only, so it skips the
 # heavy CLIs/libs (ffmpeg, calibre, opengl, boost) and keeps just what the core

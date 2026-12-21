@@ -7,8 +7,10 @@ A module is a folder under modules/ whose module.py (or __init__.py) defines
                 "pip", "pip_optional", "assets", "default_enabled"}
     def register(host): ...
 
-Enable state lives in app_config.json under "modules"; core modules are always
-on. Every manifest is read from source (a literal dict; nothing is executed) so
+Enable state lives in app_config.json under "modules" (only the choices someone
+made; a plugin nobody switched follows its default, which is off under an
+ultralight install: see install_mode.py); core modules are always on. Every
+manifest is read from source (a literal dict; nothing is executed) so
 Settings > Modules lists disabled modules too. A disabled module is never
 imported, installed or reported on.
 
@@ -36,8 +38,10 @@ import importlib.util
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
+import install_mode
 import optional_deps
 
 _log = logging.getLogger("modules.loader")
@@ -165,19 +169,87 @@ def _dep_installed(dep):
     return any(_one_installed(a) for a in _alternatives(dep))
 
 
-## @brief Packages whose automatic install (pip) failed: this process's, plus the last
-## start-time check's (module_deps.py runs in its own process before the app and
-## leaves them in FAILED_FILE).
+## @brief Packages whose automatic install (pip) failed in this process.
 FAILED_INSTALLS = set()
+## @brief The failed automatic installs, kept between runs: {key: {"spec", "names", "modules",
+## "ts", "fingerprint", "python"}} under "failures". module_deps.py (before every start) does not
+## try one again while its fingerprint (the spec, the Python, the app version) is the same:
+## a package with no wheel for the machine would otherwise be downloaded and built on every
+## start. Enabling the module again, `module_deps.py --retry`, an update or a manifest that
+## asks for something else does try again. The app reads the file to tell the admins.
 FAILED_FILE = os.path.join("logs", "module_deps_failed.json")
+_VERSION_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION")
+
+
+def _app_version():
+    """! @brief The app's VERSION (part of a failure's fingerprint: an update tries again)."""
+    try:
+        with open(_VERSION_FILE, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _failure_key(dep):
+    """! @brief The record key of a dep: its distributions, canonical, alternatives joined."""
+    return "|".join(_canon(_dist_name(a)) for a in _alternatives(dep))
+
+
+def _fingerprint(dep):
+    """! @brief What must stay the same for a failed install to be left alone at the next start."""
+    return "%s|%s|%s|%s" % (str(dep).strip(), sys.executable, sys.version.split()[0], _app_version())
+
+
+def read_failures():
+    """! @brief The recorded failed installs, {key: entry} ({} for a missing file; the older
+    list format gives entries without a fingerprint, so they are simply tried again)."""
+    try:
+        with open(FAILED_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if isinstance(data, list):
+        # the older format: the names only (no fingerprint, so they are tried again)
+        return {str(n): {"spec": str(n), "names": [_canon(n)]} for n in data if n}
+    got = data.get("failures") if isinstance(data, dict) else None
+    return {k: v for k, v in got.items() if isinstance(v, dict)} if isinstance(got, dict) else {}
+
+
+def _write_failures(failures):
+    """! @brief Save the failed-install record (best effort)."""
+    try:
+        os.makedirs(os.path.dirname(FAILED_FILE) or ".", exist_ok=True)
+        tmp = FAILED_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": 2, "failures": failures}, fh, indent=1)
+        os.replace(tmp, FAILED_FILE)
+    except OSError:
+        pass
+
+
+def _note_attempt(failures, module_id, tried):
+    """! @brief After an install attempt: record the deps of `tried` still missing as failed
+    (for `module_id`, now), and drop the record of those that are installed."""
+    now = time.time()
+    for dep in tried:
+        key = _failure_key(dep)
+        if _dep_installed(dep):
+            failures.pop(key, None)
+            continue
+        entry = failures.get(key) or {}
+        mods = [m for m in entry.get("modules", []) if m != module_id] + [module_id]
+        failures[key] = {"spec": str(dep).strip(), "label": _dep_label(dep),
+                         "names": [_canon(_dist_name(a)) for a in _alternatives(dep)],
+                         "modules": mods, "ts": now, "fingerprint": _fingerprint(dep),
+                         "python": sys.executable}
 
 
 def _failed_installs():
-    try:
-        with open(FAILED_FILE, encoding="utf-8") as fh:
-            return FAILED_INSTALLS | set(json.load(fh) or [])
-    except (OSError, ValueError, TypeError):
-        return set(FAILED_INSTALLS)
+    """! @brief Canonical names of the packages whose automatic install failed (any run)."""
+    names = set(FAILED_INSTALLS)
+    for entry in read_failures().values():
+        names.update(entry.get("names") or [])
+    return names
 
 
 def _missing_message(dep, what="pip dependency"):
@@ -458,6 +530,7 @@ class ModuleRegistry:
         self._core = {m["id"]: dict(m) for m in _CORE}
         self._plugins = {}  # id -> LoadedModule
         self._enabled = {}  # id -> enabled (plugins only)
+        self._chosen = {}  # id -> what someone chose (saved); the rest follow their default
 
     def discover(self):
         """! @brief Read every plugin folder's MANIFEST from source. Nothing is imported here:
@@ -518,19 +591,25 @@ class ModuleRegistry:
             lm.error = _import_failure(lm.manifest, e) or "import failed: " + traceback.format_exc(limit=3)
             return False
 
-    def init_state(self, persisted):
+    def init_state(self, persisted, mode=""):
         """! @brief Load enable state from the saved "modules" dict.
-        Core modules are on; unknown ids are dropped; plugins are on unless saved off
-        or their manifest sets default_enabled False.
-        @return the normalised {id: bool} to save back.
+        Core modules are on; unknown ids are dropped; a plugin is what was chosen for it,
+        else its default: off under an ultralight install (`mode`), otherwise on unless
+        its manifest sets default_enabled False.
+        @return the full {id: bool} (saved_state() is what goes back to the file).
         """
         persisted = persisted or {}
+        ultralight = str(mode or "").lower() == install_mode.ULTRALIGHT
         self._enabled = {}
+        self._chosen = {}
         for pid, lm in self._plugins.items():
             if lm.manifest.get("core"):
                 self._enabled[pid] = True
-            else:
-                self._enabled[pid] = bool(persisted.get(pid, lm.manifest.get("default_enabled", True)))
+                continue
+            if pid in persisted:
+                self._chosen[pid] = bool(persisted[pid])
+            default = False if ultralight else lm.manifest.get("default_enabled", True)
+            self._enabled[pid] = self._chosen.get(pid, bool(default))
         return self.current_state()
 
     def is_core(self, module_id):
@@ -558,19 +637,46 @@ class ModuleRegistry:
         if self.is_core(module_id):
             return True, None
         self._enabled[module_id] = bool(value)
+        self._chosen[module_id] = bool(value)
         if value:
             self.install_deps(module_id)
         return True, None
 
     def install_deps(self, module_id, logger=None):
-        """! @brief pip-install a module's missing deps when it is enabled.
-        Never fatal;
+        """! @brief pip-install a module's missing deps when it is enabled: always tried, also
+        when the last attempt failed (enabling it again is how a person asks for a retry).
+        Never fatal; the outcome is recorded for the admins (read_failures).
         """
         lm = self._plugins.get(module_id)
         if not lm:
             return []
+        failures = read_failures()
+        got = self._install_for(lm, failures, True, logger or _log)
+        _write_failures(failures)
+        return got
+
+    def _install_for(self, lm, failures, retry, log):
+        """! @brief Install a module's missing deps, leaving alone those whose last install
+        failed with the same fingerprint unless `retry`; records the outcome in `failures`.
+        @return the packages installed.
+        """
         need = self._uninstalled(lm)
-        return _pip_install(need, logger or _log) if need else []
+        if not need:
+            return []
+        if not retry:
+            held = [d for d in need if not all(_protected(_dist_name(a)) for a in _alternatives(d))
+                    and (failures.get(_failure_key(d)) or {}).get("fingerprint") == _fingerprint(d)]
+            for d in held:
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(failures[_failure_key(d)].get("ts") or 0))
+                log.info("module %s: not trying %s again (its install failed %s); enable the module "
+                         "again in Settings -> Modules or run module_deps.py --retry" % (lm.id, _dep_label(d), when))
+            need = [d for d in need if d not in held]
+            if not need:
+                return []
+        got = _pip_install(need, log)
+        _note_attempt(failures, lm.id,
+                      [d for d in need if not all(_protected(_dist_name(a)) for a in _alternatives(d))])
+        return got
 
     @staticmethod
     def _uninstalled(lm):
@@ -578,40 +684,56 @@ class ModuleRegistry:
         return [d for d in lm.manifest.get("pip", []) + lm.manifest.get("pip_optional", [])
                 if not _dep_installed(d)]
 
-    def install_all_deps(self, config_path="app_config.json", logger=None):
+    def install_all_deps(self, config_path=None, logger=None, retry=False):
         """! @brief Before launch (run.sh): install missing deps of every enabled plugin.
-        Runs in its own interpreter, since imports are decided once at startup.
+        Runs in its own interpreter, since imports are decided once at startup. A dep whose
+        last install failed is left alone (see FAILED_FILE) unless `retry`.
         @return {module_id: [installed packages]}.
         """
         log = logger or _log
-        persisted = {}
-        try:
-            with open(config_path) as f:
-                persisted = (json.load(f) or {}).get("modules") or {}
-        except Exception:
-            pass
-        self.init_state(persisted)
+        cfg = install_mode.load(config_path)
+        # the enable map the app will use: the mode's adjustment, made on a copy (the app saves it)
+        install_mode.apply_mode(cfg, install_mode.current_mode(cfg))
+        self.init_state(cfg.get("modules") or {}, install_mode.current_mode(cfg))
+        failures = read_failures()
+        # installed since (by hand, or another module's install): nothing to report any more
+        for key in [k for k, e in failures.items() if _dep_installed(e.get("spec") or "")]:
+            failures.pop(key)
         done = {}
         for pid, lm in self._plugins.items():
             if not self.is_enabled(pid) or lm.manifest.get("core") or lm.broken:
                 continue
-            need = self._uninstalled(lm)
-            if need:
-                got = _pip_install(need, log)
-                if got:
-                    done[pid] = got
-        # what failed this time, for the app's "not installed" messages (a success clears it)
-        try:
-            os.makedirs(os.path.dirname(FAILED_FILE), exist_ok=True)
-            with open(FAILED_FILE, "w", encoding="utf-8") as fh:
-                json.dump(sorted(FAILED_INSTALLS), fh)
-        except OSError:
-            pass
+            got = self._install_for(lm, failures, retry, log)
+            if got:
+                done[pid] = got
+        _write_failures(failures)
         return done
+
+    def install_failures(self):
+        """! @brief The failed automatic installs still missing, oldest first:
+        [{"package", "modules", "ts"}] (the admins are told about each once)."""
+        out = []
+        for entry in read_failures().values():
+            spec = entry.get("spec") or ""
+            if not spec or _dep_installed(spec):
+                continue
+            out.append({"package": entry.get("label") or spec,
+                        "modules": [m for m in entry.get("modules") or [] if self.exists(m)],
+                        "ts": float(entry.get("ts") or 0)})
+        return sorted(out, key=lambda e: e["ts"])
 
     def current_state(self):
         state = {mid: True for mid in self._core}
         state.update({pid: self.is_enabled(pid) for pid in self._plugins})
+        return state
+
+    def saved_state(self):
+        """! @brief What app_config.json keeps under "modules": the core on, and the plugins
+        someone switched on or off. The rest follow their default, so the defaults of
+        another install mode (ultralight's: off) reach them."""
+        state = {mid: True for mid in self._core}
+        state.update({pid: True for pid, lm in self._plugins.items() if lm.manifest.get("core")})
+        state.update({pid: v for pid, v in getattr(self, "_chosen", {}).items() if pid in self._plugins})
         return state
 
     def _ordered_enabled_plugins(self):
