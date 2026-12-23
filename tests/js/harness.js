@@ -50,6 +50,7 @@ function makeApi() {
     "/api/module_assets": { success: true, assets: [], js: [], css: [] },
     "/api/features": { success: true },
     "/api/metadata": { success: true, metadata: { tags: [], description: "", regions: [] } },
+    "/api/books/sync": { success: true, progress: { locator: "", percent: 0, updated: 0 }, bookmarks: [] },
   };
   Object.assign(defaults, readJson(SNAP, {}));   // real server shapes win
   const api = {
