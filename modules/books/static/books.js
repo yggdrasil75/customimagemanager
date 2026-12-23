@@ -451,11 +451,8 @@ function fillBookControls(b) {
   if (!ok) _bq('book_text_warn_msg').textContent =
     b.text_error || _bkT("text_not_extracted");
 
-  // Panel/OCR tools apply to anything with page images, which is `reader ===
-  // 'paged'` - a scanned PDF qualifies even when it wasn't classified as a
-  // comic, and gating on kind alone would hide the tools on exactly those.
   const paged = b.reader === 'paged';
-  _bq('book_comic_tools').classList.toggle('hidden', !paged);
+  _bq('book_comic_tools').classList.toggle('hidden', !paged || (b.fmt === 'pdf' && b.text_status === 'ok'));
   if (paged) {
     _comicStatus(_bkT("comic.ready"));
     _comicToggleRunning(false);
@@ -589,10 +586,11 @@ function booksMarkRead() { setBookProgress('end', 100); }
 
 async function setBookProgress(locator, percent) {
   if (!currentBook) return;
-  await fetch('/api/books/progress', {
+  const d = await fetch('/api/books/progress', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rel_path: currentBook.rel_path, locator, percent })
-  });
+  }).then(r => r.json()).catch(() => null);
+  if (d?.progress && currentBook) currentBook.progress = d.progress;
   updateProgressUI(percent);
 }
 
@@ -844,9 +842,14 @@ async function loadBookmarks() {
   const r = await fetch('/api/books/bookmarks?rel_path=' +
                         encodeURIComponent(currentBook.rel_path));
   const d = await r.json();
+  if (d.success) renderBookmarks(d.bookmarks);
+}
+
+/** @brief The open book's bookmarks in its editor. */
+function renderBookmarks(bookmarks) {
   const el = _bq('book_bookmarks');
-  if (!el || !d.success) return;
-  el.innerHTML = d.bookmarks.map(b => `
+  if (!el) return;
+  el.innerHTML = bookmarks.map(b => `
     <div class="flex items-center gap-1 text-[11px] px-1.5 py-1 rounded hover:bg-gray-800">
       <span onclick="readerGoto(${_jsArg(b.locator)})"
             class="flex-1 truncate cursor-pointer text-gray-300">${_esc(b.label || b.locator)}</span>

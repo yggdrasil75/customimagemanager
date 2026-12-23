@@ -18,6 +18,9 @@ file stays the source of truth and carries its metadata to any other reader:
     fb2             <title-info> / <publish-info>
     docx            docProps/core.xml
     html            <title> and <meta> in <head>
+    mobi / azw3     the EXTH header (mobi_exth.py); what it has no record for
+                    (series, source) goes to the XMP sidecar too, and all of it
+                    for a copy-protected book
     anything else   the app's XMP sidecar (<stem>.xmp): dc:* + prism:*
                     (description -> dc:description; dc:subject is written by
                     whoever writes keywords, through the metadata service, and
@@ -51,6 +54,7 @@ from xml.sax.saxutils import escape as _xesc
 
 import base64
 from optional_deps import optional_import
+from . import mobi_exth
 
 fitz, _HAVE_FITZ = optional_import("pymupdf", quiet=True)   # PyMuPDF (new name)
 if not _HAVE_FITZ:
@@ -578,8 +582,7 @@ def _write_html(path, fields):
 
 # -- sidecar ---------------------------------------------------------------------------
 def sidecar_patch(fields):
-    """! @brief XMP sidecar tokens for formats without an embedded home (plain text,
-    MOBI, ...). Same homes as everywhere else in the app: description is
+    """! @brief XMP sidecar tokens for formats without an embedded home (plain text, ...). Same homes as everywhere else in the app: description is
     dc:description, the publisher's subjects prism:Genre. dc:subject (the flat
     keywords) and the keyword trees are written through the metadata service by
     whoever writes keywords, and are left alone here. A field
@@ -796,6 +799,8 @@ def write(abs_path, fmt, fields, comicinfo=None):
             return {"written": True, "target": _write_docx(abs_path, fields), "error": ""}
         if fmt == "html":
             return {"written": True, "target": _write_html(abs_path, fields), "error": ""}
+        if fmt in mobi_exth.MOBI_FMTS and mobi_exth.writable(abs_path):
+            return {"written": True, "target": mobi_exth.write(abs_path, fields, _atomic_replace), "error": ""}
     except Exception as e:                      # fall back to the sidecar, say why
         return {"written": False, "target": "sidecar", "error": f"{type(e).__name__}: {e}"}
     return {"written": False, "target": "sidecar", "error": ""}

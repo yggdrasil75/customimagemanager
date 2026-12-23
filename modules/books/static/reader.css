@@ -1,0 +1,26 @@
+/** @brief A PDF page's text over its picture: unseen, but it can be selected and copied. */
+.reader-text {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: hidden;
+  transform-origin: 0 0;
+  line-height: 1;
+  color: transparent;
+  user-select: text;
+}
+
+.reader-text span {
+  position: absolute;
+  transform-origin: 0 0;
+  white-space: pre;
+  cursor: text;
+}
+
+.reader-text ::selection {
+  background: rgba(59, 130, 246, .35);
+}
+
+.reader-text br::selection {
+  background: transparent;
+}

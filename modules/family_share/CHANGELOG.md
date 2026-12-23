@@ -14,3 +14,7 @@
 ## 1.1.1
 
 - This server's private key is encrypted in app_config.json. Losing secret.key (beside app_config.json) means pairing again.
+
+## 1.2.0
+
+- Phone API: `books/sync` (the account's reading position and bookmarks), `books/progress`, `books/bookmarks` and `books/bookmarks/delete`. The app's book page shows them and changes them, both ways with the web reader.

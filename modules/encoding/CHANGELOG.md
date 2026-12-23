@@ -26,3 +26,8 @@
 - Which copy is a file's original is noted in the file's own data, so it survives renames and a rebuilt database; copies kept earlier are found by name.
 - Re-encoding a file again no longer overwrites the original kept the first time.
 - Service: `originals(rel)`, `view_original(path, name)`, `keep_original(rel, abs, store)`, `link_original(rel, link)`; event `file.originals` for modules that keep earlier contents.
+
+## 2.2.1
+
+- PDF uploads are never converted with Calibre: "convert all" broke their pages apart. They are kept as they are.
+- Without Calibre, "convert all" keeps the books the reader opens itself (EPUB, DOCX, FB2, RTF, TXT, HTML) instead of refusing them.

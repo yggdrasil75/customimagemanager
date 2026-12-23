@@ -28,7 +28,7 @@ from . import service as svc
 MANIFEST = {
     "id":          "book_metadata",
     "name":        "Book metadata",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Reads and writes a book file's own metadata (EPUB, PDF, FB2, DOCX, "
                    "HTML, ComicInfo, XMP sidecar), its keywords and its description.",
     "core":        False,

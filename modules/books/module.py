@@ -36,15 +36,15 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.0.3",
+    "version":     "1.1.0",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
     "requires":    ["book_metadata"],
-    "after":       ["embedding", "tagging"],
-    "pip":         [],  # per format: PDF, DOCX, RTF; EPUB / CBZ / text need none
-    "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz", "python-docx:docx", "striprtf"],
-    "assets":      ["books.js", "reader.js"],
+    "after":       ["embedding", "ocr", "tagging"],
+    "pip":         [],  # per format: PDF, RTF; EPUB / DOCX / CBZ / text need none
+    "pip_optional": ["pymupdf:pymupdf|pymupdf:fitz", "striprtf"],
+    "assets":      ["books.js", "reader.js", "reader.css"],
 }
 
 
@@ -93,7 +93,8 @@ def register(host):
                            group="sidecar")
     # what the reader opens itself, without calibre: Settings > Media's "convert
     # only what the reader can't open" keeps these as uploaded
-    host.extend_media_type("book", exts=(".epub", ".docx", ".fb2", ".pdf", ".txt", ".htm", ".html"),
+    host.extend_media_type("book", exts=(".epub", ".docx", ".fb2", ".pdf", ".txt", ".htm", ".html")
+                           + ((".rtf",) if bi._HAVE_STRIPRTF else ()),
                            unambiguous_exts=(), uploadable_exts=(), group="reader")
 
     # Auth feature: read = browse the shelf/read, write = delete/triage.
@@ -107,6 +108,7 @@ def register(host):
                                   sidecars={".opf", ".nfo"}, gallery="module", gallery_default=True)
     host.add_asset("books.js")
     host.add_asset("reader.js")
+    host.add_asset("reader.css", kind="css")
     host.register_centre_pane("book_reader.html")     # swaps in for the image viewer (media mode 'book')
     host.register_app_modal("book_triage_modal.html")
     host.register_left_pane("books_pane.html", tab_id="books", label="Books", feature="tab.books")
@@ -126,6 +128,16 @@ def register(host):
     def _emb(key, default):
         return (host.get_service("embedding") or {}).get(key) or default
     core = host.core
+
+    def _ocr():
+        """! @brief The OCR module's run(bgr) while its picked model can run, else None."""
+        run = (host.get_service("ocr") or {}).get("run")
+        picked = host.broker.provider_for("ocr") if run else None
+        try:
+            return run if picked is not None and picked.available() else None
+        except Exception:
+            return None
+
     book_routes.register(host, {
         "db":            host.db,
         "update_file":   host.update_file,
@@ -141,7 +153,10 @@ def register(host):
         "embed_enabled": lambda: bool(_emb("text_doc_enabled", lambda: False)()),
         "embed_available": lambda: bool(_emb("text_doc_available", lambda: False)()),
         "embed_tag":     lambda: _emb("text_space", lambda: "")(),
+        "embed_space":   lambda: _emb("peek_space", lambda cap: "")("embed.text"),
         "comic_pages":   lambda: host.get_service("comic_pages"),   # comics module, or None
+        "ocr_fn":        _ocr,
+        "panel_fn":      lambda bgr: host.request_model("detect.panels")(bgr),
         "tagging":       lambda: host.get_service("tagging"),       # a book's tags, or None
         # a book entering the library: its own metadata (subjects, ...) into its sidecar
         "adopt":         lambda: host.get_service("metadata_adopt"),

@@ -19,6 +19,7 @@ from datetime import datetime
 
 from . import book_meta_read as bmr
 from . import book_meta_write as bmw
+from .mobi_exth import MOBI_FMTS
 
 ## @property META_KEYS
 # The fields the book writer owns in update_file(set=...). `keywords` is the format's
@@ -207,13 +208,24 @@ class BookMetadata:
         rel, _fp = self.paths(target)
         return self.host.update_file(rel, set={k: v for k, v in (fields or {}).items() if k in META_KEYS})
 
+    def _write_sidecar(self, rel, abs_path, fields):
+        """! @brief The fields into the book's XMP sidecar, stamped reconciled so that a
+        property it lacks reads as empty. @return True when it was written."""
+        if not os.path.exists(os.path.splitext(abs_path)[0] + ".xmp"):
+            self.host.update_file(rel, force=True)
+        patch = {**bmw.sidecar_patch(fields), "Xmp.xmp.MetadataDate":
+                 datetime.now().astimezone().isoformat(timespec="seconds")}
+        return bool(self.host.update_file(rel, xmp=patch).get("success"))
+
     def writer(self, rel, abs_path, d, dont_write=False):
         """! @brief The book kind's writer for core update_file(set=...).
 
         The edit is merged onto the current field set (a field source's, else what the
         file says) and the whole set goes into the file's own metadata home
         (book_meta_write); a format with none, or a write that fails, goes to the XMP
-        sidecar. dont_write=True writes nothing, only runs the on_written hooks.
+        sidecar. A MOBI book gets both: its header has no record for some fields, and an
+        empty field the edit does not name leaves the header's own value alone.
+        dont_write=True writes nothing, only runs the on_written hooks.
         @return {"file_written", "target"[, "file_error"]}."""
         src = self._source(rel)
         fmt = src.get("fmt") or bmr.fmt_of(abs_path or rel)
@@ -225,22 +237,17 @@ class BookMetadata:
 
         out = {"file_written": False, "target": ""}
         if not dont_write and abs_path and os.path.exists(abs_path):
-            res = bmw.write(abs_path, fmt, fields, comicinfo=bmr.comicinfo_service())
+            to_file = {k: v for k, v in fields.items() if v or k in d} if fmt in MOBI_FMTS else fields
+            res = bmw.write(abs_path, fmt, to_file, comicinfo=bmr.comicinfo_service())
             if res["error"]:
                 out["file_error"] = res["error"]
                 self.host.logger.warning(f"book_metadata: {rel}: {res['error']} - using the XMP sidecar")
             if res["written"]:
                 out.update(file_written=True, target="file")
-            else:
-                # no embedded home (or it failed): the app's XMP sidecar
-                side = os.path.splitext(abs_path)[0] + ".xmp"
-                if not os.path.exists(side):
-                    self.host.update_file(rel, force=True)
-                # stamped reconciled: book_meta_read takes a property it lacks as empty
-                patch = {**bmw.sidecar_patch(fields), "Xmp.xmp.MetadataDate":
-                         datetime.now().astimezone().isoformat(timespec="seconds")}
-                sres = self.host.update_file(rel, xmp=patch)
-                out.update(file_written=bool(sres.get("success")), target="sidecar")
+            if not res["written"] or fmt in MOBI_FMTS:
+                saved = self._write_sidecar(rel, abs_path, fields)
+                if not res["written"]:
+                    out.update(file_written=saved, target="sidecar")
         for fn in self._written:
             try:
                 fn(rel, abs_path, fields, out)

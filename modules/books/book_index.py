@@ -42,7 +42,8 @@ Two render modes, because there are genuinely two kinds of book:
 
   - 'paged' - PDF and every cb* comic archive. The page IS an image. The reader
     asks for `/api/books/page/<n>` and gets a JPEG. This reuses the existing
-    comic viewer's mental model.
+    comic viewer's mental model. A PDF page also has its text (pdf_page_text): the
+    reader lays it over the picture, and one section per page is stored for search.
 
   - 'flow'  - epub, txt, html, fb2, mobi/azw, docx, rtf, lit, chm, pdb... The page
     is a reader-side concept. We extract to sanitized HTML once, cache it as
@@ -50,8 +51,8 @@ Two render modes, because there are genuinely two kinds of book:
 
 EXTRACTION BACKENDS
 -------------------
-Native Python first (ebooklib / pymupdf / rarfile / py7zr / python-docx /
-striprtf / stdlib zipfile+tarfile), then Calibre's `ebook-convert` CLI as the
+Native Python first (pymupdf / rarfile / py7zr / docx_html.py / striprtf /
+stdlib zipfile+tarfile), then Calibre's `ebook-convert` CLI as the
 universal fallback for the long tail (.lit, .chm, .ceb, .kfx, .pdb, .azw*).
 Nothing here is a hard dependency: every backend is imported lazily and a
 missing one degrades to `status='needs_backend'` with a message naming what to
@@ -77,6 +78,7 @@ import subprocess
 import threading
 from collections import OrderedDict
 import html as _html
+import math
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
@@ -87,6 +89,8 @@ import tempfile
 from urllib.parse import quote as _quote, unquote as _unquote
 
 from optional_deps import optional_import
+
+from . import docx_html
 # Format backends are optional; each extractor checks its flag and reports
 # 'needs_backend' rather than failing the module.
 fitz, _HAVE_FITZ = optional_import("pymupdf", quiet=True)   # PyMuPDF (new name)
@@ -94,7 +98,6 @@ if not _HAVE_FITZ:
     fitz, _HAVE_FITZ = optional_import("fitz")               # PyMuPDF < 1.24
 rarfile, _HAVE_RARFILE = optional_import("rarfile")
 py7zr, _HAVE_PY7ZR = optional_import("py7zr")
-docx, _HAVE_DOCX = optional_import("docx")             # python-docx
 _rtf_to_text, _HAVE_STRIPRTF = optional_import("striprtf.striprtf", attr="rtf_to_text")
 cv2, _HAVE_CV2 = optional_import("cv2")
 
@@ -183,6 +186,13 @@ PAGED_FORMATS = {'pdf', 'cbz', 'cbr', 'cb7', 'cbt', 'cba'}
 CHUNK_CHARS = 1200
 CHUNK_OVERLAP = 200
 EMB_SIG_PREFIX = "bookchunk-v1"
+
+## @property TEXT_REV
+# Raised when books read by an older version have to be read again (book_routes.reread_stale).
+TEXT_REV = 1
+## @property NATIVE_FORMATS
+# Formats whose text is read here, without Calibre.
+NATIVE_FORMATS = {'epub', 'opf-folder', 'text', 'html', 'fb2', 'docx', 'rtf', 'pdf'}
 
 _lock = threading.Lock()
 
@@ -456,7 +466,7 @@ def classify(abs_path: str, ctx: dict | None = None) -> Verdict:
                            'OLE2 compound file with no WordDocument stream')
         if fmt == 'rtf':
             return Verdict('book', 'rtf', 'book', '.doc that is really RTF')
-        if fmt in ('text', 'html'):
+        if fmt in ('text', 'html', 'docx'):
             return Verdict('book', fmt, 'book', f'.doc that is really {fmt}')
         return Verdict('triage', fmt, 'book', 'unrecognised .doc content')
 
@@ -493,6 +503,8 @@ def classify(abs_path: str, ctx: dict | None = None) -> Verdict:
             if fmt in ('rar', '7z', 'ole2') and canonical in ('epub', 'docx'):
                 return Verdict('triage', fmt, 'book',
                                f'.{ext.lstrip(".")} but content is {fmt}')
+        if canonical not in NATIVE_FORMATS and fmt in NATIVE_FORMATS - {'opf-folder', 'text'}:
+            return Verdict('book', fmt, 'book', f'{ext} that is really {fmt}')
         if canonical == 'epub' and epub_is_comic(abs_path):
             # a comic packed as an epub (calibre's comic output, a fixed-layout manga):
             # every page is a picture, so it reads page by page like a .cbz
@@ -641,7 +653,8 @@ def ensure_tables(db):
                          -- trigger. Filled on demand by book_routes.sha_exists.
             source       TEXT DEFAULT '',     -- ao3 | kindle | gutenberg | ...
             added        REAL,
-            indexed      REAL
+            indexed      REAL,
+            text_rev     INTEGER DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_books_sha ON books(sha256);
         CREATE INDEX IF NOT EXISTS idx_books_series ON books(series);
@@ -752,6 +765,8 @@ def ensure_tables(db):
             created  REAL
         );
     """)
+    if "text_rev" not in {r[1] for r in db.execute("PRAGMA table_info(books)")}:
+        db.execute("ALTER TABLE books ADD COLUMN text_rev INTEGER DEFAULT 0")
     # A PDF is a book: PDFs shelved as comics by an older text-amount guess open in
     # the book reader again (its paged mode has fit width / height and spreads).
     db.execute("UPDATE books SET kind='book' WHERE fmt='pdf' AND kind='comic'")
@@ -1103,25 +1118,71 @@ def epub_page_images(abs_path: str) -> list[str]:
         return out
 
 
-# A flow epub's pictures are served from the book (/api/books/asset); a section's html
-# carries them as EPUB_ASSET + the quoted zip name, which the section route resolves.
+## @property EPUB_ASSET
+# Stands in a section's stored HTML for the address of the book's pictures; the quoted
+# picture name follows. The section route puts the real address there.
 EPUB_ASSET = '__epub__/'
 
 
-def _epub_images_to_assets(z: zipfile.ZipFile, doc: str, body: str) -> str:
+def _asset_src(name: str) -> str:
+    """! @brief The stored src of a picture that belongs to a book."""
+    return EPUB_ASSET + _quote(name, safe='/')
+
+
+def _images_to_assets(body: str, find) -> str:
+    """! @brief A chapter's HTML with its pictures pointing at the book's own.
+    @param find  fn(href) -> the picture's name in the book, or None."""
     def ref(href):
-        j = _epub_ref(z, doc, href)
-        return EPUB_ASSET + _quote(j, safe='/') if j and _is_page_image(j) else None
+        """! @brief The stored src for a reference, or None."""
+        j = find(href)
+        return _asset_src(j) if j and _is_page_image(j) else None
 
     def svg(m):
+        """! @brief An SVG wrapper as the pictures it shows."""
         refs = [ref(h) for _q, h in _IMG_REF.findall(m.group(0))]
         return ''.join(f'<img src="{r}" alt="">' for r in refs if r)
 
     def img(m):
-        r = ref(m.group(3))
-        return m.group(1) + '"' + (r or m.group(3)) + '"'
+        """! @brief One <img> with its src replaced."""
+        return m.group(1) + '"' + (ref(m.group(3)) or m.group(3)) + '"'
     body = _SVG_BLOCK.sub(svg, body)
     return re.sub(r'(<img\b[^>]*?\ssrc\s*=\s*)(["\'])(.*?)\2', img, body, flags=re.I | re.S)
+
+
+def folder_book_root(opf_path: str) -> str:
+    """! @brief The top folder of an unpacked book: the one with META-INF/container.xml,
+    else the folder of its OPF."""
+    d = os.path.dirname(os.path.abspath(opf_path))
+    up = d
+    for _ in range(4):
+        if os.path.isfile(os.path.join(up, 'META-INF', 'container.xml')):
+            return up
+        up = os.path.dirname(up)
+    return d
+
+
+def folder_asset(opf_path: str, name: str) -> str | None:
+    """! @brief The path of a picture in an unpacked book, or None outside its folder."""
+    root = folder_book_root(opf_path)
+    p = os.path.normpath(os.path.join(root, name or ''))
+    return p if p.startswith(root.rstrip(os.sep) + os.sep) and _is_page_image(p) else None
+
+
+def _folder_ref(root: str, doc: str, href: str) -> str | None:
+    """! @brief The name under `root` of a picture that the chapter file `doc` shows."""
+    href = _html.unescape(href or '').split('#', 1)[0].strip()
+    if not href or re.match(r'(?:[a-z][a-z0-9+.-]*:|/)', href, re.I):
+        return None
+    for h in (_unquote(href), href):
+        p = os.path.normpath(os.path.join(os.path.dirname(doc), h))
+        if p.startswith(root.rstrip(os.sep) + os.sep) and os.path.isfile(p):
+            return os.path.relpath(p, root).replace('\\', '/')
+    return None
+
+
+def converted_name(rel_path: str) -> str:
+    """! @brief The cache name of the EPUB Calibre made of a book (its pictures are in it)."""
+    return hashlib.sha1(rel_path.encode('utf-8')).hexdigest() + '.epub'
 
 
 def _doc_title(raw: str) -> str:
@@ -1138,14 +1199,17 @@ class ExtractResult:
         self.error = error
         self.word_count = word_count
 
-def extract_sections(abs_path: str, fmt: str) -> ExtractResult:
+def extract_sections(abs_path: str, fmt: str, keep: str | None = None) -> ExtractResult:
     """! @brief Extract a flow book into sanitized HTML sections.
 
     Order of attack: a native Python reader if one exists for the format, then
     Calibre. `needs_backend` is a first-class result, not an error - the UI shows
     "install X to read these" rather than a stack trace.
+    @param keep  where the EPUB of a Calibre conversion stays when it has pictures.
     """
     try:
+        if fmt == 'pdf':
+            return _extract_pdf(abs_path)
         if fmt in PAGED_FORMATS:
             return ExtractResult('unsupported', error='paged format - rendered on demand')
         if fmt == 'epub':
@@ -1166,7 +1230,7 @@ def extract_sections(abs_path: str, fmt: str) -> ExtractResult:
         return ExtractResult('failed', error=f'{type(e).__name__}: {e}')
 
     # Long tail: mobi, azw3, kfx, lit, chm, ceb, lrf, doc, palmdoc...
-    return _extract_via_calibre(abs_path, fmt)
+    return _extract_via_calibre(abs_path, fmt, keep)
 
 def _finish(sections) -> ExtractResult:
     sections = [s for s in sections if s.get('html', '').strip()]
@@ -1183,7 +1247,7 @@ def _extract_epub(path: str) -> ExtractResult:
                 raw = z.read(n).decode('utf-8', 'replace')
             except Exception:
                 continue
-            body = _epub_images_to_assets(z, n, _body_of(raw))
+            body = _images_to_assets(_body_of(raw), lambda href: _epub_ref(z, n, href))
             html = sanitize_html(body)
             if _placeholder_section(html):
                 continue
@@ -1208,7 +1272,8 @@ def _placeholder_section(html: str) -> bool:
     return not text or text in _PLACEHOLDER_WORDS
 
 def _extract_opf_folder(opf_path: str) -> ExtractResult:
-    d = os.path.dirname(opf_path)
+    d = os.path.dirname(os.path.abspath(opf_path))
+    root_dir = folder_book_root(opf_path)
     files = []
     try:
         root = ET.parse(opf_path).getroot()
@@ -1218,7 +1283,8 @@ def _extract_opf_folder(opf_path: str) -> ExtractResult:
             if el.tag == _OPF + 'itemref':
                 href = manifest.get(el.get('idref'))
                 if href:
-                    files.append(os.path.join(d, href))
+                    p = os.path.join(d, _unquote(href))
+                    files.append(p if os.path.exists(p) else os.path.join(d, href))
     except Exception:
         pass
     if not files:
@@ -1231,7 +1297,7 @@ def _extract_opf_folder(opf_path: str) -> ExtractResult:
                 raw = f.read()
         except Exception:
             continue
-        body = _body_of(raw)
+        body = _images_to_assets(_body_of(raw), lambda href: _folder_ref(root_dir, p, href))
         sections.append({'title': _first_heading(body) or os.path.basename(p),
                          'html': sanitize_html(body)})
     return _finish(sections)
@@ -1328,35 +1394,16 @@ def _extract_fb2(path: str) -> ExtractResult:
     return _finish(sections)
 
 def _extract_docx(path: str) -> ExtractResult:
-    if not _HAVE_DOCX:
-        return _extract_docx_raw(path)
+    """! @brief A Word document with its formatting, tables and pictures (docx_html); only
+    its plain text when the package is damaged."""
     try:
-        d = docx.Document(path)
-    except Exception:
-        # python-docx insists on a well-formed OPC package ([Content_Types].xml
-        # and friends). Plenty of real-world .docx files - anything produced by
-        # a converter, a scraper, or Google Docs export gone wrong - are missing
-        # parts python-docx considers mandatory but that still contain perfectly
-        # readable text. Fall back to pulling <w:t> runs directly rather than
-        # telling the user their manuscript is unreadable.
+        parts = docx_html.convert(path, _is_page_image, _asset_src)
+    except (ET.ParseError, KeyError, ValueError, zipfile.BadZipFile, RecursionError):
         return _extract_docx_raw(path)
-    sections, cur_title, cur = [], '', []
-    for p in d.paragraphs:
-        text = p.text.strip()
-        style = (p.style.name or '').lower() if p.style else ''
-        if style.startswith('heading 1') or style.startswith('heading 2'):
-            if cur:
-                sections.append({'title': cur_title, 'html': '\n'.join(cur)})
-                cur = []
-            cur_title = text
-            continue
-        if text:
-            cur.append('<p>' + _html.escape(text) + '</p>')
-    sections.append({'title': cur_title, 'html': '\n'.join(cur)})
-    return _finish(sections)
+    return _finish([{'title': s['title'], 'html': sanitize_html(s['html'])} for s in parts])
 
 def _extract_docx_raw(path: str) -> ExtractResult:
-    """! @brief python-docx-free fallback: pull <w:t> runs straight out of the XML."""
+    """! @brief The bare text of a damaged document: its <w:t> runs, by pattern."""
     try:
         with zipfile.ZipFile(path) as z:
             xml = z.read('word/document.xml').decode('utf-8', 'replace')
@@ -1386,12 +1433,13 @@ _CALIBRE_FORMATS = {'mobi', 'azw3', 'kfx', 'lit', 'chm', 'ceb', 'lrf',
 def have_calibre() -> bool:
     return _sh.which('ebook-convert') is not None
 
-def _extract_via_calibre(abs_path: str, fmt: str) -> ExtractResult:
+def _extract_via_calibre(abs_path: str, fmt: str, keep: str | None = None) -> ExtractResult:
     """! @brief Universal fallback. `ebook-convert IN OUT.epub` then read the epub.
 
     This is how the long tail gets handled without this repo growing six more
     fragile format parsers. Calibre is a big install, so it is optional and the
     failure mode is an actionable message.
+    @param keep  where the EPUB stays when the book has pictures: they are served from it.
     """
     if not have_calibre():
         return ExtractResult(
@@ -1408,7 +1456,11 @@ def _extract_via_calibre(abs_path: str, fmt: str) -> ExtractResult:
         if p.returncode != 0 or not os.path.exists(out):
             tail = (p.stderr or b'').decode('utf-8', 'replace')[-400:]
             return ExtractResult('failed', error=f'ebook-convert failed: {tail}')
-        return _extract_epub(out)
+        res = _extract_epub(out)
+        if keep and res.status == 'ok' and any(EPUB_ASSET in s['html'] for s in res.sections):
+            _sh.copyfile(out, keep + '.part')
+            os.replace(keep + '.part', keep)
+        return res
 
 # ==============================================================================
 # 8. HTML SANITIZER
@@ -1426,6 +1478,8 @@ _ALLOWED_TAGS = {
 _ALLOWED_ATTRS = {
     'a': {'href', 'title'},
     'img': {'src', 'alt', 'title', 'width', 'height'},
+    'td': {'colspan', 'rowspan'}, 'th': {'colspan', 'rowspan'},
+    'ol': {'start', 'type'},
     '*': {'id', 'class', 'lang', 'dir'},
 }
 _VOID = {'br', 'hr', 'img'}
@@ -1531,13 +1585,15 @@ def _first_heading(fragment: str) -> str:
 
 def chunk_sections(sections: list[dict]) -> list[dict]:
     """! @brief Split sections into overlapping ~CHUNK_CHARS passages on sentence
-    boundaries. Returns [{'section', 'offset', 'text'}].
+    boundaries. Returns [{'section', 'offset', 'text'}]; a section's own 'idx', when it
+    has one, is its number.
 
     Overlap matters: a passage split mid-scene otherwise buries the very thing
     someone is searching for in the seam between two chunks.
     """
     chunks = []
-    for si, sec in enumerate(sections):
+    for at, sec in enumerate(sections):
+        si = sec.get('idx', at)
         text = _strip_tags(sec.get('html', ''))
         if not text:
             continue
@@ -1674,6 +1730,84 @@ def render_pdf_page(abs_path: str, page: int, dpi: int = 150) -> bytes | None:
     return data
 
 
+def pdf_page_text(abs_path: str, page: int) -> dict | None:
+    """! @brief The text of a PDF page and where it stands, to lay over its picture.
+    @return {"w", "h" (points), "spans": [{x, y, w, h (0..1 of the page), a (degrees),
+             t, end (last of its line)}]}, or None for an unreadable page."""
+    key = ('text', page)
+    hit = _page_cache_get(abs_path, key)
+    if hit is not None:
+        return hit
+    with _PDF_LOCK:
+        doc = _open_pdf(abs_path)
+        if doc is None:
+            return None
+        try:
+            if page < 0 or page >= doc.page_count:
+                return None
+            pg = doc.load_page(page)
+            W, H, turn = pg.rect.width or 1, pg.rect.height or 1, pg.rotation_matrix
+            spans = []
+            for block in pg.get_text("dict", flags=_PDF_TEXT_FLAGS).get("blocks", []):
+                for line in block.get("lines", []):
+                    c, s = line.get("dir") or (1, 0)
+                    angle = round(math.degrees(math.atan2(c * turn.b + s * turn.d, c * turn.a + s * turn.c)))
+                    parts = [sp for sp in line.get("spans", []) if sp.get("text")]
+                    for i, sp in enumerate(parts):
+                        r = fitz.Rect(sp["bbox"]) * turn
+                        spans.append({"x": round(r.x0 / W, 5), "y": round(r.y0 / H, 5),
+                                      "w": round(r.width / W, 5), "h": round(r.height / H, 5),
+                                      "a": angle, "t": sp["text"], "end": i == len(parts) - 1})
+        except Exception:
+            return None
+        finally:
+            doc.close()
+    out = {"w": W, "h": H, "spans": spans}
+    _page_cache_put(abs_path, key, out)
+    return out
+
+
+## @property _PDF_TEXT_FLAGS
+# Text only: no pictures, ligatures as letters, nothing outside the page.
+_PDF_TEXT_FLAGS = (fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_MEDIABOX_CLIP) if _HAVE_FITZ else 0
+
+
+def _extract_pdf(path: str) -> ExtractResult:
+    """! @brief A PDF's text, one section per page ('idx' is the page, blank pages are left
+    out); a title comes from the PDF's outline. 'unsupported' for a scan without text."""
+    if not _HAVE_FITZ:
+        return ExtractResult('needs_backend', error='install `pymupdf` to read PDF')
+    with _PDF_LOCK:
+        doc = _open_pdf(path)
+        if doc is None:
+            return ExtractResult('failed', error='this PDF cannot be opened')
+        locked = bool(doc.needs_pass)
+        titles = {}
+        if not locked:
+            for _lvl, title, page in doc.get_toc(simple=True):
+                titles.setdefault(page - 1, (title or '').strip()[:120])
+        count = 0 if locked else doc.page_count
+    sections, words = [], 0
+    try:
+        for n in range(count):
+            with _PDF_LOCK:
+                blocks = doc.load_page(n).get_text("blocks", flags=_PDF_TEXT_FLAGS)
+            paras = [' '.join(b[4].split()) for b in blocks if len(b) < 7 or b[6] == 0]
+            paras = [p for p in paras if p]
+            words += sum(len(re.findall(r"\w+", p)) for p in paras)
+            if paras or titles.get(n):
+                sections.append({'idx': n, 'title': titles.get(n, ''),
+                                 'html': '\n'.join('<p>' + _html.escape(p) + '</p>' for p in paras)})
+    finally:
+        with _PDF_LOCK:
+            doc.close()
+    if locked:
+        return ExtractResult('unsupported', error='this PDF needs a password')
+    if not words:
+        return ExtractResult('unsupported', error='no text in this PDF: its pages are pictures')
+    return ExtractResult('ok', sections, word_count=words)
+
+
 # -- rendered page cache ------------------------------------------------------------
 # Paging through a comic asks for the same few pages over and over (the page, its
 # neighbours, the thumbnail strip). Rendering a PDF page or pulling a page out of a
@@ -1706,7 +1840,10 @@ def _page_cache_get(abs_path: str, key: tuple):
 
 
 def _cache_size(v) -> int:
-    return len(v) if isinstance(v, (bytes, bytearray)) else 256 * len(v)   # a name list: rough
+    """! @brief A cached value's size: exact for bytes, rough for lists and page text."""
+    if isinstance(v, (bytes, bytearray)):
+        return len(v)
+    return 256 * (len(v["spans"]) + 1 if isinstance(v, dict) else len(v))
 
 
 def _page_cache_put(abs_path: str, key: tuple, data):

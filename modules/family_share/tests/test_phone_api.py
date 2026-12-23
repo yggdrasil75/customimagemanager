@@ -488,3 +488,28 @@ def test_device_fetches_a_model_by_class_sealed(client, app, phone, monkeypatch)
         assert client.get(IN + "model", query_string={"class": "x"}).status_code in (401, 403)
     finally:
         os.remove(path)
+
+def test_a_book_position_and_bookmarks_go_both_ways(app, client, phone):
+    """! @brief What the phone saves shows in the web reader and the other way round; an old
+    position never replaces a newer one."""
+    _registered("books")
+    rel = "phone_tale.txt"
+    with open(os.path.join(app.MEDIA_DIR, rel), "w") as f:
+        f.write("Title: A Tale\n\n" + "It was a dark night and the rain fell. " * 400)
+    try:
+        client.post("/api/books/triage/decide", json={"rel_path": rel, "decision": "book"})
+        web = client.post("/api/books/progress", json={"rel_path": rel, "locator": "s0:0.200", "percent": 20}).get_json()
+        _code, got = _open_json(phone, _get(client, phone, "books/sync", rel_path=rel))
+        assert got["progress"] == web["progress"] and got["bookmarks"] == []
+        code, saved = _open_json(phone, _post(client, phone, "books/progress",
+                                              {"rel_path": rel, "percent": 60, "base": web["progress"]["updated"]}))
+        assert code == 200 and not saved.get("stale")
+        _post(client, phone, "books/bookmarks", {"rel_path": rel, "percent": 60, "label": "60%"})
+        seen = client.get("/api/books/sync", query_string={"rel_path": rel}).get_json()
+        assert seen["progress"] == saved["progress"] and [m["label"] for m in seen["bookmarks"]] == ["60%"]
+        _code, old = _open_json(phone, _post(client, phone, "books/progress", {"rel_path": rel, "percent": 1, "base": 1}))
+        assert old["stale"] and old["progress"] == saved["progress"]
+        _post(client, phone, "books/bookmarks/delete", {"id": seen["bookmarks"][0]["id"]})
+        assert client.get("/api/books/bookmarks", query_string={"rel_path": rel}).get_json()["bookmarks"] == []
+    finally:
+        client.post("/api/books/delete", json={"rel_path": rel})

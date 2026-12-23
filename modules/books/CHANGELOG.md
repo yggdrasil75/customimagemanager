@@ -17,3 +17,17 @@
 - Security: an SVG inside an EPUB is served sandboxed.
 - Pictures a book links from other websites are no longer loaded (they told that site who is reading); pictures inside the book still show.
 - Web links in a book open in a new tab. Links to another file of the book are plain text: they used to leave the app for a missing page.
+
+## 1.1.0
+
+- Word documents keep their formatting: headings, bold / italic and the like, links, lists, tables with merged cells, footnotes, centered text and pictures. python-docx is no longer needed.
+- PDFs open as documents, not as comics: each page's text can be selected and copied over the picture, the PDF's outline is the table of contents, and the text is searched and embedded by page. The panel / OCR tools show only for a scan without text.
+- Pictures show in books that Calibre converts for reading (MOBI, AZW, LIT, CHM...): the converted copy is kept in `.bookcache` and serves them. Pictures of unpacked EPUB folders show too, from the book's own folder only.
+- Books read by an older version (Word documents, unpacked books, PDFs, converted books with missing pictures) are read again in the background after the next scan, and empty details of MOBI books are filled from the file.
+- Comic text extraction runs: it uses the OCR model picked under Models > OCR and the picked panel model. It says why when the model fails, and an earlier run's error is no longer shown.
+- Moving a book keeps its panels and page text; deleting one removes them, and rows left behind earlier are cleaned up at the next scan.
+- A book counts as embedded only with a stored vector of the picked model. Books marked wrongly are embedded again, every book gets at least one passage (comics: their page text, else title, author and description), and re-embedding everything no longer just deletes the vectors.
+- Without Calibre, books that don't need it are accepted: a file with a MOBI / LIT / DOC name that is really an EPUB, HTML, RTF, FB2, DOCX or PDF is read as what it is, and RTF counts as a format the reader opens. "Extract text" tries books again that were waiting for a missing program.
+- The reading position and bookmarks are the same on every device while a book is open: the reader looks every 20 seconds and when its tab is shown again, goes to a newer position, and an old tab no longer overwrites it. The exact place in a chapter is restored.
+- Lists, tables and heading sizes show in the reader for every format.
+- New routes: `GET /api/books/sync`, `GET /api/books/text/<path>`, `POST /api/books/bookmarks/delete`. `POST /api/books/progress` takes `base` and works out a missing `locator` from `percent`.

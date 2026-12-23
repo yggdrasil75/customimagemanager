@@ -34,7 +34,7 @@ from .settings import _state, needs_av_work, thumb_params, values
 MANIFEST = {
     "id":          "encoding",
     "name":        "Encoding",
-    "version":     "2.2.0",
+    "version":     "2.2.1",
     "description": "Storage format, codecs, quality and thumbnails per media kind (Settings -> Media).",
     "core":        True,
     "requires":    [],

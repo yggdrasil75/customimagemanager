@@ -2,6 +2,7 @@
 @brief Books: stub "COVER" pages are dropped, paged-book pages are cached, other
 modules' tools can read the open book, and DOCX is a storage target that skips calibre."""
 import io
+import os
 import zipfile
 
 import pytest
@@ -274,3 +275,31 @@ def test_a_pdf_without_text_is_still_a_book(client, upload, prefs):
     assert b["kind"] == "book" and b["reader"] == "paged"
     assert not [f for f in client.get("/api/list").get_json()["files"]
                 if f.get("filename") == rel and f.get("kind") == "image"]
+
+
+def test_pdf_is_never_handed_to_calibre(client, upload, prefs):
+    fitz = pytest.importorskip("pymupdf")
+    doc = fitz.open()
+    doc.new_page().insert_text((72, 72), "A page of a paper")
+    data = doc.tobytes()
+    for target in (".epub", ".docx", ".cbz"):
+        prefs(target=target, mode="all")
+        assert C.target_ext("paper.pdf") == ".pdf"
+    prefs(target=".epub", mode="all")
+    rel = _up(upload, data, "all_convert.pdf")
+    with open(br._abs(rel), "rb") as f:
+        assert rel.endswith(".pdf") and f.read() == data
+
+
+@pytest.mark.parametrize("name", ["a.docx", "a.fb2", "a.html", "a.txt", "a.rtf"])
+def test_books_the_reader_opens_are_kept_without_calibre(prefs, monkeypatch, name):
+    if name == "a.rtf" and not bi._HAVE_STRIPRTF:
+        pytest.skip("striprtf not installed")
+    prefs(target=".epub", mode="all")
+    monkeypatch.setattr(C.mt, "_have", lambda tool: False)
+    if C.mt.input_kind(name) == "book":
+        assert C.target_ext(name) == os.path.splitext(name)[1]
+    assert C.target_ext("a.lit") == ".epub"
+    monkeypatch.setattr(C.mt, "_have", lambda tool: True)
+    if C.mt.input_kind(name) == "book":
+        assert C.target_ext(name) == ".epub"

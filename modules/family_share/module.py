@@ -73,7 +73,7 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "family_share",
     "name":        "Peer share",
-    "version":     "1.1.1",
+    "version":     "1.2.0",
     "description": "Share folders, albums and tags with other instances and paired devices. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -141,6 +141,7 @@ PROXY_GET = (
     "tv/status", "tv/shows", "tv/seasons", "tv/episodes", "tv/episode", "tv/subtitle/<path>",
     "movies", "movies/item", "movies/genres", "movies/status", "movies/subtitle/<path>",
     "books/status", "books/list", "books/authors", "books/series", "books/detail", "books/cover/<path>",
+    "books/sync",
     # the gallery list: the app's Photos search ("sem:<text>" = semantic, as the account)
     "list",
     # detection models for devices that box things themselves (modules/model_share)
@@ -149,6 +150,7 @@ PROXY_GET = (
 PROXY_POST = (
     "music/radio/next", "music/radio/played", "music/radio/position", "music/shuffle", "music/similar",
     "music/playlists/save", "music/playlists/delete",
+    "books/progress", "books/bookmarks", "books/bookmarks/delete",
 )
 
 

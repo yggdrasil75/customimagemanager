@@ -10,7 +10,7 @@ Every format with a metadata home is read from it and normalised into one flat d
     pdf             Info dict + the XMP packet (needs PyMuPDF)
     cbz / cb*       ComicInfo.xml (the comics module's "comicinfo" service; cbz also without)
     fb2             <title-info> / <publish-info>
-    mobi / azw3     the EXTH header
+    mobi / azw3     the EXTH header, then the XMP sidecar for what it does not say
     docx            docProps/core.xml
     html            <title> and <meta> in <head>
     text            a Project Gutenberg style header
@@ -30,6 +30,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
 from optional_deps import optional_import
+from . import mobi_exth
 from .book_meta_write import COMIC_FMTS, EMBEDDED_FMTS, opf_name, read_pdf_xmp
 
 fitz, _HAVE_FITZ = optional_import("pymupdf", quiet=True)   # PyMuPDF (new name)
@@ -227,14 +228,27 @@ def _fill_from_calibre_opf(abs_path: str, fmt: str, meta: dict):
             meta[k] = v
 
 def _overlay_sidecar(abs_path: str, fmt: str, meta: dict):
-    """! @brief Formats with no embedded metadata home (MOBI, plain text, ...)
-    keep edited fields in the app's XMP sidecar; read them back over what the
-    file itself says. Formats that embed their metadata ignore the sidecar."""
+    """! @brief Read edits kept in the app's XMP sidecar back over what the file says.
+    Formats that hold their own metadata ignore the sidecar; a MOBI book takes from it only
+    what its header does not say, unless the header can't be written (copy protection)."""
     if fmt in EMBEDDED_FMTS:
         return
     side = os.path.splitext(abs_path)[0] + '.xmp'
     if not os.path.exists(side):
         return
+    if fmt not in mobi_exth.MOBI_FMTS:
+        _apply_sidecar(abs_path, side, meta)
+        return
+    got = empty_meta()
+    _apply_sidecar(abs_path, side, got)
+    file_first = mobi_exth.writable(abs_path)
+    for k, v in got.items():
+        if v not in (None, '', [], {}) and (not file_first or meta.get(k) in (None, '', [], {})):
+            meta[k] = v
+
+
+def _apply_sidecar(abs_path: str, side: str, meta: dict):
+    """! @brief The book fields an XMP sidecar holds, over those in `meta`."""
     try:
         with open(side, encoding='utf-8', errors='replace') as f:
             x = f.read()
@@ -740,66 +754,26 @@ def _meta_fb2(path: str, meta: dict):
 
 # -- mobi / azw ----------------------------------------------------------------
 def _meta_mobi(path: str, meta: dict):
-    """! @brief Parse the MOBI EXTH header directly - no dependency needed for the
-    handful of fields that matter, and `mobi`/calibre are only needed for the
-    TEXT."""
+    """! @brief A MOBI book's EXTH records, in the encoding its header names."""
     try:
-        with open(path, 'rb') as f:
-            data = f.read(4096)
-            # PDB: record0 offset lives at 78
-            rec0_off = struct.unpack('>I', data[78:82])[0]
-            f.seek(rec0_off)
-            rec0 = f.read(16384)
-    except Exception:
+        h = mobi_exth.first_header(path)
+    except (OSError, ValueError, struct.error):
         return
-    if rec0[16:20] != b'MOBI':
-        return
-    try:
-        header_len = struct.unpack('>I', rec0[20:24])[0]
-        exth_flag = struct.unpack('>I', rec0[0x80:0x84])[0]
-        # full name
-        name_off = struct.unpack('>I', rec0[0x54:0x58])[0]
-        name_len = struct.unpack('>I', rec0[0x58:0x5C])[0]
-        if name_len and name_off + name_len <= len(rec0):
-            meta['title'] = rec0[name_off:name_off + name_len].decode('utf-8', 'replace')
-    except Exception:
-        return
-    if not (exth_flag & 0x40):
-        return
-    exth_start = 16 + header_len
-    if rec0[exth_start:exth_start + 4] != b'EXTH':
-        return
-    try:
-        count = struct.unpack('>I', rec0[exth_start + 8:exth_start + 12])[0]
-        pos = exth_start + 12
-        EXTH = {100: 'author', 101: 'publisher', 103: 'description',
-                104: 'isbn', 105: 'subject', 106: 'published',
-                108: 'contributor', 113: 'asin', 503: 'title'}
-        for _ in range(count):
-            rec_type, rec_len = struct.unpack('>II', rec0[pos:pos + 8])
-            payload = rec0[pos + 8:pos + rec_len]
-            key = EXTH.get(rec_type)
-            if key:
-                val = payload.decode('utf-8', 'replace').strip()
-                if key == 'author' and val:
-                    meta['authors'].append(val)
-                elif key == 'subject' and val:
-                    meta['subjects'].append(val)
-                elif key == 'isbn':
-                    meta['isbn'] = re.sub(r'[^0-9Xx]', '', val)
-                elif key == 'asin':
-                    meta['identifiers']['asin'] = val
-                elif key == 'description':
-                    meta['description'] = _strip_tags(val)
-                elif key == 'published':
-                    meta['published'] = val[:10]
-                elif key == 'title' and val:
-                    meta['title'] = val
-                elif key == 'publisher':
-                    meta['publisher'] = val
-            pos += rec_len
-    except Exception:
-        pass
+
+    def one(kind):
+        """! @brief The last text of a record type, '' without one."""
+        return _html.unescape((h.values(kind) or [''])[-1])
+    meta['title'] = one(503) or _html.unescape(h.title)
+    meta['authors'] = [_html.unescape(a) for a in h.values(100)]
+    meta['subjects'] = [_html.unescape(s) for s in h.values(105)]
+    meta['publisher'] = one(101)
+    meta['description'] = _strip_tags((h.values(103) or [''])[-1])
+    meta['isbn'] = re.sub(r'[^0-9Xx]', '', one(104))
+    meta['published'] = one(106)[:10]
+    meta['language'] = one(524)
+    asin = one(113)
+    if asin:
+        meta['identifiers']['asin'] = asin
 
 # -- docx / html / text --------------------------------------------------------
 ## @brief A DOCX's core properties and its package thumbnail as the cover.

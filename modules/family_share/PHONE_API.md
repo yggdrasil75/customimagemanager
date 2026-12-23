@@ -83,8 +83,10 @@ GET (query string forwarded as-is):
 - `movies`, `movies/item`, `movies/genres`, `movies/status`,
   `movies/subtitle/<path>`
 - `books/status`, `books/list`, `books/authors`, `books/series`, `books/detail`,
-  `books/cover/<path>` (read-only browsing; `PROXY_GET` in module.py is the
-  source of truth)
+  `books/cover/<path>`, `books/sync` (`PROXY_GET` in module.py is the source of
+  truth). `books/sync?rel_path=` -> `{"success", "progress": {"locator", "percent",
+  "updated"}, "bookmarks": [{"id", "locator", "label", "note", "created", ...}]}`, the
+  account's own, shared with the web reader
 
 `<path>` matches any non-empty rest of the path (URL-encode it as the browser
 does). Any path the call names (`<path>`, `?rel_path=`, a body's `rel_path`)
@@ -96,6 +98,12 @@ POST (sealed inner `{"body": {...}}` forwarded as the JSON request body):
   (`radio/position {rel_path, position_ms}` records where the listener is in the
   current round; `radio/status` returns it as `position: {index, ms}` for a resume)
 - `music/playlists/save`, `music/playlists/delete`
+- `books/progress {rel_path, percent, locator?, base?}`: save the reading position. Without
+  a `locator` the server works it out from `percent`. `base` is the `updated` stamp last
+  seen: when a newer position is stored, nothing is written and the reply is
+  `{"stale": true, "progress": {...}}`
+- `books/bookmarks {rel_path, label, percent | locator}` adds a bookmark,
+  `books/bookmarks/delete {id}` deletes one
 
 The proxy dispatches to the real Flask view (same feature/level gate the route
 was registered with, running as the phone's account), then seals whatever it

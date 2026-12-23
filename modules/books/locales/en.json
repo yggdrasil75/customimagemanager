@@ -34,7 +34,7 @@
     },
     "warn": {
       "blocked": "{n} need a backend",
-      "no_calibre": "no Calibre (lit/chm/azw/kfx unreadable)",
+      "no_calibre": "no Calibre (mobi/azw/lit/chm/kfx unreadable)",
       "no_embed": "no embedding model - passage search off"
     },
     "embed_failed": "embed failed",
@@ -207,7 +207,8 @@
       "n_panels": "{n} panels",
       "pos_page": "page {page} / {total}",
       "section": "Section {n}",
-      "bookmark_page": "Page {n}"
+      "bookmark_page": "Page {n}",
+      "synced": "Moved to where you stopped on another device."
     }
   },
   "msg": {

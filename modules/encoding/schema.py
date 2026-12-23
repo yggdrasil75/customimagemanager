@@ -321,11 +321,12 @@ FIELDS = [
     _f("media_storage.book.mode", "book", "Output", "select", "none",
        "Keep uploads as they are, or convert them.",
        options=_mode_opts("books", ("Convert only what the reader can't open",
-                                    "EPUB, DOCX, FB2, PDF, TXT and HTML are kept (the reader opens "
+                                    "EPUB, DOCX, FB2, PDF, RTF, TXT and HTML are kept (the reader opens "
                                     "them without calibre); the rest are converted.")),
        expert=False, store="media_storage"),
     _f("media_storage.book.target", "book", "Format", "select", ".epub",
-       "Books convert with calibre. DOCX uploads are stored as they are when DOCX is "
+       "Books convert with calibre. PDFs are always kept as they are. Without calibre, "
+       "books the reader opens itself are kept too. DOCX uploads are stored as they are when DOCX is "
        "chosen (no calibre wait). Comic archives (cbz/cbr/cb7) are read as they are; "
        "they repack only when CBZ is chosen.",
        options=[_opt(".epub", "EPUB", needs="ebook_convert"),

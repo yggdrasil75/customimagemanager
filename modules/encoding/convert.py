@@ -149,7 +149,8 @@ def audio_only_target(info) -> str:
 
 
 def target_ext(path: str, src: str | None = None) -> str:
-    """! @brief The extension `path` is stored under.
+    """! @brief The extension `path` is stored under. A PDF is always kept (calibre takes its
+    pages apart), and so is a book the reader opens itself while calibre is not installed.
     @param src  the uploaded file itself, when it is at hand: videos are then judged by
                 their codecs under "convert only what browsers can't show"."""
     e = _ext(path)
@@ -174,6 +175,8 @@ def target_ext(path: str, src: str | None = None) -> str:
             return '.cbz' if mode != 'none' and t == '.cbz' else e
         if t == '.cbz':
             return e  # only comics become a cbz
+        if e == '.pdf' or (e in mt.media_group('book', 'reader') and not mt._have('ebook-convert')):
+            return e
     if e in mt.RAW_INPUT_EXTS:
         return S.raw_target() or t  # raws are never stored as is
     convert = mode == 'all' or (mode == 'unsafe' and _browser_unsafe(e, k, src or path))

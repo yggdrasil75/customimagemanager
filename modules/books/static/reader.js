@@ -13,7 +13,9 @@
  *   PAGED (pdf / cbz / cbr / cb7 / cbt)
  *     Pages are server-rendered images. Single page, or a two-up spread with an
  *     optional right-to-left order for manga. Neighbouring pages are prefetched
- *     so a page turn is instant on a spinning disk.
+ *     so a page turn is instant on a spinning disk. A PDF page has its text laid
+ *     over the picture, so it can be selected, copied and found, and the
+ *     PDF's outline is its table of contents.
  *
  * POSITION MODEL
  * A `locator` is a string so both readers can share one progress table:
@@ -21,6 +23,11 @@
  *     paged  ->  "p<page>"                        e.g. "p137"
  * Progress is saved on a debounce, not on every scroll event - a 900-page PDF
  * would otherwise write to SQLite a few hundred times a minute.
+ *
+ * The position is shared by every device of the account. An open book asks for it
+ * every SYNC_MS and when the page is looked at again, and goes to a newer one. A
+ * save names the position this page last saw; the server refuses it when another
+ * device has moved on since, and answers with that device's position.
  */
 
 let readerBook = null;
@@ -31,6 +38,12 @@ let readerPage = 0;
 let readerPageCount = 0;
 let readerSaveTimer = null;
 let readerToc = [];
+/** @brief The position last saved or taken over; null while none is. */
+let readerSaved = null;
+/** @brief The saves of this page, one after another. */
+let readerSaves = Promise.resolve();
+/** @brief How often an open book asks for the position and the bookmarks. */
+const SYNC_MS = 20000;
 
 const _rd = id => document.getElementById(id);
 /** @brief The columns box in the reader's frame, or null while the frame isn't loaded. */
@@ -45,6 +58,8 @@ const _rdT = (k, p) => _t("books.ui.reader." + k, p);
 async function openReader(book, jumpSection) {
   readerBook = book;
   readerMode = book.reader === 'paged' ? 'paged' : 'flow';
+  book.progress ||= { locator: '', percent: 0, updated: 0 };
+  readerSaved = null;
 
   _rd('reader_title').textContent = book.title || book.rel_path;
   _rd('reader_sub').textContent =
@@ -70,7 +85,9 @@ async function openReader(book, jumpSection) {
       return;
     }
     _rd('reader_paged').classList.remove('hidden');
+    if (book.fmt === 'pdf') loadPdfToc(book);
     const start = _locatorPage(book.progress?.locator) ?? 0;
+    if (jumpSection == null) readerSaved = `p${start}`;
     await showPage(jumpSection != null ? jumpSection : start);
     return;
   }
@@ -103,7 +120,18 @@ async function openReader(book, jumpSection) {
   applyReaderStyle();
   const start = jumpSection != null ? jumpSection
     : (_locatorSection(book.progress?.locator) ?? 0);
-  await showSection(start, _locatorFraction(book.progress?.locator) ?? 0);
+  await showSection(start, jumpSection != null ? 0 : (_locatorFraction(book.progress?.locator) ?? 0));
+  if (jumpSection == null && readerBook === book) readerSaved = currentLocator();
+}
+
+/** @brief A PDF's outline as the table of contents; the button stays hidden without one. */
+async function loadPdfToc(book) {
+  const d = await fetch('/api/books/toc/' + encodeURI(book.rel_path)).then(r => r.json()).catch(() => null);
+  if (readerBook !== book || !d?.success || !d.toc?.length) return;
+  readerToc = d.toc;
+  renderToc();
+  _rd('reader_toc_btn')?.classList.remove('hidden');
+  highlightToc();
 }
 
 function closeReader() {
@@ -177,6 +205,15 @@ function _flowFraction() {
   return room > 0 ? (cols ? box.scrollLeft : box.scrollTop) / room : 0;
 }
 
+/** @brief Put the open section at a share of its length, the reverse of _flowFraction. */
+function _scrollToFraction(box, fraction) {
+  const cols = parseInt(_rd('rs_columns').value, 10) > 1;
+  box.style.scrollBehavior = 'auto';
+  if (cols) box.scrollLeft = (box.scrollWidth - box.clientWidth) * fraction;
+  else box.scrollTop = (box.scrollHeight - box.clientHeight) * fraction;
+  box.style.scrollBehavior = '';
+}
+
 /** @brief True when a rendered section has nothing to read: no picture and no text
  *  beyond a stub label like "COVER" (books extracted before such pages were dropped). */
 function _isPlaceholderSection(box) {
@@ -224,12 +261,8 @@ async function showSection(idx, fraction, dir) {
   box.scrollTop = 0;
   box.scrollLeft = 0;
   if (fraction) {
-    // Wait for layout before restoring, or scrollWidth is still 0.
-    requestAnimationFrame(() => {
-      const isCols = box.style.columnWidth || box.style.columnCount !== '';
-      if (isCols) box.scrollLeft = box.scrollWidth * fraction;
-      else box.scrollTop = box.scrollHeight * fraction;
-    });
+    await new Promise(done => requestAnimationFrame(done));
+    _scrollToFraction(box, fraction);
   }
   highlightToc();
   updateReaderPosition();
@@ -271,6 +304,46 @@ function _spreadStep() {
   return v.startsWith('2') ? 2 : 1;
 }
 
+/** @brief A page's picture; a PDF is drawn finer than a scan, whose picture is as it is. */
+function _pageUrl(n) {
+  return `/api/books/page/${encodeURI(readerBook.rel_path)}?n=${n}${readerBook.fmt === 'pdf' ? '&dpi=200' : ''}`;
+}
+
+/** @brief Lay a PDF page's text over its picture, unseen but selectable. The layer has the
+ *  page's own size and is scaled with the picture. */
+async function _drawPageText(n) {
+  const book = readerBook;
+  const wrap = document.querySelector(`#reader_pages [data-pagewrap="${n}"]`);
+  if (!wrap) return;
+  const d = await fetch(`/api/books/text/${encodeURI(book.rel_path)}?n=${n}`)
+    .then(r => r.json()).catch(() => null);
+  if (!d?.success || !d.spans?.length || !wrap.isConnected) return;
+  const layer = document.createElement('div');
+  layer.className = 'reader-text';
+  layer.style.width = d.w + 'px';
+  layer.style.height = d.h + 'px';
+  const placed = d.spans.map(s => {
+    const el = document.createElement('span');
+    const turned = Math.abs(s.a) === 90;
+    const size = turned ? s.w * d.w : s.h * d.h;
+    el.textContent = s.t;
+    el.style.fontSize = size + 'px';
+    el.style.left = (s.a === 90 ? (s.x + s.w) * d.w : s.x * d.w) + 'px';
+    el.style.top = (s.a === -90 ? (s.y + s.h) * d.h : s.y * d.h) + 'px';
+    layer.append(el);
+    if (s.end) layer.append(document.createElement('br'));
+    return { el, turn: turned ? `rotate(${s.a}deg) ` : '', length: turned ? s.h * d.h : s.w * d.w };
+  });
+  wrap.querySelector('img').after(layer);
+  const widths = placed.map(p => p.el.offsetWidth);
+  placed.forEach((p, i) => {
+    p.el.style.transform = p.turn + (widths[i] ? `scaleX(${p.length / widths[i]})` : '');
+  });
+  const fit = () => { layer.style.transform = `scale(${wrap.clientWidth / d.w})`; };
+  fit();
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(wrap);
+}
+
 async function showPage(n) {
   if (!readerBook) return;
   n = Math.max(0, Math.min(readerPageCount - 1, n));
@@ -289,17 +362,19 @@ async function showPage(n) {
   // fit setting does without anyone measuring pixels.
   wrap.innerHTML = nums.map(i => `
     <div class="relative" data-pagewrap="${i}">
-      <img src="/api/books/page/${encodeURI(readerBook.rel_path)}?n=${i}"
+      <img src="${_pageUrl(i)}"
            data-page="${i}" alt="${_escAttr(_rdT("page_alt", { n: i + 1 }))}" class="reader-page block">
       <div data-overlay="${i}" class="absolute inset-0 hidden"></div>
     </div>`).join('');
   _applyPageFit();
+  if (readerBook.fmt === 'pdf') nums.forEach(_drawPageText);
 
   // Prefetch the next turn so a page flip on a spinning disk isn't a stall.
   const ahead = n + _spreadStep();
   if (ahead < readerPageCount) {
-    new Image().src = `/api/books/page/${encodeURI(readerBook.rel_path)}?n=${ahead}`;
+    new Image().src = _pageUrl(ahead);
   }
+  if (readerToc.length) highlightToc();
   updateReaderPosition();
   reloadPageAnalysis();
 }
@@ -418,12 +493,11 @@ function _applyPageFit() {
  * ========================================================================== */
 
 function updateReaderPosition() {
-  let pct = 0, label = '-';
+  const pct = _readerPercent();
+  let label = '-';
   if (readerMode === 'paged') {
-    pct = readerPageCount ? (readerPage / (readerPageCount - 1 || 1)) * 100 : 0;
     label = _rdT("pos_page", { page: readerPage + 1, total: readerPageCount });
   } else {
-    pct = ((readerSection + _flowFraction()) / Math.max(1, readerSectionCount)) * 100;
     label = `${readerSection + 1} / ${readerSectionCount} | ${Math.round(pct)}%`;
   }
   const seek = _rd('reader_seek');
@@ -447,9 +521,9 @@ function readerSeek(v) {
 
 function readerGoto(locator) {
   if (!locator) return;
-  if (locator.startsWith('p')) return showPage(parseInt(locator.slice(1), 10) || 0);
+  if (_locatorPage(locator) != null) return showPage(_locatorPage(locator));
   const s = _locatorSection(locator), f = _locatorFraction(locator);
-  showSection(s || 0, f || 0);
+  return showSection(s || 0, f || 0);
 }
 
 function currentLocator() {
@@ -470,23 +544,76 @@ function _locatorPage(loc) {
   return m ? parseInt(m[1], 10) : null;
 }
 
-/** @brief Debounced: a scroll fires dozens of times a second and each save is a write
- * plus a commit. 1.5s of quiet is plenty to capture "where they stopped". */
+/** @brief Save the position: after 1.5 s of quiet (a scroll fires dozens of times a
+ *  second), or at once. A position that is saved already is not saved again.
+ *  book.progress.updated is the stamp of the position this page last saw. */
 function saveReaderPosition(immediate) {
   if (!readerBook) return;
   clearTimeout(readerSaveTimer);
-  const doSave = () => {
-    const pct = readerMode === 'paged'
-      ? (readerPageCount ? (readerPage / (readerPageCount - 1 || 1)) * 100 : 0)
-      : ((readerSection + 1) / Math.max(1, readerSectionCount)) * 100;
-    fetch('/api/books/progress', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rel_path: readerBook.rel_path,
-                             locator: currentLocator(), percent: pct })
-    }).catch(() => {});
-  };
-  if (immediate) doSave(); else readerSaveTimer = setTimeout(doSave, 1500);
+  readerSaveTimer = null;
+  if (!immediate) {
+    readerSaveTimer = setTimeout(() => saveReaderPosition(true), 1500);
+    return;
+  }
+  const book = readerBook, locator = currentLocator();
+  if (locator === readerSaved) return;
+  const percent = _readerPercent();
+  readerSaved = locator;
+  readerSaves = readerSaves.then(async () => {
+    const mine = () => readerBook?.rel_path === book.rel_path;
+    try {
+      const d = await fetch('/api/books/progress', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+        body: JSON.stringify({ rel_path: book.rel_path, locator, percent, base: book.progress.updated || 0 })
+      }).then(r => r.json());
+      if (!d.progress) return;
+      if (!d.stale) book.progress.updated = d.progress.updated;
+      else if (mine()) takeOverPosition(d.progress);
+    } catch (e) {
+      if (mine() && readerSaved === locator) readerSaved = null;
+    }
+  });
 }
+
+/** @brief How much of the book lies behind the reader, 0..100. */
+function _readerPercent() {
+  if (readerMode === 'paged') return readerPageCount ? (readerPage / (readerPageCount - 1 || 1)) * 100 : 0;
+  return ((readerSection + _flowFraction()) / Math.max(1, readerSectionCount)) * 100;
+}
+
+/** @brief Go to the position another device saved after this page's own. */
+async function takeOverPosition(p) {
+  const book = readerBook;
+  book.progress.updated = p.updated;
+  if (typeof updateProgressUI === 'function') updateProgressUI(p.percent || 0);
+  if (_locatorPage(p.locator) == null && _locatorSection(p.locator) == null) return;
+  if (p.locator === currentLocator()) return;
+  clearTimeout(readerSaveTimer);
+  readerSaved = p.locator;
+  await readerGoto(p.locator);
+  if (readerBook === book) readerSaved = currentLocator();
+  if (typeof showToast === 'function') showToast(_rdT("synced"));
+}
+
+/** @brief Take over what other devices of this account changed in the open book: the
+ *  position and the bookmarks. */
+async function syncReader() {
+  const book = typeof currentBook !== 'undefined' ? currentBook : null;
+  if (!book || document.hidden) return;
+  await readerSaves;
+  const d = await fetch('/api/books/sync?rel_path=' + encodeURIComponent(book.rel_path))
+    .then(r => r.json()).catch(() => null);
+  if (!d?.success || currentBook !== book) return;
+  if (typeof renderBookmarks === 'function') renderBookmarks(d.bookmarks);
+  if (readerBook?.rel_path === book.rel_path && d.progress.updated > (book.progress?.updated || 0)) await takeOverPosition(d.progress);
+}
+
+setInterval(syncReader, SYNC_MS);
+window.addEventListener('focus', syncReader);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) saveReaderPosition(true);
+  else syncReader();
+});
 
 /* ==========================================================================
  * TOC / BOOKMARKS / SETTINGS
@@ -499,15 +626,17 @@ function toggleToc() {
 function renderToc() {
   const el = _rd('reader_toc');
   el.innerHTML = readerToc.map(s => `
-    <div data-toc="${s.idx}" onclick="showSection(${s.idx}, 0)"
+    <div data-toc="${s.idx}" onclick="${readerMode === 'paged' ? `showPage(${s.idx})` : `showSection(${s.idx}, 0)`}"
          class="px-2 py-1 rounded cursor-pointer hover:bg-gray-800 truncate text-gray-400">
       ${s.title ? escapeHtml(s.title) : escapeHtml(_rdT("section", { n: s.idx + 1 }))}
     </div>`).join('');
 }
 
 function highlightToc() {
+  const at = readerMode === 'paged'
+    ? readerToc.reduce((best, s) => s.idx <= readerPage ? s.idx : best, -1) : readerSection;
   document.querySelectorAll('#reader_toc [data-toc]').forEach(d => {
-    const on = parseInt(d.dataset.toc, 10) === readerSection;
+    const on = parseInt(d.dataset.toc, 10) === at;
     d.classList.toggle('bg-gray-800', on);
     d.classList.toggle('text-blue-400', on);
     d.classList.toggle('text-gray-400', !on);

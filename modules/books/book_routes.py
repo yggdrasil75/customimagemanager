@@ -33,6 +33,9 @@ ENDPOINTS
   GET  /api/books/toc/<path>              section titles
   GET/POST /api/books/progress            reading position
   GET/POST/DELETE /api/books/bookmarks    bookmarks + notes
+  POST /api/books/bookmarks/delete        the same delete for clients that only POST
+  GET  /api/books/sync                    position + bookmarks, polled by an open book
+  GET  /api/books/text/<path>             a PDF page's text and where it stands
   POST /api/books/search                  passage-level semantic search
   GET  /api/books/triage                  the "is this a book?" queue
   POST /api/books/triage/decide           answer one triage item
@@ -40,10 +43,12 @@ ENDPOINTS
 from __future__ import annotations
 
 import os
+import html
 import json
 import time
 import threading
 
+import numpy as np
 from flask import request, jsonify, send_file, Response
 
 
@@ -116,7 +121,13 @@ def _abs(rel):
 def _log():
     return CTX["logger"]
 
-_READER_POSTS = ("/api/books/progress", "/api/books/bookmarks", "/api/books/search")
+_READER_POSTS = ("/api/books/progress", "/api/books/bookmarks", "/api/books/bookmarks/delete",
+                 "/api/books/search")
+
+## @property BOOK_TABLES
+# Every table keyed by a book's rel_path, the triage answers aside.
+BOOK_TABLES = ("books", "book_authors", "book_sections", "book_chunks", "book_pages",
+               "book_progress", "book_bookmarks", "book_cover_style")
 
 
 def _visible(column="rel_path"):
@@ -139,6 +150,17 @@ def _cp():
     """! @brief Comic page renderer/analyser from the comics module, or None."""
     f = CTX.get("comic_pages")
     return f() if f else None
+
+
+def _ocr_fn():
+    """! @brief The picked OCR model as fn(bgr) -> {"engine", "text", "lines"}, or None."""
+    f = CTX.get("ocr_fn")
+    return f() if f else None
+
+
+def _converted(rel_path):
+    """! @brief Where the EPUB that Calibre made of a book is kept."""
+    return os.path.join(_cache_dir(), bi.converted_name(rel_path))
 
 
 def _user():
@@ -408,7 +430,7 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
             subjects=excluded.subjects, page_count=excluded.page_count,
             cover=CASE WHEN excluded.cover!='' THEN excluded.cover ELSE books.cover END,
             source=excluded.source, indexed=excluded.indexed,
-            text_status='pending'
+            text_status='pending', text_rev=0
     """, (rel_path, mtime, size, fmt, kind, reader,
           title, bi.sort_title(title), json.dumps(meta["authors"]),
           meta["series"], meta["series_index"], meta["publisher"],
@@ -534,6 +556,7 @@ def _index_background(force=False):
         except Exception as e:
             _log().warning(f"books: cover backfill: {e}")
 
+        reread_stale()
         book_state["status"] = "idle"
     except Exception as e:
         book_state["status"] = "error"
@@ -557,6 +580,8 @@ def reconcile():
             gone.append(rp)
     for rp in gone:
         _purge_book(rp)
+    db.execute("DELETE FROM book_pages WHERE rel_path NOT IN (SELECT rel_path FROM books)")
+    db.commit()
     if gone:
         _log().info(f"book reconcile purged {len(gone)} deleted books")
     _index_background(force=False)
@@ -584,7 +609,7 @@ def index_one(rel_path: str) -> dict:
         # "readable", and doing it lazily means the first person to open the
         # book pays a multi-second stall with no explanation.
         try:
-            if bi.reader_for(v.fmt or "", v.kind) == "flow":
+            if v.fmt == "pdf" or bi.reader_for(v.fmt or "", v.kind) == "flow":
                 _extract_one(rel_path)
         except Exception as e:
             _log().warning(f"book extract after upload {rel_path}: {e}")
@@ -609,22 +634,16 @@ def reindex_folder(rel_path: str) -> int:
     return n
 
 def rename_book(old_rel: str, new_rel: str) -> bool:
-    """! @brief Repoint every book table from old_rel to new_rel. Called by api_move.
-
-    rel_path is the primary key across books, book_authors, book_sections,
-    book_chunks, book_progress and book_bookmarks. Re-indexing at the new path
-    instead of renaming would work for the metadata but would silently discard
-    the extracted text, every passage embedding, all bookmarks, and how far the
-    reader had got -- so moving a book you were halfway through would quietly
-    reset it to page one.
-
-    The cover cache is keyed by a hash of rel_path, so it is renamed too rather
-    than orphaned and regenerated.
-    """
+    """! @brief Repoint every book table, the cover and the kept conversion from old_rel to
+    new_rel, so the text, the embeddings, the page analysis, the bookmarks and the reading
+    position stay with the book. Rows a former book left at new_rel are dropped.
+    @return False for a file that is not on the shelf."""
     db = _db()
     row = db.execute("SELECT cover FROM books WHERE rel_path=?", (old_rel,)).fetchone()
     if not row:
         return False
+    if old_rel == new_rel:
+        return True
 
     new_cover = ""
     if row["cover"]:
@@ -634,26 +653,22 @@ def rename_book(old_rel: str, new_rel: str) -> bool:
                        os.path.join(_cache_dir(), new_cover))
         except OSError:
             new_cover = ""
+    try:
+        os.replace(_converted(old_rel), _converted(new_rel))
+    except OSError:
+        pass
 
-    # Triage decisions follow the file too, so a moved-then-rescanned book isn't
-    # re-asked about.
-    for t in ("books", "book_authors", "book_sections", "book_chunks",
-              "book_progress", "book_bookmarks", "book_triage"):
+    for t in BOOK_TABLES + ("book_triage",):
+        _uf(new_rel, table=t, remove=True, commit=False)
         _uf(table=t, where=("rel_path=?", (old_rel,)), set={"rel_path": new_rel}, commit=False)
     _uf(new_rel, table="books", set={"cover": new_cover}, commit=False)
-    db.execute("UPDATE OR REPLACE book_cover_style SET rel_path=? WHERE rel_path=?", (new_rel, old_rel))
     db.commit()
     return True
 
 def remove_book(rel_path: str) -> None:
-    """! @brief Drop every book table row for a file (delete / vanished on disk). A book
-    is keyed by rel_path across all of them; leaving any behind is how a
-    deleted book keeps showing up with a broken cover or resurrects bookmarks."""
-    db = _db()
-    for tbl in ("books", "book_authors", "book_sections", "book_chunks", "book_pages",
-                "book_progress", "book_bookmarks", "book_triage"):
-        _uf(rel_path, table=tbl, remove=True, commit=False)    # a missing table just fails
-    db.commit()
+    """! @brief Forget a file that was deleted: its book rows, cached files and triage answer."""
+    _purge_book(rel_path)
+    _uf(rel_path, table="book_triage", remove=True)
 
 
 def sha_exists(sha: str) -> str | None:
@@ -708,17 +723,20 @@ def delete_book(rel_path: str, remove_file: bool = True) -> bool:
     return True
 
 def _purge_book(rel_path):
+    """! @brief Drop a book's rows from every BOOK_TABLES table and its cached cover and
+    conversion. A triage answer stays."""
     db = _db()
     row = db.execute("SELECT cover FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    cached = [_converted(rel_path)]
     if row and row["cover"]:
+        cached.append(os.path.join(_cache_dir(), row["cover"]))
+    for p in cached:
         try:
-            os.remove(os.path.join(_cache_dir(), row["cover"]))
+            os.remove(p)
         except OSError:
             pass
-    for t in ("books", "book_authors", "book_sections", "book_chunks",
-              "book_progress", "book_bookmarks"):
+    for t in BOOK_TABLES:
         _uf(rel_path, table=t, remove=True, commit=False)
-    db.execute("DELETE FROM book_cover_style WHERE rel_path=?", (rel_path,))
     db.commit()
 
 # ==============================================================================
@@ -726,61 +744,104 @@ def _purge_book(rel_path):
 # ==============================================================================
 
 def _extract_one(rel_path) -> str:
+    """! @brief Read a book's text into book_sections: chapters, or pages of a PDF. New text
+    makes its passages due for embedding again.
+    @return the text status, or "missing"."""
     db = _db()
-    row = db.execute("SELECT fmt, reader FROM books WHERE rel_path=?",
+    row = db.execute("SELECT fmt, reader, page_count FROM books WHERE rel_path=?",
                      (rel_path,)).fetchone()
-    if not row:
-        return "missing"
-    ap = _abs(rel_path)
+    ap = _abs(rel_path) if row else None
     if not ap or not os.path.exists(ap):
         return "missing"
-    if row["reader"] == "paged":
-        _uf(rel_path, table="book_sections", remove=True, commit=False)  # read as text before
-        _uf(rel_path, table="books", set={"text_status": "unsupported",
-                                          "text_error": "paged format - pages render on demand"})
-        return "unsupported"
-
-    res = bi.extract_sections(ap, row["fmt"])
+    if row["reader"] == "paged" and row["fmt"] != "pdf":
+        res = bi.ExtractResult("unsupported", error="paged format - pages render on demand")
+    else:
+        res = bi.extract_sections(ap, row["fmt"], keep=_converted(rel_path))
+    old = [(r["idx"], r["html"]) for r in db.execute(
+        "SELECT idx, html FROM book_sections WHERE rel_path=? ORDER BY idx", (rel_path,))]
     _uf(rel_path, table="book_sections", remove=True, commit=False)
+    new = []
+    upd = {"text_status": res.status, "text_error": res.error[:500], "text_rev": bi.TEXT_REV}
     if res.status == "ok":
         for i, sec in enumerate(res.sections):
-            _uf(rel_path, table="book_sections", key={"idx": i}, commit=False,
+            idx = sec.get("idx", i)
+            new.append((idx, sec["html"]))
+            _uf(rel_path, table="book_sections", key={"idx": idx}, commit=False,
                 set={"title": sec.get("title", ""), "html": sec["html"], "chars": len(sec["html"])})
-        cur = db.execute("SELECT page_count FROM books WHERE rel_path=?", (rel_path,)).fetchone()
-        row = {"text_status": "ok", "text_error": "", "word_count": res.word_count}
-        if not cur or cur["page_count"] is None:
-            row["page_count"] = max(1, res.word_count // 300)
-        _uf(rel_path, table="books", set=row, commit=False)
-    else:
-        _uf(rel_path, table="books", set={"text_status": res.status, "text_error": res.error[:500]},
-            commit=False)
+        upd["word_count"] = res.word_count
+        if row["page_count"] is None:
+            upd["page_count"] = max(1, res.word_count // 300)
+    if new != old:
+        upd["emb_status"] = "pending"
+    _uf(rel_path, table="books", set=upd, commit=False)
     db.commit()
     return res.status
 
-def _extract_background(force=False):
+
+def _extract_rows(rels):
+    """! @brief Read the text of these books one by one, counted in book_state."""
     if book_state["extracting"]:
         return
-    book_state["extracting"] = True
-    book_state["status"] = "extracting"
+    book_state.update(extracting=True, status="extracting", ext_total=len(rels), ext_done=0)
     try:
-        db = _db()
-        if force:
-            rows = db.execute("SELECT rel_path FROM books WHERE reader='flow'").fetchall()
-        else:
-            rows = db.execute(
-                "SELECT rel_path FROM books WHERE reader='flow' AND "
-                "text_status IN ('pending','failed')").fetchall()
-        book_state["ext_total"] = len(rows)
-        book_state["ext_done"] = 0
-        for r in rows:
+        for rel in rels:
             try:
-                _extract_one(r["rel_path"])
+                _extract_one(rel)
             except Exception as e:
-                _log().error(f"book extract {r['rel_path']}: {e}")
+                _log().error(f"book extract {rel}: {e}")
             book_state["ext_done"] += 1
         book_state["status"] = "idle"
     finally:
         book_state["extracting"] = False
+
+
+def _extract_background(force=False):
+    """! @brief Read the text of every book that lacks it, or of all of them."""
+    due = "" if force else " AND text_status IN ('pending','failed','needs_backend')"
+    _extract_rows([r["rel_path"] for r in _db().execute(
+        f"SELECT rel_path FROM books WHERE (reader='flow' OR fmt='pdf'){due}")])
+
+
+def _fill_from_file(rel_path):
+    """! @brief Fill the empty fields of a shelf row from what the book file says."""
+    ap = _abs(rel_path)
+    row = _db().execute("SELECT * FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    if not row or not ap or not os.path.exists(ap):
+        return
+    meta = bi.read_metadata(ap, row["fmt"])
+    have = _row_fields(row)
+    upd = {k: meta[k] for k in ("publisher", "published", "language", "isbn", "description")
+           if meta.get(k) and not have[k]}
+    if meta.get("subjects") and not have["subjects"]:
+        upd["subjects"] = json.dumps(meta["subjects"])
+    if upd:
+        _uf(rel_path, table="books", set=upd)
+
+
+def reread_stale():
+    """! @brief Read again what an older version stored incompletely (books.text_rev):
+    Word documents, unpacked books, PDFs, conversions whose pictures were not kept, and the
+    details of MOBI books."""
+    db = _db()
+    for r in db.execute("SELECT rel_path FROM books WHERE text_rev < ? AND fmt IN ('mobi', 'azw3')",
+                        (bi.TEXT_REV,)).fetchall():
+        try:
+            _fill_from_file(r["rel_path"])
+        except Exception as e:
+            _log().warning(f"books: details of {r['rel_path']}: {e}")
+    lost = ("(text_status='ok' AND fmt NOT IN ('epub', 'docx', 'opf-folder', 'pdf') AND EXISTS (SELECT 1 "
+            "FROM book_sections s WHERE s.rel_path=books.rel_path AND instr(s.html, ?) > 0))")
+    db.execute(f"UPDATE books SET text_rev=? WHERE text_rev < ? AND fmt IN ('mobi', 'azw3') AND NOT {lost}",
+               (bi.TEXT_REV, bi.TEXT_REV, bi.EPUB_ASSET))
+    db.commit()
+    due, params = "fmt='pdf' OR (fmt IN ('docx', 'opf-folder') AND text_status='ok')", [bi.TEXT_REV]
+    if bi.have_calibre():
+        due += " OR " + lost
+        params.append(bi.EPUB_ASSET)
+    rels = [r["rel_path"] for r in db.execute(
+        f"SELECT rel_path FROM books WHERE text_rev < ? AND ({due})", params)]
+    if rels:
+        _extract_rows(rels)
 
 # ==============================================================================
 # Comic pages - panel detection + OCR
@@ -817,7 +878,7 @@ def _comic_background(rel_path, do_panels, do_ocr, force, rtl, per_panel):
     if book_state["comic"]:
         return
     _comic_cancel.clear()
-    book_state.update(comic=True, comic_done=0, comic_total=0,
+    book_state.update(comic=True, last_error="", comic_done=0, comic_total=0,
                       comic_book=rel_path, status="comic",
                       comic_stage="panels+ocr" if (do_panels and do_ocr)
                       else ("panels" if do_panels else "ocr"))
@@ -844,7 +905,7 @@ def _comic_background(rel_path, do_panels, do_ocr, force, rtl, per_panel):
         book_state["comic_total"] = total
 
         panel_fn = CTX.get("panel_fn") if do_panels else None
-        ocr_fn = CTX.get("ocr_fn") if do_ocr else None
+        ocr_fn = _ocr_fn() if do_ocr else None
         if do_ocr and ocr_fn is None:
             book_state["last_error"] = "No OCR engine wired up."
             return
@@ -894,9 +955,14 @@ def _comic_background(rel_path, do_panels, do_ocr, force, rtl, per_panel):
                     res["text"] = prev["text"] or ""
                     res["engine"] = prev["engine"] or ""
                 _save_page(rel_path, n, res)
+                if do_ocr and not res["engine"]:
+                    book_state["last_error"] = res.get("note") or "The OCR model gave no answer."
+                    break
             except Exception as e:
                 _log().error(f"comic page {rel_path}#{n}: {e}")
             book_state["comic_done"] = n + 1
+        if do_ocr:
+            _uf(rel_path, table="books", set={"emb_status": "pending"})
         book_state["status"] = "idle"
     except Exception as e:
         book_state["last_error"] = str(e)
@@ -909,7 +975,19 @@ def _comic_background(rel_path, do_panels, do_ocr, force, rtl, per_panel):
 # Embeddings
 # ==============================================================================
 
+def _due_for_embedding():
+    """! @brief (sql, params) matching books without a valid embedding: not marked embedded,
+    or marked without a vector of the picked model for every stored passage. The model
+    counts only once its vector space is known (it has been loaded before)."""
+    tag = (CTX.get("embed_space") or (lambda: ""))()
+    of = "SELECT 1 FROM book_chunks c WHERE c.rel_path=books.rel_path AND c.emb IS "
+    have = of + "NOT NULL" + (" AND c.emb_sig=?" if tag else "")
+    return (f"(COALESCE(emb_status, '')!='ok' OR NOT EXISTS ({have}) OR EXISTS ({of}NULL))",
+            [bi.emb_sig(tag)] if tag else [])
+
+
 def _embed_background(force=False):
+    """! @brief Embed every book that has no valid embedding, or all of them."""
     if book_state["embedding"]:
         return
     if not CTX["embed_enabled"]():
@@ -918,15 +996,10 @@ def _embed_background(force=False):
         return
     book_state["embedding"] = True
     book_state["status"] = "embedding"
-    sig = bi.emb_sig(CTX["embed_tag"]())
     try:
-        db = _db()
-        if force:
-            db.execute("DELETE FROM book_chunks")
-            db.commit()
-        rows = db.execute(
-            "SELECT rel_path FROM books WHERE text_status='ok' AND "
-            "(emb_status!='ok' OR emb_status IS NULL)").fetchall()
+        sig = bi.emb_sig(CTX["embed_tag"]())
+        due, params = ("1", []) if force else _due_for_embedding()
+        rows = _db().execute(f"SELECT rel_path FROM books WHERE {due}", params).fetchall()
         book_state["emb_total"] = len(rows)
         book_state["emb_done"] = 0
         for r in rows:
@@ -934,6 +1007,7 @@ def _embed_background(force=False):
             try:
                 _embed_one(rp, sig)
             except Exception as e:
+                book_state["last_error"] = f"{rp}: {e}"
                 _log().error(f"book embed {rp}: {e}")
             book_state["emb_done"] += 1
         book_state["status"] = "idle"
@@ -942,11 +1016,11 @@ def _embed_background(force=False):
 
 # -- the background sweep (Settings -> Models -> Text embedding -> "Run in background") --
 def sweep_pending(db, n, after=""):
-    """! @brief Up to n shelved books whose passages have no embedding yet, after `after`."""
+    """! @brief Up to n shelved books without a valid embedding, after `after`."""
+    due, params = _due_for_embedding()
     return [r["rel_path"] for r in _db().execute(
-        "SELECT rel_path FROM books WHERE text_status='ok' AND "
-        "(emb_status!='ok' OR emb_status IS NULL) AND rel_path > ? ORDER BY rel_path LIMIT ?",
-        (after or "", n)).fetchall()]
+        f"SELECT rel_path FROM books WHERE {due} AND rel_path > ? ORDER BY rel_path LIMIT ?",
+        (*params, after or "", n)).fetchall()]
 
 
 def sweep_run(rel_path, abs_path, handle):
@@ -957,29 +1031,66 @@ def sweep_run(rel_path, abs_path, handle):
 
 
 def sweep_progress(db):
-    """! @brief Books with embedded passages of the books that have text."""
-    r = _db().execute("SELECT COUNT(*) AS total, SUM(CASE WHEN emb_status='ok' THEN 1 ELSE 0 END) AS done "
-                      "FROM books WHERE text_status='ok'").fetchone()
-    return {"done": int(r["done"] or 0), "total": int(r["total"] or 0)}
+    """! @brief Books with a valid embedding, of all books."""
+    due, params = _due_for_embedding()
+    r = _db().execute(f"SELECT COUNT(*) AS total, SUM(CASE WHEN {due} THEN 1 ELSE 0 END) AS due "
+                      "FROM books", params).fetchone()
+    return {"done": (r["total"] or 0) - (r["due"] or 0), "total": r["total"] or 0}
+
+
+def _passages(rel_path):
+    """! @brief What of a book is embedded: passages of its text, else of the text read from
+    its pages (OCR), else one passage with its details. Never empty.
+    @return [{"section", "offset", "text"}]; for a paged book the section is the page."""
+    db = _db()
+    row = db.execute("SELECT * FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    if not row:
+        raise RuntimeError("not on the shelf")
+    texts = [dict(r) for r in db.execute(
+        "SELECT idx, html FROM book_sections WHERE rel_path=? ORDER BY idx", (rel_path,))]
+    if not any(bi._strip_tags(t["html"]) for t in texts):
+        texts = [{"idx": r["page"], "html": html.escape(r["text"])} for r in db.execute(
+            "SELECT page, text FROM book_pages WHERE rel_path=? AND text!='' ORDER BY page", (rel_path,))]
+    chunks = bi.chunk_sections(texts)
+    if chunks:
+        return chunks
+    f = _row_fields(row)
+    about = [f["title"] or os.path.splitext(os.path.basename(rel_path))[0], ", ".join(f["authors"]),
+             f["series"], ", ".join(f["subjects"]), bi._strip_tags(f["description"])]
+    short = " ".join(bi._strip_tags(t["html"]) for t in texts)
+    text = ". ".join(x for x in about + [short] if x)
+    return [{"section": texts[0]["idx"] if texts else 0, "offset": 0, "text": text[:bi.CHUNK_CHARS]}]
 
 
 def _embed_one(rel_path, sig):
-    db = _db()
-    secs = db.execute(
-        "SELECT idx, title, html FROM book_sections WHERE rel_path=? ORDER BY idx",
-        (rel_path,)).fetchall()
-    if not secs:
-        return
-    chunks = bi.chunk_sections([{"html": s["html"]} for s in secs])
+    """! @brief Embed one book's passages. It counts as embedded only with at least one
+    usable vector stored; the old vectors stay until then.
+    @throws RuntimeError when the model gives none."""
+    row = _db().execute("SELECT text_status FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    if row and row["text_status"] == "pending":
+        _extract_one(rel_path)
+    embed, rows, skipped = CTX["embed_text"], [], 0
+    try:
+        for c in _passages(rel_path):
+            vec = embed(c["text"])
+            vec = None if vec is None else np.asarray(vec, np.float32).ravel()
+            if vec is None or not vec.size or not np.isfinite(vec).all() or not vec.any():
+                skipped += 1
+                continue
+            rows.append({"section": c["section"], "offset": c["offset"], "text": c["text"],
+                         "emb": bi.pack_emb(vec), "emb_sig": sig})
+        if not rows:
+            raise RuntimeError("the text embedding model gave no vector")
+    except Exception:
+        _uf(rel_path, table="books", set={"emb_status": "failed"})
+        raise
+    if skipped:
+        _log().warning(f"book embed {rel_path}: {skipped} passage(s) got no vector")
     _uf(rel_path, table="book_chunks", remove=True, commit=False)
-    embed = CTX["embed_text"]
-    for i, c in enumerate(chunks):
-        vec = embed(c["text"])
-        _uf(rel_path, table="book_chunks", key={"idx": i}, commit=False,
-            set={"section": c["section"], "offset": c["offset"], "text": c["text"],
-                 "emb": bi.pack_emb(vec) if vec is not None else None, "emb_sig": sig})
+    for i, r in enumerate(rows):
+        _uf(rel_path, table="book_chunks", key={"idx": i}, set=r, commit=False)
     _uf(rel_path, table="books", set={"emb_status": "ok"}, commit=False)
-    db.commit()
+    _db().commit()
 
 # ==============================================================================
 # Row shaping
@@ -1284,11 +1395,12 @@ def book_content(rp: str, max_chars: int = 14000) -> dict | None:
         for t in texts[step::step][:3]:
             text += "\n\n[...]\n\n" + t[:max(1, (max_chars - head) // 3)]
         out["text"] = text[:max_chars]
-    elif r["reader"] == "paged":
-        lines = [x["text"] for x in db.execute(
-            "SELECT text FROM book_pages WHERE rel_path=? AND text<>'' ORDER BY page LIMIT 40",
-            (rp,)).fetchall()]
-        out["text"] = "\n".join(lines)[:max_chars]
+    if r["reader"] == "paged":
+        if not out["text"].strip():
+            lines = [x["text"] for x in db.execute(
+                "SELECT text FROM book_pages WHERE rel_path=? AND text<>'' ORDER BY page LIMIT 40",
+                (rp,)).fetchall()]
+            out["text"] = "\n".join(lines)[:max_chars]
         out["image"] = _first_page_bgr(rp, r["fmt"])
     return out
 
@@ -1399,9 +1511,11 @@ def register(host, ctx: dict):
             "SELECT COUNT(*) tot, "
             "SUM(CASE WHEN kind='comic' THEN 1 ELSE 0 END) comics, "
             "SUM(CASE WHEN text_status='ok' THEN 1 ELSE 0 END) extracted, "
-            "SUM(CASE WHEN text_status='needs_backend' THEN 1 ELSE 0 END) blocked, "
-            "SUM(CASE WHEN emb_status='ok' THEN 1 ELSE 0 END) embedded "
+            "SUM(CASE WHEN text_status='needs_backend' THEN 1 ELSE 0 END) blocked "
             f"FROM books{w}", wp).fetchone()
+        due, dp = _due_for_embedding()
+        w, wp = _where([f"NOT {due}"], dp)
+        embedded = db.execute(f"SELECT COUNT(*) n FROM books{w}", wp).fetchone()["n"]
         w, wp = _where([], [])
         authors = db.execute(
             f"SELECT COUNT(DISTINCT author) n FROM book_authors{w}", wp).fetchone()["n"]
@@ -1415,7 +1529,7 @@ def register(host, ctx: dict):
             "success": True, "state": book_state,
             "books": c["tot"] or 0, "comics": c["comics"] or 0,
             "extracted": c["extracted"] or 0, "blocked": c["blocked"] or 0,
-            "embedded": c["embedded"] or 0,
+            "embedded": embedded,
             "authors": authors, "series": series, "triage": pending_triage,
             "calibre": bi.have_calibre(),
             "search_ready": bool((ctx.get("embed_available") or ctx["embed_enabled"])()),
@@ -1512,9 +1626,9 @@ def register(host, ctx: dict):
             return jsonify({"success": False, "error": "not found"}), 404
         d = _row_dict(r)
         prog = _db().execute(
-            "SELECT locator, percent FROM book_progress WHERE rel_path=? AND user=?",
+            "SELECT locator, percent, updated FROM book_progress WHERE rel_path=? AND user=?",
             (rp, _user())).fetchone()
-        d["progress"] = dict(prog) if prog else {"locator": "", "percent": 0}
+        d["progress"] = dict(prog) if prog else {"locator": "", "percent": 0, "updated": 0}
         d["sections"] = _db().execute(
             "SELECT COUNT(*) n FROM book_sections WHERE rel_path=?", (rp,)
         ).fetchone()["n"]
@@ -1561,8 +1675,10 @@ def register(host, ctx: dict):
 
     @host.route("/api/books/toc/<path:rel_path>", feature="tab.books")
     def books_toc(rel_path):
+        """! @brief The chapters of a flow book; for a PDF, the pages its outline names."""
         rows = _db().execute(
-            "SELECT idx, title, chars FROM book_sections WHERE rel_path=? ORDER BY idx",
+            "SELECT s.idx, s.title, s.chars FROM book_sections s LEFT JOIN books b ON b.rel_path=s.rel_path "
+            "WHERE s.rel_path=? AND (COALESCE(b.fmt, '')!='pdf' OR s.title!='') ORDER BY s.idx",
             (rel_path,)).fetchall()
         return jsonify({"success": True, "toc": [dict(r) for r in rows]})
 
@@ -1590,10 +1706,10 @@ def register(host, ctx: dict):
                 return jsonify({"success": False, "error": "no such section"}), 404
         total = _db().execute("SELECT COUNT(*) n FROM book_sections WHERE rel_path=?",
                               (rel_path,)).fetchone()["n"]
-        html = bi.sanitize_html(r["html"] or "").replace(
+        markup = bi.sanitize_html(r["html"] or "").replace(
             bi.EPUB_ASSET, f"/api/books/asset/{quote(rel_path, safe='/')}?name=")
         return jsonify({"success": True, "idx": r["idx"], "title": r["title"],
-                        "html": html, "total": total})
+                        "html": markup, "total": total})
 
     @host.route("/api/books/frame", feature="tab.books")
     def books_frame():
@@ -1605,21 +1721,46 @@ def register(host, ctx: dict):
 
     @host.route("/api/books/asset/<path:rel_path>", feature="tab.books")
     def books_asset(rel_path):
-        """! @brief A picture inside an epub (the images of its text pages)."""
+        """! @brief A picture of a book's text pages: from the EPUB or Word file, the folder of
+        an unpacked book, or the EPUB that Calibre made of another format."""
         name = request.args.get("name", "")
         row = _db().execute("SELECT fmt FROM books WHERE rel_path=?", (rel_path,)).fetchone()
         ap = _abs(rel_path)
-        if not row or row["fmt"] != "epub" or not ap or not os.path.exists(ap):
+        if not row or not ap or not os.path.exists(ap):
             return jsonify({"success": False, "error": "not found"}), 404
         if not bi._is_page_image(name):
             return jsonify({"success": False, "error": "not an image"}), 400
-        data = bi.comic_page_bytes(ap, "epub", name)
+        if row["fmt"] == "opf-folder":
+            fp = bi.folder_asset(ap, name)
+            fp = _abs(os.path.relpath(fp, os.path.abspath(_media()))) if fp else None
+            data = None
+            if fp and os.path.isfile(fp):
+                with open(fp, "rb") as f:
+                    data = f.read()
+        else:
+            src = ap if row["fmt"] in ("epub", "docx") else _converted(rel_path)
+            data = bi.comic_page_bytes(src, "epub", name)
         if data is None:
             return jsonify({"success": False, "error": "not found"}), 404
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
         resp = Response(data, mimetype=mime)
         resp.headers["Cache-Control"] = "private, max-age=86400"
         return common.guard_inline(resp)
+
+    @host.route("/api/books/text/<path:rel_path>", feature="tab.books")
+    def books_page_text(rel_path):
+        """! @brief The text of one PDF page and where it stands on the page.
+        @param n  the page, from 0."""
+        row = _db().execute("SELECT fmt FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+        ap = _abs(rel_path)
+        if not row or row["fmt"] != "pdf" or not ap or not os.path.exists(ap):
+            return jsonify({"success": False, "error": "not found"}), 404
+        page = bi.pdf_page_text(ap, request.args.get("n", 0, type=int))
+        if page is None:
+            return jsonify({"success": False, "error": "page out of range"}), 404
+        resp = jsonify({"success": True, **page})
+        resp.headers["Cache-Control"] = "private, max-age=3600"
+        return resp
 
     @host.route("/api/books/page/<path:rel_path>", feature="tab.books")
     def books_page(rel_path):
@@ -1695,7 +1836,7 @@ def register(host, ctx: dict):
                             "error": tr("msg.only_paged")})
         do_panels = mode in ("panels", "both")
         do_ocr = mode in ("ocr", "both")
-        if do_ocr and not CTX.get("ocr_fn"):
+        if do_ocr and _ocr_fn() is None:
             return jsonify({"success": False,
                             "error": tr("msg.no_ocr")})
         threading.Thread(
@@ -1748,7 +1889,7 @@ def register(host, ctx: dict):
                         "page_count": (tot["page_count"] if tot else 0) or 0,
                         "rtl": bool(c["rtl"]),
                         "running": bool(book_state["comic"]),
-                        "ocr_available": bool(CTX.get("ocr_fn"))})
+                        "ocr_available": _ocr_fn() is not None})
 
     @host.route("/api/books/comic/text", feature="tab.books")
     def books_comic_text():
@@ -1805,51 +1946,92 @@ def register(host, ctx: dict):
         return send_file(os.path.abspath(ap), as_attachment=True, conditional=True)
 
     # -- reading position -----------------------------------------------------
+    def _position(rp):
+        """! @brief The requester's reading position in a book."""
+        r = _db().execute("SELECT locator, percent, updated FROM book_progress "
+                          "WHERE rel_path=? AND user=?", (rp, _user())).fetchone()
+        return dict(r) if r else {"locator": "", "percent": 0, "updated": 0}
+
+    def _marks(rp):
+        """! @brief The requester's bookmarks in a book, oldest first."""
+        return [dict(r) for r in _db().execute(
+            "SELECT * FROM book_bookmarks WHERE rel_path=? AND user=? ORDER BY created, id", (rp, _user()))]
+
+    def _locator_at(rp, percent):
+        """! @brief The position that stands at a percentage of a book, '' for an unread text."""
+        share = max(0.0, min(1.0, percent / 100.0))
+        row = _db().execute("SELECT reader, page_count FROM books WHERE rel_path=?", (rp,)).fetchone()
+        if row and row["reader"] == "paged":
+            return f"p{round(share * max(0, (row['page_count'] or 1) - 1))}"
+        n = _db().execute("SELECT COUNT(*) n FROM book_sections WHERE rel_path=?", (rp,)).fetchone()["n"]
+        if not n:
+            return ""
+        at = min(n - 1, int(share * n))
+        return f"s{at}:{min(1.0, share * n - at):.3f}"
+
+    @host.route("/api/books/sync", feature="tab.books", poll=True)
+    def books_sync():
+        """! @brief The requester's position and bookmarks in a book, as every device sees them."""
+        rp = request.args.get("rel_path", "")
+        return jsonify({"success": True, "progress": _position(rp), "bookmarks": _marks(rp)})
+
     @host.route("/api/books/progress", methods=["GET", "POST"], feature="tab.books")
     def books_progress():
+        """! @brief Read or save the requester's position in a book.
+        @param rel_path  the book.
+        @param locator   where: "p<page>" or "s<section>:<share>"; worked out from `percent`
+                         when left out.
+        @param percent   how much is read, 0..100.
+        @param base      the `updated` stamp of the position this device last saw. A newer one
+                         stored since is kept and returned with `stale`: true."""
         if request.method == "GET":
-            rp = request.args.get("rel_path", "")
-            r = _db().execute(
-                "SELECT locator, percent, updated FROM book_progress "
-                "WHERE rel_path=? AND user=?", (rp, _user())).fetchone()
-            return jsonify({"success": True,
-                            "progress": dict(r) if r else
-                            {"locator": "", "percent": 0, "updated": 0}})
+            return jsonify({"success": True, "progress": _position(request.args.get("rel_path", ""))})
         d = request.json or {}
         rp = d.get("rel_path", "")
+        now = _position(rp)
+        if d.get("base") is not None and now["updated"] > float(d["base"] or 0):
+            return jsonify({"success": True, "stale": True, "progress": now})
+        percent = float(d.get("percent", 0) or 0)
+        locator = str(d["locator"]) if d.get("locator") is not None else _locator_at(rp, percent)
+        stamp = time.time()
         _db().execute("""
             INSERT INTO book_progress(rel_path,user,locator,percent,updated)
             VALUES(?,?,?,?,?)
             ON CONFLICT(rel_path,user) DO UPDATE SET
                 locator=excluded.locator, percent=excluded.percent,
                 updated=excluded.updated
-        """, (rp, _user(), str(d.get("locator", "")),
-              float(d.get("percent", 0) or 0), time.time()))
+        """, (rp, _user(), locator, percent, stamp))
         _db().commit()
+        return jsonify({"success": True, "progress": {"locator": locator, "percent": percent, "updated": stamp}})
+
+    @host.route("/api/books/bookmarks/delete", methods=["POST"], feature="tab.books")
+    def books_bookmark_delete():
+        """! @brief Delete one of the requester's bookmarks.
+        @param id  the bookmark."""
+        db = _db()
+        db.execute("DELETE FROM book_bookmarks WHERE id=? AND user=?",
+                   (int((request.json or {}).get("id", 0)), _user()))
+        db.commit()
         return jsonify({"success": True})
 
     @host.route("/api/books/bookmarks", methods=["GET", "POST", "DELETE"], feature="tab.books")
     def books_bookmarks():
-        db = _db()
+        """! @brief List, add or delete the requester's bookmarks in a book.
+        @param locator  where the new bookmark stands; from `percent` when left out."""
         if request.method == "GET":
-            rows = db.execute(
-                "SELECT * FROM book_bookmarks WHERE rel_path=? AND user=? "
-                "ORDER BY created", (request.args.get("rel_path", ""), _user())
-            ).fetchall()
-            return jsonify({"success": True, "bookmarks": [dict(r) for r in rows]})
-        d = request.json or {}
+            return jsonify({"success": True, "bookmarks": _marks(request.args.get("rel_path", ""))})
         if request.method == "DELETE":
-            db.execute("DELETE FROM book_bookmarks WHERE id=? AND user=?",
-                       (int(d.get("id", 0)), _user()))
-            db.commit()
-            return jsonify({"success": True})
+            return books_bookmark_delete()
+        db, d = _db(), request.json or {}
+        rp = d.get("rel_path", "")
+        locator = str(d["locator"]) if d.get("locator") is not None \
+            else _locator_at(rp, float(d.get("percent", 0) or 0))
         cur = db.execute(
             "INSERT INTO book_bookmarks(rel_path,user,locator,label,note,created) "
             "VALUES(?,?,?,?,?,?)",
-            (d.get("rel_path", ""), _user(), str(d.get("locator", "")),
-             d.get("label", ""), d.get("note", ""), time.time()))
+            (rp, _user(), locator, d.get("label", ""), d.get("note", ""), time.time()))
         db.commit()
-        return jsonify({"success": True, "id": cur.lastrowid})
+        return jsonify({"success": True, "id": cur.lastrowid, "locator": locator})
 
     # -- search ---------------------------------------------------------------
     @host.route("/api/books/search", methods=["POST"], feature="tab.books")
