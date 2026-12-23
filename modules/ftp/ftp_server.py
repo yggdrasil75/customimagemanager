@@ -21,6 +21,8 @@ answer exactly as they do for the web UI.
 """
 import contextlib
 import datetime
+import errno
+import io
 import json
 import os
 import shutil
@@ -61,6 +63,27 @@ def _features_ok(user, key, need):
     elif isinstance(have, bool):
         have = 2 if have else 0
     return int(have) >= levels[need]
+
+
+class SpoolFile(io.BufferedWriter):
+    """! @brief An upload's spool file that stops growing when `check(size)` refuses its size:
+    FTP announces none before it sends, so the limit is found while the bytes come in."""
+    STEP = 1 << 20
+
+    def __init__(self, path, check):
+        super().__init__(io.FileIO(path, "wb"))
+        self.check, self.total, self.cleared = check, 0, 0
+
+    def write(self, data):
+        """! @brief Write a chunk. A size is asked about one STEP ahead, and byte for byte only
+        near the limit. @throws OSError (the client gets a 426) when it is refused."""
+        self.total += len(data)
+        if self.total > self.cleared:
+            if not self.check(self.total + self.STEP):
+                self.cleared = self.total + self.STEP
+            elif self.check(self.total):
+                raise OSError(getattr(errno, "EDQUOT", errno.ENOSPC), "refused")
+        return super().write(data)
 
 
 class Denied(FilesystemError):
@@ -321,7 +344,19 @@ class LibraryFS(AbstractedFS):
         fd, spool = tempfile.mkstemp(dir=core.upload_spool_dir, prefix="up-ftp-", suffix="-" + name)
         os.close(fd)
         self.cmd_channel.cim_pending[spool] = (folder, name)
-        return open(spool, "wb")
+
+        def refused(size):
+            """! @brief Would a module (a storage quota) refuse the file at `size` bytes? Logged
+            when that is what has arrived: the transfer ends here."""
+            with self._as_user():
+                reason = next((r for r in self.host.emit("upload.check", folder=folder, filename=name,
+                                                         size=size) if r), None)
+            if reason and size == out.total:
+                h = self.cmd_channel
+                self.svc.event("refused", (h.cim_user or {}).get("username", ""), h.remote_ip, f"{rel}: {reason}")
+            return bool(reason)
+        out = SpoolFile(spool, refused)
+        return out
 
     def enqueue(self, spool):
         """! @brief Hand a finished upload to the ingest queue."""

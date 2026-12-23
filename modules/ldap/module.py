@@ -3,11 +3,12 @@ import ldap3
 MANIFEST = {
     "id":          "ldap",
     "name":        "LDAP / Active Directory sign-in",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Sign in with LDAP / AD accounts (auth mode ldap or both); directory groups map onto local groups.",
     "core":        False,
     "requires":    ["auth"],
     "pip":         ["ldap3"],
+    "pip_optional": ["cryptography"],
     "assets":      [],
     "default_enabled": False,
 }
@@ -211,7 +212,7 @@ def register(host):
 
     host.add_settings_tab(TAB, "LDAP", icon="", admin_only=True, group="server")
     for key, _old, default, validate, label, kind, help_ in SETTINGS:
-        host.add_config_key(key, default=default, validate=validate, tab=TAB)
+        host.add_config_key(key, default=default, validate=validate, tab=TAB, secret=key == "ldap_bind_password")
         host.add_settings_field(key=key, label=label, kind=kind, pane=TAB, help=help_ or None)
     host.add_account_field(GROUP_FIELD, "LDAP group DN", kind="text", scopes=("group",),
                            help="Members of this LDAP / AD group join it at sign-in")

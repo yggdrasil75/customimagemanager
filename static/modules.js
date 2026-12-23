@@ -119,7 +119,7 @@
   /** @brief One settings widget. save(key, value) receives every change (module
    *  settings and User settings both buffer it for the modal's Save).
    *  compact = inline label + small input on one line, help as a tooltip.
-   *  Kinds: text | number | toggle | select | combo | textarea | json | date | time | datetime | rows.
+   *  Kinds: text | password | number | toggle | select | combo | textarea | json | date | time | datetime | rows.
    */
   /** @brief A settings field's widget; a field the server marks not editable for the
    *  requester (a reader of the tab: /api/modules `editable`) is drawn disabled. */
@@ -237,6 +237,23 @@
         reset.className = "text-[10px] text-sky-400 hover:text-sky-300 ml-2";
         reset.addEventListener("click", () => { input.value = f.default; save(f.key, f.default); });
         wrap.querySelector("div")?.appendChild(reset);
+      }
+    } else if (f.kind === "password") {
+      // a saved secret never comes back from the server: empty box, "saved" as its hint, and
+      // Remove to clear it. Only what is typed is sent.
+      input = document.createElement("input");
+      input.type = "password"; input.autocomplete = "new-password";
+      input.className = "w-full bg-gray-900 border border-gray-700 rounded px-2 py-1";
+      input.value = f.value == null ? "" : f.value;
+      if (f.is_set) {
+        input.placeholder = _t("settings.secret_saved");
+        const clear = document.createElement("button");
+        clear.type = "button"; clear.textContent = _t("common.remove");
+        clear.className = "text-[10px] text-sky-400 hover:text-sky-300 ml-2";
+        clear.addEventListener("click", e => {
+          e.preventDefault(); input.value = ""; input.placeholder = _t("settings.secret_removed"); save(f.key, "");
+        });
+        title.appendChild(clear);
       }
     } else {
       input = document.createElement("input");

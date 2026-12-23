@@ -10,3 +10,4 @@ ldap3
 rjsmin
 rcssmin
 imagecodecs
+cryptography>=42

@@ -13,7 +13,7 @@ import re
 import urllib.parse
 
 ## @brief Widget kinds a renderer must draw; anything else the server sends is shown read-only.
-KINDS = ("text", "textarea", "json", "number", "int", "toggle", "select", "combo", "rows", "checks", "readonly",
+KINDS = ("text", "password", "textarea", "json", "number", "int", "toggle", "select", "combo", "rows", "checks", "readonly",
          "date", "time", "datetime")
 
 ## @brief Status tones (module_ui.js TONE) as RGB.
@@ -172,7 +172,7 @@ def _options(opts):
 
 def field_spec(f):
     """! @brief One settings field / user setting -> a widget spec.
-    @return {key, label, kind, value, options, help, columns, editable}; `kind` is
+    @return {key, label, kind, value, options, help, columns, is_set, editable}; `kind` is
             one of KINDS ("number" splits into "int" when the value is whole).
     """
     kind = f.get("kind") or "text"
@@ -188,7 +188,7 @@ def field_spec(f):
     return {"key": f["key"], "label": f.get("label") or f["key"], "kind": kind, "value": value,
             "options": _options(f.get("options")), "help": f.get("help") or "",
             "columns": [dict(c) for c in (f.get("columns") or [])],
-            "editable": f.get("editable", True), "module_id": f.get("module_id")}
+            "is_set": bool(f.get("is_set")), "editable": f.get("editable", True), "module_id": f.get("module_id")}
 
 
 def checked_values(options, value):

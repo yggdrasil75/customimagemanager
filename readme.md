@@ -67,6 +67,13 @@ docker run --gpus all -p 8000:8000 -v ./data:/app/data -v ./media:/app/media ghc
 docker run --device /dev/kfd --device /dev/dri -p 8000:8000 -v ./data:/app/data -v ./media:/app/media ghcr.io/yggdrasil75/customimagemanager:rocm
 ```
 
+## HTTPS and secrets:
+
+Settings > Connection security > HTTPS port makes the app answer HTTPS by itself (docker: publish that port too, `-p 8443:8443`).
+Give it your certificate files, or leave them empty: the server signs its own, and each device installs the authority's certificate (a download on the same page) once.
+
+Passwords and API keys are stored encrypted. The key is `secret.key`, next to app_config.json (docker: in data/): back it up together with them and media/, without it you have to enter them again (and pair your phones again).
+
 ## For windows users:
 
 ```

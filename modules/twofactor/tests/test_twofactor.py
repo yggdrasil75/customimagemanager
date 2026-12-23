@@ -53,7 +53,7 @@ def _rewind(auth, name):
 def _secret_of(app, auth, name):
     u = auth.get_user(name)
     r = auth._db().execute("SELECT secret FROM twofactor WHERE user_id=?", (u["id"],)).fetchone()
-    return r["secret"]
+    return app.module_host.core.unseal(r["secret"])
 
 
 # -- pure TOTP ---------------------------------------------------------------
@@ -233,3 +233,34 @@ def test_panel_follows_enrolment(app, client, auth_on, frozen_clock):
     assert v["actions"][1]["url"] == "/api/twofactor/disable" and v["actions"][1]["ask"]["field"] == "password"
     assert client.post("/api/twofactor/disable", json={"password": "pw"}, headers=h).get_json()["success"]
     client.post("/api/auth/logout", headers=h)
+
+
+@pytest.mark.parametrize("junk", ["\u0661\u0662\u0663\u0664\u0665\u0666", "\u00b2" * 6, "h\u00e9llo", "\U0001f511", "\u200b"])
+def test_non_ascii_is_ignored(junk):
+    """! @brief Digits of another script and other non-ASCII never raise; around a right code they are dropped."""
+    s = totp.new_secret()
+    at = 1_700_000_000
+    assert totp.verify(s, junk, at=at) is None
+    assert totp.use_backup([totp.hash_backup("ABCD2345")], junk) is None
+    assert totp.verify(s, totp.totp(s, at=at) + "\u00a0\u200b", at=at) == totp.counter_at(at)
+    assert totp.use_backup([totp.hash_backup("ABCD2345")], "abcd\u20112345") == []
+
+
+def test_no_secret_verifies_nothing():
+    """! @brief A secret that can't be unsealed is no key: not even the empty key's code passes."""
+    assert totp.verify("", totp.hotp("", totp.counter_at(0)), at=0) is None
+    assert totp.verify(None, "000000") is None
+
+
+def test_the_secret_is_sealed_in_the_database(app, host, client, auth_on):
+    h = _headers(_login(client, "tf_user"))
+    secret = client.post("/api/twofactor/setup", headers=h, json={}).get_json()["secret"]
+    uid = app._authmgr.get_user("tf_user")["id"]
+    stored = host.db().execute("SELECT secret FROM twofactor WHERE user_id=?", (uid,)).fetchone()["secret"]
+    assert secret not in stored and host.core.unseal(stored) == secret
+    # one stored by an earlier version is sealed at the start and still verifies the same codes
+    host.db().execute("UPDATE twofactor SET secret=? WHERE user_id=?", (secret, uid))
+    host.db().commit()
+    next(fn for fn in host.startup_hooks if fn.__name__ == "seal_old")()
+    stored = host.db().execute("SELECT secret FROM twofactor WHERE user_id=?", (uid,)).fetchone()["secret"]
+    assert host.core.is_sealed(stored) and host.core.unseal(stored) == secret

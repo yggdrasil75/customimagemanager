@@ -28,12 +28,13 @@ from flask import jsonify
 MANIFEST = {
     "id":          "email",
     "name":        "Email (SMTP)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "A generic SMTP account other modules send mail through: storage alerts "
                    "and anything else that needs to reach an admin.",
     "core":        False,
     "requires":    [],
     "pip":         [],
+    "pip_optional": ["cryptography"],
 }
 
 TAB = "email"
@@ -152,7 +153,8 @@ def register(host):
         "email_notify_admins": lambda v: bool(v),
     }
     for key, dflt in DEFAULTS.items():
-        host.add_config_key(key, default=dflt, validate=validators[key], tab=TAB)
+        host.add_config_key(key, default=dflt, validate=validators[key], tab=TAB,
+                            secret=key == "email_smtp_password")
 
     fields = [
         ("email_smtp_host", "SMTP server", "text", {"help": "smtp.example.com"}),

@@ -43,6 +43,7 @@ import time
 
 import requests
 from flask import Response, jsonify, redirect, request, stream_with_context, g
+from common import clean_api_key
 
 from . import agent as agent_mod
 from . import proxy as proxy_mod
@@ -51,13 +52,14 @@ from . import tools as tools_mod
 MANIFEST = {
     "id":          "kobold_chat",
     "name":        "Library chat (KoboldCpp)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Chat with the library at /chat and /chatk; the model can search, view and read "
                    "files. Edits need approval.",
     "core":        False,
     "requires":    [],
     "after":       ["albums", "books", "embedding", "kobold", "ownership", "reorganize", "tagging", "vlm"],
     "pip":         [],
+    "pip_optional": ["cryptography"],
 }
 
 SHIM = "/modules/kobold_chat/static/chat_shim.js"
@@ -101,7 +103,7 @@ def register(host):
     host.add_settings_field(key="kobold_chat_upstream", label="Model server", kind="text", pane="module",
                             help="Blank = the Kobold tab's server while it runs, else the AI endpoint's server. "
                                  "Or a URL: http://host:5001 (koboldcpp), http://host:8080 (llama-server).")
-    host.add_config_key("kobold_chat_key", default="", validate=lambda v: str(v or "").strip())
+    host.add_config_key("kobold_chat_key", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="kobold_chat_key", label="Model server API key", kind="text", pane="module",
                             help="Only for the URL above (the AI endpoint's own key is used for it).")
     host.add_config_key("kobold_chat_max_tokens", default=1024,

@@ -140,7 +140,8 @@ requester may see: books, songs, which have no `files` row),
 data in the file's XMP, see "Where data lives"), `start_sync(mode)` /
 `sync_status()` (the library sync job), `module_loaded(id)` (is a plugin registered on
 this server), `capability_denials()` (`{feature: False}` for what this machine can't
-run), `image_adjust(abs_path)` -> `{orientation,
+run), `seal(value)` / `unseal(text)` (a secret in your own table, see "Secrets"),
+`image_adjust(abs_path)` -> `{orientation,
 crop, crop_raw, angle}` (a still's EXIF Orientation and its Camera Raw crs: crop;
 `read_image` already returns the oriented frame - a JXL's sidecar
 tiff:Orientation included - and `crop` is a {left, top, right, bottom} 0..1 box
@@ -180,7 +181,7 @@ touching `media_types.py`.
 |---|---|
 | `host.add_route(rule, view, feature=, level=, admin=False, poll=False, **opts)` | register a Flask route (endpoint auto-namespaced); `admin=True` answers 403 to non-admins; `poll=True` for an endpoint the page polls (a progress, an unread count): its calls don't count as user activity, so an open tab doesn't hold off idle-only work |
 | `host.add_asset(filename, kind=None)` | inject a JS/CSS file from your `static/` |
-| `host.add_config_key(key, default=, save=, validate=, on_change=, tab=)` | own a persisted setting |
+| `host.add_config_key(key, default=, save=, validate=, on_change=, tab=, secret=)` | own a persisted setting; `secret=True` for a password, key or token (see "Secrets") |
 | `host.on_setting_change(key, fn)` | side effect when a setting changes |
 | `host.add_settings_field(key=, label=, kind=, pane=, section=, options=, columns=, help=)` | a settings-UI widget bound to a key |
 | `host.add_settings_tab(id, label, icon, admin_only, group=)` | your own Settings tab (fields with `pane=<id>` render in it; gets the permission `settings.<id>`) |
@@ -242,6 +243,29 @@ through `host.set_status(text)`.
 
 Field kinds are `text`, `number`, `toggle`, `select` (`options=[{value, label}]` or a callable returning that), `combo` (free text with suggestions), `textarea` and `rows` - an editable list of small records, one input per entry in `columns=[{key, label, placeholder}]` (the search quick-filters use it). `section=` places a field inside its pane: General has `"defaults"` (what users get until they choose for themselves) near the top and `"system"`, a compact one-line strip of small server knobs at the bottom; any pane can offer more with a `#module_settings_fields_<pane>_<section>` mount. Without a section the field goes in the pane's main list.
 
+#### Secrets
+
+A password, token or API key is declared with `secret=True`:
+
+```python
+from common import clean_api_key      # trims, "" when empty, refuses what can't be a key
+host.add_config_key("my_site_key", default="", validate=clean_api_key, secret=True)
+host.add_settings_field(key="my_site_key", label="API key", pane="module")
+```
+
+- `host.config[key]` holds the plain value, as for any setting;
+- app_config.json holds it sealed with the install's own key (`common.seal`, the key is
+  `secret.key` beside app_config.json); a dict or list is sealed whole. Sealing needs
+  `cryptography`: list it in your `pip_optional` (without it the value is stored as it is);
+- its settings field is a password box in every front end, whatever `kind` it was given.
+  The value is never sent: the field arrives empty with `is_set`. Never return one from a
+  route of your own either (`tests/test_secrets.py` asks every GET route).
+
+A secret in a table of your own is sealed with `host.core.seal(value)` (any JSON value) and
+read with `host.core.unseal(text)`: text that is not sealed comes back as it is, and
+`host.core.SealError` says that it can't be read (secret.key was lost). Don't write one to a
+file; if a tool needs a file, make it in a temporary folder that goes with the job.
+
 #### Who may see and save settings
 
 Every Settings tab has a permission, `settings.<tab id>`: read shows the tab, write lets its settings be saved, block hides it. The core tabs are `settings.general`, `.media`, `.storage`, `.models`, `.info`, `.users` and `.modules`; `host.add_settings_tab` registers `settings.<your tab>` for you (`admin_only=True` blocks it for every non-admin role until an admin grants it). Admins set them per user or group like any other feature.
@@ -268,6 +292,7 @@ The core emits, modules react; the core never names a module.
 | `library.sync` | `direction, rel_paths` | a sync (Sync button, `/api/sync`): `"push"` = write what only your tables hold into the files (rel_paths None); `"pull"` = rebuild your mirrored tables from the files, for `rel_paths` (the re-indexed files) or every file when None (a full sync) |
 | `file.index` | `rel_path, abs_path, force` -> truthy if handled | index a file of a kind you own; core skips its image path |
 | `upload.check` | `folder, filename, size` -> a reason string to refuse | veto an upload before it is written (quotas); the client gets 413. A chunked upload (`POST /api/upload/session`) asks once, with the full size, before any byte arrives. |
+| `index.check` | `rel_path, size` -> a reason string to refuse | a scan found a picture or video on disk that has no row yet (copied in outside the app): refused, it stays where it is, out of the library, and is asked about again at the next scan (quotas). Not raised for uploads, nor while a lost DB is rebuilt. |
 | `upload.duplicate_check` | `sha, filename` -> existing rel_path or None | veto an upload as a duplicate |
 | `upload.before_convert` | `spool_path, filename, rel_path` | the spooled original before it is converted (and `rel_path` it will be stored as); keep what conversion drops (motion photos extract their video); return True once you saved the data behind a JPEG's end marker, so the encoder may cut it |
 | `upload.unconvertible` | `spool_path, filename, error` -> truthy to keep it | the encoder refused a picture: keep it in the library as uploaded instead of failing the upload (integrity does when part of it still shows) |

@@ -7,6 +7,8 @@ swaps g.user for a real non-admin account for the duration of a block."""
 import contextlib
 import io
 import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor
 import pytest
 from flask import g
 import features
@@ -177,3 +179,78 @@ def test_default_quota_is_an_admin_setting_in_users(client, app):
     f = next(f for f in client.get("/api/modules").get_json()["settings_fields"] if f["key"] == "quota_default_gb")
     assert f["pane"] == "users"
     assert app._settings_tab_for_key("quota_default_gb") == "users"
+
+
+@pytest.fixture
+def small_quota(client, host, accounts, default_quota):
+    """! @brief The user limited to ~10 KB with an empty tree; what a test copies in is removed."""
+    if host.get_service("ownership") is None:
+        pytest.skip("the ownership module gives accounts their users/<name>/ tree")
+    for r in host.db().execute("SELECT rel_path FROM files WHERE rel_path LIKE ?", ("users/%s/%%" % USER,)).fetchall():
+        client.post("/api/delete", json={"filename": r["rel_path"]})
+    _set_quota(client, accounts[USER]["id"], "")
+    default_quota(10240 / (1 << 30))
+    folder = os.path.join(host.media_dir, "users", USER, "copied")
+    os.makedirs(folder)
+    host.get_service("quotas")["rescan"]()
+    yield folder
+    for f in os.listdir(folder):
+        rel = "users/%s/copied/%s" % (USER, f)
+        client.post("/api/delete", json={"filename": rel})
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def _scan(app, rels):
+    """! @brief Index `rels` the way the library scan does, then what follows a scan."""
+    with ThreadPoolExecutor(2) as ex:
+        out = app._index_files(ex, rels)
+    app.module_host.emit("library.reconcile")
+    return out
+
+
+def test_files_copied_in_past_the_limit_stay_out_of_the_library(app, client, host, small_quota):
+    """! @brief Two of three copied files fit: the third stays on disk without a row, its owner is
+    told once, and it comes in once there is room."""
+    svc = host.get_service("quotas")
+    rels = []
+    for i in range(3):
+        with open(os.path.join(small_quota, "c%d.png" % i), "wb") as f:
+            f.write(png_bytes(seed=300 + i))
+        rels.append("users/%s/copied/c%d.png" % (USER, i))
+    size = os.path.getsize(os.path.join(small_quota, "c0.png"))
+    assert 2 * size < 10240 < 3 * size, size
+    told = []
+    host.on("notify", lambda **kw: told.append(kw) if kw.get("kind") == "quota" else None)
+    try:
+        assert _scan(app, rels) == [True, True, False]
+        assert app._get_file_row(rels[2]) is None and os.path.exists(os.path.join(small_quota, "c2.png"))
+        assert svc["usage"](USER)["files"] == 2
+        assert [t["username"] for t in told] == [USER]
+        assert _scan(app, rels) == [False, False, False] and len(told) == 1, "said once"
+        assert app._get_file_row(rels[0]) is not None, "a file already in the library stays"
+        client.post("/api/delete", json={"filename": rels[0]})
+        assert _scan(app, rels[2:]) == [True]
+        # a lost DB is rebuilt in full, whatever the limits say now
+        client.post("/api/quotas/rescan")
+        with open(os.path.join(small_quota, "c3.png"), "wb") as f:
+            f.write(png_bytes(seed=304))
+        app._scheduled_sync["rebuilding"] = True
+        assert _scan(app, ["users/%s/copied/c3.png" % USER]) == [True]
+    finally:
+        app._scheduled_sync["rebuilding"] = False
+        host.event_hooks["notify"].pop()
+
+
+def test_uploads_waiting_in_the_queue_count(host, small_quota, tmp_path):
+    svc, db = host.get_service("quotas"), host.db()
+    assert svc["check"](USER, 6000) is None
+    spool = tmp_path / "waiting"
+    spool.write_bytes(b"x" * 6000)
+    db.execute("INSERT INTO upload_queue(spool_path, orig_name, folder, metadata, status, created, updated) "
+               "VALUES(?,?,?,'{}','pending',0,0)", (str(spool), "w.png", "users/" + USER))
+    db.commit()
+    try:
+        assert svc["check"](USER, 6000) and svc["check"](USER, 3000) is None
+    finally:
+        db.execute("DELETE FROM upload_queue WHERE spool_path=?", (str(spool),))
+        db.commit()

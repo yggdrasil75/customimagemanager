@@ -1066,10 +1066,12 @@ class Auth:
             if not new:
                 return jsonify({"error": "new password required"}), 400
             self.set_password(g.user["id"], new)
-            # end the user's other sessions
-            self.drop_pending(g.user["id"], keep=g.session["token"])
+            # end the user's other sessions; a request signed in with an API key has none
+            # of its own to keep, so it ends them all
+            keep = g.session["token"] if g.session else ""
+            self.drop_pending(g.user["id"], keep=keep)
             self._db().execute("DELETE FROM auth_sessions WHERE user_id=? AND token<>?",
-                               (g.user["id"], g.session["token"]))
+                               (g.user["id"], keep))
             self._db().commit()
             return jsonify({"ok": True})
 

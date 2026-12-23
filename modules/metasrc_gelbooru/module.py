@@ -1,10 +1,13 @@
 """! @file
 @brief Gelbooru - photo tag source (md5 match, or tag search; key optional)."""
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_gelbooru", "name": "Gelbooru (photos)", "version": "1.0.0",
+    "id": "metasrc_gelbooru", "name": "Gelbooru (photos)", "version": "1.0.1",
     "description": "Tags and source URL for an image found on gelbooru.com by md5; the "
                    "search box doubles as a tag query. API key + user id optional.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 _API = "https://gelbooru.com/index.php"
@@ -12,7 +15,7 @@ _API = "https://gelbooru.com/index.php"
 
 def register(host):
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_gelbooru_key", default="")
+    host.add_config_key("metasrc_gelbooru_key", default="", validate=clean_api_key, secret=True)
     host.add_config_key("metasrc_gelbooru_user", default="")
     host.add_settings_field(key="metasrc_gelbooru_key", label="Gelbooru API key (optional)", kind="text", pane="module")
     host.add_settings_field(key="metasrc_gelbooru_user", label="Gelbooru user id (optional)", kind="text", pane="module")

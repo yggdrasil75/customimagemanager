@@ -653,6 +653,26 @@ def test_window_draws_declared_panels(window):
     assert _until(d, lambda: any(p["id"] == "fetch_watch" for p in getattr(d, "pages", [])))
     d.show_page("fetch_watch")
     assert "fetch_watch" in [p["id"] for p in d.pages if p.get("panels")]
+    # a secret's box: empty whatever is saved, sends what is typed, Remove sends ""
+    sink = {}
+    with dpg.window() as win:
+        d.render_field(schema.field_spec({"key": "k", "label": "K", "kind": "password", "value": "", "is_set": True}),
+                       win, sink)
+    every, todo = [], [win]
+    while todo:
+        kids = [i for slot in dpg.get_item_children(todo.pop()).values() for i in slot]
+        every += kids
+        todo += kids
+    box = next(i for i in every if "InputText" in dpg.get_item_type(i))
+    remove = next(i for i in every if "Button" in dpg.get_item_type(i))
+    assert dpg.get_value(box) == "" and dpg.get_item_configuration(box)["password"] and sink == {}
+    dpg.get_item_callback(box)(box, "new")
+    assert sink == {"k": "new"}
+    dpg.get_item_callback(box)(box, "")
+    assert sink == {}, "typed and erased: the saved one stays"
+    dpg.get_item_callback(remove)()
+    assert sink == {"k": ""}
+    dpg.delete_item(win)
 
 def test_window_draws_the_overlay(window):
     """The viewer draws the core overlay's draw list (the "overlay" client service) for the

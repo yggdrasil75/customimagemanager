@@ -168,3 +168,18 @@ def test_bad_key_refused_on_save(client, imports, monkeypatch):
     monkeypatch.setattr(immich_mod.requests, "Session", lambda: Deny())
     r = client.post("/api/import/immich/save", json={"config": {"url": "https://immich.test"}, "secrets": {"api_key": "x"}})
     assert r.status_code == 400 and "rejected the API key" in r.get_json()["error"]
+
+
+def test_the_api_key_is_sealed_in_the_database(client, app, host, imports, fake):
+    """! @brief A saved source's key is sealed, and one an earlier version stored as it was is
+    sealed at the start; both read back."""
+    sid = _save(client)
+    secrets = lambda: app._db().execute("SELECT secrets FROM import_sources WHERE id=?", (sid,)).fetchone()["secrets"]
+    want = {"api_key": "SECRET-KEY-123"}
+    assert "SECRET" not in secrets() and host.core.unseal(secrets()) == want
+    app._db().execute("UPDATE import_sources SET secrets=? WHERE id=?", ('{"api_key": "SECRET-KEY-123"}', sid))
+    app._db().commit()
+    for fn in host.startup_hooks:
+        if getattr(fn, "__name__", "") == "_seal_old":
+            fn()
+    assert "SECRET" not in secrets() and host.core.unseal(secrets()) == want

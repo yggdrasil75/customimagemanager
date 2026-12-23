@@ -1,10 +1,13 @@
 """! @file
 @brief SauceNAO - reverse image search for photos (API key required)."""
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_saucenao", "name": "SauceNAO (photos)", "version": "1.0.0",
+    "id": "metasrc_saucenao", "name": "SauceNAO (photos)", "version": "1.0.1",
     "description": "Reverse image search: finds where an image came from (Pixiv, Danbooru, "
                    "Twitter, ...) and fills artist / source / title. Needs a SauceNAO API key.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 
@@ -20,7 +23,7 @@ def _tags(d):
 
 def register(host):
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_saucenao_key", default="")
+    host.add_config_key("metasrc_saucenao_key", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_saucenao_key", label="SauceNAO API key", kind="text", pane="module")
 
     def search(q):

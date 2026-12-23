@@ -25,8 +25,9 @@ Scheme (one envelope per push / revoke):
   * the encrypted metadata carries a timestamp and the recipient's instance
     id; the receiver rejects stale envelopes and ones meant for someone else.
 
-The private key lives in app_config.json next to every other secret the app
-already keeps (LDAP bind password, session keys). Rotating it means re-pairing.
+The private key lives in app_config.json, sealed with the install's secret.key like
+every other secret the app keeps (common.seal). Rotating it means re-pairing, and so does
+losing secret.key.
 """
 
 import base64

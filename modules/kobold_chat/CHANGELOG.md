@@ -13,3 +13,8 @@
 - Minimum response tokens (default 1024): a page asking for fewer gets this many, so a thinking model is not cut off mid-reasoning. -1 / unset are left to the server.
 - Thinking (model default / on / off) sends chat_template_kwargs.enable_thinking unless the page sets it.
 - The tool loop drops <think> blocks from the assistant turns it sends back, keeps each round's reasoning in the non-streamed trace, and waits up to an hour for a reply.
+
+## 1.1.1
+
+- The model server's API key is never sent to the browser or the desktop app again (the box says that one is saved; type to replace it, Remove clears it) and is encrypted in app_config.json.
+- A key is trimmed, an empty one is the default (none), and one with spaces or line breaks in it is refused.

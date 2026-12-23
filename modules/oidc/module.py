@@ -11,11 +11,12 @@ from . import protocol
 MANIFEST = {
     "id":          "oidc",
     "name":        "Single sign-on (OIDC / OAuth2)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Sign in with an OpenID Connect or OAuth2 provider (Keycloak, Authentik, Entra ID, Google, GitHub, ...).",
     "core":        False,
     "requires":    ["auth"],
     "pip":         [],
+    "pip_optional": ["cryptography"],
     "assets":      [],
     "default_enabled": False,
 }
@@ -98,7 +99,7 @@ def register(host):
 
     host.add_settings_tab(TAB, "Single sign-on", icon="", admin_only=True, group="server")
     for key, default, validate, label, kind, help_ in SETTINGS:
-        host.add_config_key(key, default=default, validate=validate, tab=TAB)
+        host.add_config_key(key, default=default, validate=validate, tab=TAB, secret=key == "oidc_client_secret")
         extra = {"options": [{"value": v, "label": v} for v in ("auto", "basic", "post")]} \
             if kind == "select" else {}
         host.add_settings_field(key=key, label=label, kind=kind, pane=TAB, help=help_ or None, **extra)

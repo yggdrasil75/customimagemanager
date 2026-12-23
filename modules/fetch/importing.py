@@ -249,7 +249,7 @@ CREATE TABLE IF NOT EXISTS import_sources (
     fetcher  TEXT NOT NULL,
     label    TEXT DEFAULT '',
     config   TEXT NOT NULL DEFAULT '{}',     -- options shown in the UI
-    secrets  TEXT NOT NULL DEFAULT '{}',     -- API keys etc.; never sent back to the browser
+    secrets  TEXT NOT NULL DEFAULT '{}',     -- API keys etc.; sealed, never sent back to the browser
     status   TEXT DEFAULT '',                -- e.g. 'needs sign-in'
     created  REAL, updated REAL
 );
@@ -303,6 +303,7 @@ class Importer:
         self.file_source, self.state_extra = file_source, state_extra
         self._json, self._time, self._jsonify, self._request = _json, _time, jsonify, request
         host.add_table(SOURCES_DDL, kind="state")  # import accounts and their secrets
+        host.on_startup(self._seal_old)
         _register_shared(host)
         base, ep = f"/api/import/{fetcher_id}", f"import_{fetcher_id}"
         for rule, fn, methods, level in (("/state", self.api_state, ["GET"], "read"),
@@ -331,18 +332,40 @@ class Importer:
             return None
         d = dict(r)
         d["config"] = self._json.loads(d["config"] or "{}")
-        d["secrets"] = self._json.loads(d["secrets"] or "{}")
+        d["secrets"] = self._open(d["secrets"])
         return d
 
+    def _open(self, text):
+        """! @brief The {key: secret} of a row's sealed column ({} when it can't be read)."""
+        try:
+            got = self.host.core.unseal(text or "{}")
+        except self.host.core.SealError as e:
+            self.host.logger.error(f"import {self.fid}: saved secrets can't be read, enter them again: {e}")
+            return {}
+        return self._json.loads(got) if isinstance(got, str) else got     # str: saved before sealing
+
+    def _seal_old(self):
+        """! @brief Once, at startup: seal the secrets an earlier version stored as they were."""
+        for r in self.host.db().execute("SELECT id, secrets FROM import_sources WHERE fetcher=? "
+                                        "AND secrets NOT IN ('', '{}')", (self.fid,)).fetchall():
+            if not self.host.core.is_sealed(r["secrets"]):
+                self.update_source(r["id"], secrets=self._open(r["secrets"]))
+
     def update_source(self, sid, **cols):
-        for k in ("config", "secrets"):
-            if k in cols and not isinstance(cols[k], str):
-                cols[k] = self._json.dumps(cols[k])
+        if not isinstance(cols.get("config", ""), str):
+            cols["config"] = self._json.dumps(cols["config"])
+        if "secrets" in cols:
+            cols["secrets"] = self._sealed(cols["secrets"])
         cols["updated"] = self._time.time()
         sets = ", ".join(f"{k}=?" for k in cols)
         def _do():
             db = self.host.db(); db.execute(f"UPDATE import_sources SET {sets} WHERE id=?", list(cols.values()) + [sid]); db.commit()
         self.host.core.db_retry(_do)
+
+    def _sealed(self, secrets):
+        """! @brief {key: secret} as the column stores it (JSON as it is without cryptography)."""
+        out = self.host.core.seal(secrets) if secrets else "{}"
+        return out if isinstance(out, str) else self._json.dumps(out)
 
     def _fetch(self):
         return self.host.get_service("fetch")
@@ -350,7 +373,7 @@ class Importer:
     def _public(self, r):
         d = dict(r)
         d["config"] = self._json.loads(d["config"] or "{}")
-        d["has_secrets"] = bool(self._json.loads(d.pop("secrets") or "{}"))
+        d["has_secrets"] = bool(self._open(d.pop("secrets")))
         return d
 
     ## @brief routes
@@ -405,7 +428,7 @@ class Importer:
                 db = self.host.db()
                 cur = db.execute("INSERT INTO import_sources(fetcher, label, config, secrets, status, created, updated) "
                                  "VALUES (?,?,?,?,?,?,?)", (self.fid, label, self._json.dumps(cfg),
-                                                            self._json.dumps(secrets),
+                                                            self._sealed(secrets),
                                                             "needs sign-in" if prompt else "", now, now))
                 db.commit()
                 return cur.lastrowid

@@ -42,12 +42,12 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "twofactor",
     "name":        "Two-factor authentication (TOTP)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Authenticator-app (TOTP) second factor at login, with single-use backup codes.",
     "core":        False,
     "requires":    ["auth"],
     "pip":         [],
-    "pip_optional": ["qrcode"],
+    "pip_optional": ["qrcode", "cryptography"],
     "assets":      [],
 }
 
@@ -84,7 +84,7 @@ def register(host):
     host.add_table("""
         CREATE TABLE IF NOT EXISTS twofactor (
             user_id       INTEGER PRIMARY KEY,
-            secret        TEXT,
+            secret        TEXT,                -- sealed (host.core.seal)
             enabled       INTEGER NOT NULL DEFAULT 0,
             confirmed_at  REAL,
             last_counter  INTEGER,
@@ -104,8 +104,24 @@ def register(host):
 
     # -- storage ----------------------------------------------------------
     def row_for(user_id):
-        """! @brief The twofactor row of a user, or None."""
-        return db().execute("SELECT * FROM twofactor WHERE user_id=?", (int(user_id),)).fetchone()
+        """! @brief The twofactor row of a user as a dict with its secret unsealed, or None."""
+        r = db().execute("SELECT * FROM twofactor WHERE user_id=?", (int(user_id),)).fetchone()
+        if r is None:
+            return None
+        row = dict(r)
+        try:
+            row["secret"] = host.core.unseal(row["secret"])
+        except host.core.SealError as e:      # backup codes and an admin's reset still work
+            host.logger.error(f"twofactor: the secret of user {user_id} can't be read: {e}")
+            row["secret"] = None
+        return row
+
+    def seal_old():
+        """! @brief Once, at startup: seal the secrets an earlier version stored as they were."""
+        for r in db().execute("SELECT user_id, secret FROM twofactor WHERE secret IS NOT NULL").fetchall():
+            if not host.core.is_sealed(r["secret"]):
+                save(r["user_id"], secret=host.core.seal(r["secret"]))
+    host.on_startup(seal_old)
 
     def hashes_of(row):
         """! @brief The backup-code hashes stored on a row."""
@@ -232,7 +248,7 @@ def register(host):
         conn.execute("INSERT INTO twofactor(user_id,secret,enabled,created) VALUES(?,?,0,?) "
                      "ON CONFLICT(user_id) DO UPDATE SET secret=excluded.secret, enabled=0, "
                      "confirmed_at=NULL, last_counter=NULL, backup_hashes=NULL, created=excluded.created",
-                     (g.user["id"], secret, time.time()))
+                     (g.user["id"], host.core.seal(secret), time.time()))
         conn.commit()
         uri = totp.otpauth_uri(secret, g.user["username"], issuer())
         png = qr_png(uri)

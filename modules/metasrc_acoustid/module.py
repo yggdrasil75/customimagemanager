@@ -17,6 +17,7 @@ AcoustID application key (free: https://acoustid.org/new-application).
 """
 import os
 
+from common import clean_api_key
 from optional_deps import optional_import
 
 from . import acoustid_core as core
@@ -24,11 +25,11 @@ from . import acoustid_core as core
 acoustid, _HAVE_PYACOUSTID = optional_import("acoustid", quiet=True)
 
 MANIFEST = {
-    "id": "metasrc_acoustid", "name": "AcoustID (music)", "version": "1.0.0",
+    "id": "metasrc_acoustid", "name": "AcoustID (music)", "version": "1.0.1",
     "description": "Identify songs by their sound: a Chromaprint fingerprint looked up on "
                    "acoustid.org gives the MusicBrainz recording, whatever the tags or file "
                    "name say. Needs fpcalc (or pyacoustid with chromaprint) and an AcoustID key.",
-    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["pyacoustid:acoustid"],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["pyacoustid:acoustid", "cryptography"],
     "assets": [], "default_enabled": False,
 }
 
@@ -86,7 +87,7 @@ class Service:
 def register(host):
     """! @brief The AcoustID key setting, the `acoustid` service and the music lookup source."""
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_acoustid_key", default="")
+    host.add_config_key("metasrc_acoustid_key", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_acoustid_key", label="AcoustID application API key",
                             kind="text", pane="module",
                             help="Free from acoustid.org/new-application. Songs are fingerprinted "

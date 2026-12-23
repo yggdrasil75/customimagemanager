@@ -37,3 +37,4 @@ pillow-heif
 pyicloud
 rich
 resvg-py
+cryptography>=42

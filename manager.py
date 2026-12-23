@@ -84,6 +84,7 @@ MODELS_DIR = "models"
 DB_PATH   = os.path.join(MEDIA_DIR, "library.db")
 THUMB_DB  = os.path.join(MEDIA_DIR, "thumbs.db")  # disposable BLOB cache
 CFG_FILE  = install_mode.config_path()  # $CIM_CONFIG (docker: in the data/ volume), else app_config.json
+common.SECRET_KEY_FILE = os.path.join(os.path.dirname(os.path.abspath(CFG_FILE)), "secret.key")
 
 
 # Time of the last request: background work waits for the server to be idle.
@@ -2143,13 +2144,35 @@ def _index_file(rel_path: str, force: bool = False,
     _index_announce(got)
     return ok
 
-def _index_files(ex, rels, force: bool = False) -> list:
-    """! @brief Index many files: read, hashed and decoded in parallel on the pool `ex`
-    (no DB writes there), then written by this thread in ONE transaction, so the
-    workers never queue on the write lock, nor commit a few times per file.
-    @return [bool] per rel, as _index_file would.
+def _refused_new(rels) -> set:
+    """! @brief The files of a scan that are new on disk (no row) and that a module refuses
+    (index.check: a storage quota). They stay where they are, out of the library, and are
+    asked about again at the next scan. Images and videos only: books and music keep their
+    own index. Nothing is refused while a lost DB is rebuilt: its files were in already.
     """
-    prepared = list(ex.map(lambda r: _index_prepare(r, force), rels))
+    if _scheduled_sync.get("rebuilding") or not module_host.event_hooks.get("index.check"):
+        return set()
+    known = {r["rel_path"] for r in _db().execute(
+        f"SELECT rel_path FROM files WHERE rel_path IN ({','.join('?' * len(rels))})", list(rels))}
+    out = set()
+    for rel in rels:
+        path = None if rel in known or mt.kind(rel) not in ("image", "video") else get_safe_path(MEDIA_DIR, rel)
+        if not path or not os.path.exists(path):
+            continue
+        reason = next((r for r in module_host.emit("index.check", rel_path=rel, size=os.path.getsize(path)) if r), None)
+        if reason:
+            out.add(rel)
+            access_logger.info(f"not indexed: {rel}: {reason}")
+    return out
+
+def _index_files(ex, rels, force: bool = False) -> list:
+    """! @brief Index many files a scan found: read, hashed and decoded in parallel on the
+    pool `ex` (no DB writes there), then written by this thread in ONE transaction, so the
+    workers never queue on the write lock, nor commit a few times per file.
+    @return [bool] per rel, as _index_file would (False for one a module refuses).
+    """
+    refused = _refused_new(rels)
+    prepared = list(ex.map(lambda r: False if r in refused else _index_prepare(r, force), rels))
     todo = [(r, p) for r, p in zip(rels, prepared) if callable(p)]
     done = {}
     if todo:
@@ -2398,7 +2421,38 @@ def _reconcile_deleted():
             removed += 1
     return removed
 
-_SAVED_CONFIG = {}  # raw app_config.json; module keys are resolved from it later
+_SAVED_CONFIG = {}  # app_config.json, secrets opened; module keys are resolved from it later
+_UNREADABLE_SECRETS = {}  # {key: sealed text} this install's secret.key can't open: written back as they are
+_PLAIN_KEYS = set()  # keys the file held unsealed (which of them are secrets the modules say later)
+
+def _open_secrets(raw):
+    """! @brief The settings file with its sealed values opened. One that can't be read
+    (secret.key lost) is left out, so the setting is at its default, and kept for the next save."""
+    out = {}
+    for k, v in raw.items():
+        if not common.is_sealed(v):
+            out[k] = v
+            _PLAIN_KEYS.add(k)
+            continue
+        try:
+            out[k] = common.unseal(v)
+        except common.SealError as e:
+            _UNREADABLE_SECRETS[k] = v
+            access_logger.error(f"load_config: {k} can't be read, enter it again: {e}")
+    return out
+
+def _seal_secrets(out):
+    """! @brief `out` (what save_config writes) with every secret sealed."""
+    for k in modules.config.secret_keys():
+        if out.get(k):
+            _UNREADABLE_SECRETS.pop(k, None)           # entered again
+            try:
+                out[k] = common.seal(out[k])
+            except common.SealError as e:
+                # losing the login would be worse: saved as before, and said so
+                access_logger.error(f"save_config: {k} is saved UNENCRYPTED: {e}")
+    out.update(_UNREADABLE_SECRETS)
+    return out
 
 def load_config():
     """! @brief Load app_config.json into state. Keys modules declare later are seeded
@@ -2414,7 +2468,7 @@ def load_config():
     elif os.path.exists(CFG_FILE):
         try:
             with open(CFG_FILE) as f:
-                _SAVED_CONFIG = json.load(f)
+                _SAVED_CONFIG = _open_secrets(json.load(f))
             for k, v in _SAVED_CONFIG.items():
                 if k in state: state[k] = v
         except Exception as e:
@@ -2444,7 +2498,7 @@ def save_config():
     out = {k: state[k] for k in keys if k in state}
     # only the modules someone switched: the rest follow the install mode's default
     out["modules"] = module_registry.saved_state()
-    install_mode.save(out, CFG_FILE)
+    install_mode.save(_seal_secrets(out), CFG_FILE)
 
 def save_classes():
     """! @brief Redirect: the boxes module keeps the class list file (nothing while it is off)."""
@@ -4087,6 +4141,13 @@ def api_state():
 def api_workers():
     return jsonify(thread_manager.status())
 
+def _mask_secret(field):
+    """! @brief A settings field as a front end may see it: a secret's value stays here, the
+    field becomes a password box that knows only whether one is saved (`is_set`)."""
+    if modules.config.is_secret(field["key"]):
+        field.update(kind="password", is_set=bool(field.get("value")), value="")
+    return field
+
 @app.route("/api/modules")
 def api_modules():
     """! @brief Every module's descriptor and on/off state (Settings > Modules); the settings
@@ -4123,7 +4184,7 @@ def api_modules():
                 opts = opts()
             except Exception:
                 opts = []
-        fields.append(_tr_entry({"key": f["key"], "label": f["label"], "kind": f["kind"],
+        fields.append(_mask_secret(_tr_entry({"key": f["key"], "label": f["label"], "kind": f["kind"],
                        "pane": f["pane"], "tab": f["tab"], "options": opts,
                        "help": f["help"], "admin_only": f["admin_only"],
                        "section": f.get("section"),
@@ -4132,7 +4193,7 @@ def api_modules():
                        # a reader of the tab sees the value, a front end draws it disabled
                        # (the save of it is refused anyway: _settings_denied on update)
                        "editable": not _settings_denied([f["key"]], "write")},
-                       f"{_module_ns(f['module_id'])}fields.{f['key']}."))
+                       f"{_module_ns(f['module_id'])}fields.{f['key']}.")))
     mods = [dict(m, name=_tr(f"{m['id']}.module.name", m["name"]),
                  description=_tr(f"{m['id']}.module.description", m["description"]))
             for m in module_registry.status()]
@@ -4265,7 +4326,7 @@ def _models_payload():
                         opts = []
                 f["options"] = opts
                 f["value"] = state.get(f["key"])
-                settings.append(_tr_entry(f, f"{_module_ns(p.get('module_id'))}fields.{f['key']}."))
+                settings.append(_mask_secret(_tr_entry(f, f"{_module_ns(p.get('module_id'))}fields.{f['key']}.")))
             p["settings"] = settings
         caps.append(c)
     return caps
@@ -7398,7 +7459,7 @@ _sync_state = {"running": False, "mode": "", "phase": "", "done": 0, "total": 0,
 _sync_done = threading.Event()
 _sync_done.set()
 ## @brief A sync the launch check asked for, started once the server is up: {"mode", "reason"}.
-_scheduled_sync = {"mode": None, "reason": ""}
+_scheduled_sync = {"mode": None, "reason": "", "rebuilding": False}
 LAUNCH_MARKER = os.path.join(MEDIA_DIR, ".cim", "last_launch")
 
 # -- restart -------------------------------------------------------------------------------
@@ -7679,6 +7740,7 @@ def _run_sync(mode: str) -> None:
                f"rewrote {result.get('pushed', 0)} file(s)"
                + (f" ({result['failed']} still failing)" if result.get("failed") else "")
                + f", re-indexed {result.get('indexed', 0)}.")
+    _scheduled_sync.update(rebuilding=False)
     with _sync_lock:
         _sync_state.update(running=False, phase="done" if not error else "error",
                            finished=time.time(), result=result, error=error)
@@ -7739,8 +7801,11 @@ def _run_scheduled_sync() -> bool:
     mode = _scheduled_sync.get("mode")
     if not mode:
         return False
-    _scheduled_sync.update(mode=None)
-    return start_sync(mode)
+    _scheduled_sync.update(mode=None, rebuilding=True)      # until _run_sync ends
+    started = start_sync(mode)
+    if not started:
+        _scheduled_sync.update(rebuilding=False)
+    return started
 
 @app.route("/api/sync", methods=["POST"])
 @_auth.require_feature("library.reconcile", level="write")
@@ -8098,6 +8163,8 @@ _core_api = SimpleNamespace(
     # {feature: False} for what this machine can't run (a missing package), see capabilities
     capability_denials=lambda: capabilities.capability_denials(),
     poll_paths=_POLL_PATHS,
+    # secrets a module keeps in its own table, sealed (unseal passes unsealed text through)
+    seal=common.seal, unseal=common.unseal, is_sealed=common.is_sealed, SealError=common.SealError,
 )
 
 module_host = modules.host.Host(
@@ -8306,6 +8373,11 @@ def _inject_module_ui():
 # Seed defaults of settings modules declared, then the saved per-capability model
 # picks (providers are registered now, so removed ones are dropped).
 modules.config.seed_defaults(state, saved=_SAVED_CONFIG)
+if any(k in _PLAIN_KEYS and state.get(k) for k in modules.config.secret_keys()):
+    try:                                    # saved by an earlier version: sealed now
+        save_config()
+    except OSError as e:
+        access_logger.error(f"sealing the saved secrets: {e}")
 try:
     media_encoding.set_media_prefs(state.get("media_storage"))
     mt.set_filename_prefs(state.get("filename_cleanup"))

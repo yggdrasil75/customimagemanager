@@ -1,7 +1,7 @@
 {
   "module": {
     "name": "Storage quotas",
-    "description": "Per-user storage limits (per account, per group or a global default); uploads past the limit are refused."
+    "description": "Per-user storage limits (per account, per group or a global default); uploads past the limit are refused, files copied in are left out of the library."
   },
   "fields": {
     "quota_default_gb": {
@@ -10,7 +10,9 @@
     }
   },
   "msg": {
-    "exceeded": "Storage quota exceeded for {user}: {used} used of {limit}, this upload needs {size} more."
+    "exceeded": "Storage quota exceeded for {user}: {used} used of {limit}, this upload needs {size} more.",
+    "left_out_title": "Storage quota reached",
+    "left_out": "{n} file(s) copied into your folder are not in the library: they would exceed your storage quota. They are still on disk and are added once there is room."
   },
   "ui": {
     "used_no_limit": "{used} used, no limit",

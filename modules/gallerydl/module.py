@@ -15,6 +15,7 @@ The fetch contract this satisfies:
 
 import os
 import json
+import tempfile
 from types import SimpleNamespace
 
 from flask import request, jsonify
@@ -25,13 +26,14 @@ from . import gdl, panels
 MANIFEST = {
     "id":          "gallerydl",
     "name":        "gallery-dl fetcher",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Fetch images/galleries from boorus and many sites via "
                    "gallery-dl. Registers as a fetcher in the download queue.",
     "core":        False,
     "requires":    ["fetch"],       # needs the fetch module's registry service
     "after":       ["tagging"],
     "pip":         ["gallery-dl"],
+    "pip_optional": ["cryptography"],
     "assets":      [],
 }
 
@@ -53,7 +55,8 @@ def register(host):
     host.add_config_key("gdl_fields", default={})
     # {site: {field: target}}, {site: [gallery-dl option lines]}, {site: auth blob}; "" = every site
     for _k in ("gdl_sites", "gdl_opts", "gdl_auth"):
-        host.add_config_key(_k, default={}, tab="gdl_sites")
+        # an option line can hold a password or a token as well as the login can
+        host.add_config_key(_k, default={}, tab="gdl_sites", secret=_k != "gdl_sites")
 
     def _put(key, change):
         """! @brief Change one of the dict settings through set_config: `change(copy)`
@@ -61,24 +64,26 @@ def register(host):
         cur = json.loads(json.dumps(cfg.get(key) or {}))
         change(cur)
         host.set_config(key, cur, save=False)
-    # absolute: gallery-dl must find it whatever the server's working folder is
-    _COOKIE_DIR = os.path.join(os.path.dirname(os.path.abspath(host.media_dir)), "gdl_cookies")
 
     # -- per-site auth -> gallery-dl opt strings --------------------------
-    def _write_cookie_file(key, text):
-        try:
-            os.makedirs(_COOKIE_DIR, exist_ok=True)
-            safe = secure_filename(key) or "site"
-            path = os.path.join(_COOKIE_DIR, f"{safe}.txt")
-            body = text if "\t" in text or text.lstrip().startswith("# ") \
-                else _cookiestring_to_netscape(text)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(body)
-            os.chmod(path, 0o600)
-            return path
-        except Exception as e:
-            host.logger.error(f"gdl cookie file write failed for {key}: {e}")
-            return ""
+    def _write_cookie_file(folder, key, text):
+        """! @brief Cookies as the file gallery-dl reads, in `folder`: a temporary one that goes
+        with the job. They are kept only in gdl_auth, which is sealed on disk."""
+        path = os.path.join(folder, f"{secure_filename(key) or 'site'}.cookies.txt")
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def _drop_old_cookie_files():
+        """! @brief Delete the cookies.txt copies earlier versions left in gdl_cookies/."""
+        old = os.path.join(os.path.dirname(os.path.abspath(host.media_dir)), "gdl_cookies")
+        for site, auth in (cfg.get("gdl_auth") or {}).items():
+            path = os.path.join(old, f"{secure_filename(site or '_global') or 'site'}.txt")
+            if (auth or {}).get("cookies_text") and os.path.exists(path):
+                os.remove(path)
+        if os.path.isdir(old) and not os.listdir(old):
+            os.rmdir(old)
+    host.on_startup(_drop_old_cookie_files)
 
     def _cookiestring_to_dict(s):
         out = {}
@@ -88,19 +93,7 @@ def register(host):
                 out[name.strip()] = value.strip()
         return out
 
-    def _cookiestring_to_netscape(s):
-        lines = ["# Netscape HTTP Cookie File", "# generated from pasted cookie string"]
-        for pair in s.replace("\n", ";").split(";"):
-            pair = pair.strip()
-            if "=" not in pair:
-                continue
-            name, _, value = pair.partition("=")
-            name, value = name.strip(), value.strip()
-            if name:
-                lines.append(f".\tTRUE\t/\tFALSE\t2147483647\t{name}\t{value}")
-        return "\n".join(lines) + "\n"
-
-    def _compile_auth(site):
+    def _compile_auth(site, folder):
         auth = cfg.get("gdl_auth", {}).get(site) or {}
         method = auth.get("method", "none")
         ns = f"extractor.{site}" if site else "extractor"
@@ -113,9 +106,7 @@ def register(host):
             text = auth.get("cookies_text") or ""
             if "\t" in text or text.lstrip().startswith("#"):
                 # a cookies.txt export: its lines carry their own domains
-                path = _write_cookie_file(site or "_global", text)
-                if path:
-                    opts.append(f"{ns}.cookies={json.dumps(path)}")
+                opts.append(f"{ns}.cookies={json.dumps(_write_cookie_file(folder, site or '_global', text))}")
             elif text.strip():
                 # a pasted "name=value; ..." string has no domain: as a dict, gallery-dl
                 # sets the cookies on the site's own domain (a cookies.txt line needs one,
@@ -129,9 +120,10 @@ def register(host):
                 opts.append(f"{ns}.cookies={json.dumps([br])}")
         return opts
 
-    def _resolve_opts(url):
+    def _resolve_opts(url, folder):
+        """! @brief The saved options and login for a URL. @param folder  where a cookie file goes."""
         all_opts = cfg.get("gdl_opts", {})
-        dl_opts = list(all_opts.get("", [])) + _compile_auth("")
+        dl_opts = list(all_opts.get("", [])) + _compile_auth("", folder)
         has_site = ({k: v for k, v in all_opts.items() if k} or
                     {k: v for k, v in cfg.get("gdl_auth", {}).items() if k})
         if has_site:
@@ -140,8 +132,13 @@ def register(host):
             except gdl.GdlError:
                 cat = ""
             if cat:
-                dl_opts += list(all_opts.get(cat, [])) + _compile_auth(cat)
+                dl_opts += list(all_opts.get(cat, [])) + _compile_auth(cat, folder)
         return dl_opts
+
+    def _discover(url):
+        """! @brief The fields of one post, read with the site's saved login."""
+        with tempfile.TemporaryDirectory(prefix="cim-gdl-") as folder:
+            return gdl.discover_fields(url, opts=_resolve_opts(url, folder))
 
     def _auth_public(site):
         a = cfg.get("gdl_auth", {}).get(site) or {}
@@ -242,7 +239,7 @@ def register(host):
                 meta["_store_as_is"] = True     # the core applies it to video / audio only
             if on_file:
                 on_file(mpath, meta)
-        return gdl.download(url, tmpdir, opts=_resolve_opts(url) + _job_opts(o), on_file=_on)
+        return gdl.download(url, tmpdir, opts=_resolve_opts(url, tmpdir) + _job_opts(o), on_file=_on)
 
     def _target_key(url):
         try:
@@ -280,7 +277,7 @@ def register(host):
         if not url:
             return jsonify({"success": False, "error": tr("msg.no_url")})
         try:
-            found = gdl.discover_fields(url, opts=_resolve_opts(url))   # {"site", "fields": [...]}
+            found = _discover(url)   # {"site", "fields": [...]}
         except gdl.GdlError as e:
             return jsonify({"success": False, "error": str(e)})
         site = found.get("site") or ""
@@ -431,5 +428,5 @@ def register(host):
     panels.register(host, SimpleNamespace(
         cfg=cfg, site_public=_site_public, known_sites=_known_sites, fields_rec=_fields_rec,
         save_config=_save_config, site_of=gdl.site_of, learn_fields=_learn_fields,
-        discover=lambda url: gdl.discover_fields(url, opts=_resolve_opts(url))))
+        discover=_discover))
     host.logger.info("gallerydl: registered fetcher + config endpoints")

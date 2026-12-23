@@ -36,14 +36,14 @@ qrcode, _HAVE_QR = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "shared_links",
     "name":        "Shared links",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Public links to an album or a set of files, with optional password, "
                    "expiry, download / upload / metadata switches and a QR code.",
     "core":        False,
     "requires":    [],
     "after":       ["albums", "ownership", "tagging"],
     "pip":         [],
-    "pip_optional": ["qrcode"],
+    "pip_optional": ["qrcode", "cryptography"],
     "assets":      [],
 }
 
@@ -305,7 +305,7 @@ def register(host):
                           default="write", role_defaults={"viewer": "block"})
     host.add_config_key("shared_links_base", default="",
                         validate=lambda v: str(v or "").strip().rstrip("/"))
-    host.add_config_key("shared_links_secret", default="")
+    host.add_config_key("shared_links_secret", default="", secret=True)
     host.add_settings_field(key="shared_links_base", label="Shared link base URL", kind="text",
                             pane="module",
                             help="Blank = this page's address.")

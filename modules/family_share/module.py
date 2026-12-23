@@ -73,7 +73,7 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "family_share",
     "name":        "Peer share",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Share folders, albums and tags with other instances and paired devices. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -315,7 +315,7 @@ def register(host):
     host.add_config_key("family_share_my_url", default="",
                         validate=lambda v: str(v or "").strip()[:512])
     host.add_config_key("family_share_private_key", default="",
-                        validate=lambda v: str(v or "")[:128])
+                        validate=lambda v: str(v or "")[:128], secret=True)
     host.add_config_key("family_share_incoming_folder", default="family",
                         validate=lambda v: sc.norm_folder(v) or "family")
     host.add_config_key("family_share_outbound", default=True, validate=_bool)

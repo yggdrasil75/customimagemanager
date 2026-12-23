@@ -119,12 +119,13 @@ CREATE TABLE IF NOT EXISTS fetch_watch (
 MANIFEST = {
     "id":          "fetch",
     "name":        "Fetch (download queue)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Download queue and worker that fetchers (gallery-dl, yt-dlp, ...) plug into.",
     "core":        False,
     "requires":    [],
     "after":       ["tagging"],     # importer tabs offer the tagging fields while it is on
     "pip":         [],
+    "pip_optional": ["cryptography"],
     "assets":      [],
 }
 _WATCH_TICK = 60.0        # how often _claim looks for due watches

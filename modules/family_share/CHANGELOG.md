@@ -10,3 +10,7 @@
 ## 1.1.0
 
 - Improved linking to upload script using --pair
+
+## 1.1.1
+
+- This server's private key is encrypted in app_config.json. Losing secret.key (beside app_config.json) means pairing again.

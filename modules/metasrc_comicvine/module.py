@@ -2,11 +2,13 @@
 @brief Comic Vine - comic/volume metadata source (API key required)."""
 import re
 
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_comicvine", "name": "Comic Vine (comics)", "version": "1.0.0",
+    "id": "metasrc_comicvine", "name": "Comic Vine (comics)", "version": "1.0.1",
     "description": "Comic volume metadata from comicvine.gamespot.com (publisher, year, "
                    "description). Needs a Comic Vine API key.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 _TAGS = re.compile(r"<[^>]+>")
@@ -14,7 +16,7 @@ _TAGS = re.compile(r"<[^>]+>")
 
 def register(host):
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_comicvine_key", default="")
+    host.add_config_key("metasrc_comicvine_key", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_comicvine_key", label="Comic Vine API key", kind="text", pane="module")
 
     def search(q):

@@ -124,3 +124,22 @@ test("User settings: a setting the user may not change is read-only", async () =
   assert.ok(sel.disabled);
   assert.match($(b, "#user_settings_fields").textContent, /Set by your administrator/);
 });
+
+test("a saved secret is an empty password box: only what is typed is sent, Remove clears it", async () => {
+  const b = await boot({}, true);
+  const field = (key, is_set) => ({ key, label: key, kind: "password", pane: "general", section: "defaults",
+    value: "", is_set, module_id: null });
+  b.api.on("/api/modules", { ...FIELDS, settings_fields: [field("kept", true), field("typed", true), field("gone", true), field("none", false)] });
+  await b.run(`openSettings('general')`);
+  await b.tick(20);
+  const box = k => $(b, `[data-settings-field="${k}"] input`);
+  for (const k of ["kept", "typed", "gone", "none"]) assert.equal(box(k).type + box(k).value, "password");
+  assert.ok(box("kept").placeholder && !box("none").placeholder);
+  assert.ok(!$(b, `[data-settings-field="none"] button`));
+  box("typed").value = "s3cret"; box("typed").dispatchEvent(new b.window.Event("change"));
+  $(b, `[data-settings-field="gone"] button`).click();
+  await b.run(`saveAllSettings()`);
+  const body = b.api.last("/api/update_settings", "POST").body;
+  assert.equal(body.typed, "s3cret"); assert.equal(body.gone, "");
+  assert.ok(!("kept" in body) && !("none" in body));
+});

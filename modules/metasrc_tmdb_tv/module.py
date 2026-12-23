@@ -8,12 +8,15 @@ Authenticates with a v4 read access token (Bearer) when one is set, else a v3 AP
 either may come from this module's settings or a TMDb movie source's
 (metasrc_tmdb_key / metasrc_tmdb_token), so one TMDb account serves both.
 """
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_tmdb_tv", "name": "TMDb (TV)", "version": "1.0.0",
+    "id": "metasrc_tmdb_tv", "name": "TMDb (TV)", "version": "1.0.1",
     "description": "TV show and episode metadata from themoviedb.org: titles, plot, genres, "
                    "networks, cast, posters, fanart, season posters, episode titles, guests and "
                    "crew. Needs a TMDb API key or read access token.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 API = "https://api.themoviedb.org/3"
@@ -91,7 +94,7 @@ def register(host):
     """! @brief The TMDb TV key / token settings and the tv lookup source."""
     reg = host.get_service("metasrc")
     for key in ("metasrc_tmdb_tv_key", "metasrc_tmdb_tv_token"):
-        host.add_config_key(key, default="")
+        host.add_config_key(key, default="", validate=clean_api_key, secret=True)
     host.add_config_key("metasrc_tmdb_tv_language", default="en-US")
     host.add_settings_field(key="metasrc_tmdb_tv_key", label="TMDb API key (v3)", kind="text", pane="module")
     host.add_settings_field(key="metasrc_tmdb_tv_token", label="TMDb read access token (v4)", kind="text",

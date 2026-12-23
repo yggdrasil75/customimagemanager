@@ -6,6 +6,7 @@
 *.pt
 /logs
 app_config.json
+secret.key
 models/
 tiers_config.json
 cookies.txt

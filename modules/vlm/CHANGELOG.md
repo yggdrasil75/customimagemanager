@@ -23,3 +23,8 @@
 - Every other action (detect, OCR, pose, segment, upscale, barcodes...) runs without this module; only prompt presets and Smart tag need it. An unset endpoint or model answers with a message instead of failing.
 - The settings tab is named Vision LLM and shows this module's settings (they were only in Modules). actions.js is gone.
 - A prompt preset's prompt is a large text box (Settings -> Actions, the arrow on its line), its target labeled "Where the answer goes".
+
+## 1.4.1
+
+- The API key and the confirming API key: each is never sent to the browser or the desktop app again (the box says that one is saved; type to replace it, Remove clears it) and is encrypted in app_config.json.
+- A key is trimmed, an empty one is the default (none), and one with spaces or line breaks in it is refused.

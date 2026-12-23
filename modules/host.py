@@ -233,17 +233,19 @@ class Host:
         })
 
     def add_config_key(self, key, *, default=None, save=True,
-                       validate=None, on_change=None, tab=None):
+                       validate=None, on_change=None, tab=None, secret=False):
         """! @brief Declare a setting this module owns (default, persistence, validation).
         @param save       persist it.
         @param validate   fn(value) -> cleaned value; raise or return None to reject.
         @param on_change  fn(new, old) after a saved change.
         @param tab        the tab whose permission guards writes; only needed for a
                           key without a settings field in a module with several tabs.
+        @param secret     a password, API key or token: sealed on disk, and its settings field
+                          is drawn as a password box that never gets the saved value back.
         """
         self.config_registry.declare(
             key, default=default, save=save, validate=validate,
-            on_change=on_change, owner=self._current_module)
+            on_change=on_change, owner=self._current_module, secret=secret)
         if tab:
             self.config_tabs[key] = tab
 
@@ -280,7 +282,7 @@ class Host:
                            tab=None, options=None, help=None, admin_only=False,
                            section=None, columns=None, value=None):
         """! @brief Add a settings field bound to a config key.
-        @param kind     text | number | toggle | select | rows | textarea | json (a structured
+        @param kind     text | password (of a secret key: chosen for you) | number | toggle | select | rows | textarea | json (a structured
                         value edited as JSON text: the pipeline tree) | date | time | datetime
                         ("YYYY-MM-DD", "HH:MM:SS", "YYYY-MM-DDTHH:MM:SS"; each front end
                         draws its picker).

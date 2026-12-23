@@ -1,10 +1,13 @@
 """! @file
 @brief Connection security: who may use this server over plain HTTP, which proxies
-are believed about the client's address and scheme, and HSTS.
+are believed about the client's address and scheme, the app's own HTTPS port, and HSTS.
 ======================================================================
-The app itself speaks plain HTTP (waitress). From another machine that is only
-private when something else encrypts it:
+The app's main port speaks plain HTTP (waitress). From another machine a connection is
+only private when something encrypts it:
 
+  * the app's own HTTPS port ("HTTPS port", off by default): https.py, with your
+    certificate or one signed by this install's own authority, whose certificate
+    (GET /api/transport/pub/ca.crt) is installed once on each device;
   * an HTTPS reverse proxy (nginx, Caddy, Traefik) in front of the app;
   * the remote_access link: phones, the uploader and the desktop app paired in
     My devices talk end to end encrypted, and the link delivers their requests
@@ -42,25 +45,32 @@ on HTTPS. The real client address then drives this policy, the sign-in rate limi
 and the sessions list; the real scheme the session cookie's Secure flag and HSTS.
 
 HSTS: an HTTPS response carries Strict-Transport-Security (on by default), so a
-browser that has seen the HTTPS address never falls back to plain HTTP for it.
+browser that has seen the HTTPS address never falls back to plain HTTP for it. Not on the
+app's own HTTPS port: HSTS covers every port of a host name, and would turn the plain
+port beside it into an address that never answers.
 """
 
 import ipaddress
+import os
 import re
 import socket
 import threading
 import time
 
-from flask import g, has_request_context, jsonify, request
+from flask import g, has_request_context, jsonify, request, send_file
+
+from . import https
 
 MANIFEST = {
     "id":          "transport",
     "name":        "Connection security",
-    "version":     "1.0.1",
-    "description": "Refuse plain HTTP from other machines, trust only listed proxies, HSTS.",
+    "version":     "1.1.0",
+    "description": "An HTTPS port with its certificates, refuse plain HTTP from other machines, trust only "
+                   "listed proxies, HSTS.",
     "core":        False,
     "requires":    ["auth"],
     "pip":         [],
+    "pip_optional": ["cryptography"],
     "assets":      [],
 }
 
@@ -69,6 +79,8 @@ POLICY_KEY, NETS_KEY, PROXIES_KEY, HSTS_KEY = (
 POLICIES = ("allow", "private", "local")
 TAB = "transport"
 DEFAULTS = {POLICY_KEY: "allow", NETS_KEY: "", PROXIES_KEY: "127.0.0.1, ::1", HSTS_KEY: True}
+PORT_KEY, CERT_KEY, CERTKEY_KEY, NAMES_KEY = "https_port", "https_cert", "https_key", "https_names"
+HTTPS_DEFAULTS = {PORT_KEY: 0, CERT_KEY: "", CERTKEY_KEY: "", NAMES_KEY: ""}
 PUB_PREFIX = "/api/transport/pub/"
 ## @brief Paths always served: this policy itself. Other modules add theirs (sealed end to
 # end, or public and secret-free) with the service's exempt(prefix).
@@ -90,6 +102,16 @@ FIELDS = (
                 "the proxy connects to this app FROM, not its public URL. Comma separated. Empty: none."}),
     (HSTS_KEY, "HSTS on HTTPS", "toggle", {
         "help": "Browsers that saw the HTTPS address keep using HTTPS for it."}),
+    (PORT_KEY, "HTTPS port", "number", {
+        "help": "The app answers HTTPS here by itself, e.g. 8443 (docker: publish the port too). 0: off."}),
+    (CERT_KEY, "Certificate file", "text", {
+        "help": "PEM with the full chain (certbot: fullchain.pem); a renewed file is picked up. "
+                "Empty: signed by this server's own authority, which each device installs once."}),
+    (CERTKEY_KEY, "Key file", "text", {
+        "help": "PEM (certbot: privkey.pem). Empty when the certificate file holds the key."}),
+    (NAMES_KEY, "More names for the certificate", "text", {
+        "help": "Host names and addresses people use for this server besides its own, for a certificate "
+                "signed here. Comma separated."}),
 )
 ## @brief "The home network" for the private policy: RFC 1918, link-local and IPv6 unique-local.
 # Explicit, not ipaddress.is_private (which also counts documentation and reserved ranges).
@@ -338,6 +360,47 @@ class ProxyHeaders:
         return self.app(environ, start_response)
 
 
+# -- the HTTPS port's settings -----------------------------------------------------
+def _port(v):
+    """! @brief Settings validator: a port number, 0 for off."""
+    try:
+        n = int(float(v or 0))
+    except (TypeError, ValueError):
+        n = -1
+    if not 0 <= n <= 65535:
+        raise ValueError("must be a port number, or 0 for off")
+    return n
+
+
+def _pem_file(v):
+    """! @brief Settings validator: the path of a file the server can read, or ""."""
+    v = str(v or "").strip()
+    if v:
+        try:
+            with open(v, "rb") as f:
+                if b"-----BEGIN " not in f.read(1 << 20):
+                    raise ValueError("not a PEM file: %s" % v)
+        except OSError as e:
+            raise ValueError("can't read %s: %s" % (v, e.strerror or e))
+    return v
+
+
+def clean_names(text):
+    """! @brief Settings validator: host names and addresses (or the URLs they were copied
+    from) as a comma separated list. @throws ValueError for anything else."""
+    out = []
+    for part in str(text or "").replace(",", " ").split():
+        name = _entry_host(part).lower().rstrip(".")
+        ip = parse_ip(name)
+        # a wildcard is fine as the first label
+        if ip is None and ("_" in name or not _HOSTNAME.match(name[2:] if name.startswith("*.") else name)):
+            raise ValueError("not a host name or address: %r" % part)
+        name = str(ip) if ip is not None else name
+        if name not in out:
+            out.append(name)
+    return ", ".join(out)
+
+
 # -- the refusal ----------------------------------------------------------------
 _PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
@@ -359,10 +422,23 @@ def register(host):
         NETS_KEY: clean_networks,
         PROXIES_KEY: clean_networks,
         HSTS_KEY: lambda v: v in (True, 1, "1", "true", "on", "yes"),
+        PORT_KEY: _port, CERT_KEY: _pem_file, CERTKEY_KEY: _pem_file, NAMES_KEY: clean_names,
     }
+    pending = {"timer": None}
+
+    def https_changed(_new, _old):
+        """! @brief A saved HTTPS setting: restart the port once the whole save has landed."""
+        if pending["timer"] is not None:
+            pending["timer"].cancel()
+        pending["timer"] = threading.Timer(0.5, https_apply)
+        pending["timer"].daemon = True
+        pending["timer"].start()
+
     host.add_settings_tab(TAB, "Connection security", admin_only=True, group="admin")
     for key, dflt in DEFAULTS.items():
         host.add_config_key(key, default=dflt, validate=validators[key])
+    for key, dflt in HTTPS_DEFAULTS.items():
+        host.add_config_key(key, default=dflt, validate=validators[key], on_change=https_changed)
     for key, label, kind, extra in FIELDS:
         host.add_settings_field(key=key, label=label, kind=kind, pane=TAB, **extra)
     exempt = list(EXEMPT)
@@ -452,7 +528,7 @@ def register(host):
 
     @host.app.after_request
     def _hsts(resp):
-        if request.is_secure and host.config.get(HSTS_KEY, True):
+        if request.is_secure and not request.environ.get("cim.own_https") and host.config.get(HSTS_KEY, True):
             resp.headers.setdefault("Strict-Transport-Security", HSTS_VALUE)
         return resp
 
@@ -479,7 +555,63 @@ def register(host):
         return jsonify({"ok": True, "proxy": proxy, "trusted_proxies": new})
     host.add_route("/api/transport/trust_proxy", api_trust_proxy, methods=["POST"], admin=True)
 
+    # -- the app's own HTTPS port (https.py) ----------------------------------------
+    # host.app is called per request, so whatever wraps wsgi_app later (remote_access) is in
+    runner = https.Runner(host.app, log)
+    tls_dir = os.path.join(os.path.abspath(host.media_dir), ".cim", "tls")
+
+    def https_apply():
+        """! @brief Start, restart or stop the HTTPS port to match the settings."""
+        runner.stop()
+        runner.error = ""
+        cfg = {k: host.config.get(k) or d for k, d in HTTPS_DEFAULTS.items()}
+        if not cfg[PORT_KEY]:
+            return
+        try:
+            if not cfg[CERT_KEY] and not https.HAVE_CRYPTO:
+                raise RuntimeError("signing a certificate needs the cryptography package")
+            files = (cfg[CERT_KEY], cfg[CERTKEY_KEY]) if cfg[CERT_KEY] else None
+            extra = [n for n in cfg[NAMES_KEY].replace(",", " ").split()]
+            runner.start(cfg[PORT_KEY], https.Certificate(
+                files, lambda: https.Authority(tls_dir, host.core.seal, host.core.unseal),
+                lambda: https.machine_names(extra, own_addresses()), log))
+            log.info("https: serving on port %d (%s)" % (cfg[PORT_KEY], runner.certificate.issuer))
+        except Exception as e:              # a taken port, a key that isn't the certificate's
+            runner.error = str(e)
+            log.error("https: not started: %s" % e)
+    host.on_startup(https_apply)
+
+    def https_view():
+        """! @brief The HTTPS status in the settings tab."""
+        cert = runner.certificate
+        if cert is None:
+            state = {"value": tr("https.failed", error=runner.error), "tone": "danger"} if runner.error \
+                else {"value": tr("https.off"), "tone": "muted"}
+            return {"rows": [{"label": tr("https.port"), **state}]}
+        view = {"rows": [{"label": tr("https.port"), "value": tr("https.on", port=runner.server.port), "tone": "ok"}]}
+        if cert.until is not None:
+            soon = cert.until < https._now() + 14 * https.DAY
+            view["rows"] += [{"label": tr("https.signed_by"), "value": cert.issuer},
+                             {"label": tr("https.until"), "value": cert.until.strftime("%Y-%m-%d"),
+                              "tone": "danger" if soon else None}]
+        if not cert.files:
+            view["lines"] = [tr("https.install_ca")]
+            view["link"] = {"url": PUB_PREFIX + "ca.crt", "label": tr("https.ca_link")}
+        return view
+
+    host.add_settings_section(TAB, "https", title="HTTPS", status=https_view)
+
+    def api_ca():
+        """! @brief Public: the certificate of this install's own authority, to install on a
+        device. It holds no secret; 404 before one was made."""
+        path = os.path.join(tls_dir, "ca.pem")
+        if not os.path.exists(path):
+            return jsonify({"success": False, "error": tr("https.no_ca")}), 404
+        return send_file(path, mimetype="application/x-x509-ca-cert", as_attachment=True,
+                         download_name="media-library-ca.crt")
+
     host.add_public_prefix(PUB_PREFIX)
+    host.add_route(PUB_PREFIX + "ca.crt", api_ca, methods=["GET"])
     host.add_route(PUB_PREFIX + "policy", api_policy, methods=["GET"])
     host.provide_service("transport", {"policy": policy, "verdict": verdict, "exempt": add_exempt,
                                        "protected": protected, "untrusted_proxy": untrusted_proxy,

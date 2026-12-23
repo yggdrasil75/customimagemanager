@@ -1,7 +1,7 @@
 {
   "module": {
     "name": "Connection security",
-    "description": "Refuse plain HTTP from other machines, trust only listed proxies, HSTS."
+    "description": "An HTTPS port with its certificates, refuse plain HTTP from other machines, trust only listed proxies, HSTS."
   },
   "fields": {
     "http_from_others": {
@@ -24,12 +24,28 @@
     "hsts": {
       "label": "HSTS on HTTPS",
       "help": "Browsers that saw the HTTPS address keep using HTTPS for it."
+    },
+    "https_port": {
+      "label": "HTTPS port",
+      "help": "The app answers HTTPS here by itself, e.g. 8443 (docker: publish the port too). 0: off."
+    },
+    "https_cert": {
+      "label": "Certificate file",
+      "help": "PEM with the full chain (certbot: fullchain.pem); a renewed file is picked up. Empty: signed by this server's own authority, which each device installs once."
+    },
+    "https_key": {
+      "label": "Key file",
+      "help": "PEM (certbot: privkey.pem). Empty when the certificate file holds the key."
+    },
+    "https_names": {
+      "label": "More names for the certificate",
+      "help": "Host names and addresses people use for this server besides its own, for a certificate signed here. Comma separated."
     }
   },
   "refused": {
     "title": "This server needs a secure connection",
     "why": "You reached it over plain HTTP from another machine, which this server doesn't accept: your password and photos would cross the network unencrypted.",
-    "way_https": "Use its HTTPS address (the one your administrator set up behind a reverse proxy).",
+    "way_https": "Use its HTTPS address (this server's own HTTPS port, or the one your administrator set up behind a reverse proxy).",
     "way_link": "On a phone or the desktop app: pair it (My devices); it then connects over the end-to-end encrypted link.",
     "way_vpn": "Or connect through your VPN, if your administrator added it as a local network.",
     "admin": "Administrator: Settings → Connection security, from this machine or over HTTPS.",
@@ -41,5 +57,16 @@
   },
   "tabs": {
     "transport": "Connection security"
+  },
+  "https": {
+    "port": "HTTPS port",
+    "off": "off",
+    "on": "answering on port {port}",
+    "failed": "not started: {error}",
+    "signed_by": "Signed by",
+    "until": "Valid until",
+    "install_ca": "This server signs its own certificate. Install the authority's certificate on each device once and its browser stops warning.",
+    "ca_link": "Download the authority's certificate",
+    "no_ca": "No certificate authority yet: turn on the HTTPS port without a certificate file."
   }
 }

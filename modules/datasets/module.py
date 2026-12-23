@@ -16,6 +16,7 @@ pretrainers pick it up on their next build.
 """
 import os
 
+from common import clean_api_key
 from flask import jsonify, request
 from modules import ui_kit as ui
 from werkzeug.utils import secure_filename
@@ -25,13 +26,13 @@ from . import ds
 MANIFEST = {
     "id":          "datasets",
     "name":        "Datasets fetcher",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Download training datasets (pyiqa, ultralytics, Hugging Face, Kaggle, Zenodo, "
                    "URLs) for the dedup and IQA trainers.",
     "core":        False,
     "requires":    ["fetch"],
     "pip":         [],
-    "pip_optional": ["pyarrow"],
+    "pip_optional": ["pyarrow", "cryptography"],
     "assets":      [],
     "default_enabled": False,
 }
@@ -61,7 +62,9 @@ def register(host):
             ("datasets_kaggle_user", "Kaggle username", "Kaggle downloads need your username + API key "
                                                         "(kaggle.com > Settings > API)."),
             ("datasets_kaggle_key", "Kaggle API key", None)):
-        host.add_config_key(key, default="", validate=lambda v: str(v or "").strip())
+        secret = key != "datasets_kaggle_user"
+        host.add_config_key(key, default="", secret=secret,
+                            validate=clean_api_key if secret else lambda v: str(v or "").strip())
         host.add_settings_field(key=key, label=label, kind="text", pane="datasets", help=help_)
 
     def _creds():

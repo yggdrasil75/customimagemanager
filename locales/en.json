@@ -25,6 +25,8 @@
   },
   "settings": {
     "saved": "Settings saved.",
+    "secret_saved": "saved - type to replace it",
+    "secret_removed": "removed when you save",
     "save_failed_status": "Save failed ({status}).",
     "groups": {
       "you": "You",

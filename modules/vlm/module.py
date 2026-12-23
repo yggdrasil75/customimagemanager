@@ -26,18 +26,21 @@ module's registerBookTool hook when it is there, reading the book through the
 """
 import time
 
+from common import clean_api_key
+
 from . import client, actions, book_tools, keywords
 
 MANIFEST = {
     "id":          "vlm",
     "name":        "Vision LLM (OpenAI-compatible)",
-    "version":     "1.4.0",
+    "version":     "1.4.1",
     "description": "Uses the configured vision-capable chat model for detection, "
                    "classification, tagging, description and quality judgement.",
     "core":        False,
     "requires":    [],
     "after":       ["boxes", "books", "tagging"],
     "pip":         [],
+    "pip_optional": ["cryptography"],
     "assets":      ["book_tools.js"],
 }
 
@@ -66,7 +69,7 @@ def register(host):
     # model and the system prompt (the embedding module shares endpoint/key).
     host.add_config_key("oai_endpoint", default="http://localhost:5001/v1/chat/completions",
                         validate=lambda v: str(v or ""))
-    host.add_config_key("oai_key", default="", validate=lambda v: str(v or ""))
+    host.add_config_key("oai_key", default="", validate=clean_api_key, secret=True)
     host.add_config_key("oai_model", default="gpt-4o-mini", validate=lambda v: str(v or ""))
     host.add_config_key("oai_system_prompt", default="You are an AI model responsible for assisting "
                         "blind adults. It is important to be accurate and thorough in your descriptions."
@@ -111,7 +114,7 @@ def register(host):
     host.add_config_key("oai_verify_mode", default="off",
                         validate=lambda v: v if v in client.VERIFY_MODES else "off")
     host.add_config_key("oai_verify_endpoint", default="", validate=lambda v: str(v or ""))
-    host.add_config_key("oai_verify_key", default="", validate=lambda v: str(v or ""))
+    host.add_config_key("oai_verify_key", default="", validate=clean_api_key, secret=True)
     host.add_config_key("oai_verify_model", default="", validate=lambda v: str(v or ""))
     host.add_config_key("oai_verify_concurrency", default=1,
                         validate=lambda v: max(1, min(32, int(v or 1))))

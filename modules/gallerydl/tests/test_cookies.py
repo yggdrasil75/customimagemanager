@@ -1,5 +1,7 @@
 """Pasted gallery-dl cookies: repaired when a cookies.txt lost its tabs, refused when
 gallery-dl would read none, kept through the Fetch sites panel's save / load / save."""
+import os
+
 import pytest
 
 from modules.gallerydl import gdl
@@ -51,3 +53,28 @@ def test_site_panel_keeps_cookies_and_refuses_broken_ones(client):
                                        "cookies_text": "garbage without tabs"}).get_json()
     assert d.get("success") is False and "Cookies not saved" in d["error"]
     assert auth()["has_cookies"], "the cookies on file stay"
+
+
+def test_cookies_reach_gallery_dl_in_a_file_that_goes_with_the_job(client, host, monkeypatch, tmp_path):
+    """! @brief The job's folder holds the cookies.txt while gallery-dl runs; nothing else on disk does."""
+    fetch = host.get_service("fetch")
+    if fetch is None or fetch.get("gallerydl") is None:
+        pytest.skip("gallerydl module off")
+    client.post("/api/gdl/config", json={"site": "danbooru", "auth": {"method": "cookies_text", "cookies_text": TXT}})
+    seen = {}
+
+    def look(url, opts=None, **_kw):
+        path = next(v for _p, k, v in gdl._opts_to_kvlist(opts) if k == "cookies")
+        with open(path) as f:
+            seen.update(path=path, text=f.read())
+        return {"site": "danbooru", "fields": ["tags"]}
+    monkeypatch.setattr(gdl, "discover_fields", look)
+    url = "https://danbooru.donmai.us/posts/1"
+    assert client.post("/api/gdl/fields", json={"url": url}).get_json()["success"]
+    assert seen["text"] == TXT and not os.path.exists(seen["path"])
+    monkeypatch.setattr(gdl, "download", lambda url, dest, opts=None, on_file=None: look(url, opts))
+    fetch.get("gallerydl")["fetch"](url, str(tmp_path))
+    assert os.path.dirname(seen["path"]) == str(tmp_path) and seen["text"] == TXT
+    with open("app_config.json") as f:
+        assert "abc 123" not in f.read()
+    client.post("/api/gdl/config", json={"site": "danbooru", "forget": True})

@@ -1,17 +1,20 @@
 """! @file
 @brief Discogs - music metadata source (personal access token required)."""
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_discogs", "name": "Discogs (music)", "version": "1.0.0",
+    "id": "metasrc_discogs", "name": "Discogs (music)", "version": "1.0.1",
     "description": "Release metadata from discogs.com: album, artist, year, genre, label. "
                    "Needs a Discogs personal access token.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 
 
 def register(host):
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_discogs_token", default="")
+    host.add_config_key("metasrc_discogs_token", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_discogs_token", label="Discogs personal access token",
                             kind="text", pane="module")
 

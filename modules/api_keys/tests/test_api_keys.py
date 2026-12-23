@@ -107,3 +107,24 @@ def test_api_keys(app, client, auth_on):
     assert client.get(f"/api/auth/keys?user_id={uid}", headers=acsrf).get_json()["keys"] == []
     for f in (fn, pub, forced):
         client.post("/api/delete", headers=acsrf, json={"filename": f})
+
+
+@pytest.mark.parametrize("bad", [
+    {"expires_days": "soon"}, {"expires_days": -1}, {"expires_days": "nan"}, {"expires_days": 1e9},
+    {"expires_days": [1]}, {"scope": "everything"}, {"scope": ["all"]}, {"perms": {}}, {"perms": None},
+    {"perms": {"data.upload": []}}, {"perms": {"data.upload": "block"}}, {"perms": {"nope": "read"}}, {"name": " "}])
+def test_bad_input_is_refused(client, auth_on, bad):
+    h = _login(client, "k_user")
+    d = {"name": "x", "perms": {"data.upload": "read"}, **bad}
+    r = client.post("/api/auth/keys/create", headers=h, json=d)
+    assert r.status_code == 400 and r.get_json()["error"], r.get_data(as_text=True)
+
+
+def test_empty_fields_take_their_default(client, auth_on):
+    h = _login(client, "k_user")
+    for empty in ("", None, 0):
+        r = client.post("/api/auth/keys/create", headers=h, json={
+            "name": "x", "scope": "" if empty == "" else None, "expires_days": empty, "perms": {"data.upload": "read"}})
+        j = r.get_json()
+        assert r.status_code == 200 and j["scope"] == "all" and j["expires_at"] is None
+    assert client.post("/api/auth/keys/delete", headers=h, json={"id": {"a": 1}}).status_code == 404

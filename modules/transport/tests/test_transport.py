@@ -4,10 +4,16 @@ the exempt sealed paths), trusted proxies (believed from them, stripped from any
 else), HSTS, the public policy route and the admin lock-out guard.
 """
 
+import http.client
 import ipaddress
+import os
+import socket
+import ssl
+import time
 
 import pytest
 
+from modules.transport import https
 from modules.transport import module as tm
 
 LAN, NET, TAILNET, LOOP = "192.168.1.5", "203.0.113.5", "100.100.1.1", "127.0.0.1"
@@ -38,7 +44,8 @@ def refused(r):
 
 def test_settings_live_in_their_own_admin_tab_and_the_module_can_be_switched_off(app, host):
     fields = [f for f in host.settings_fields if f["module_id"] == "transport"]
-    assert {f["key"] for f in fields} == {tm.POLICY_KEY, tm.NETS_KEY, tm.PROXIES_KEY, tm.HSTS_KEY}
+    assert {f["key"] for f in fields} == {tm.POLICY_KEY, tm.NETS_KEY, tm.PROXIES_KEY, tm.HSTS_KEY,
+                                           *tm.HTTPS_DEFAULTS}
     assert {f["pane"] for f in fields} == {tm.TAB}
     tab = [t for t in host.settings_tabs if t["id"] == tm.TAB][0]
     assert tab["admin_only"] and tab["group"] == "admin"
@@ -206,3 +213,159 @@ def test_protected_is_https_this_machine_or_a_local_network(app, host, policy):
     for addr, scheme, want in cases:
         with app.app.test_request_context("/", base_url=scheme + "://cim.test", environ_base={"REMOTE_ADDR": addr}):
             assert svc["protected"]() is want, (addr, scheme)
+
+
+# -- the app's own HTTPS port -----------------------------------------------------
+class _Log:
+    """! @brief A logger that keeps what it was told."""
+
+    def __init__(self):
+        self.lines = []
+    info = error = lambda self, m: self.lines.append(m)
+
+
+def _authority(folder):
+    return https.Authority(str(folder), lambda s: "sealed:" + s, lambda s: s[len("sealed:"):])
+
+
+@pytest.fixture
+def serve(app):
+    """! @brief serve(certificate) -> port of an HTTPS server over the test app, stopped after."""
+    pytest.importorskip("cryptography")
+    runner = https.Runner(app.app, _Log())
+
+    def start(certificate):
+        runner.start(0, certificate, host="127.0.0.1")
+        return runner.server.port
+    yield start
+    runner.stop()
+
+
+def _get(port, path, cafile, headers=None, body=None):
+    """! @brief A verified HTTPS request to localhost: (status, headers, body)."""
+    c = http.client.HTTPSConnection("localhost", port, timeout=10, context=ssl.create_default_context(cafile=cafile))
+    try:
+        c.request("POST" if body is not None else "GET", path, body=body, headers=headers or {})
+        r = c.getresponse()
+        return r.status, r.headers, r.read()
+    finally:
+        c.close()
+
+
+def test_https_with_a_certificate_signed_here(serve, policy, tmp_path):
+    """! @brief A client that installed the authority verifies the server; the request is a secure
+    one whatever the policy, a forged header changes nothing, and HSTS is not sent."""
+    policy(policy="local")
+    ca = _authority(tmp_path)
+    port = serve(https.Certificate(None, lambda: ca, lambda: https.machine_names(["photos.example.com"]), _Log()))
+    status, headers, body = _get(port, "/api/transport/pub/policy", ca.cert_path, {"X-Forwarded-Proto": "http"})
+    assert status == 200 and b'"accepted":true' in body.replace(b" ", b"")
+    assert "Strict-Transport-Security" not in headers
+    big = b"x" * (3 << 20)
+    assert _get(port, "/api/auth/login", ca.cert_path, {"Content-Type": "application/json"}, big)[0] in (200, 400, 401)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        _get(port, "/login", None)
+
+
+def test_the_authority_is_kept_and_its_key_is_sealed(tmp_path):
+    pytest.importorskip("cryptography")
+    a, b = _authority(tmp_path), _authority(tmp_path)
+    assert a.cert == b.cert, "devices trust it once: it is not made again"
+    assert (tmp_path / "ca.key").read_text().startswith("sealed:")
+    if os.name == "posix":
+        assert (tmp_path / "ca.key").stat().st_mode & 0o077 == 0
+    pem, _key = a.sign(["host.lan", "192.168.1.5"])
+    san = https.x509.load_pem_x509_certificate(pem).extensions.get_extension_for_class(
+        https.x509.SubjectAlternativeName).value
+    assert san.get_values_for_type(https.x509.DNSName) == ["host.lan"]
+    assert [str(i) for i in san.get_values_for_type(https.x509.IPAddress)] == ["192.168.1.5"]
+
+
+def test_a_stalled_client_holds_up_nobody(serve, tmp_path):
+    ca = _authority(tmp_path)
+    port = serve(https.Certificate(None, lambda: ca, https.machine_names, _Log()))
+    with socket.create_connection(("127.0.0.1", port)), socket.create_connection(("127.0.0.1", port)) as plain:
+        plain.sendall(b"GET / HTTP/1.0\r\n\r\n")          # no TLS at all
+        t = time.time()
+        assert _get(port, "/login", ca.cert_path)[0] == 200 and time.time() - t < 5
+
+
+def test_your_own_certificate_is_reloaded_when_it_is_renewed(tmp_path):
+    pytest.importorskip("cryptography")
+    ca, log = _authority(tmp_path), _Log()
+    cert, key = tmp_path / "full.pem", tmp_path / "priv.pem"
+
+    def put(name, at):
+        pem, k = ca.sign([name])
+        cert.write_bytes(pem)
+        key.write_bytes(k)
+        os.utime(cert, (at, at))
+    put("one.lan", 1000)
+    c = https.Certificate((str(cert), str(key)), None, None, log)
+    first = c.context()
+    assert c.context() is first
+    put("two.lan", 2000)
+    second = c.context()
+    assert second is not first
+    key.write_bytes(ca.sign(["other.lan"])[1])              # not this certificate's key
+    os.utime(key, (3000, 3000))
+    assert c.context() is second and "could not be renewed" in log.lines[-1]
+    said = len(log.lines)
+    assert c.context() is second and len(log.lines) == said, "said once per change"
+    with pytest.raises(ssl.SSLError):
+        https.Certificate((str(cert), str(key)), None, None, log)
+
+
+def test_a_signed_certificate_is_renewed_before_it_ends(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    ca = _authority(tmp_path)
+    c = https.Certificate(None, lambda: ca, https.machine_names, _Log())
+    first = c.context()
+    real = https._now()
+    monkeypatch.setattr(https, "_now", lambda: real + (https.LEAF_DAYS - 10) * https.DAY)
+    assert c.context() is not first and c.until > real + https.LEAF_DAYS * https.DAY
+
+
+def test_https_settings(host, client, tmp_path):
+    for key, bad in ((tm.PORT_KEY, "x"), (tm.PORT_KEY, 70000), (tm.CERT_KEY, str(tmp_path / "none.pem")),
+                     (tm.NAMES_KEY, "a b!")):
+        with pytest.raises(ValueError):
+            tm_validate(host, key, bad)
+    assert tm.clean_names("https://Photos.example.com:8443/x, *.lan 10.0.0.9") == "photos.example.com, *.lan, 10.0.0.9"
+    r = client.get(tm.PUB_PREFIX + "ca.crt")
+    assert r.status_code in (200, 404)
+    view = client.get(next(s["status_url"] for s in host.ui["sections"] if s["pane"] == tm.TAB)).get_json()
+    assert "HTTPS port" in str(view)
+
+
+def tm_validate(host, key, value):
+    """! @brief Run one key's validator without storing the value."""
+    return host.config_registry._settings[key]["validate"](value)
+
+
+def test_the_port_starts_and_stops_with_its_setting(host, client):
+    """! @brief Through the settings: on, verified with the downloaded authority, off again."""
+    pytest.importorskip("cryptography")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    host.set_config(tm.PORT_KEY, port, save=False)
+    try:
+        end = time.time() + 15
+        while time.time() < end:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.2)
+        r = client.get(tm.PUB_PREFIX + "ca.crt")
+        assert r.status_code == 200 and b"PRIVATE" not in r.data
+        pem = os.path.join(host.media_dir, ".cim", "tls", "ca.pem")
+        assert _get(port, "/login", pem)[0] == 200
+        with open(os.path.join(os.path.dirname(pem), "ca.key")) as f:
+            assert "PRIVATE" not in f.read()
+    finally:
+        host.set_config(tm.PORT_KEY, 0, save=False)
+    time.sleep(1)
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", port), timeout=1)

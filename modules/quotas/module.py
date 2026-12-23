@@ -8,7 +8,13 @@ never limited. A user's usage is the total size on disk of the `files` rows
 under their personal tree, users/<username>/ (the layout the ownership
 module defines); an upload that would push the owner of the target folder
 past their limit is refused before anything is written (the core's
-`upload.check` event, HTTP 413, error_code "refused").
+`upload.check` event, HTTP 413, error_code "refused"; an FTP transfer is cut
+off at the limit). Uploads still waiting in the queue count too.
+
+A picture or video copied straight into users/<username>/ can't be stopped, so a
+scan that finds one past the limit leaves it out of the library (the core's
+`index.check` event): the file stays on disk untouched, the owner gets one
+notification, and the next scan takes it in once there is room.
 
 Usage is a cache in two module tables: `quota_usage` (one row per user:
 bytes, files) and `quota_files` (one row per counted file with its size and
@@ -39,9 +45,9 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "quotas",
     "name":        "Storage quotas",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Per-user storage limits (per account, per group or a global default); "
-                   "uploads past the limit are refused.",
+                   "uploads past the limit are refused, files copied in are left out of the library.",
     "core":        False,
     "requires":    ["auth"],
     "pip":         [],
@@ -174,13 +180,27 @@ def register(host):
         r = db().execute("SELECT bytes, files FROM quota_usage WHERE username=?", (username,)).fetchone()
         return {"bytes": int(r["bytes"]) if r else 0, "files": int(r["files"]) if r else 0}
 
+    def queued(username):
+        """! @brief Bytes of the account's uploads still waiting to be stored (not counted yet)."""
+        # ponytail: a stat per waiting file at every check; a size column in upload_queue
+        # if accounts with a limit ever queue tens of thousands
+        n = 0
+        for r in db().execute("SELECT spool_path, folder, orig_name FROM upload_queue "
+                              "WHERE status IN ('pending', 'processing') AND folder LIKE 'users/%'").fetchall():
+            if _ownership() is not None and _owner_of(r["folder"] + "/" + r["orig_name"]) == username:
+                try:
+                    n += os.path.getsize(r["spool_path"])
+                except OSError:
+                    pass
+        return n
+
     def check(username, size):
         """! @brief A reason string when `size` more bytes would push the account past its
         quota, else None (unknown size, unlimited account)."""
         limit = limit_bytes(username)
         if limit is None or not size or size <= 0:
             return None
-        used = usage(username)["bytes"]
+        used = usage(username)["bytes"] + queued(username)
         if used + int(size) > limit:
             return tr("msg.exceeded", user=username, used=fmt_bytes(used), limit=fmt_bytes(limit),
                       size=fmt_bytes(size))
@@ -273,6 +293,37 @@ def register(host):
 
     host.on_startup(lambda: threading.Thread(target=_rescan_quiet, name="quotas-rescan", daemon=True).start())
     host.on("library.reconcile", _rescan_quiet)
+
+    # -- files copied straight into a user's folder ----------------------------------
+    left_out = {}          # username -> {rel_path} refused by the scan that is running
+    told = {}              # username -> how many the last notification said
+
+    def _on_index_check(rel_path, size):
+        """! @brief index.check: refuse a file the scan found in a tree whose owner is at their
+        limit; an accepted one counts at once, so the next file of the scan sees it."""
+        owner = _owner_of(rel_path) if _ownership() is not None else None
+        if not owner or _row(rel_path) is not None:
+            return None
+        reason = check(owner, size)
+        if reason:
+            left_out.setdefault(owner, set()).add(rel_path)
+        elif limit_bytes(owner) is not None:
+            _count(rel_path, owner, size)
+        return reason
+
+    def _tell_owners():
+        """! @brief After a scan: one notification per account whose number of left out files changed."""
+        now = {u: len(rels) for u, rels in left_out.items()}
+        left_out.clear()
+        for user, n in now.items():
+            if told.get(user) != n:
+                host.emit("notify", username=user, kind="quota", level="warn", title=tr("msg.left_out_title"),
+                          body=tr("msg.left_out", n=n))
+        told.clear()
+        told.update(now)
+
+    host.on("index.check", _on_index_check)
+    host.on("library.reconcile", _tell_owners)
 
     # -- events ------------------------------------------------------------------------
     def _on_check(folder, filename, size):

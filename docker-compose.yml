@@ -22,6 +22,7 @@ x-common: &common
     CIM_ADMIN_PASSWORD: ${CIM_ADMIN_PASSWORD:-}
   ports:
     - "8000:8000"
+    # - "8443:8443"
     # remote access: the link to paired phones (Settings -> Remote access -> UDP port).
     # network_mode: host instead gives the link the host's IPv6 and a better NAT path.
     - "47100:47100/udp"

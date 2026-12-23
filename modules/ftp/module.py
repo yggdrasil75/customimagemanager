@@ -33,7 +33,7 @@ from . import ftp_server
 MANIFEST = {
     "id":          "ftp",
     "name":        "FTP server",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Browse, download and upload the library over FTP / FTPS with the app's "
                    "accounts.",
     "core":        False,

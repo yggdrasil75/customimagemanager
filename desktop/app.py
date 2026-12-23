@@ -2073,6 +2073,20 @@ class Desktop:
                 if kind == "text":
                     dpg.add_input_text(default_value=schema.display_value(value), width=480, enabled=enabled,
                                        callback=changed)
+                elif kind == "password":        # a saved secret never comes back: only what is typed is sent
+                    with dpg.group(horizontal=True):
+                        box = dpg.add_input_text(password=True, width=400, enabled=enabled,
+                                                 hint=schema.t("settings.secret_saved", "saved - type to replace it")
+                                                 if spec.get("is_set") else "",
+                                                 callback=lambda s, a: sink.__setitem__(key, a) if a
+                                                 else sink.pop(key, None))
+
+                        def clear():
+                            """! @brief Remove the saved secret with the next Save."""
+                            dpg.set_value(box, "")
+                            sink[key] = ""
+                        if spec.get("is_set"):
+                            dpg.add_button(label=schema.t("common.remove", "Remove"), enabled=enabled, callback=clear)
                 elif kind == "textarea":
                     dpg.add_input_text(default_value=schema.display_value(value), width=-20, height=110,
                                        multiline=True, enabled=enabled, callback=changed, tab_input=True)

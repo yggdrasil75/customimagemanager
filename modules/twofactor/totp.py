@@ -62,8 +62,9 @@ def counter_at(at=None, step=STEP):
 
 
 def normalize_code(code):
-    """! @brief Strip spaces and dashes from a code the user typed."""
-    return "".join(ch for ch in str(code or "") if ch not in " -\t")
+    """! @brief A code the user typed without spaces, dashes and anything that is not ASCII
+    (no code has any, and hashing or comparing it would raise)."""
+    return "".join(ch for ch in str(code or "") if ch.isascii() and ch not in " -\t")
 
 
 def verify(secret, code, last_counter=None, at=None, window=WINDOW):
@@ -73,6 +74,8 @@ def verify(secret, code, last_counter=None, at=None, window=WINDOW):
     @return the counter the code matched, or None when it does not verify.
     """
     code = normalize_code(code)
+    if not secret:               # none on file, or it can't be unsealed: no code is right
+        return None
     if len(code) != DIGITS or not code.isdigit():
         return None
     now = counter_at(at)

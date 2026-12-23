@@ -253,3 +253,30 @@ def test_ftps_required_with_self_signed_cert(host, client, server):
     f.prot_p()
     assert isinstance(f.nlst(), list)
     f.quit()
+
+
+def test_an_upload_past_a_limit_is_cut_off(host, client, server):
+    """! @brief upload.check hears the size as it arrives (FTP announces none): a file within the
+    limit is queued, one past it ends with a 4xx reply, queues nothing and leaves no spool file."""
+    limit = 3 << 20
+    refuse = lambda folder, filename, size: "over the limit" if size > limit else None
+    host.on("upload.check", refuse)
+    queued = lambda: [r[0] for r in host.db().execute("SELECT orig_name FROM upload_queue WHERE orig_name LIKE 'lim_%'")]
+    spools = lambda: [f for f in os.listdir(host.core.upload_spool_dir) if "-lim_" in f]
+    try:
+        f = _connect(server)
+        f.storbinary("STOR lim_ok.png", io.BytesIO(b"x" * limit))
+        with pytest.raises((ftplib.error_temp, OSError)):
+            f.storbinary("STOR lim_big.png", io.BytesIO(b"x" * (limit + 1)))
+        end = time.time() + 10
+        while (queued() != ["lim_ok.png"] or len(spools()) != 1) and time.time() < end:
+            time.sleep(0.1)
+        assert queued() == ["lim_ok.png"] and len(spools()) == 1
+        events = client.get("/api/ftp/status").get_json()["events"]
+        assert any(e["kind"] == "refused" and "over the limit" in e["detail"] for e in events)
+    finally:
+        host.event_hooks["upload.check"].remove(refuse)
+        for r in host.db().execute("SELECT id, spool_path FROM upload_queue WHERE orig_name LIKE 'lim_%'").fetchall():
+            os.remove(r["spool_path"])
+            host.db().execute("DELETE FROM upload_queue WHERE id=?", (r["id"],))
+        host.db().commit()

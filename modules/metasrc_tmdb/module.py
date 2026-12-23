@@ -7,12 +7,15 @@ title and year (/search/movie, then without the year when nothing matched). Deta
 tagline, studios, countries, directors, writers, the cast with roles and photos, the US
 certification, the IMDb / Wikidata ids, poster and fanart URLs. Kind "movie" only (TV
 shows are the tv module's sources)."""
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_tmdb", "name": "TMDb (movies)", "version": "1.0.0",
+    "id": "metasrc_tmdb", "name": "TMDb (movies)", "version": "1.0.1",
     "description": "Movie metadata from themoviedb.org: title, year, plot, cast and crew, genres, "
                    "rating, runtime, studios, ids, poster and fanart. Needs a TMDb API key or read "
                    "access token.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 _API = "https://api.themoviedb.org/3"
@@ -86,8 +89,8 @@ def details(m):
 def register(host):
     """! @brief The TMDb key / token settings and the movie lookup source."""
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_tmdb_key", default="")
-    host.add_config_key("metasrc_tmdb_token", default="")
+    host.add_config_key("metasrc_tmdb_key", default="", validate=clean_api_key, secret=True)
+    host.add_config_key("metasrc_tmdb_token", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_tmdb_key", label="TMDb API key (v3)", kind="text", pane="module")
     host.add_settings_field(key="metasrc_tmdb_token", label="TMDb read access token (v4)", kind="text",
                             pane="module")

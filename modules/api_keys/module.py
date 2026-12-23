@@ -30,7 +30,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "api_keys",
     "name":        "API keys",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Bearer keys for other apps, each carrying at most its owner's permissions.",
     "core":        False,
     "requires":    ["auth"],
@@ -45,6 +45,8 @@ audit = None
 
 PREFIX = "cim"
 SCOPES = ("all", "personal")
+## @brief The longest expiry a key takes, in days.
+MAX_DAYS = 36500
 ## @brief The permission managing one's own keys needs (read lists them, write creates / revokes).
 FEATURE = "api_keys"
 
@@ -142,7 +144,7 @@ def register(host):
         name = str(d.get("name", "")).strip()[:80]
         if not name:
             return jsonify({"success": False, "error": host.core.t("api_keys.ui.name_required", None)}), 400
-        scope = d.get("scope", "all")
+        scope = d.get("scope") or "all"
         if scope not in SCOPES:
             return jsonify({"success": False, "error": f"scope must be one of {SCOPES}"}), 400
         wanted = d.get("perms")
@@ -152,13 +154,20 @@ def register(host):
             wanted = {k: v for k, v in g.user["features"].items() if k in features.ALL_KEYS}
         if not isinstance(wanted, dict):
             return jsonify({"success": False, "error": 'perms: {feature: level} or "all"'}), 400
-        if any(k not in features.ALL_KEYS or features.level_of(v, None) is None
+        if any(k not in features.ALL_KEYS or not isinstance(v, (str, int)) or features.level_of(v, None) is None
                for k, v in wanted.items()):
             return jsonify({"success": False, "error": "unknown feature or level in perms"}), 400
         perms = {k: features.LEVEL_NAMES[v] for k, v in
                  _clamp(wanted, g.user["features"]).items() if v > features.BLOCK}
-        days = d.get("expires_days")
-        expires = time.time() + 86400 * float(days) if days else None
+        if not perms:           # it could do nothing: left empty by mistake
+            return jsonify({"success": False, "error": host.core.t("api_keys.ui.perms_required", None)}), 400
+        try:
+            days = float(d.get("expires_days") or 0)       # empty or 0: never
+        except (TypeError, ValueError):
+            days = -1
+        if not 0 <= days <= MAX_DAYS:                      # also false for nan
+            return jsonify({"success": False, "error": host.core.t("api_keys.ui.bad_expiry", None, max=MAX_DAYS)}), 400
+        expires = time.time() + 86400 * days if days else None
         key = f"{PREFIX}_{secrets.token_hex(4)}_{secrets.token_urlsafe(32)}"
         cur = db().execute(
             "INSERT INTO auth_api_keys(user_id,name,prefix,key_hash,perms,scope,created_at,expires_at) "
@@ -174,7 +183,7 @@ def register(host):
     def _delete():
         if not _signed_in():
             return jsonify({"error": "authentication required"}), 401
-        kid = (request.get_json(silent=True) or {}).get("id")
+        kid = str((request.get_json(silent=True) or {}).get("id") or "")
         row = db().execute("SELECT * FROM auth_api_keys WHERE id=?", (kid,)).fetchone()
         if row is None:
             return jsonify({"success": False, "error": host.core.t("api_keys.ui.no_such_key", None)}), 404
@@ -242,9 +251,8 @@ def _declare_ui(host, signed_in, list_route, create_from):
     def create(body):
         """! @brief Create a key with the permissions ticked in the form."""
         perms = {k[5:]: v for k, v in body.items() if k.startswith("perm:") and v}
-        days = body.get("expires_days")
         r = create_from({"name": body.get("name"), "scope": body.get("scope") or "all", "perms": perms,
-                         "expires_days": float(days) if days not in (None, "", 0) else None})
+                         "expires_days": body.get("expires_days")})
         resp = r[0] if isinstance(r, tuple) else r
         d = resp.get_json() or {}
         if not d.get("success"):

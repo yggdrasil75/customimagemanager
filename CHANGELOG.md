@@ -144,6 +144,10 @@
 - export offers formats based on open file type, not just image.
 - Favorites works on every file.
 - Kept originals are able to be viewed.
+- fixed an issue with api key changes
+- fixed an issue with invalid api key options
+- FTP respects storage quota (this should be everything)
+
 
 ### UI Changes
 
@@ -224,6 +228,11 @@
 - Docker doesnt break app_config.json anymore.
 - install full installs calibre.
 
+### Security
+
+- All secrets should properly be encrypted in transit and at rest.
+- Support for CIM managing your SSL certificates
+
 ### For module authors
 
 - New button area `edit_tools` (the editor's Edit tab) for actions that change a file;
@@ -239,6 +248,9 @@
   another column of the row); rows can be `locked`. `add_settings_field(value=fn)` for a
   field put together from several settings. `register_action_kind(option_label=,
   value={"kind": "textarea"})`.
+- `host.add_config_key(..., secret=True)` for a password, key or token: encrypted on disk, never sent to a front end.
+  `host.core.seal` / `unseal` for a secret in a table of your own. `common.clean_api_key` validates a key.
+- New event `index.check` (`rel_path, size` -> a reason): keep a file a scan found out of the library.
 - The vision LLM's action routes moved to the actions module (old URLs still answer).
 - The revisions service's `new_version(rel, src, comment)`; metadata `copy_embedded(...,
   orientation=)`.

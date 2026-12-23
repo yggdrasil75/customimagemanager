@@ -2,6 +2,7 @@
 @brief Pure helpers shared by the core and the modules (boxes, dates,
 disk space, model downloads). Imports nothing from the app.
 """
+import json
 import logging
 import os
 import shutil
@@ -41,6 +42,14 @@ def norm_date_literal(s: str, end: bool = False) -> str | None:
     except Exception:
         return None
     return None
+
+def clean_api_key(v) -> str:
+    """! @brief Settings validator for an API key or token: trimmed, "" when empty.
+    @throws ValueError for one that can't be a key (it goes into a header or a URL)."""
+    s = str("" if v is None else v).strip()
+    if any(not "!" <= ch <= "~" for ch in s):
+        raise ValueError("an API key has no spaces, line breaks or special characters")
+    return s
 
 def clamp_box(b: dict) -> dict | None:
     """! @brief Clamp a normalised centre-form box to the image.
@@ -390,3 +399,76 @@ def crop_array(img, crop):
     y0, y1 = int(round(crop["top"] * h)), int(round(crop["bottom"] * h))
     x1, y1 = max(x1, x0 + 1), max(y1, y0 + 1)
     return np.ascontiguousarray(img[y0:y1, x0:x1])
+
+_fernet, HAVE_CRYPTO = optional_import("cryptography.fernet")
+SEAL_PREFIX = "cim-sealed:1:"
+_seal_lock = _threading.Lock()
+_seal_cache = {}                # key file path -> Fernet
+SECRET_KEY_FILE = None          # set by the core
+
+
+class SealError(RuntimeError):
+    """! @brief A value can't be sealed or read: no cryptography, no key, or another key."""
+
+
+def key_path():
+    """! @brief The key file. @throws SealError before the core set one."""
+    if not SECRET_KEY_FILE:
+        raise SealError("no secret key file set")
+    return SECRET_KEY_FILE
+
+
+def _seal_box(create):
+    """! @brief The Fernet of this install's key. @param create  make the key when there is none."""
+    if not HAVE_CRYPTO:
+        raise SealError("the cryptography package is not installed")
+    path = key_path()
+    with _seal_lock:
+        if path in _seal_cache:
+            return _seal_cache[path]
+        try:
+            if create and not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    pass                                    # another process made it just now
+                else:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(_fernet.Fernet.generate_key())
+            with open(path, "rb") as f:
+                box = _fernet.Fernet(f.read().strip())
+        except (OSError, ValueError) as e:      # a damaged key file is never written over
+            raise SealError(f"secret key {path}: {e}") from e
+        _seal_cache[path] = box
+        return box
+
+
+def is_sealed(value):
+    """! @brief Is this a value seal() made?"""
+    return isinstance(value, str) and value.startswith(SEAL_PREFIX)
+
+
+_said_plain = []
+
+
+def seal(value):
+    """! @brief A JSON value as sealed text; the value itself without `cryptography`.
+    @throws SealError when the key file can't be made or read."""
+    if not HAVE_CRYPTO:
+        if not _said_plain:
+            _said_plain.append(1)
+            logging.getLogger(__name__).warning("secrets are stored unencrypted: install cryptography")
+        return value
+    return SEAL_PREFIX + _seal_box(True).encrypt(json.dumps(value).encode("utf-8")).decode("ascii")
+
+
+def unseal(value):
+    """! @brief The value behind a sealed text; anything else comes back as it is.
+    @throws SealError when it was sealed with another key."""
+    if not is_sealed(value):
+        return value
+    try:
+        return json.loads(_seal_box(False).decrypt(value[len(SEAL_PREFIX):].encode("utf-8")))
+    except _fernet.InvalidToken if HAVE_CRYPTO else () as e:
+        raise SealError(f"sealed with another key than {key_path()}") from e

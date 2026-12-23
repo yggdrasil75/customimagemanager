@@ -1,16 +1,19 @@
 """! @file
 @brief Google Books - book metadata source (key optional)."""
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_googlebooks", "name": "Google Books (books)", "version": "1.0.0",
+    "id": "metasrc_googlebooks", "name": "Google Books (books)", "version": "1.0.1",
     "description": "Book metadata from the Google Books API. An API key is optional "
                    "(raises the quota).",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
 }
 
 
 def register(host):
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_googlebooks_key", default="")
+    host.add_config_key("metasrc_googlebooks_key", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_googlebooks_key", label="Google Books API key (optional)",
                             kind="text", pane="module")
 

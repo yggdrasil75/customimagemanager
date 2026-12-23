@@ -1,11 +1,14 @@
 """! @file
 @brief Last.fm - music metadata source (API key required)."""
+
+from common import clean_api_key
+
 MANIFEST = {
-    "id": "metasrc_lastfm", "name": "Last.fm (music)", "version": "1.0.0",
+    "id": "metasrc_lastfm", "name": "Last.fm (music)", "version": "1.0.1",
     "description": "Track metadata from last.fm: title, artist, album, top tags as genre "
                    "(and as genre tags, with the tagging module). "
                    "Needs a Last.fm API key.",
-    "core": False, "requires": ["metasrc"], "pip": [], "assets": [],
+    "core": False, "requires": ["metasrc"], "pip": [], "pip_optional": ["cryptography"], "assets": [],
     "default_enabled": False,
 }
 _API = "https://ws.audioscrobbler.com/2.0/"
@@ -13,7 +16,7 @@ _API = "https://ws.audioscrobbler.com/2.0/"
 
 def register(host):
     reg = host.get_service("metasrc")
-    host.add_config_key("metasrc_lastfm_key", default="")
+    host.add_config_key("metasrc_lastfm_key", default="", validate=clean_api_key, secret=True)
     host.add_settings_field(key="metasrc_lastfm_key", label="Last.fm API key", kind="text", pane="module")
 
     def _call(method, **p):
