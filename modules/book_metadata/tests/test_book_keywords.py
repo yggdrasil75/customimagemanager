@@ -25,7 +25,11 @@ class _Host:
         self.config = {}
         self.media = SimpleNamespace(kind=lambda p: "book" if os.path.splitext(p)[1].lower()
                                      in (".epub", ".fb2", ".docx", ".cbz") else "image")
-        self.core = SimpleNamespace(rel=lambda p: os.path.relpath(p, self.media_dir))
+        self.data = {}
+        self.core = SimpleNamespace(
+            rel=lambda p: os.path.relpath(p, self.media_dir),
+            file_data=lambda rel, key: self.data.get((rel, key)),
+            set_file_data=lambda rel, key, value: self.data.update({(rel, key): value}) or {"success": True})
         self.calls = []
         self.books = None
 
@@ -70,7 +74,7 @@ def test_writer_merges_onto_a_field_source_and_reports(env):
                                                                   "publisher": "DB Press"}})
     env.books.on_written(lambda rel, ap, fields, out: seen.append((rel, fields["title"], out["target"])))
     out = env.books.writer("a.epub", p, {"series": "S"}, False)
-    assert out == {"file_written": True, "target": "file"}
+    assert out == {"file_written": True, "target": "file", "stored": True}
     m = bmr.read_metadata(p, "epub")
     assert (m["title"], m["publisher"], m["series"]) == ("Shelf Title", "DB Press", "S")
     assert seen == [("a.epub", "Shelf Title", "file")]
@@ -79,7 +83,7 @@ def test_writer_merges_onto_a_field_source_and_reports(env):
 def test_writer_without_a_home_goes_to_the_sidecar(env):
     (env.root / "t.txt").write_text("Title: T\n\nbody")
     out = env.books.writer("t.txt", str(env.root / "t.txt"), {"description": "d"}, False)
-    assert out == {"file_written": True, "target": "sidecar"}
+    assert out == {"file_written": True, "target": "sidecar", "stored": True}
     xmp = [c["xmp"] for c in env.host.calls if c["xmp"]]
     assert xmp and xmp[-1]["dc.description"] == "d" and xmp[-1]["dc.title"] == "T"
     assert "dc.subject" not in xmp[-1]                      # the tagging module's, not the writer's

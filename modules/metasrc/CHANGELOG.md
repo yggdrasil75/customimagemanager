@@ -10,3 +10,11 @@
 ## 1.1.0
 
 - The picture's Lookup is a declared button; the page opens its dialog (`metasrcOpen('photo')`), the desktop app a declared one. Applying a result answers with a message and re-reads the file.
+
+## 1.2.0
+
+- Book covers: applying a result downloads its cover and puts it into the book when it has none of its own (always with "overwrite"). PDFs and comics keep their first page. Only addresses that a source returned are fetched.
+- Text typed into a book lookup is searched for; the book's stored ISBN was used instead whatever was typed. A typed ISBN is recognized with spaces, dashes or an "ISBN" prefix.
+- A stored ISBN that a source does not know falls back to title and author.
+- New identifiers are added to the ones the book has instead of being skipped or replacing them all.
+- Registry: `http_image(url)`; the book field `cover` (an image URL).

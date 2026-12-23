@@ -423,6 +423,19 @@ def _archive_row(rel):
                          (rel,)).fetchone()
 
 
+def _mirror_archive(rel, fmt):
+    """! @brief Bring an archive's shelf row in step with its ComicInfo.xml, so the next
+    book edit does not write older values back over it."""
+    bm = HOST.get_service("book_metadata")
+    if bm is None:
+        return
+    fields = bm.file_fields(bm.read(rel, fmt=fmt, covers=False))
+    fields.pop("identifiers", None)
+    if not fields["title"]:
+        fields.pop("title")
+    update_file(rel, set=fields, dont_write=True)
+
+
 def api_comics_schema():
     return jsonify({"success": True, "schema": _cm().comicinfo.schema()})
 
@@ -484,10 +497,8 @@ def api_comics_write():
                 res = _cm().comicinfo.write(ap, row["fmt"], patch)
             except Exception as e:
                 return jsonify({"success": False, "error": str(e)}), 500
-        if "Title" in patch and patch["Title"]:
-            # ComicInfo is in the archive now; mirror the title into the book row
-            # (DB only - the file was just written by comicinfo).
-            update_file(target, set={"title": patch["Title"]}, dont_write=True)
+        if res.get("written"):
+            _mirror_archive(target, row["fmt"])
         for k in ("written", "skipped"):
             res[k] = list(res.get(k) or []) + done.get(k, [])
         return jsonify({"success": True, **res})

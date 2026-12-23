@@ -155,6 +155,10 @@
 - Books that dont need Calibre are accepted without it.
 - MOBI / AZW / AZW3 details come from the file and are written into it.
 - Reading position and bookmarks sync both ways between devices, the phone app included.
+- Reindexing books uses sidecar for extra data
+- Comicinfo properly works.
+- Properly support pdf and DOCX metadata for series info
+- Book lookups download the cover into the book.
 
 
 ### UI Changes

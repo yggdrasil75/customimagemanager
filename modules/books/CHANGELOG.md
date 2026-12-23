@@ -31,3 +31,11 @@
 - The reading position and bookmarks are the same on every device while a book is open: the reader looks every 20 seconds and when its tab is shown again, goes to a newer position, and an old tab no longer overwrites it. The exact place in a chapter is restored.
 - Lists, tables and heading sizes show in the reader for every format.
 - New routes: `GET /api/books/sync`, `GET /api/books/text/<path>`, `POST /api/books/bookmarks/delete`. `POST /api/books/progress` takes `base` and works out a missing `locator` from `percent`.
+
+## 1.1.1
+
+- A re-index loses nothing: details that were only on the shelf are kept and written into the book file or its sidecar. Shelves of older versions are checked once, at the next scan.
+- A book changed by another program (ComicTagger, calibre) shows its new title, authors, series and description; the shelf kept the old ones and wrote them back at the next edit.
+- Ratings stored in book files are read.
+- The shelf and gallery show a new cover at once.
+- Service: `cover_state(rel)` and `set_cover(rel, picture)`. A cover set this way survives a re-index, also for formats without a place for one.

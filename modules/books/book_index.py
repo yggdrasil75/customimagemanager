@@ -190,6 +190,10 @@ EMB_SIG_PREFIX = "bookchunk-v1"
 ## @property TEXT_REV
 # Raised when books read by an older version have to be read again (book_routes.reread_stale).
 TEXT_REV = 1
+## @property META_REV
+# Raised when the shelf rows of older versions have to be compared with their files again
+# (book_routes._settle).
+META_REV = 1
 ## @property NATIVE_FORMATS
 # Formats whose text is read here, without Calibre.
 NATIVE_FORMATS = {'epub', 'opf-folder', 'text', 'html', 'fb2', 'docx', 'rtf', 'pdf'}
@@ -654,7 +658,8 @@ def ensure_tables(db):
             source       TEXT DEFAULT '',     -- ao3 | kindle | gutenberg | ...
             added        REAL,
             indexed      REAL,
-            text_rev     INTEGER DEFAULT 0
+            text_rev     INTEGER DEFAULT 0,
+            meta_rev     INTEGER DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_books_sha ON books(sha256);
         CREATE INDEX IF NOT EXISTS idx_books_series ON books(series);
@@ -767,6 +772,8 @@ def ensure_tables(db):
     """)
     if "text_rev" not in {r[1] for r in db.execute("PRAGMA table_info(books)")}:
         db.execute("ALTER TABLE books ADD COLUMN text_rev INTEGER DEFAULT 0")
+    if "meta_rev" not in {r[1] for r in db.execute("PRAGMA table_info(books)")}:
+        db.execute("ALTER TABLE books ADD COLUMN meta_rev INTEGER DEFAULT 0")
     # A PDF is a book: PDFs shelved as comics by an older text-amount guess open in
     # the book reader again (its paged mode has fit width / height and spreads).
     db.execute("UPDATE books SET kind='book' WHERE fmt='pdf' AND kind='comic'")
@@ -839,7 +846,8 @@ _EMPTY_META = {
 def read_metadata(abs_path: str, fmt: str) -> dict:
     """! @brief The book's metadata as the shelf indexes it: what the file says (the
     book_metadata service), the pages and cover of a comic archive, and a title /
-    author / source guessed from the path where the file says nothing. Never raises."""
+    author / source guessed from the path where the file says nothing ("guessed" names
+    those fields). Never raises."""
     svc = book_metadata()
     meta = None
     if svc is not None:
@@ -858,6 +866,7 @@ def read_metadata(abs_path: str, fmt: str) -> dict:
         except Exception:
             pass
 
+    meta['guessed'] = [k for k in ('title', 'authors', 'source') if not meta[k]]
     if not meta['title']:
         meta['title'] = _title_from_filename(abs_path)
     if not meta['authors']:
@@ -898,6 +907,11 @@ def _author_from_filename(path: str) -> str:
         if ',' in left and len(left.split()) <= 4:
             return left.strip()
     return ''
+
+## @property GUESSED_SOURCES
+# What _guess_source answers.
+GUESSED_SOURCES = ('ao3', 'kindle', 'gutenberg', 'google-play', 'ffn')
+
 
 def _guess_source(path: str, meta: dict) -> str:
     p = path.lower()

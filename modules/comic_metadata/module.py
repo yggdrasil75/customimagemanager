@@ -26,7 +26,7 @@ from . import comic_json, comicinfo
 MANIFEST = {
     "id":          "comic_metadata",
     "name":        "Comic metadata",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Comic metadata: ComicInfo.xml in comic archives and a folder comic's "
                    "comic.json.",
     "core":        False,

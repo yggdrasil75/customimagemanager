@@ -191,7 +191,7 @@ async function booksLoadShelf(q) {
 function bookCard(b) {
   const authors = (b.authors || []).join(', ');
   const cover = b.has_cover
-    ? `<img src="/api/books/cover/${encodeURI(b.rel_path)}" loading="lazy"
+    ? `<img src="/api/books/cover/${encodeURI(b.rel_path)}?v=${b.cover_rev || 0}" loading="lazy"
            class="w-full h-full object-cover" alt="">`
     : `<div class="w-full h-full flex items-center justify-center p-1 text-center
              text-[9px] leading-tight text-gray-300"

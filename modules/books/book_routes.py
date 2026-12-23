@@ -219,6 +219,61 @@ def _note_cover_style(rel_path, ours=True):
     _db().commit()
 
 
+def _drawn_cover(rel_path):
+    """! @brief True when the book's cover is one this app drew."""
+    r = _db().execute("SELECT ours FROM book_cover_style WHERE rel_path=?", (rel_path,)).fetchone()
+    return bool(r and r["ours"])
+
+
+def _note_file_cover(rel_path, fmt):
+    """! @brief The file has a cover of its own where a drawing is never put (a MOBI book):
+    it replaces the drawing kept for it. @return True when there was one."""
+    bm = _bm()
+    if bm is None or fmt in bm.cover_fmts or not _drawn_cover(rel_path):
+        return False
+    _note_cover_style(rel_path, ours=False)
+    return True
+
+
+def _picked_cover_cached(rel_path):
+    """! @brief True for a book whose file has no place for a cover but that was given one."""
+    r = _db().execute("SELECT b.cover, s.ours FROM books b JOIN book_cover_style s ON s.rel_path=b.rel_path "
+                      "WHERE b.rel_path=?", (rel_path,)).fetchone()
+    return bool(r and r["cover"] and not r["ours"] and os.path.exists(os.path.join(_cache_dir(), r["cover"])))
+
+
+def cover_state(rel_path):
+    """! @brief What a book's cover is: "none" (missing, or drawn by this app), "own", or
+    "fixed" for one that can't be set (the first page of a PDF or comic)."""
+    r = _db().execute("SELECT cover, reader FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    if not r or r["reader"] == "paged":
+        return "fixed"
+    return "none" if not r["cover"] or _drawn_cover(rel_path) else "own"
+
+
+def set_cover(rel_path, picture):
+    """! @brief Make a picture the book's cover: in its file where the format has a place for
+    one, and on the shelf.
+    @param picture  the image's bytes.
+    @return {"success", "file_written"[, "error"]}."""
+    row = _db().execute("SELECT fmt FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    ap = _abs(rel_path) if row else None
+    check = CTX.get("check_path")
+    if not ap or not os.path.exists(ap) or cover_state(rel_path) == "fixed" \
+            or (check and not check(rel_path, write=True)):
+        return {"success": False, "file_written": False, "error": "this book's cover can't be set"}
+    jpg = bi.make_cover_jpeg(picture, max_edge=1600)
+    if not jpg:
+        return {"success": False, "file_written": False, "error": "not a picture"}
+    bm = _bm()
+    res = bm.set_cover(ap, row["fmt"], jpg) if bm is not None else {"written": False, "error": ""}
+    if res["error"]:
+        _log().warning(f"books: writing a cover into {rel_path}: {res['error']}")
+    _note_cover_style(rel_path, ours=False)
+    return {"success": _store_cover(rel_path, ap, jpg, file_changed=res["written"]),
+            "file_written": res["written"]}
+
+
 def _store_cover(rp, ap, jpg, file_changed):
     """! @brief A cover's shelf thumbnail into the cache and the book's row."""
     jpg = bi.make_cover_jpeg(jpg) if jpg else None
@@ -231,7 +286,7 @@ def _store_cover(rp, ap, jpg, file_changed):
     except OSError as e:
         _log().warning(f"books: cover cache for {rp}: {e}")
         return False
-    upd = {"cover": name}
+    upd = {"cover": name, "indexed": time.time()}
     if file_changed:
         try:
             st = os.stat(ap)
@@ -354,18 +409,21 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
     mtime, size = st.st_mtime, st.st_size
 
     db = _db()
-    if not force:
-        row = db.execute("SELECT mtime, reader FROM books WHERE rel_path=?",
-                         (rel_path,)).fetchone()
-        # unchanged, and still read the same way (an image-only epub shelved as text
-        # before comics were recognised is shelved again, as a comic)
-        if row and abs(row["mtime"] - mtime) < 1e-6 \
-                and row["reader"] == bi.reader_for(verdict.fmt or "", verdict.kind):
-            return False
+    prev = db.execute("SELECT * FROM books WHERE rel_path=?", (rel_path,)).fetchone()
+    unchanged = prev is not None and abs((prev["mtime"] or 0) - mtime) < 1e-6
+    # unchanged, and still read the same way (an image-only epub shelved as text
+    # before comics were recognised is shelved again, as a comic)
+    if not force and unchanged and prev["reader"] == bi.reader_for(verdict.fmt or "", verdict.kind):
+        if (prev["meta_rev"] or 0) < bi.META_REV:
+            _settle(rel_path, abs_path, prev)
+        return False
 
     fmt = verdict.fmt or "unknown"
     kind = verdict.kind or "book"
     meta = bi.read_metadata(abs_path, fmt)
+    fields, unwritten = _merge_row(prev, meta, unchanged)
+    if meta.get("cover_bytes"):
+        _note_file_cover(rel_path, fmt)
 
     reader = bi.reader_for(fmt, kind)
     if reader == "paged" and fmt == "epub":
@@ -375,7 +433,8 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
         if pages and not meta.get("cover_bytes"):
             meta["cover_bytes"] = bi.comic_page_bytes(abs_path, fmt, pages[0])
 
-    if not meta.get("cover_bytes") and kind == "book" and reader != "paged":
+    if not meta.get("cover_bytes") and kind == "book" and reader != "paged" \
+            and not _picked_cover_cached(rel_path):
         # no cover in the file: make one from the title / author, and put it in the
         # file's own cover slot where the format has one (the file stays the source)
         written, jpg = make_cover(rel_path, abs_path, fmt, meta)
@@ -406,48 +465,40 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
         except Exception:
             page_count = None
 
-    title = meta["title"] or os.path.splitext(os.path.basename(rel_path))[0]
+    title = fields["title"] or os.path.splitext(os.path.basename(rel_path))[0]
 
     db.execute("""
         INSERT INTO books(rel_path, mtime, size, fmt, kind, reader,
                           title, sort_title, authors, series, series_index,
                           publisher, published, language, isbn, identifiers,
-                          description, subjects, page_count, cover,
-                          source, added, indexed)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                          description, subjects, rating, page_count, cover,
+                          source, added, indexed, meta_rev)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(rel_path) DO UPDATE SET
             mtime=excluded.mtime, size=excluded.size, fmt=excluded.fmt,
             kind=excluded.kind, reader=excluded.reader,
-            title=CASE WHEN books.title='' THEN excluded.title ELSE books.title END,
-            sort_title=excluded.sort_title,
-            authors=CASE WHEN books.authors='[]' THEN excluded.authors ELSE books.authors END,
-            series=CASE WHEN books.series='' THEN excluded.series ELSE books.series END,
-            series_index=COALESCE(books.series_index, excluded.series_index),
+            title=excluded.title, sort_title=excluded.sort_title,
+            authors=excluded.authors, series=excluded.series,
+            series_index=excluded.series_index,
             publisher=excluded.publisher, published=excluded.published,
             language=excluded.language, isbn=excluded.isbn,
             identifiers=excluded.identifiers,
-            description=CASE WHEN books.description='' THEN excluded.description ELSE books.description END,
-            subjects=excluded.subjects, page_count=excluded.page_count,
+            description=excluded.description, subjects=excluded.subjects,
+            rating=excluded.rating, page_count=excluded.page_count,
             cover=CASE WHEN excluded.cover!='' THEN excluded.cover ELSE books.cover END,
             source=excluded.source, indexed=excluded.indexed,
-            text_status='pending', text_rev=0
+            meta_rev=excluded.meta_rev, text_status='pending', text_rev=0
     """, (rel_path, mtime, size, fmt, kind, reader,
-          title, bi.sort_title(title), json.dumps(meta["authors"]),
-          meta["series"], meta["series_index"], meta["publisher"],
-          meta["published"], meta["language"], meta["isbn"],
-          json.dumps(meta["identifiers"]), meta["description"],
-          json.dumps(meta["subjects"]),
+          title, bi.sort_title(title), json.dumps(fields["authors"]),
+          fields["series"], fields["series_index"], fields["publisher"],
+          fields["published"], fields["language"], fields["isbn"],
+          json.dumps(fields["identifiers"]), fields["description"],
+          json.dumps(fields["subjects"]), int(fields["rating"] or 0),
           page_count, cover_name,
-          meta["source"], time.time(), time.time()))
-
-    # The row keeps an edit the file doesn't have yet; mirror what it holds.
-    kept = db.execute("SELECT authors FROM books WHERE rel_path=?", (rel_path,)).fetchone()
-    try:
-        authors = json.loads(kept["authors"]) if kept and kept["authors"] else meta["authors"]
-    except (TypeError, ValueError):
-        authors = meta["authors"]
-    _set_authors(rel_path, authors)
+          fields["source"], time.time(), time.time(), 0 if unwritten else bi.META_REV))
+    _set_authors(rel_path, fields["authors"])
     db.commit()
+    _write_unwritten(rel_path, unwritten)
     adopt = CTX.get("adopt") and CTX["adopt"]()
     if adopt is not None:              # the metadata module pulls its fields into the sidecar
         try:
@@ -455,6 +506,79 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
         except Exception as e:
             CTX["logger"].warning(f"books: adopting the metadata of {rel_path}: {e}")
     return True
+
+
+## @property _SHELF_FIRST
+# Fields where an older version's row wins over an unchanged file: it kept edits there.
+_SHELF_FIRST = ("title", "authors", "series", "series_index", "description")
+
+
+def _blank(key, value):
+    """! @brief True for a field value that says nothing (0 is a series number, not a rating)."""
+    return value in (None, "", [], {}) or (key == "rating" and not value)
+
+
+def _merge_row(prev, meta, unchanged):
+    """! @brief A book's shelf fields from its former row and what its file says now.
+
+    The file wins once everything on the shelf has reached it (books.meta_rev). A value only
+    the row holds is kept, unless the file was changed since and no longer has it.
+    @param prev       the books row, or None.
+    @param unchanged  True when the file is the one the row was made from.
+    @return (fields, those the file does not hold)."""
+    file = {k: meta.get(k) for k in _META_KEYS}
+    if prev is None:
+        return file, {}
+    row, settled = _row_fields(prev), (prev["meta_rev"] or 0) >= bi.META_REV
+    out, unwritten = {}, {}
+    for k, said in file.items():
+        own, guessed = row[k], k in meta.get("guessed", ())
+        if _blank(k, own) or (k == "source" and own in bi.GUESSED_SOURCES):
+            out[k] = said
+        elif k == "identifiers":
+            extra = {} if settled and not unchanged else {s: v for s, v in own.items()
+                                                          if s != "uid" and s not in said}
+            out[k] = {**said, **extra}
+            if extra:
+                unwritten[k] = out[k]
+        elif guessed and k != "source":
+            out[k] = own
+        elif _blank(k, said) or guessed:
+            out[k] = said if settled and not unchanged else own
+            if out[k] is own:
+                unwritten[k] = own
+        else:
+            out[k] = own if unchanged and (settled or k in _SHELF_FIRST) else said
+    return out, unwritten
+
+
+def _write_unwritten(rel_path, fields):
+    """! @brief Write shelf values into the book file (or its sidecar) that it does not hold."""
+    if not fields:
+        return
+    res = CTX["update_file"](rel_path, set=fields)
+    if res.get("stored"):
+        _log().info(f"books: wrote {', '.join(sorted(fields))} into {rel_path}")
+    else:
+        _log().warning(f"books: {rel_path}: {', '.join(sorted(fields))} only on the shelf: "
+                       f"{res.get('file_error') or res.get('error') or 'write failed'}")
+
+
+def _settle(rel_path, abs_path, prev):
+    """! @brief Compare a row of an older version with its unchanged file once: fill the row's
+    gaps, and write what only the row holds. The text is not read again."""
+    fmt = prev["fmt"] or ""
+    meta = bi.read_metadata(abs_path, fmt)
+    fields, unwritten = _merge_row(prev, meta, True)
+    row = {k: json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in fields.items()}
+    row.update(rating=int(fields["rating"] or 0), sort_title=bi.sort_title(fields["title"]),
+               meta_rev=0 if unwritten else bi.META_REV)
+    _uf(rel_path, table="books", set=row, commit=False)
+    _set_authors(rel_path, fields["authors"])
+    _db().commit()
+    if meta.get("cover_bytes") and _note_file_cover(rel_path, fmt):
+        _store_cover(rel_path, abs_path, meta["cover_bytes"], file_changed=False)
+    _write_unwritten(rel_path, unwritten)
 
 
 def _set_authors(rel_path, authors):
@@ -1109,7 +1233,7 @@ def _row_dict(r):
         "subjects": json.loads(r["subjects"] or "[]"),
         "rating": r["rating"], "page_count": r["page_count"],
         "word_count": r["word_count"], "size": r["size"],
-        "has_cover": bool(r["cover"]),
+        "has_cover": bool(r["cover"]), "cover_rev": int(r["indexed"] or 0),
         "text_status": r["text_status"], "text_error": r["text_error"],
         "source": r["source"],
     }
@@ -1269,7 +1393,7 @@ def query_books(text: str, folder: str, structured: list | None = None) -> list:
         p += [like] * 4 + tp
     where_sql, p = _where(clauses, p)
     rows = db().execute(
-        f"SELECT rel_path,title,authors,kind,fmt,page_count,cover,rating,mtime,published "
+        f"SELECT rel_path,title,authors,kind,fmt,page_count,cover,rating,mtime,published,indexed "
         f"FROM books{where_sql} ORDER BY sort_title COLLATE NOCASE", p).fetchall()
     out = []
     for r in rows:
@@ -1284,7 +1408,7 @@ def query_books(text: str, folder: str, structured: list | None = None) -> list:
             "page_count": r["page_count"] or 0,
             "has_cover": bool(r["cover"]),
             # the gallery's tile image (the grid knows nothing of this module's routes)
-            "cover_url": ("/api/books/cover/" + quote(r["rel_path"])) if r["cover"] else "",
+            "cover_url": f"/api/books/cover/{quote(r['rel_path'])}?v={int(r['indexed'] or 0)}" if r["cover"] else "",
             "sort": _gallery_sort(r["rel_path"], mtime=r["mtime"], date=r["published"] or None),
             # Book covers are 2:3-ish; comics vary. The grid needs *an* aspect
             # ratio up front or every tile reflows once its image loads.
@@ -1339,6 +1463,8 @@ def mirror_written(rp, abs_path, fields, out):
                rating=int(fields["rating"] or 0), authors=json.dumps(fields["authors"]),
                subjects=json.dumps(fields["subjects"]),
                identifiers=json.dumps(fields["identifiers"]))
+    if (out or {}).get("target"):
+        row["meta_rev"] = bi.META_REV if out.get("stored") else 0
     if (out or {}).get("target") == "file":
         # The file changed under us: record its new stamp so the next scan
         # doesn't re-index (and re-extract text for) a book we just wrote.

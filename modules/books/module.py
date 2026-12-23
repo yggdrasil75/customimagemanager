@@ -36,7 +36,7 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
@@ -195,6 +195,8 @@ def register(host):
     # book_tag_tools, book_description_tools) reads of the open book - the vlm
     # module's AI tag / describe buttons do; books itself runs no models.
     host.provide_service("books", {"update_meta": book_routes.update_meta,
+                                   "cover_state": book_routes.cover_state,
+                                   "set_cover": book_routes.set_cover,
                                    "index_one": book_routes.index_one,
                                    "content": book_routes.book_content,
                                    "tag_vocabulary": book_routes.tag_vocabulary})

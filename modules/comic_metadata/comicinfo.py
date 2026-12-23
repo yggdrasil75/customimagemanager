@@ -141,26 +141,25 @@ def parse(xml_bytes):
 
 def build(values, existing_bytes=None):
     """! @brief {field: value} -> ComicInfo.xml bytes. Starts from the existing document
-    when there is one so <Pages> and unknown elements survive."""
-    root = None
-    if existing_bytes:
-        try:
-            root = ET.fromstring(existing_bytes)
-        except ET.ParseError:
-            root = None
+    when there is one so <Pages> and unknown elements survive.
+    @throws ValueError when the existing document can't be parsed: it is not replaced."""
+    try:
+        root = ET.fromstring(existing_bytes) if existing_bytes else None
+    except ET.ParseError as e:
+        raise ValueError(f"unreadable {FILENAME}: {e}") from e
     if root is None:
         root = ET.Element("ComicInfo", {
             "xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
             "xmlns:xsd": "http://www.w3.org/2001/XMLSchema"})
     for k, v in values.items():
         v = "" if v is None else str(v).strip()
-        el = root.find(k)
+        el = root.find("{*}" + k)
         if not v:
             if el is not None:
                 root.remove(el)
             continue
         if el is None:
-            el = ET.SubElement(root, k)
+            el = ET.SubElement(root, root.tag[:root.tag.find("}") + 1] + k)
         el.text = v
     return b'<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding="utf-8")
 
@@ -227,6 +226,8 @@ def write(abs_path, fmt, patch):
     elif fmt == "cb7":
         with py7zr.SevenZipFile(abs_path) as s:
             member = _find_member(s.getnames())
+    if member and existing is None:
+        raise ValueError(f"could not read {member}")
     written, skipped = [], []
     clean = {}
     for k, v in patch.items():

@@ -19,7 +19,8 @@ A source is a dict:
     search(query) -> [candidate]    query: {"q", "rel_path", "abs_path",
                                     "current": <current fields>, plus kind
                                     hints: isbn/title/authors, artist/album,
-                                    md5/lat/lon}
+                                    md5/lat/lon}. isbn is digits only, "" when
+                                    the user searched for something else
     detail(id) -> fields            (optional; called on apply so search
                                     can stay one cheap request)
 
@@ -32,7 +33,8 @@ A candidate is {"id", "title", "subtitle", "thumb", "fields"}; the hub adds
     music  title, artist, album, albumartist, track, disc, year, genre (several
            separated by "; ", each its own tag value in the file), composer, tags
     book   title, authors[], series, series_index, publisher, published,
-           language, isbn, description, subjects[], identifiers{}
+           language, isbn, description, subjects[], identifiers{}, cover (an image URL:
+           applied, the picture is downloaded and put into the book)
     movie  title, originaltitle, year, plot, tagline, genres[], runtime, rating,
            mpaa, premiered, studios[], directors[], writers[], countries[],
            actors[{name, role, order, thumb}], ids{imdb, tmdb, tvdb, wikidata},
@@ -60,9 +62,11 @@ requester; an import pipeline hands them to the `tagging` service with
 import hashlib
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from flask import request, jsonify
@@ -76,7 +80,7 @@ pyexiv2, _HAVE_EXIV = optional_import("pyexiv2", quiet=True)
 MANIFEST = {
     "id":          "metasrc",
     "name":        "Metadata sources",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Look up photo / music / book metadata from external sources "
                    "(Open Library, MusicBrainz, Danbooru, ...). Source modules "
                    "register into this one.",
@@ -117,6 +121,32 @@ def http_json(url, params=None, headers=None, timeout=12, data=None, method=None
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace") or "null")
+
+
+## @property MAX_IMAGE
+# The largest picture http_image takes, in bytes.
+MAX_IMAGE = 20 * 1024 * 1024
+
+
+def http_image(url, timeout=30):
+    """! @brief Download a picture.
+    @return its bytes. @throws ValueError or OSError."""
+    if not str(url).lower().startswith(("http://", "https://")):
+        raise ValueError("not a web address")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "image/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(MAX_IMAGE + 1)
+    if not data or len(data) > MAX_IMAGE:
+        raise ValueError("empty or too large")
+    return data
+
+
+def as_isbn(text):
+    """! @brief The digits of an ISBN-10 or ISBN-13 typed with any spaces, dashes or prefix.
+    @return "" when the text is not one."""
+    s = re.sub(r"^\s*(?:urn:)?isbn(?:-1[03])?\s*:?", "", str(text or ""), flags=re.I)
+    s = re.sub(r"[\s\u2010-\u2015-]", "", s).upper()
+    return s if re.fullmatch(r"[0-9]{9}[0-9X]|97[89][0-9]{10}", s) else ""
 
 
 def http_multipart(url, fields, files, headers=None, timeout=30):
@@ -213,7 +243,11 @@ def merge_fields(kind, current, fields, overwrite):
         if v in (None, "", [], {}):
             continue
         cur = (current or {}).get(k)
-        if k == "tags" or overwrite or cur in (None, "", [], {}, 0):
+        if k == "identifiers" and cur:
+            both = {**cur, **v} if overwrite else {**v, **cur}
+            if both != cur:
+                out[k] = both
+        elif k == "tags" or overwrite or cur in (None, "", [], {}, 0):
             out[k] = v
     return out
 
@@ -274,7 +308,9 @@ class Registry:
     def __init__(self):
         self._sources = {}
         self._kinds = {}
+        self._covers = deque(maxlen=2000)
         self.http_json = http_json
+        self.http_image = http_image
         self.http_multipart = http_multipart
 
     def register(self, source):
@@ -298,6 +334,15 @@ class Registry:
     def for_kind(self, kind):
         return sorted((s for s in self._sources.values() if s["kind"] == kind),
                       key=lambda s: -(s.get("priority") or 0))
+
+    def offer_cover(self, url):
+        """! @brief Remember a cover address that a source answered with."""
+        if url and url not in self._covers:
+            self._covers.append(url)
+
+    def cover_offered(self, url):
+        """! @brief True for an address a source named: the server fetches no other."""
+        return url in self._covers
 
     def available(self, source):
         try:
@@ -383,6 +428,7 @@ def register(host):
             cur = {k: r[k] for k in _BOOK_KEYS}
             for k in ("authors", "subjects", "identifiers"):
                 cur[k] = json.loads(r[k] or ("{}" if k == "identifiers" else "[]"))
+            cur["cover"] = {"none": ""}.get(host.get_service("books")["cover_state"](rel), "own")
             return cur
         fp = host.safe_path(host.media_dir, rel)
         m = core.read_metadata(fp)
@@ -407,7 +453,7 @@ def register(host):
             query["q"] = query["q"] or " ".join(x for x in (query["artist"], query["title"]) if x)
         elif kind == "book":
             query.update(title=cur.get("title") or stem, authors=cur.get("authors") or [],
-                         isbn=(cur.get("isbn") or "").replace("-", ""))
+                         isbn=as_isbn(query["q"] or cur.get("isbn")))
             query["q"] = query["q"] or " ".join([query["title"]] + query["authors"][:1])
         else:
             gps = None
@@ -460,6 +506,17 @@ def register(host):
             log.warning(f"metasrc: write failed for {rel}: {res.get('error')}")
         return res.get("success", False), ""
 
+    def _write_cover(rel, url):
+        """! @brief Download a book's cover and put it into the book.
+        @return the error, "" on success."""
+        try:
+            res = host.get_service("books")["set_cover"](rel, reg.http_image(url))
+        except Exception as e:
+            res = {"success": False, "error": str(e)}
+        if not res["success"]:
+            log.warning(f"metasrc: cover for {rel}: {res.get('error')}")
+        return "" if res["success"] else res.get("error") or "write failed"
+
     # -- routes ------------------------------------------------------------
     def _source_label(sid, label):
         """! @brief A source's name in the request's language: "metasrc.sources.<id>" in this
@@ -489,10 +546,13 @@ def register(host):
         def _one(s):
             try:
                 out = s["search"](dict(query)) or []
+                if not out and query.get("isbn") and not as_isbn(query["q"]):
+                    out = s["search"](dict(query, isbn="")) or []
             except Exception as e:
                 log.warning(f"metasrc {s['id']}: {e}")
                 return [], f"{s['label']}: {e}"
             for c in out:
+                reg.offer_cover((c.get("fields") or {}).get("cover"))
                 c["source"] = s["id"]; c["source_label"] = s["label"]
             return out, ""
         cands, errors = [], []
@@ -514,21 +574,33 @@ def register(host):
             return jsonify({"success": False, "error": "kind and rel_path required"}), 400
         fields = dict(d.get("fields") or {})
         src = reg.get(d.get("source") or "")
+        if not reg.cover_offered(fields.get("cover")):
+            fields.pop("cover", None)
         try:
             fields = reg.with_detail(src, d.get("id"), fields)
         except Exception as e:
             log.warning(f"metasrc detail {src['id']}: {e}")
+        if kind != "book" or not host.has_service("books") \
+                or host.get_service("books")["cover_state"](rel) == "fixed":
+            fields.pop("cover", None)
         to_write = merge_fields(kind, _current(kind, rel), fields, bool(d.get("overwrite")))
         # tags go to the tagging module as the requester (skipped while it is off)
         tags = to_write.pop("tags", None)
         tagger = host.feature_api("tagging") if tags else None
-        if not to_write and tagger is None:
+        cover = to_write.pop("cover", None)
+        if not to_write and tagger is None and not cover:
             return jsonify({"success": True, "written": {}, "note": core.t("metasrc.ui.nothing", None)})
         if to_write:
             ok, err = _write(kind, rel, to_write)
             if not ok:
                 return jsonify({"success": False, "error": err or "write failed"}), 500
         out = {"success": True, "written": to_write, "refile": True}
+        if cover:
+            failed = _write_cover(rel, cover)
+            if failed:
+                out["cover_error"] = core.t("metasrc.ui.cover_failed", None, error=failed)
+            else:
+                to_write["cover"] = cover
         try:
             res = apply_tags(tagger, rel, tags)
         except PermissionError as e:              # FeatureDenied / the file's policies
@@ -541,7 +613,7 @@ def register(host):
                 log.warning(f"metasrc: tags for {rel}: {res.get('error')}")
         core.audit("metasrc_apply", f"kind={kind} file={rel!r} source={d.get('source')!r} "
                                     f"fields={sorted(to_write)}")
-        out["message"] = out.get("tags_error") or (core.t("metasrc.ui.applied", None, fields=", ".join(sorted(to_write)),
+        out["message"] = out.get("tags_error") or out.get("cover_error") or (core.t("metasrc.ui.applied", None, fields=", ".join(sorted(to_write)),
                                                           source=src["label"] if src else "")
                                                    if to_write else core.t("metasrc.ui.nothing", None))
         return jsonify(out)

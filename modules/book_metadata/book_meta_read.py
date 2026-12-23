@@ -11,7 +11,7 @@ Every format with a metadata home is read from it and normalised into one flat d
     cbz / cb*       ComicInfo.xml (the comics module's "comicinfo" service; cbz also without)
     fb2             <title-info> / <publish-info>
     mobi / azw3     the EXTH header, then the XMP sidecar for what it does not say
-    docx            docProps/core.xml
+    docx            the core properties and the custom ones the writer keeps beside them
     html            <title> and <meta> in <head>
     text            a Project Gutenberg style header
     anything else   the app's XMP sidecar (<stem>.xmp) over what the file says
@@ -31,7 +31,7 @@ from html.parser import HTMLParser
 
 from optional_deps import optional_import
 from . import mobi_exth
-from .book_meta_write import COMIC_FMTS, EMBEDDED_FMTS, opf_name, read_pdf_xmp
+from .book_meta_write import COMIC_FMTS, DOCX_CUSTOM, EMBEDDED_FMTS, docx_part, opf_name, read_pdf_xmp
 
 fitz, _HAVE_FITZ = optional_import("pymupdf", quiet=True)   # PyMuPDF (new name)
 if not _HAVE_FITZ:
@@ -179,7 +179,7 @@ def read_metadata(abs_path: str, fmt: str | None = None, covers: bool = True) ->
         elif fmt == 'fb2':
             _meta_fb2(abs_path, meta)
         elif fmt in ('mobi', 'azw3', 'palmdoc'):
-            _meta_mobi(abs_path, meta)
+            _meta_mobi(abs_path, meta, covers)
         elif fmt == 'docx':
             _meta_docx(abs_path, meta)
         elif fmt == 'html':
@@ -385,13 +385,14 @@ def embedded_metadata(abs_path: str, fmt: str | None = None) -> list[dict]:
                             add(g, k, el.text)
         elif fmt == 'docx':
             with zipfile.ZipFile(abs_path) as z:
-                for part, g in (('docProps/core.xml', 'Core'), ('docProps/app.xml', 'App')):
+                for part, g in ((docx_part(z, 'core'), 'Core'), ('docProps/app.xml', 'App'),
+                                (docx_part(z, 'custom'), 'Custom')):
                     try:
                         root = ET.fromstring(z.read(part))
                     except Exception:
                         continue
                     for el in root:
-                        add(g, el.tag.split('}')[-1], el.text)
+                        add(g, el.get('name') or el.tag.split('}')[-1], ''.join(el.itertext()))
         elif fmt == 'cbz':
             with zipfile.ZipFile(abs_path) as z:
                 for n in z.namelist():
@@ -532,7 +533,10 @@ def _parse_opf(root: ET.Element, meta: dict):
 
 ## @brief The zip member holding an EPUB's cover image, or None.
 def _epub_cover_name(z, opf_root, opf_name) -> str | None:
-    base = os.path.dirname(opf_name)
+    return _zip_join(os.path.dirname(opf_name), _opf_cover_href(opf_root), z)
+
+## @brief The href of the image an OPF names as the book's cover, or None.
+def _opf_cover_href(opf_root) -> str | None:
     cover_id = None
     for el in opf_root.iter():
         if el.tag == _OPF + 'meta' and (el.get('name') or '').lower() == 'cover':
@@ -544,15 +548,15 @@ def _epub_cover_name(z, opf_root, opf_name) -> str | None:
     if cover_id and cover_id in manifest:
         href = manifest[cover_id][0]
         if href:
-            return _zip_join(base, href, z)
+            return href
     # properties="cover-image" (epub3)
     for el in opf_root.iter():
         if el.tag == _OPF + 'item' and 'cover-image' in (el.get('properties') or ''):
-            return _zip_join(base, el.get('href'), z)
+            return el.get('href')
     # last resort: a manifest image whose name says cover
     for _id, (href, mt) in manifest.items():
         if href and mt.startswith('image/') and 'cover' in href.lower():
-            return _zip_join(base, href, z)
+            return href
     return None
 
 ## @brief A manifest href resolved against the OPF's folder, as a zip member name (or None).
@@ -575,9 +579,11 @@ def _meta_opf_folder(opf_path: str, meta: dict):
         return
     _parse_opf(root, meta)
     d = os.path.dirname(opf_path)
-    for cand in ('cover.jpg', 'cover.jpeg', 'cover.png'):
+    named = os.path.normpath(_opf_cover_href(root) or '')
+    named = [] if os.path.isabs(named) or named.startswith('..') else [named]
+    for cand in named + ['cover.jpg', 'cover.jpeg', 'cover.png']:
         p = os.path.join(d, cand)
-        if os.path.exists(p):
+        if os.path.isfile(p):
             try:
                 with open(p, 'rb') as f:
                     meta['cover_bytes'] = f.read()
@@ -661,7 +667,7 @@ def _parse_comicinfo(data: bytes, meta: dict):
     except Exception:
         return
     def t(tag):
-        el = root.find(tag)
+        el = root.find('{*}' + tag)
         return (el.text or '').strip() if el is not None and el.text else ''
     if t('Title'):
         meta['title'] = t('Title')
@@ -688,7 +694,7 @@ def _parse_comicinfo(data: bytes, meta: dict):
         meta['published'] = '-'.join([t('Year')] + [x.zfill(2) for x in (t('Month'), t('Day')) if x])
     if t('Genre'):
         meta['subjects'] = [g.strip() for g in t('Genre').split(',') if g.strip()]
-    if root.find('Tags') is not None:   # ComicInfo's own keyword list (Genre is separate)
+    if root.find('{*}Tags') is not None:   # ComicInfo's own keyword list (Genre is separate)
         meta['keywords'] = [g.strip() for g in t('Tags').split(',') if g.strip()]
     if t('LanguageISO'):
         meta['language'] = t('LanguageISO')
@@ -744,7 +750,10 @@ def _meta_fb2(path: str, meta: dict):
             meta['series_index'] = float(seq.get('number') or 0) or None
         except ValueError:
             pass
-    for b in root.findall('.//fb:binary', ns):
+    page = root.find('.//fb:title-info/fb:coverpage/fb:image', ns)
+    href = next((v for k, v in page.attrib.items() if k.endswith('href')), '') if page is not None else ''
+    pictures = root.findall('.//fb:binary', ns)
+    for b in sorted(pictures, key=lambda b: '#' + (b.get('id') or '') != href):
         if (b.get('content-type') or '').startswith('image/') and b.text:
             try:
                 meta['cover_bytes'] = _b64.b64decode(b.text)
@@ -753,8 +762,9 @@ def _meta_fb2(path: str, meta: dict):
             break
 
 # -- mobi / azw ----------------------------------------------------------------
-def _meta_mobi(path: str, meta: dict):
-    """! @brief A MOBI book's EXTH records, in the encoding its header names."""
+def _meta_mobi(path: str, meta: dict, covers: bool = True):
+    """! @brief A MOBI book's EXTH records, in the encoding its header names, and (covers)
+    its cover picture."""
     try:
         h = mobi_exth.first_header(path)
     except (OSError, ValueError, struct.error):
@@ -774,24 +784,24 @@ def _meta_mobi(path: str, meta: dict):
     asin = one(113)
     if asin:
         meta['identifiers']['asin'] = asin
+    if covers:
+        meta['cover_bytes'] = mobi_exth.cover(path)
 
 # -- docx / html / text --------------------------------------------------------
-## @brief A DOCX's core properties and its package thumbnail as the cover.
 def _meta_docx(path: str, meta: dict):
-    try:
-        with zipfile.ZipFile(path) as z:
-            # the package thumbnail (Office / Windows show it) is the document's cover
-            thumb = next((n for n in z.namelist() if n.lower().startswith('docprops/thumbnail.')
-                          and n.lower().rsplit('.', 1)[-1] in ('jpeg', 'jpg', 'png')), None)
-            if thumb:
-                meta['cover_bytes'] = z.read(thumb)
-            core = z.read('docProps/core.xml')
-    except Exception:
+    """! @brief A Word document's core and custom properties, and its thumbnail as the cover."""
+    with zipfile.ZipFile(path) as z:
+        thumb = next((n for n in z.namelist() if n.lower().startswith('docprops/thumbnail.')
+                      and n.lower().rsplit('.', 1)[-1] in ('jpeg', 'jpg', 'png')), None)
+        if thumb:
+            meta['cover_bytes'] = z.read(thumb)
+        core, custom = docx_part(z, 'core'), docx_part(z, 'custom')
+        core, custom = core and z.read(core), custom and z.read(custom)
+    if custom:
+        _docx_custom(ET.fromstring(custom), meta)
+    if not core:
         return
-    try:
-        root = ET.fromstring(core)
-    except Exception:
-        return
+    root = ET.fromstring(core)
     CP = '{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}'
     for el in root.iter():
         txt = (el.text or '').strip()
@@ -813,6 +823,20 @@ def _meta_docx(path: str, meta: dict):
     kw = root.find(CP + 'keywords')
     if kw is not None:
         meta['keywords'] = [k.strip() for k in re.split(r'[,;]', kw.text or '') if k.strip()]
+
+def _docx_custom(root, meta: dict):
+    """! @brief The book fields among a Word document's custom properties."""
+    have = {(el.get('name') or '').lower(): ''.join(el.itertext()).strip() for el in root}
+    for key, name in DOCX_CUSTOM.items():
+        v = have.get(name.lower())
+        if not v:
+            continue
+        try:
+            meta[key] = {'rating': lambda t: max(0, min(5, int(float(t)))), 'series_index': float,
+                         'isbn': lambda t: re.sub(r'[^0-9Xx]', '', t)}.get(key, str)(v)
+        except ValueError:
+            pass
+
 
 ## @brief An HTML book's <title> and <meta> tags.
 def _meta_html(path: str, meta: dict):

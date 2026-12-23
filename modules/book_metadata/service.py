@@ -13,8 +13,14 @@ through three hooks:
     on_written(fn)    fn(rel, abs_path, fields, result) after the writer ran
     claim(fn)         fn(rel) -> bool: a file the extension alone does not place
                       (a .txt or .pdf shelved as a book)
+
+Every write is read back. What the file does not give back (a field its format has no
+place for, a file that can't be written) is kept in the sidecar's module data
+(Xmp.cim.Data, key "book_metadata") as {field: [value, what the file says instead]} and
+laid over the file's own metadata by read(), until the file says something else.
 """
 import os
+import re
 from datetime import datetime
 
 from . import book_meta_read as bmr
@@ -28,6 +34,10 @@ from .mobi_exth import MOBI_FMTS
 META_KEYS = ("title", "series", "publisher", "published", "language", "isbn",
              "description", "source", "series_index", "rating", "subjects",
              "identifiers", "authors", "keywords")
+
+## @property KEPT
+# The key of this module's data in a book's sidecar (see the file doc).
+KEPT = "book_metadata"
 
 ## @property FILE_KEYS
 # The editable field set written into a book file as a whole (keywords are not part
@@ -86,6 +96,45 @@ def file_fields(meta):
             "description": m.get("description") or "", "subjects": list(m.get("subjects") or []),
             "source": m.get("source") or "",
             "rating": m.get("rating") or 0}
+
+
+def _comparable(key, value):
+    """! @brief A field's value in the form two of them are compared in."""
+    if key in ("authors", "subjects"):
+        return [re.sub(r"\s+", " ", str(v)).strip() for v in value or []]
+    if key == "identifiers":
+        return {k: str(v) for k, v in (value or {}).items() if v and k != "uid"}
+    if key == "series_index":
+        return None if value in (None, "") else float(value)
+    if key == "rating":
+        return int(value or 0)
+    if key == "isbn":
+        return re.sub(r"[^0-9Xx]", "", str(value or ""))
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", str(value or ""))).strip()
+
+
+def same(key, a, b):
+    """! @brief True when two values of a field say the same."""
+    return _comparable(key, a) == _comparable(key, b)
+
+
+def unheld(fmt, fields, said):
+    """! @brief The fields a book file does not give back after a write.
+    @param fields  what was written.
+    @param said    what the file says now (file_fields).
+    @return {field: [value, what the file says]}."""
+    out = {}
+    for k in FILE_KEYS:
+        want, got = fields.get(k), said.get(k)
+        if same(k, want, got) or (k == "title" and not want):
+            continue
+        if k == "subjects" and fmt in LIST_FMTS and \
+                dedupe(list(want or []) + list(fields.get("keywords") or [])) == dedupe(got):
+            continue
+        if k == "identifiers" and want and _comparable(k, want).items() <= _comparable(k, got).items():
+            continue
+        out[k] = [want, got]
+    return out
 
 
 def merge_fields(fields, d):
@@ -191,7 +240,29 @@ class BookMetadata:
         rel, fp = self.paths(target)
         if not fp:
             return bmr.empty_meta()
-        return bmr.read_metadata(fp, fmt or self.fmt(target), covers=covers)
+        meta = bmr.read_metadata(fp, fmt or self.fmt(target), covers=covers)
+        said = file_fields(meta)
+        for k, kept in self._kept(rel).items():
+            if k in FILE_KEYS and same(k, said[k], kept[1]):
+                meta[k] = kept[0]
+        return meta
+
+    def _kept(self, rel):
+        """! @brief The fields kept in the sidecar because the book file does not hold them."""
+        kept = self.host.core.file_data(rel, KEPT)
+        return {k: v for k, v in kept.items() if isinstance(v, list) and len(v) == 2} \
+            if isinstance(kept, dict) else {}
+
+    def _keep(self, rel, abs_path, fmt, fields):
+        """! @brief Read the book back and keep what it does not hold in the sidecar.
+        @return True when every field is stored somewhere."""
+        left = unheld(fmt, fields, file_fields(bmr.read_metadata(abs_path, fmt, covers=False)))
+        if left == self._kept(rel):
+            return True
+        res = self.host.core.set_file_data(rel, KEPT, left or None)
+        if not res.get("success"):
+            self.host.logger.warning(f"book_metadata: {rel}: {sorted(left)} not saved: {res.get('error')}")
+        return bool(res.get("success"))
 
     def embedded(self, target, fmt=None):
         """! @brief The metadata the file carries, raw: [{group, key, value}]."""
@@ -220,25 +291,32 @@ class BookMetadata:
     def writer(self, rel, abs_path, d, dont_write=False):
         """! @brief The book kind's writer for core update_file(set=...).
 
-        The edit is merged onto the current field set (a field source's, else what the
-        file says) and the whole set goes into the file's own metadata home
-        (book_meta_write); a format with none, or a write that fails, goes to the XMP
-        sidecar. A MOBI book gets both: its header has no record for some fields, and an
-        empty field the edit does not name leaves the header's own value alone.
+        The edit is merged onto the current field set (a field source's, its gaps filled
+        from the file) and goes into the file's own metadata home (book_meta_write); a
+        format with none, or a write that fails, goes to the XMP sidecar. A MOBI book gets
+        both. A comic archive gets only the fields that changed, so ComicInfo values this
+        set can't express (a Number such as "Annual 2") stay as they are.
         dont_write=True writes nothing, only runs the on_written hooks.
-        @return {"file_written", "target"[, "file_error"]}."""
+        @return {"file_written", "target", "stored"[, "file_error"]}: `stored` is True when
+        every field reached the file or its sidecar."""
         src = self._source(rel)
         fmt = src.get("fmt") or bmr.fmt_of(abs_path or rel)
-        base = src.get("fields")
-        if base is None:
-            base = file_fields(bmr.read_metadata(abs_path, fmt, covers=False)) \
-                if abs_path and os.path.exists(abs_path) else file_fields({})
-        fields = merge_fields(file_fields(base), d)
+        there = bool(abs_path and os.path.exists(abs_path))
+        base = file_fields(self.read(rel, fmt=fmt, covers=False) if there else {})
+        base.update({k: v for k, v in file_fields(src.get("fields")).items()
+                     if v not in (None, "", [], {}) and (v or k != "rating")})
+        fields = merge_fields(base, d)
 
-        out = {"file_written": False, "target": ""}
-        if not dont_write and abs_path and os.path.exists(abs_path):
-            to_file = {k: v for k, v in fields.items() if v or k in d} if fmt in MOBI_FMTS else fields
-            res = bmw.write(abs_path, fmt, to_file, comicinfo=bmr.comicinfo_service())
+        out = {"file_written": False, "target": "", "stored": False}
+        if not dont_write and there:
+            to_file = fields
+            if fmt in MOBI_FMTS:
+                to_file = {k: v for k, v in fields.items() if v or k in d}
+            elif fmt in bmw.COMIC_FMTS:
+                said = file_fields(bmr.read_metadata(abs_path, fmt, covers=False))
+                to_file = {k: v for k, v in fields.items() if k == "keywords" or not same(k, v, said[k])}
+            res = bmw.write(abs_path, fmt, to_file, comicinfo=bmr.comicinfo_service()) \
+                if to_file else {"written": True, "error": ""}
             if res["error"]:
                 out["file_error"] = res["error"]
                 self.host.logger.warning(f"book_metadata: {rel}: {res['error']} - using the XMP sidecar")
@@ -248,6 +326,7 @@ class BookMetadata:
                 saved = self._write_sidecar(rel, abs_path, fields)
                 if not res["written"]:
                     out.update(file_written=saved, target="sidecar")
+            out["stored"] = self._keep(rel, abs_path, fmt, fields)
         for fn in self._written:
             try:
                 fn(rel, abs_path, fields, out)

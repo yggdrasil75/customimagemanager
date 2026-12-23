@@ -12,11 +12,13 @@ file stays the source of truth and carries its metadata to any other reader:
                     belongs-to-collection + group-position
     opf-folder      the same OPF, written in place
     pdf             Info dict (Title / Author / Subject / Keywords) + an XMP
-                    packet (dc:*, prism:SeriesTitle / SeriesNumber / ISBN)
+                    packet (dc:*, prism:seriesTitle / seriesNumber / isbn,
+                    calibre:series)
     cbz / cbt / cb7 ComicInfo.xml (the comics module's "comicinfo" service;
                     cbz also without it)
     fb2             <title-info> / <publish-info>
-    docx            docProps/core.xml
+    docx            the core properties, and custom properties for what they have no
+                    slot for (publisher, date, ISBN, rating, series number, source)
     html            <title> and <meta> in <head>
     mobi / azw3     the EXTH header (mobi_exth.py); what it has no record for
                     (series, source) goes to the XMP sidecar too, and all of it
@@ -66,8 +68,16 @@ FB2_NS = "http://www.gribuser.ru/xml/fictionbook/2.0"
 CP_NS = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
 DCTERMS_NS = "http://purl.org/dc/terms/"
 XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
+CALIBRE_NS = "http://calibre-ebook.com/xmp-namespace"
+CALIBRE_SI_NS = "http://calibre-ebook.com/xmp-namespace-series-index"
+CUSTOM_NS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+VT_NS = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
 _DC = "{%s}" % DC_NS
 _OPF = "{%s}" % OPF_NS
+_RDF = "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}"
+## @property _CONTROL
+# Characters XML can't hold.
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 COMIC_FMTS = ("cbz", "cbt", "cb7")
 EMBEDDED_FMTS = ("epub", "opf-folder", "pdf", "fb2", "docx", "html") + COMIC_FMTS
@@ -76,7 +86,7 @@ EMBEDDED_FMTS = ("epub", "opf-folder", "pdf", "fb2", "docx", "html") + COMIC_FMT
 def _register_ns():
     """! @brief Keep the usual prefixes when ElementTree re-serialises XML."""
     for p, u in (("dc", DC_NS), ("opf", OPF_NS), ("dcterms", DCTERMS_NS), ("xsi", XSI_NS),
-                 ("cp", CP_NS)):
+                 ("cp", CP_NS), ("vt", VT_NS)):
         ET.register_namespace(p, u)
 
 
@@ -124,14 +134,17 @@ def _atomic_replace(path, writer):
             os.remove(tmp)
 
 
-def _rewrite_zip(path, replace):
+def _rewrite_zip(path, replace, drop=()):
     """! @brief Copy a zip with some members replaced ({name: bytes}); an EPUB's
-    `mimetype` stays first and stored, as the format requires."""
+    `mimetype` stays first and stored, as the format requires.
+    @param drop  names of members to leave out."""
     def w(tmp):
         with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w") as dst:
             names = src.namelist()
             order = (["mimetype"] if "mimetype" in names else []) + [n for n in names if n != "mimetype"]
             for n in order:
+                if n in drop and n not in replace:
+                    continue
                 info = src.getinfo(n)
                 data = replace.get(n, None)
                 if data is None:
@@ -274,7 +287,9 @@ def _write_opf_folder(path, fields):
 # -- PDF ------------------------------------------------------------------------
 def _xmp_packet(fields):
     """! @brief A minimal XMP packet carrying the book fields (PDF metadata stream)."""
-    e = _xesc
+    def e(text):
+        """! @brief Text as XML content."""
+        return _xesc(_CONTROL.sub("", text))
     def seq(tag, kind, items):
         if not items:
             return ""
@@ -284,6 +299,12 @@ def _xmp_packet(fields):
         return f'<{tag}><rdf:Alt><rdf:li xml:lang="x-default">{e(val)}</rdf:li></rdf:Alt></{tag}>' if val else ""
     def simple(tag, val):
         return f"<{tag}>{e(str(val))}</{tag}>" if val not in (None, "") else ""
+    def calibre_series():
+        """! @brief The series and its number the way calibre stores them."""
+        if not fields.get("series"):
+            return ""
+        return (f'<calibre:series rdf:parseType="Resource"><rdf:value>{e(fields["series"])}</rdf:value>'
+                + simple("calibreSI:series_index", _num(fields.get("series_index"))) + "</calibre:series>")
     body = "".join((
         alt("dc:title", fields.get("title") or ""),
         seq("dc:creator", "Seq", fields.get("authors") or []),
@@ -296,48 +317,82 @@ def _xmp_packet(fields):
         simple("prism:isbn", _isbn(fields.get("isbn"))),
         simple("prism:seriesTitle", fields.get("series")),
         simple("prism:seriesNumber", _num(fields.get("series_index"))),
+        calibre_series(),
         simple("xmp:Rating", int(fields["rating"]) if fields.get("rating") else ""),
     ))
     return ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
             '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
             '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" '
-            'xmlns:prism="http://prismstandard.org/namespaces/basic/3.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/">'
+            'xmlns:prism="http://prismstandard.org/namespaces/basic/3.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+            f'xmlns:calibre="{CALIBRE_NS}" xmlns:calibreSI="{CALIBRE_SI_NS}">'
             f"{body}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>")
+
+
+def _xmp_family(uri):
+    """! @brief The short name of an XMP namespace, whatever its version ("" for others)."""
+    if uri == DC_NS:
+        return "dc"
+    if uri == "http://ns.adobe.com/xap/1.0/":
+        return "xmp"
+    if uri == CALIBRE_NS:
+        return "calibre"
+    return "prism" if "prismstandard.org" in uri else ""
+
+
+def _xmp_values(xml):
+    """! @brief The top-level properties of an XMP packet.
+    @return {"dc:publisher": [texts], ...}, names in lower case; {} when it can't be parsed."""
+    m = re.search(r"<(?:\w+:)?(xmpmeta|RDF)\b.*</(?:\w+:)?\1\s*>", _CONTROL.sub("", xml or ""), re.S)
+    try:
+        root = ET.fromstring(m.group(0)) if m else None
+    except ET.ParseError:
+        root = None
+    out = {}
+
+    def put(tag, texts):
+        """! @brief Keep the non-empty texts of one property."""
+        uri, _, local = tag[1:].partition("}")
+        fam = _xmp_family(uri) if tag.startswith("{") else ""
+        texts = [t.strip() for t in texts if t and t.strip()]
+        if fam and texts:
+            out.setdefault(f"{fam}:{local.lower()}", texts)
+    for desc in root.iter(_RDF + "Description") if root is not None else ():
+        for k, v in desc.attrib.items():
+            put(k, [v])
+        for el in desc:
+            items = list(el.iter(_RDF + "li")) or list(el.iter(_RDF + "value")) or [el]
+            put(el.tag, ["".join(i.itertext()) for i in items])
+            index = next((e.text for e in el.iter() if e.tag.endswith("}series_index")), None)
+            if index:
+                put("{%s}series_index" % CALIBRE_NS, [index])
+    return out
 
 
 def read_pdf_xmp(xml, meta):
     """! @brief Fill fields the PDF Info dict has no slot for from its XMP packet
-    (publisher, date, language, source, series, ISBN, rating)."""
-    if not xml:
-        return
-    def first(pat):
-        m = re.search(pat, xml, re.S)
-        return re.sub(r"<[^>]+>", "", m.group(1)).strip() if m else ""
-    pub = first(r"<dc:publisher>(.*?)</dc:publisher>")
-    if pub:
-        meta["publisher"] = pub
-    for key, pat in (("published", r"<dc:date>(.*?)</dc:date>"),
-                     ("language", r"<dc:language>(.*?)</dc:language>"),
-                     ("source", r"<dc:source>(.*?)</dc:source>"),
-                     ("series", r"<prism:seriesTitle>(.*?)</prism:seriesTitle>")):
-        v = first(pat)
+    (publisher, date, language, source, series, ISBN, rating), calibre's series included."""
+    x = _xmp_values(xml)
+
+    def first(*names):
+        """! @brief The first text of the first property that has one."""
+        return next((x[n][0] for n in names if n in x), "")
+    if first("dc:publisher"):
+        meta["publisher"] = first("dc:publisher")
+    for key, names in (("published", ("dc:date",)), ("language", ("dc:language",)),
+                       ("source", ("dc:source",)), ("series", ("prism:seriestitle", "calibre:series"))):
+        v = first(*names)
         if v and not meta.get(key):
             meta[key] = v[:10] if key == "published" else v
-    isbn = first(r"<prism:isbn>(.*?)</prism:isbn>")
-    if isbn and not meta.get("isbn"):
-        meta["isbn"] = _isbn(isbn)
-    idx = first(r"<prism:seriesNumber>(.*?)</prism:seriesNumber>")
-    if idx and meta.get("series_index") is None:
-        try:
-            meta["series_index"] = float(idx)
-        except ValueError:
-            pass
-    r = first(r"<xmp:Rating>(.*?)</xmp:Rating>")
-    if r:
-        try:
-            meta["rating"] = int(float(r))
-        except ValueError:
-            pass
+    if first("prism:isbn") and not meta.get("isbn"):
+        meta["isbn"] = _isbn(first("prism:isbn"))
+    for key, names, conv in (("series_index", ("prism:seriesnumber", "calibre:series_index"), float),
+                             ("rating", ("xmp:rating",), lambda r: max(0, min(5, int(float(r)))))):
+        v = first(*names)
+        if v and meta.get(key) is None:
+            try:
+                meta[key] = conv(v)
+            except ValueError:
+                pass
 
 
 def _write_pdf(path, fields):
@@ -514,33 +569,106 @@ def _write_fb2(path, fields):
 
 
 # -- DOCX -------------------------------------------------------------------------
+_OPC_CT = "http://schemas.openxmlformats.org/package/2006/content-types"
+_OPC_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+_OPC_THUMB = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
+_CT_PART, _RELS_PART = "[Content_Types].xml", "_rels/.rels"
+## @property _CORE_PART
+# (name, content type, relationship type) of a document's core properties.
+_CORE_PART = ("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml",
+              "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties")
+## @property _CUSTOM_PART
+# The same for its custom properties.
+_CUSTOM_PART = ("docProps/custom.xml", "application/vnd.openxmlformats-officedocument.custom-properties+xml",
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties")
+## @property DOCX_CUSTOM
+# Book field -> the custom property of a Word document that holds it.
+DOCX_CUSTOM = {"publisher": "Publisher", "published": "Published", "isbn": "ISBN", "rating": "Rating",
+               "series_index": "Series Number", "source": "Source"}
+
+
+def _xml_bytes(root, default_ns):
+    """! @brief An XML part serialised with `default_ns` as its default namespace."""
+    ET.register_namespace("", default_ns)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def docx_part(z, kind):
+    """! @brief The member that holds a document's "core" or "custom" properties, or None."""
+    name, _ctype, rtype = {"core": _CORE_PART, "custom": _CUSTOM_PART}[kind]
+    names = set(z.namelist())
+    try:
+        rels = ET.fromstring(z.read(_RELS_PART))
+    except (KeyError, ET.ParseError):
+        rels = ()
+    tail = rtype.rsplit("/", 1)[-1]
+    linked = [(el.get("Target") or "").lstrip("/") for el in rels
+              if (el.get("Type") or "").rsplit("/", 1)[-1] == tail]
+    return next((n for n in linked + [name] if n in names), None)
+
+
+def _add_relationship(rels, rtype, target):
+    """! @brief Point the package at a part, in place of any other of that type."""
+    for el in list(rels):
+        if el.get("Type") == rtype:
+            rels.remove(el)
+    ids = {el.get("Id") for el in rels}
+    rid = next("rId%d" % i for i in range(1, 10000) if "rId%d" % i not in ids)
+    ET.SubElement(rels, "{%s}Relationship" % _OPC_REL, {"Id": rid, "Type": rtype, "Target": target})
+
+
+def _set_custom(root, name, value):
+    """! @brief Set a custom property of a Word document ("" removes it)."""
+    tag = "{%s}property" % CUSTOM_NS
+    for el in [e for e in root.findall(tag) if (e.get("name") or "").lower() == name.lower()]:
+        root.remove(el)
+    if not value:
+        return
+    pids = [int(e.get("pid")) for e in root.findall(tag) if (e.get("pid") or "").isdigit()]
+    el = ET.SubElement(root, tag, {"fmtid": "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}",
+                                   "pid": str(max(pids + [1]) + 1), "name": name})
+    ET.SubElement(el, "{%s}lpwstr" % VT_NS).text = _CONTROL.sub("", value)
+
+
 def _write_docx(path, fields):
+    """! @brief The core and custom properties of a Word document; a part it lacks is added
+    with its content type and relationship."""
     _register_ns()
     with zipfile.ZipFile(path) as z:
-        try:
-            root = ET.fromstring(z.read("docProps/core.xml"))
-        except KeyError:
-            root = ET.Element("{%s}coreProperties" % CP_NS)
+        core_name, custom_name = docx_part(z, "core"), docx_part(z, "custom")
+        root = ET.fromstring(z.read(core_name)) if core_name else ET.Element("{%s}coreProperties" % CP_NS)
+        custom = ET.fromstring(z.read(custom_name)) if custom_name else ET.Element("{%s}Properties" % CUSTOM_NS)
+        types, rels = ET.fromstring(z.read(_CT_PART)), ET.fromstring(z.read(_RELS_PART))
+
     def setone(tag, text):
+        """! @brief Set one core property, added only when there is something to say."""
         el = root.find(tag)
         if el is None:
+            if not text:
+                return
             el = ET.SubElement(root, tag)
-        el.text = text or ""
-    if "title" in fields:
-        setone(_DC + "title", fields["title"])
-    if "authors" in fields:
-        setone(_DC + "creator", "; ".join(fields["authors"] or []))
-    if "description" in fields:
-        setone(_DC + "description", fields["description"])
-    if "keywords" in fields:
-        setone("{%s}keywords" % CP_NS, ", ".join(fields["keywords"] or []))   # Word's "Tags"
-    if "subjects" in fields:
-        setone(_DC + "subject", ", ".join(fields["subjects"] or []))
-    if "language" in fields:
-        setone(_DC + "language", fields["language"])
-    if "series" in fields:
-        setone("{%s}category" % CP_NS, fields["series"])
-    _rewrite_zip(path, {"docProps/core.xml": ET.tostring(root, encoding="utf-8", xml_declaration=True)})
+        el.text = _CONTROL.sub("", text or "")
+    for key, tag, sep in (("title", _DC + "title", ""), ("authors", _DC + "creator", "; "),
+                          ("description", _DC + "description", ""), ("keywords", "{%s}keywords" % CP_NS, ", "),
+                          ("subjects", _DC + "subject", ", "), ("language", _DC + "language", ""),
+                          ("series", "{%s}category" % CP_NS, "")):
+        if key in fields:
+            setone(tag, sep.join(fields[key] or []) if sep else fields[key])
+    for key, name in DOCX_CUSTOM.items():
+        if key in fields:
+            v = fields[key]
+            _set_custom(custom, name, _num(v) if key == "series_index" else _isbn(v) if key == "isbn"
+                        else str(v or ""))
+    out = {core_name or _CORE_PART[0]: ET.tostring(root, encoding="utf-8", xml_declaration=True)}
+    if custom_name or len(custom):
+        out[custom_name or _CUSTOM_PART[0]] = _xml_bytes(custom, CUSTOM_NS)
+    new = [p for p, had in ((_CORE_PART, core_name), (_CUSTOM_PART, custom_name)) if not had and p[0] in out]
+    for name, ctype, rtype in new:
+        ET.SubElement(types, "{%s}Override" % _OPC_CT, {"PartName": "/" + name, "ContentType": ctype})
+        _add_relationship(rels, rtype, name)
+    if new:
+        out[_CT_PART], out[_RELS_PART] = _xml_bytes(types, _OPC_CT), _xml_bytes(rels, _OPC_REL)
+    _rewrite_zip(path, out)
     return path
 
 
@@ -618,38 +746,49 @@ def sidecar_patch(fields):
 ## @brief Names a generated cover is stored under (also how a second run sees it is there).
 COVER_ID = "cim-cover"
 COVER_NAME = "cim-cover.jpg"
+## @brief Names a cover set with set_cover is stored under, so no redraw takes it for a drawing.
+PICKED_ID = "cim-picked-cover"
+PICKED_NAME = "cim-picked-cover.jpg"
 ## @brief Formats with a standard cover slot (others keep the cover in the app's cache only).
 COVER_FMTS = ("epub", "opf-folder", "fb2", "docx")
-_OPC_THUMB = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
-_OPC_CT = "http://schemas.openxmlformats.org/package/2006/content-types"
-_OPC_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
-def _opf_with_cover(opf_bytes, href):
+def _opf_with_cover(opf_bytes, picked=False):
     """! @brief The OPF with a cover image item (EPUB 3 `cover-image`) and the EPUB 2
-    `<meta name="cover">` that older readers look for; None when it already has ours."""
+    `<meta name="cover">` that older readers look for.
+    @param picked  replace any other cover, else None when a generated one is there."""
     _register_ns()
+    cover_id, href = (PICKED_ID, PICKED_NAME) if picked else (COVER_ID, COVER_NAME)
     root = ET.fromstring(opf_bytes)
     manifest = root.find(_OPF + "manifest")
     if manifest is None:
         manifest = ET.SubElement(root, _OPF + "manifest")
-    if any(el.get("id") == COVER_ID for el in manifest):
+    if not picked and any(el.get("id") == COVER_ID for el in manifest):
         return None
-    attrs = {"id": COVER_ID, "href": href, "media-type": "image/jpeg"}
+    for el in list(manifest):
+        if el.get("id") in (COVER_ID, PICKED_ID):
+            manifest.remove(el)
+        elif "cover-image" in (el.get("properties") or "").split():
+            rest = " ".join(p for p in el.get("properties").split() if p != "cover-image")
+            el.set("properties", rest)
+            if not rest:
+                del el.attrib["properties"]
+    attrs = {"id": cover_id, "href": href, "media-type": "image/jpeg"}
     if str(root.get("version") or "").startswith("3"):
         attrs["properties"] = "cover-image"
     ET.SubElement(manifest, _OPF + "item", attrs)
     md = root.find(_OPF + "metadata")
     if md is None:
         md = ET.SubElement(root, _OPF + "metadata")
-    for el in list(md):  # a cover meta pointing at nothing would win over ours
+    for el in list(md):
         if el.tag == _OPF + "meta" and (el.get("name") or "").lower() == "cover":
             md.remove(el)
-    ET.SubElement(md, _OPF + "meta", {"name": "cover", "content": COVER_ID})
+    ET.SubElement(md, _OPF + "meta", {"name": "cover", "content": cover_id})
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
-def _cover_epub(path, jpeg):
+def _cover_epub(path, jpeg, picked=False):
+    """! @brief The cover as an image of the EPUB. @return False when a generated one is there."""
     with zipfile.ZipFile(path) as z:
         opf = opf_name(z)
         if not opf:
@@ -657,34 +796,44 @@ def _cover_epub(path, jpeg):
         data = z.read(opf)
         names = set(z.namelist())
     base = os.path.dirname(opf)
-    member = (base + "/" if base else "") + COVER_NAME
-    new = _opf_with_cover(data, COVER_NAME)
-    if new is None or member in names:
+    base += "/" if base else ""
+    member = base + (PICKED_NAME if picked else COVER_NAME)
+    new = _opf_with_cover(data, picked)
+    if new is None or (member in names and not picked):
         return False
-    _rewrite_zip(path, {opf: new, member: jpeg})
+    _rewrite_zip(path, {opf: new, member: jpeg}, drop=(base + COVER_NAME,))
     return True
 
 
-def _cover_opf_folder(path, jpeg):
-    img = os.path.join(os.path.dirname(path), COVER_NAME)
+def _cover_opf_folder(path, jpeg, picked=False):
+    """! @brief The cover as an image beside the OPF. @return False when a generated one is there."""
+    old = os.path.join(os.path.dirname(path), COVER_NAME)
+    img = os.path.join(os.path.dirname(path), PICKED_NAME) if picked else old
     with open(path, "rb") as f:
-        new = _opf_with_cover(f.read(), COVER_NAME)
-    if new is None or os.path.exists(img):
+        new = _opf_with_cover(f.read(), picked)
+    if new is None or (os.path.exists(img) and not picked):
         return False
     _atomic_replace(img, lambda tmp: open(tmp, "wb").write(jpeg))
     _atomic_replace(path, lambda tmp: open(tmp, "wb").write(new))
+    if picked and os.path.exists(old):
+        os.remove(old)
     return True
 
 
-def _cover_fb2(path, jpeg):
+def _cover_fb2(path, jpeg, picked=False):
+    """! @brief The cover as the FB2's <coverpage>. @return False when a generated one is there."""
     XL = "http://www.w3.org/1999/xlink"
     ET.register_namespace("", FB2_NS)
     ET.register_namespace("l", XL)
     tree = ET.parse(path)
     root = tree.getroot()
     n = "{%s}" % FB2_NS
-    if any(b.get("id") == COVER_NAME for b in root.findall(n + "binary")):
+    name = PICKED_NAME if picked else COVER_NAME
+    ours = [b for b in root.findall(n + "binary") if b.get("id") in (COVER_NAME, PICKED_NAME)]
+    if not picked and any(b.get("id") == COVER_NAME for b in ours):
         return False
+    for b in ours:
+        root.remove(b)
     desc = root.find(n + "description")
     if desc is None:
         desc = ET.Element(n + "description")
@@ -696,40 +845,50 @@ def _cover_fb2(path, jpeg):
     if old is not None:
         ti.remove(old)
     cp = ET.Element(n + "coverpage")
-    ET.SubElement(cp, n + "image", {"{%s}href" % XL: "#" + COVER_NAME})
-    # the schema puts coverpage before lang / src-lang / translator / sequence
-    pos = next((i for i, el in enumerate(ti) if el.tag in (n + "lang", n + "src-lang", n + "translator",
-                                                            n + "sequence")), len(ti))
+    ET.SubElement(cp, n + "image", {"{%s}href" % XL: "#" + name})
+    after = (n + "lang", n + "src-lang", n + "translator", n + "sequence")
+    pos = next((i for i, el in enumerate(ti) if el.tag in after), len(ti))
     ti.insert(pos, cp)
-    b = ET.SubElement(root, n + "binary", {"id": COVER_NAME, "content-type": "image/jpeg"})
+    b = ET.SubElement(root, n + "binary", {"id": name, "content-type": "image/jpeg"})
     b.text = base64.b64encode(jpeg).decode("ascii")
     _atomic_replace(path, lambda tmp: tree.write(tmp, encoding="utf-8", xml_declaration=True))
     return True
 
 
-def _cover_docx(path, jpeg):
+def _cover_docx(path, jpeg, picked=False):
     """! @brief The package thumbnail (docProps/thumbnail.jpeg): Windows and Office show it."""
     member = "docProps/thumbnail.jpeg"
     with zipfile.ZipFile(path) as z:
-        names = set(z.namelist())
-        if member in names:
+        thumbs = [n for n in z.namelist() if n.lower().startswith("docprops/thumbnail.")]
+        if member in thumbs and not picked:
             return False
-        ct = ET.fromstring(z.read("[Content_Types].xml"))
-        rels = ET.fromstring(z.read("_rels/.rels"))
-    ET.register_namespace("", _OPC_CT)
+        ct = ET.fromstring(z.read(_CT_PART))
+        rels = ET.fromstring(z.read(_RELS_PART))
     if not any(el.get("Extension", "").lower() == "jpeg" for el in ct):
         ET.SubElement(ct, "{%s}Default" % _OPC_CT, {"Extension": "jpeg", "ContentType": "image/jpeg"})
-    ct_bytes = ET.tostring(ct, encoding="utf-8", xml_declaration=True)
-    ET.register_namespace("", _OPC_REL)
-    for el in list(rels):
-        if el.get("Type") == _OPC_THUMB:
-            rels.remove(el)
-    ids = {el.get("Id") for el in rels}
-    rid = next("rId%d" % i for i in range(1, 10000) if "rId%d" % i not in ids)
-    ET.SubElement(rels, "{%s}Relationship" % _OPC_REL, {"Id": rid, "Type": _OPC_THUMB, "Target": member})
-    rels_bytes = ET.tostring(rels, encoding="utf-8", xml_declaration=True)
-    _rewrite_zip(path, {"[Content_Types].xml": ct_bytes, "_rels/.rels": rels_bytes, member: jpeg})
+    for el in list(ct):
+        if (el.get("PartName") or "").lstrip("/") in thumbs:
+            ct.remove(el)
+    _add_relationship(rels, _OPC_THUMB, member)
+    _rewrite_zip(path, {_CT_PART: _xml_bytes(ct, _OPC_CT), _RELS_PART: _xml_bytes(rels, _OPC_REL),
+                        member: jpeg}, drop=thumbs)
     return True
+
+
+_COVER_WRITERS = {"epub": _cover_epub, "opf-folder": _cover_opf_folder, "fb2": _cover_fb2, "docx": _cover_docx}
+
+
+def set_cover(abs_path, fmt, jpeg):
+    """! @brief Make a picture the book's cover, in place of the one it has.
+    @return {"written": bool, "error": str}: written False with no error for a format
+    (or a MOBI book) without a place for one."""
+    try:
+        if fmt in mobi_exth.MOBI_FMTS:
+            return {"written": mobi_exth.set_cover(abs_path, jpeg, _atomic_replace), "error": ""}
+        fn = _COVER_WRITERS.get(fmt)
+        return {"written": bool(fn and fn(abs_path, jpeg, picked=True)), "error": ""}
+    except Exception as e:
+        return {"written": False, "error": f"{type(e).__name__}: {e}"}
 
 
 def write_cover(abs_path, fmt, jpeg):
@@ -737,8 +896,7 @@ def write_cover(abs_path, fmt, jpeg):
     @return {"written": bool, "error": str}: written False with no error when the format
     has no cover slot or the book already holds a cover written here."""
     try:
-        fn = {"epub": _cover_epub, "opf-folder": _cover_opf_folder, "fb2": _cover_fb2,
-              "docx": _cover_docx}.get(fmt)
+        fn = _COVER_WRITERS.get(fmt)
         if fn is None:
             return {"written": False, "error": ""}
         return {"written": bool(fn(abs_path, jpeg)), "error": ""}

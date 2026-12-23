@@ -17,7 +17,7 @@ from . import comic_pages as cp
 MANIFEST = {
     "id":          "comics",
     "name":        "Comics",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Folder comics (comic.json, reader modal, page pipeline) and comic "
                    "archive (cbz/cbr/cb7) page rendering for the books shelf.",
     "core":        False,

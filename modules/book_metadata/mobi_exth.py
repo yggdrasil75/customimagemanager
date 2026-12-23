@@ -15,6 +15,11 @@ _BOUNDARY = 121
 _TITLE = 503
 _LANGUAGE = 524
 _AUTHOR, _SUBJECT = 100, 105
+_COVER = 201
+## @property _FIRST_IMAGE
+# Where a header record names the first picture record; the cover counts from there.
+_FIRST_IMAGE = 0x6C
+_PICTURES = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"BM")
 ## @property _FIELDS
 # Book field -> its EXTH record type.
 _FIELDS = {"authors": _AUTHOR, "publisher": 101, "description": 103, "isbn": 104,
@@ -197,16 +202,8 @@ def _edited(header, fields):
     return title, records
 
 
-def rewrite(data, fields):
-    """! @brief The bytes of a MOBI file with the given fields in its header(s).
-    @throws ValueError for a protected or damaged book."""
-    offs, headers = _headers(data)
-    if any(h.protected for h in headers.values()):
-        raise ValueError("copy-protected book")
-    ends = offs[1:] + [len(data)]
-    parts = [data[a:b] for a, b in zip(offs, ends)]
-    for i, h in headers.items():
-        parts[i] = h.build(*_edited(h, fields))
+def _joined(data, offs, parts):
+    """! @brief A Palm database put together again from its records, some of a new size."""
     head = bytearray(data[:offs[0]])
     pos, moved = offs[0], []
     for i, part in enumerate(parts):
@@ -221,14 +218,65 @@ def rewrite(data, fields):
     return bytes(head) + b"".join(parts)
 
 
+def rewrite(data, fields):
+    """! @brief The bytes of a MOBI file with the given fields in its header(s).
+    @throws ValueError for a protected or damaged book."""
+    offs, headers = _headers(data)
+    if any(h.protected for h in headers.values()):
+        raise ValueError("copy-protected book")
+    ends = offs[1:] + [len(data)]
+    parts = [data[a:b] for a, b in zip(offs, ends)]
+    for i, h in headers.items():
+        parts[i] = h.build(*_edited(h, fields))
+    return _joined(data, offs, parts)
+
+
+def _cover_at(data):
+    """! @brief (record offsets, first Header, the index of the record with the cover picture
+    or None)."""
+    offs = _offsets(data)
+    ends = offs[1:] + [len(data)]
+    h = Header(data[offs[0]:ends[0]])
+    at = h.number(_COVER)
+    if at in (None, _NONE) or h.end < _FIRST_IMAGE + 4:
+        return offs, h, None
+    at += _u32(h.rec, _FIRST_IMAGE)
+    found = at < len(offs) and data[offs[at]:ends[at]].startswith(_PICTURES)
+    return offs, h, at if found else None
+
+
+def cover(path):
+    """! @brief The book's cover picture as bytes, or None."""
+    data = _load(path)
+    offs, _h, at = _cover_at(data)
+    return None if at is None else data[offs[at]:(offs[1:] + [len(data)])[at]]
+
+
+def set_cover(path, picture, replace):
+    """! @brief Put another picture in the place of the book's cover.
+    @param replace  fn(path, writer) that swaps a finished copy in.
+    @return False when the book has no cover to replace or is copy-protected."""
+    data = _load(path)
+    offs, h, at = _cover_at(data)
+    if at is None or h.protected:
+        return False
+    parts = [data[a:b] for a, b in zip(offs, offs[1:] + [len(data)])]
+    parts[at] = picture
+    _save(path, _joined(data, offs, parts), replace)
+    return True
+
+
 def write(path, fields, replace):
     """! @brief Write the fields into the book.
     @param replace  fn(path, writer) that swaps a finished copy in."""
-    data = rewrite(_load(path), fields)
+    _save(path, rewrite(_load(path), fields), replace)
+    return path
 
+
+def _save(path, data, replace):
+    """! @brief Swap in a copy of the book with these bytes."""
     def save(tmp):
         """! @brief The new bytes into the copy."""
         with open(tmp, "wb") as f:
             f.write(data)
     replace(path, save)
-    return path

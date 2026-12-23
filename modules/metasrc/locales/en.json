@@ -23,6 +23,7 @@
     "apply_failed": "Apply failed.",
     "applied": "Applied {fields} from {source}.",
     "nothing": "Nothing to fill.",
+    "cover_failed": "The cover could not be saved: {error}",
     "read_failed": "Could not read the file: {error}"
   },
   "sources": {

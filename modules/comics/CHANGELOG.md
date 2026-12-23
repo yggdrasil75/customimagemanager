@@ -11,3 +11,7 @@
 
 - Make comic is a declared button (needs an open folder) that every front end draws; the page runs `makeComic()` through it and comic.js no longer registers one.
 - The Comic controls tab declares `kinds=("comic",)`; the reader's media mode no longer names its tab.
+
+## 1.1.1
+
+- Saving an archive's details in the comic editor updates the whole shelf entry (series, number, publisher, credits, date...), not just the title. The next book edit wrote the old series back over the new one.
