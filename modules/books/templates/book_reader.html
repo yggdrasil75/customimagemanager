@@ -8,7 +8,7 @@
      Two readers live in here because there are genuinely two kinds of book:
 
        #reader_flow  - epub/txt/html/mobi/...  sanitized HTML in a CSS-columns
-                       box. Font size, family, width, theme and 1/2-column
+                       box inside a sandboxed iframe (no scripts). Font size, family, width, theme and 1/2-column
                        layout are all reader-side; nothing round-trips.
        #reader_paged - pdf/cb*.  Server-rendered page images. Single page or
                        two-up spread, fit-width / fit-height / actual size.
@@ -105,9 +105,10 @@
 
     <div class="flex-1 flex flex-col min-w-0 relative">
 
-      <!-- flow reader: sanitized HTML in a columns box -->
       <div id="reader_flow" class="hidden flex-1 overflow-hidden relative">
-        <div id="reader_content" class="h-full overflow-auto px-8 py-6 mx-auto"></div>
+        <iframe id="reader_frame" title="{{ t('books.module.name') }}" class="block w-full h-full border-0"
+          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+          referrerpolicy="no-referrer"></iframe>
         <button onclick="readerNudge(-1)" title="{{ t('books.ui.reader.previous') }}"
           class="absolute left-0 top-0 h-full w-10 opacity-0 hover:opacity-100 transition
                  bg-gradient-to-r from-black/60 to-transparent text-white text-lg">‹</button>

@@ -29,6 +29,7 @@ from modules import ui_kit as ui
 from itsdangerous import URLSafeTimedSerializer, BadSignature
 from werkzeug.security import generate_password_hash, check_password_hash
 
+import common
 from optional_deps import optional_import
 
 qrcode, _HAVE_QR = optional_import("qrcode", quiet=True)
@@ -36,7 +37,7 @@ qrcode, _HAVE_QR = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "shared_links",
     "name":        "Shared links",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Public links to an album or a set of files, with optional password, "
                    "expiry, download / upload / metadata switches and a QR code.",
     "core":        False,
@@ -580,7 +581,7 @@ def register(host):
         if err:
             return err
         rel, fp = _member_path(row, rel)
-        return send_file(fp, mimetype=host.media.mime_for(fp), conditional=True)
+        return common.guard_inline(send_file(fp, mimetype=host.media.mime_for(fp), conditional=True))
 
     def pub_download(token, rel):
 

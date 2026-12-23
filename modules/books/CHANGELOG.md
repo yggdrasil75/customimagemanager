@@ -9,3 +9,11 @@
 ## 1.0.2
 
 - The Book and Format controls tabs declare the entry kinds that show them (`kinds=("book",)`); the reader's media mode no longer names its tab in the script, it lands on the declared `book` tab. One declaration for every front end.
+
+## 1.0.3
+
+- Security: the sanitizer keeps only links that start with `http:`, `https:`, `mailto:` or `#`, checked the way a browser reads them, so an encoded `java&#x09;script:` link is dropped. Sections stored before this are cleaned when they are read; no re-extract needed.
+- Security: a book's text is shown in a sandboxed iframe that runs no scripts, with a strict content security policy (`GET /api/books/frame`, `reader_frame.css`).
+- Security: an SVG inside an EPUB is served sandboxed.
+- Pictures a book links from other websites are no longer loaded (they told that site who is reading); pictures inside the book still show.
+- Web links in a book open in a new tab. Links to another file of the book are plain text: they used to leave the app for a missing page.

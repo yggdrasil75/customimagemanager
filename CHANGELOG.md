@@ -232,6 +232,9 @@
 
 - All secrets should properly be encrypted in transit and at rest.
 - Support for CIM managing your SSL certificates
+- Uploaded HTML books: scripts hidden in encoded links are removed, and opening the file directly (`/api/file`, share links, the cast receiver, the music stream) no longer runs its scripts.
+- SVG pictures inside an EPUB are served sandboxed.
+- The book reader shows a book's text in a sandboxed iframe with a strict content security policy.
 
 ### For module authors
 
@@ -248,6 +251,7 @@
   another column of the row); rows can be `locked`. `add_settings_field(value=fn)` for a
   field put together from several settings. `register_action_kind(option_label=,
   value={"kind": "textarea"})`.
+- `common.guard_inline(resp)`: wrap the response of a route that shows a stored file, so an HTML or SVG file can't run scripts on this site.
 - `host.add_config_key(..., secret=True)` for a password, key or token: encrypted on disk, never sent to a front end.
   `host.core.seal` / `unseal` for a secret in a table of your own. `common.clean_api_key` validates a key.
 - New event `index.check` (`rel_path, size` -> a reason): keep a file a scan found out of the library.

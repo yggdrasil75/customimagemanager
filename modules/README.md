@@ -172,6 +172,10 @@ abs, ".cim/<store>")` before (a store listed in `modules/encoding/originals.py`)
 `enc.link_original(new_rel, link)` after; `enc.originals(rel)` lists what is kept, and a row action
 `open="originals", context={"filename": rel}` shows it.
 
+A route that shows a stored file in the browser returns
+`common.guard_inline(send_file(...))`: an HTML, SVG or XML file is then sandboxed, so an
+upload can't run scripts on this site. Attachments (`as_attachment=True`) don't need it.
+
 `host.media` - the media-type registry (`kind(path)`, `is_video`, ...) plus
 `host.register_media_type(kind, exts=, mime_map=, ...)` so a module can teach
 the core a new file kind (books do this; QOI / CAD / 3D would too) without

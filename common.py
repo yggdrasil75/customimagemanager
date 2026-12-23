@@ -51,6 +51,22 @@ def clean_api_key(v) -> str:
         raise ValueError("an API key has no spaces, line breaks or special characters")
     return s
 
+## @brief CSP of a stored file shown on this origin: no scripts, no requests, own opaque origin.
+FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+
+
+def guard_inline(resp):
+    """! @brief Sandbox a response with a stored file's bytes unless its type can't run scripts.
+    @param resp  the Flask response, its mimetype set.
+    @return the same response."""
+    mime = (resp.mimetype or "").lower()
+    passive = (mime.startswith(("image/", "video/", "audio/")) and not mime.endswith("xml")) or \
+        mime in ("application/pdf", "text/plain", "application/octet-stream")
+    if not passive:
+        resp.headers["Content-Security-Policy"] = FILE_CSP
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
 def clamp_box(b: dict) -> dict | None:
     """! @brief Clamp a normalised centre-form box to the image.
     @return a new box, or None when malformed or empty after clamping.

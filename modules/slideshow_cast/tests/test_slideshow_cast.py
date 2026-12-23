@@ -2,6 +2,7 @@
 @brief slideshow_cast: session bookkeeping, long-poll, token-gated receiver routes.
     ./run_tests.sh modules/slideshow_cast
 """
+import os
 import threading
 import time
 
@@ -78,3 +79,18 @@ def test_routes(client, host):
     assert client.post("/api/slideshow_cast/session/%s/close" % tok).get_json()["success"]
     assert client.get("/api/slideshow_cast/pub/bad/").status_code == 410
     assert client.get("/api/slideshow_cast/pub/bad/state?wait=0").status_code == 410
+
+
+def test_playlist_svg_is_sandboxed(client, app):
+    fp = os.path.join(app.MEDIA_DIR, "cast_evil.svg")
+    with open(fp, "wb") as f:
+        f.write(b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    try:
+        tok = client.post("/api/slideshow_cast/session").get_json()["token"]
+        client.post("/api/slideshow_cast/session/%s/state" % tok,
+                    json={"files": [{"filename": "cast_evil.svg", "kind": "image"}]})
+        with client.get("/api/slideshow_cast/pub/%s/file/cast_evil.svg" % tok) as r:
+            assert r.status_code == 200
+            assert "sandbox" in r.headers.get("Content-Security-Policy", "")
+    finally:
+        os.remove(fp)

@@ -3,7 +3,8 @@
  * Two readers, one shell:
  *
  *   FLOW  (epub / txt / html / fb2 / mobi / docx / rtf / ...)
- *     Sections arrive as sanitized HTML and go into a CSS-columns box. Paging
+ *     Sections arrive as sanitized HTML and go into a CSS-columns box in a
+ *     sandboxed iframe (no scripts, see FRAME_CSP in book_routes.py). Paging
  *     is a horizontal scroll of exactly one viewport width, which is what makes
  *     it feel like a page turn instead of a scroll. Font size, measure, leading,
  *     column count and theme are all client-side, so changing them is instant
@@ -32,6 +33,8 @@ let readerSaveTimer = null;
 let readerToc = [];
 
 const _rd = id => document.getElementById(id);
+/** @brief The columns box in the reader's frame, or null while the frame isn't loaded. */
+const _rdBox = () => _rd('reader_frame')?.contentDocument?.getElementById('reader_content') || null;
 /** @brief This module's reader text (modules/books/locales, under "books.ui.reader."). */
 const _rdT = (k, p) => _t("books.ui.reader." + k, p);
 
@@ -91,6 +94,13 @@ async function openReader(book, jumpSection) {
 
   renderToc();
   _rd('reader_flow').classList.remove('hidden');
+  if (!await loadReaderFrame()) {
+    _rd('reader_flow').classList.add('hidden');
+    showReaderEmpty(_rdT("section_failed"), null);
+    return;
+  }
+  if (readerBook !== book) return;
+  applyReaderStyle();
   const start = jumpSection != null ? jumpSection
     : (_locatorSection(book.progress?.locator) ?? 0);
   await showSection(start, _locatorFraction(book.progress?.locator) ?? 0);
@@ -125,6 +135,48 @@ function readerEmptyAction() {
  * FLOW READER
  * ========================================================================== */
 
+let _readerFrameLoad = null;
+
+/** @brief Load the reader's sandboxed frame once.
+ *  @return a promise of the columns box, null when the page could not be loaded. */
+function loadReaderFrame() {
+  _readerFrameLoad ||= new Promise(resolve => {
+    const frame = _rd('reader_frame');
+    frame.addEventListener('load', () => {
+      const box = _rdBox();
+      if (box) _wireReaderFrame(frame.contentDocument, box);
+      else _readerFrameLoad = null;
+      resolve(box);
+    }, { once: true });
+    frame.src = '/api/books/frame';
+  });
+  return _readerFrameLoad;
+}
+
+/** @brief Keys and clicks in the frame reach the page's own handlers (shortcuts, open
+ *  menus), and scrolling by hand keeps the seek bar honest. */
+function _wireReaderFrame(doc, box) {
+  doc.documentElement.lang = document.documentElement.lang;
+  doc.addEventListener('keydown', e => {
+    if (!document.body.dispatchEvent(new KeyboardEvent('keydown', e))) e.preventDefault();
+  });
+  doc.addEventListener('click', () => _rd('reader_flow').click());
+  let t = null;
+  box.addEventListener('scroll', () => {
+    clearTimeout(t);
+    t = setTimeout(updateReaderPosition, 120);
+  }, { passive: true });
+}
+
+/** @brief How far into the open section the reader is, 0..1. */
+function _flowFraction() {
+  const box = _rdBox();
+  if (!box) return 0;
+  const cols = parseInt(_rd('rs_columns').value, 10) > 1;
+  const room = cols ? box.scrollWidth - box.clientWidth : box.scrollHeight - box.clientHeight;
+  return room > 0 ? (cols ? box.scrollLeft : box.scrollTop) / room : 0;
+}
+
 /** @brief True when a rendered section has nothing to read: no picture and no text
  *  beyond a stub label like "COVER" (books extracted before such pages were dropped). */
 function _isPlaceholderSection(box) {
@@ -139,24 +191,19 @@ async function showSection(idx, fraction, dir) {
   idx = Math.max(0, Math.min(readerSectionCount - 1, idx));
   const r = await fetch(`/api/books/section/${encodeURI(readerBook.rel_path)}?idx=${idx}`);
   const d = await r.json();
-  const box = _rd('reader_content');
+  const box = _rdBox();
+  if (!box) return;
   if (!d.success) {
-    box.innerHTML = `<p class="text-amber-400 text-sm">${d.error || _escAttr(_rdT("section_failed"))}</p>`;
+    const p = box.ownerDocument.createElement('p');
+    p.className = 'section-error';
+    p.textContent = d.error || _rdT("section_failed");
+    box.replaceChildren(p);
     return;
   }
   readerSection = idx;
   readerSectionCount = d.total || readerSectionCount;
 
-  // The HTML is sanitized server-side (book_index.sanitize_html), which is why
-  // it can go in directly. An epub's own pictures arrive rewritten to
-  // /api/books/asset/...; any other relative src points into a zip we don't
-  // serve, so it's dropped rather than left as a broken icon.
   box.innerHTML = d.html;
-  box.querySelectorAll('img').forEach(img => {
-    const src = img.getAttribute('src') || '';
-    if (!/^https?:|^data:|^\/api\/books\/asset\//.test(src)) img.remove();
-    else img.style.maxWidth = '100%';
-  });
   // An empty stub page (a lone "COVER") is skipped in the direction of travel.
   if (_isPlaceholderSection(box)) {
     const step = dir || (fraction > 0.5 ? -1 : 1);
@@ -168,8 +215,8 @@ async function showSection(idx, fraction, dir) {
   // "Cover" caption over it).
   const hasText = (box.textContent || '').trim().length > 0;
   if (d.title && hasText && !box.querySelector('h1,h2,h3')) {
-    const h = document.createElement('h2');
-    h.className = 'text-lg font-bold mb-4';
+    const h = box.ownerDocument.createElement('h2');
+    h.className = 'section-title';
     h.textContent = d.title;
     box.prepend(h);
   }
@@ -194,7 +241,8 @@ async function showSection(idx, fraction, dir) {
 function readerNudge(dir) {
   if (readerMode === 'paged') return showPage(readerPage + dir * _spreadStep());
 
-  const box = _rd('reader_content');
+  const box = _rdBox();
+  if (!box) return;
   const cols = parseInt(_rd('rs_columns').value, 10) > 1;
   if (cols) {
     const step = box.clientWidth;
@@ -375,14 +423,7 @@ function updateReaderPosition() {
     pct = readerPageCount ? (readerPage / (readerPageCount - 1 || 1)) * 100 : 0;
     label = _rdT("pos_page", { page: readerPage + 1, total: readerPageCount });
   } else {
-    const box = _rd('reader_content');
-    const cols = parseInt(_rd('rs_columns').value, 10) > 1;
-    const within = cols
-      ? (box.scrollWidth > box.clientWidth
-         ? box.scrollLeft / (box.scrollWidth - box.clientWidth) : 0)
-      : (box.scrollHeight > box.clientHeight
-         ? box.scrollTop / (box.scrollHeight - box.clientHeight) : 0);
-    pct = ((readerSection + within) / Math.max(1, readerSectionCount)) * 100;
+    pct = ((readerSection + _flowFraction()) / Math.max(1, readerSectionCount)) * 100;
     label = `${readerSection + 1} / ${readerSectionCount} | ${Math.round(pct)}%`;
   }
   const seek = _rd('reader_seek');
@@ -413,14 +454,7 @@ function readerGoto(locator) {
 
 function currentLocator() {
   if (readerMode === 'paged') return `p${readerPage}`;
-  const box = _rd('reader_content');
-  const cols = parseInt(_rd('rs_columns').value, 10) > 1;
-  const frac = cols
-    ? (box.scrollWidth > box.clientWidth
-       ? box.scrollLeft / (box.scrollWidth - box.clientWidth) : 0)
-    : (box.scrollHeight > box.clientHeight
-       ? box.scrollTop / (box.scrollHeight - box.clientHeight) : 0);
-  return `s${readerSection}:${frac.toFixed(3)}`;
+  return `s${readerSection}:${_flowFraction().toFixed(3)}`;
 }
 
 function _locatorSection(loc) {
@@ -505,7 +539,7 @@ const READER_THEMES = {
 };
 
 function applyReaderStyle() {
-  const box = _rd('reader_content');
+  const box = _rdBox();
   const theme = READER_THEMES[_rd('rs_theme')?.value] || READER_THEMES.dark;
 
   // Reader-mode-specific settings hide themselves rather than sitting there
@@ -594,17 +628,5 @@ document.addEventListener('keydown', e => {
     case 'b': addBookmark(); break;
     case 't': toggleToc(); break;
     case 'Escape': if (typeof closeBook === 'function') closeBook(); break;
-  }
-});
-
-// Keep the seek bar honest while the user scrolls the flow reader by hand.
-document.addEventListener('DOMContentLoaded', () => {
-  const box = _rd('reader_content');
-  if (box) {
-    let t = null;
-    box.addEventListener('scroll', () => {
-      clearTimeout(t);
-      t = setTimeout(updateReaderPosition, 120);
-    }, { passive: true });
   }
 });

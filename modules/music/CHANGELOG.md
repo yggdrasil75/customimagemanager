@@ -15,3 +15,7 @@
 - A picked album or artist shows in the top of the editor with its description, editable there.
 - Saving only a description (no `fields`) no longer locks fields on every track.
 - Editing a track outside the Music folders no longer adds it to the library, which listed it twice in the gallery.
+
+## 2.1.4
+
+- Security: `/api/music/stream` sandboxes a file that is no audio or video (an SVG, an HTML book), so its scripts don't run on this site.

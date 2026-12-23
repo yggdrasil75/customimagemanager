@@ -41,6 +41,7 @@ from urllib.parse import quote
 
 from flask import g, request, jsonify, send_file, has_request_context, redirect
 
+import common
 from modules.model_broker import NoProviderError
 from . import audio_id
 from . import music_lib as ml
@@ -53,7 +54,7 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.3",
+    "version":     "2.1.4",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
@@ -1546,7 +1547,7 @@ def register(host):
             return jsonify({"success": False, "error": "not found"}), 404
         # abspath: send_file resolves relative paths against the app root,
         # not the working directory.
-        return send_file(os.path.abspath(fp), conditional=True)
+        return common.guard_inline(send_file(os.path.abspath(fp), conditional=True))
 
     def shuffle():
         d = request.json or {}

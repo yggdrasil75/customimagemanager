@@ -53,6 +53,8 @@ import hashlib
 import mimetypes
 from urllib.parse import quote
 
+import common
+
 # Filled in by register().
 CTX: dict = {}
 
@@ -1346,6 +1348,16 @@ def _title_matches(q: str, limit: int = 24) -> list:
     return [_row_dict(r) for r in rows]
 
 
+## @brief The page and policy of the reader's frame: no scripts, pictures from the book only.
+FRAME_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Book</title>
+<link rel="stylesheet" href="/modules/books/static/reader_frame.css"></head>
+<body><div id="reader_content"></div></body></html>"""
+FRAME_CSP = ("default-src 'none'; img-src 'self' data:; style-src 'self'; base-uri 'none'; "
+             "form-action 'none'; frame-ancestors 'self'; "
+             "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox")
+
+
 def register(host, ctx: dict):
     # Every books endpoint sits behind tab.books: read = browse/read/annotate
     # your own progress, write = anything that changes the shelf or runs a job.
@@ -1556,6 +1568,8 @@ def register(host, ctx: dict):
 
     @host.route("/api/books/section/<path:rel_path>", feature="tab.books")
     def books_section(rel_path):
+        """! @brief One section of a flow book. Its HTML is sanitized again on the way out:
+        a stored section may predate the current rules."""
         idx = int(request.args.get("idx", 0))
         r = _db().execute(
             "SELECT idx, title, html FROM book_sections WHERE rel_path=? AND idx=?",
@@ -1576,11 +1590,18 @@ def register(host, ctx: dict):
                 return jsonify({"success": False, "error": "no such section"}), 404
         total = _db().execute("SELECT COUNT(*) n FROM book_sections WHERE rel_path=?",
                               (rel_path,)).fetchone()["n"]
-        # an epub's pictures come from the book itself
-        html = (r["html"] or "").replace(
+        html = bi.sanitize_html(r["html"] or "").replace(
             bi.EPUB_ASSET, f"/api/books/asset/{quote(rel_path, safe='/')}?name=")
         return jsonify({"success": True, "idx": r["idx"], "title": r["title"],
                         "html": html, "total": total})
+
+    @host.route("/api/books/frame", feature="tab.books")
+    def books_frame():
+        """! @brief The empty page the reader's sandboxed iframe loads; reader.js fills it."""
+        resp = Response(FRAME_HTML, mimetype="text/html")
+        resp.headers["Content-Security-Policy"] = FRAME_CSP
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     @host.route("/api/books/asset/<path:rel_path>", feature="tab.books")
     def books_asset(rel_path):
@@ -1598,7 +1619,7 @@ def register(host, ctx: dict):
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
         resp = Response(data, mimetype=mime)
         resp.headers["Cache-Control"] = "private, max-age=86400"
-        return resp
+        return common.guard_inline(resp)
 
     @host.route("/api/books/page/<path:rel_path>", feature="tab.books")
     def books_page(rel_path):

@@ -1,5 +1,6 @@
 """! @file
 @brief Music module: an uploaded mp3 is indexed from its tags, streamable, editable."""
+import os
 import time
 import pytest
 
@@ -42,6 +43,18 @@ def test_stream(client, mp3):
     r = client.get(f"/api/music/stream/{mp3}")
     assert r.status_code in (200, 206) and len(r.data) > 1000
     assert client.get("/api/music/stream/nope.mp3").status_code == 404
+
+
+def test_stream_sandboxes_html(client, app):
+    fp = os.path.join(app.MEDIA_DIR, "stream_evil.html")
+    with open(fp, "w") as f:
+        f.write("<script>alert(1)</script>")
+    try:
+        with client.get("/api/music/stream/stream_evil.html") as r:
+            assert r.status_code == 200
+            assert "sandbox" in r.headers.get("Content-Security-Policy", "")
+    finally:
+        os.remove(fp)
 
 
 def test_edit_tags_writes_file_and_index(client, host, mp3):

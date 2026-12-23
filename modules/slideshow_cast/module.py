@@ -28,6 +28,7 @@ import time
 
 from flask import jsonify, request, render_template, send_file, abort
 
+import common
 from optional_deps import optional_import
 
 qrcode, _HAVE_QR = optional_import("qrcode")
@@ -35,7 +36,7 @@ qrcode, _HAVE_QR = optional_import("qrcode")
 MANIFEST = {
     "id":          "slideshow_cast",
     "name":        "Slideshow: cast to another screen",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Play the slideshow on another screen: cast, a second window, or a link / QR "
                    "code.",
     "core":        False,
@@ -236,7 +237,7 @@ def register(host):
         fp, err = core.resolve_media(filename)
         if err:
             abort(404)
-        return send_file(fp, mimetype=host.media.mime_for(fp), conditional=True)
+        return common.guard_inline(send_file(fp, mimetype=host.media.mime_for(fp), conditional=True))
 
     host.add_route(PUBLIC_PREFIX + "<token>/", pub_receiver)
     host.add_route(PUBLIC_PREFIX + "<token>/state", pub_state)

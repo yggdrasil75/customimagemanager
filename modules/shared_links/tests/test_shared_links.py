@@ -337,3 +337,21 @@ def test_declared_dialog_creates_and_edits(client, upload, links):
     client.post(save, json={"token": token, "title": "T2"})
     assert client.get(url, query_string={"token": token}).get_json()["forms"]["link"]["values"]["title"] == "T2"
     assert client.post(it["actions"][1]["url"], json=it["actions"][1]["body"]).get_json()["message"]
+
+
+def test_shared_html_and_svg_are_sandboxed(client, app, host, links):
+    """! @brief A shared file opened directly must not run its scripts on this origin."""
+    for name in ("sl_evil.html", "sl_evil.svg"):
+        fp = os.path.join(app.MEDIA_DIR, name)
+        with open(fp, "wb") as f:
+            f.write(b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        host.core.index_file(name, fp)
+        try:
+            code, j = links(kind="files", files=[name])
+            assert code == 200 and j["success"], j
+            with client.get(PUB + j["link"]["token"] + "/file/" + name) as r:
+                assert r.status_code == 200
+                assert "sandbox" in r.headers.get("Content-Security-Policy", "")
+        finally:
+            os.remove(fp)
+            host.core.delete_file_row(name)

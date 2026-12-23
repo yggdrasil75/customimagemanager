@@ -1413,9 +1413,8 @@ def _extract_via_calibre(abs_path: str, fmt: str) -> ExtractResult:
 # ==============================================================================
 # 8. HTML SANITIZER
 # ==============================================================================
-# Book HTML comes from the internet. It goes straight into our DOM. A tiny
-# allowlist sanitizer beats pulling in bleach, and beats trusting epub authors.
-
+## @brief The tags a book may use. Book HTML comes from the internet: this allowlist runs
+# first, and the reader shows the result in a sandboxed frame.
 _ALLOWED_TAGS = {
     'p', 'br', 'hr', 'div', 'span', 'blockquote', 'pre', 'code',
     'em', 'i', 'strong', 'b', 'u', 's', 'sub', 'sup', 'small', 'mark',
@@ -1430,6 +1429,13 @@ _ALLOWED_ATTRS = {
     '*': {'id', 'class', 'lang', 'dir'},
 }
 _VOID = {'br', 'hr', 'img'}
+## @brief The links and picture sources a book may carry; anything else is dropped.
+_SAFE_HREF = re.compile(r'(?:https?://|mailto:|#)', re.I)
+_SAFE_SRC = re.compile(r'(?:' + re.escape(EPUB_ASSET) + r'|data:image/)', re.I)
+
+def _clean_url(value: str) -> str:
+    """! @brief A URL as browsers read it: no control characters, no outer spaces."""
+    return re.sub(r'[\x00-\x1f\x7f]', '', value).strip()
 
 class _Sanitizer(HTMLParser):
     def __init__(self):
@@ -1444,19 +1450,21 @@ class _Sanitizer(HTMLParser):
         if self.skip_depth or tag not in _ALLOWED_TAGS:
             return
         allowed = _ALLOWED_ATTRS.get(tag, set()) | _ALLOWED_ATTRS['*']
-        kept = []
+        kept, has_src = [], False
         for k, v in attrs:
             k = (k or '').lower()
             if k not in allowed or v is None:
                 continue
             if k in ('href', 'src'):
-                lv = v.strip().lower()
-                # No javascript:, no vbscript:, no data: except images.
-                if lv.startswith(('javascript:', 'vbscript:', 'file:')):
+                v = _clean_url(v)
+                if not (_SAFE_HREF if k == 'href' else _SAFE_SRC).match(v):
                     continue
-                if lv.startswith('data:') and not lv.startswith('data:image/'):
-                    continue
+                has_src = has_src or k == 'src'
+                if k == 'href' and not v.startswith('#'):
+                    kept.append('target="_blank" rel="noopener noreferrer"')
             kept.append(f'{k}="{_html.escape(v, quote=True)}"')
+        if tag == 'img' and not has_src:
+            return
         self.out.append(f'<{tag}{" " + " ".join(kept) if kept else ""}>')
 
     def handle_endtag(self, tag):
@@ -1472,6 +1480,8 @@ class _Sanitizer(HTMLParser):
             self.out.append(_html.escape(data))
 
 def sanitize_html(fragment: str) -> str:
+    """! @brief Book HTML cut down to the allowed tags, attributes and URLs.
+    @return HTML that comes out the same when sanitized again."""
     s = _Sanitizer()
     try:
         s.feed(fragment)

@@ -6839,12 +6839,7 @@ def api_file(filename):
                 return send_file(whole, mimetype="video/x-matroska", conditional=True,
                                  download_name=os.path.splitext(os.path.basename(fp))[0] + ".mkv")
         # conditional=True: Range requests, so <video> can seek
-        resp = send_file(fp, mimetype=mt.mime_for(filename), conditional=True)
-        if mt.is_svg(fp):
-            # an SVG opened directly must not run its scripts on this origin
-            resp.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-            resp.headers["X-Content-Type-Options"] = "nosniff"
-        return resp
+        return common.guard_inline(send_file(fp, mimetype=mt.mime_for(filename), conditional=True))
     access_logger.error("api_file: not found on disk %r", filename)
     return "",404
 
