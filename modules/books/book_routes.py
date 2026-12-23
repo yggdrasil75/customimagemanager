@@ -2078,6 +2078,11 @@ def register(host, ctx: dict):
                           "WHERE rel_path=? AND user=?", (rp, _user())).fetchone()
         return dict(r) if r else {"locator": "", "percent": 0, "updated": 0}
 
+    def _stamp_after(last):
+        """! @brief The current time, but always later than `last`: the clock may tick so
+        slowly (15 ms on Windows) that two saves would get the same stamp."""
+        return max(time.time(), (last or 0) + 0.001)
+
     def _marks(rp):
         """! @brief The requester's bookmarks in a book, oldest first."""
         return [dict(r) for r in _db().execute(
@@ -2119,7 +2124,7 @@ def register(host, ctx: dict):
             return jsonify({"success": True, "stale": True, "progress": now})
         percent = float(d.get("percent", 0) or 0)
         locator = str(d["locator"]) if d.get("locator") is not None else _locator_at(rp, percent)
-        stamp = time.time()
+        stamp = _stamp_after(now["updated"])
         _db().execute("""
             INSERT INTO book_progress(rel_path,user,locator,percent,updated)
             VALUES(?,?,?,?,?)

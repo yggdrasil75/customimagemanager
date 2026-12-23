@@ -39,3 +39,7 @@
 - Ratings stored in book files are read.
 - The shelf and gallery show a new cover at once.
 - Service: `cover_state(rel)` and `set_cover(rel, picture)`. A cover set this way survives a re-index, also for formats without a place for one.
+
+## 1.1.2
+
+- Two devices saving their reading position at almost the same moment are told apart on Windows too; the older position could overwrite the newer one.

@@ -156,6 +156,18 @@ def test_text_read_from_pages_is_embedded_with_its_page(shelf, model):
     assert [(c["section"], "bridge" in c["text"]) for c in br._passages(rel)] == [(2, True)]
 
 
+def test_saves_within_one_clock_tick_are_told_apart(client, shelf, monkeypatch):
+    rel = shelf("state_i.cbz", _cbz)
+    post = lambda **kw: client.post("/api/books/progress", json={"rel_path": rel, **kw}).get_json()
+    tick = br.time.time()
+    monkeypatch.setattr(br.time, "time", lambda: tick)
+    a = post(percent=50, base=0)["progress"]
+    b = post(percent=100, base=a["updated"])["progress"]
+    assert b["updated"] > a["updated"]
+    assert post(percent=0, base=a["updated"]).get("stale")
+    assert not post(percent=0, base=b["updated"]).get("stale")
+
+
 def test_position_and_bookmarks_are_shared_both_ways(client, shelf):
     rel = shelf("state_h.cbz", _cbz)
     post = lambda sub, **kw: client.post("/api/books/" + sub, json={"rel_path": rel, **kw}).get_json()
