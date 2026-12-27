@@ -24,3 +24,7 @@
 - Location works on videos: it is kept in the sidecar, over the position the camera recorded.
 - Crop is offered on pictures only; Rotate and Location on pictures and videos.
 - The Location picker uses the map module's tiles (its cache and its offline map), so OpenStreetMap no longer blocks it; picking for a selection follows the tile server in Settings too.
+
+## 1.2.1
+
+- The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.

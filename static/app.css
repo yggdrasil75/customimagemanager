@@ -322,6 +322,7 @@ body:has(.pane-splitter.dragging) iframe { pointer-events: none; }
    showing a stale file's fields (setEditorEnabled). */
 .editor-idle-note { display: none }
 #editor_panel.editor-idle > .editor-idle-note { display: block }
+.editor-loading { pointer-events: none }
 #editor_panel.editor-idle > :not(.editor-idle-note) { display: none !important }
 
 /* Something that is no file is open (showEditorSubject): its fields alone, whatever

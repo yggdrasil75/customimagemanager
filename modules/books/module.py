@@ -36,7 +36,7 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.1.2",
+    "version":     "1.1.3",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
@@ -112,8 +112,8 @@ def register(host):
     host.register_centre_pane("book_reader.html")     # swaps in for the image viewer (media mode 'book')
     host.register_app_modal("book_triage_modal.html")
     host.register_left_pane("books_pane.html", tab_id="books", label="Books", feature="tab.books")
-    host.register_controls_pane("book", "book_controls.html", label="Book", mode_tab=True, kinds=("book",))
-    host.register_controls_pane("book_fmt", "book_format.html", label="Format", mode_tab=True,
+    host.register_controls_pane("book", "book_controls.html", label="Book", kinds=("book",))
+    host.register_controls_pane("book_fmt", "book_format.html", label="Format",
                                 kinds=("book",))   # the file's own metadata, read-only
 
     # The Books LEFT TAB is registered from books.js via window.registerLeftTab
@@ -141,6 +141,7 @@ def register(host):
     book_routes.register(host, {
         "db":            host.db,
         "update_file":   host.update_file,
+        "delete_file":   core.delete_file,
         "media_dir":     host.media_dir,
         "safe_path":     host.safe_path,
         "logger":        host.logger,
@@ -240,6 +241,7 @@ def register(host):
             lambda rel_path, filename: book_routes.reindex_folder(rel_path) if filename.lower().endswith(".opf")
             else book_routes.index_one(rel_path) if mt.is_uploadable_book(filename) else None)
     host.on("file.deleted", lambda rel_path: book_routes.remove_book(rel_path))
+    host.on("file.restored", lambda rel_path: book_routes.index_one(rel_path) if bi.ext_candidate(rel_path) else None)
     host.on("file.renamed",
             lambda old_rel, new_rel: book_routes.rename_book(old_rel, new_rel)
             if mt.is_book_candidate(old_rel) else None)

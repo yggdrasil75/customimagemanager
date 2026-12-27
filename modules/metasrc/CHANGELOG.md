@@ -18,3 +18,7 @@
 - A stored ISBN that a source does not know falls back to title and author.
 - New identifiers are added to the ones the book has instead of being skipped or replacing them all.
 - Registry: `http_image(url)`; the book field `cover` (an image URL).
+
+## 1.2.1
+
+- The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.

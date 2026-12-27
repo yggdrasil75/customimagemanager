@@ -53,6 +53,14 @@ it is used, with no None check.
 (the metadata editors, Orientation, DocumentID, GPS). Nothing outside this package
 selects `files.description` or writes a sidecar.
 
+## Derived pictures
+
+`metadata.copy_embedded(src, dst, width, height, orientation=)` gives an upscale or an image
+tool's result the metadata its source carries inside itself, block by block: one the target
+format has no place for never keeps the others out. A color profile exiv2 refuses (`icc.py`)
+is trimmed to its declared size or, when it is no profile at all, left behind alone.
+`open_image` reads a JPEG or WebP with such a profile without it.
+
 ## The sidecar packet (`sidecar.py`)
 
 A file's `<stem>.xmp` is written as a whole by exactly one function,

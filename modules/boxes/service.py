@@ -67,18 +67,29 @@ class Boxes:
 
     def _write(self, rel, regions, extra=None):
         """! @brief Replace a file's regions through update_file.
-        @return {"success", "regions", "changed", "error"?}."""
+        @param extra  counts of what the write does ({"added": 2}); 0 when it failed.
+        @return {"success", "regions", "changed", "error"?}: after a failure `regions` is
+                what the file still holds."""
         fp = self._abs(rel)
         if not fp or not os.path.exists(fp):
-            return {"success": False, "regions": [], "changed": [],
-                    "error": self.host.core.t("errors.file_not_found", None)}
+            return self._failed(rel, self.host.core.t("errors.file_not_found", None), extra)
         res = self.host.update_file(fp, set={"regions": regions})
         out = {"success": bool(res.get("success")), "regions": regions,
                "changed": res.get("changed", [])}
-        if res.get("error"):
-            out["error"] = res["error"]
+        if not out["success"]:
+            return self._failed(rel, res.get("error") or self.host.core.t("errors.save_failed", None), extra)
         out.update(extra or {})
         return out
+
+    def _failed(self, rel, error, extra=None):
+        """! @brief The reply for a change that did not reach the file."""
+        return {"success": False, "regions": self.get(rel), "changed": [], "error": error, **dict.fromkeys(extra or {}, 0)}
+
+    def _unknown(self, regions, indices):
+        """! @brief The error text when an index names no region of the file, else None: the
+        file's boxes changed since the caller read them."""
+        bad = sorted(i for i in indices if not 0 <= i < len(regions))
+        return self.host.core.t("boxes.errors.no_such_box", None, index=bad[0]) if bad else None
 
     def set(self, rel, regions):
         """! @brief Replace a file's regions (as given, in that order)."""
@@ -101,6 +112,9 @@ class Boxes:
             drop = {i for i, r in enumerate(cur) if which(r)}
         else:
             drop = {int(i) for i in ([which] if isinstance(which, int) else which or [])}
+            bad = self._unknown(cur, drop)
+            if bad:
+                return self._failed(rel, bad, {"removed": 0})
         kept = [r for i, r in enumerate(cur) if i not in drop]
         return self._write(rel, kept, {"removed": len(cur) - len(kept)})
 
@@ -108,6 +122,9 @@ class Boxes:
         """! @brief Confirm regions by canonical index (None: every one)."""
         cur = self.get(rel)
         pick = None if indices is None else {int(i) for i in indices}
+        bad = self._unknown(cur, pick or ())
+        if bad:
+            return self._failed(rel, bad, {"confirmed": 0})
         n = 0
         for i, r in enumerate(cur):
             if pick is None or i in pick:
@@ -118,7 +135,10 @@ class Boxes:
     def review(self, rel, decisions):
         """! @brief Apply review decisions [{index, action, name?}]: "accept" confirms
         (renamed when a name is given), "deny" removes, "rename" renames.
+        A decision on a box the file does not have refuses them all.
         @return {"success", "accepted", "denied", "remaining_unconfirmed", "error"?}."""
+        def left(regions):
+            return sum(1 for r in regions if not r.get("confirmed"))
         cur = self.get(rel)
         by_idx = {}
         for dec in decisions or []:
@@ -126,6 +146,9 @@ class Boxes:
                 by_idx[int(dec.get("index"))] = dec
             except (TypeError, ValueError, AttributeError):
                 continue
+        bad = self._unknown(cur, by_idx)
+        if bad:
+            return {"success": False, "accepted": 0, "denied": 0, "remaining_unconfirmed": left(cur), "error": bad}
         kept, accepted, denied = [], 0, 0
         for i, r in enumerate(cur):
             dec = by_idx.get(i)
@@ -145,10 +168,9 @@ class Boxes:
             elif act == "rename" and nm:
                 r["class_name"] = nm
             kept.append(r)
-        res = self._write(rel, kept)
-        return {"success": res["success"], "accepted": accepted, "denied": denied,
-                "remaining_unconfirmed": sum(1 for r in kept if not r.get("confirmed")),
-                **({"error": res["error"]} if res.get("error") else {})}
+        res = self._write(rel, kept, {"accepted": accepted, "denied": denied})
+        return {"remaining_unconfirmed": left(res["regions"]),
+                **{k: res[k] for k in ("success", "accepted", "denied", "error") if k in res}}
 
     def dims(self, filepath):
         """! @brief A picture's displayed (width, height): the metadata package's

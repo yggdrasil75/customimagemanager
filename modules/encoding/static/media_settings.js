@@ -18,7 +18,7 @@
   const keepKey = kind => `${KEEP}_${kind}`;
   const INPUT = 'p-1 bg-gray-700 rounded border border-gray-600 text-sm text-white';
   const S = window.CIMMediaSettings = {
-    schema: null, values: {}, dirty: new Set(), view: 'simple', root: null, poll: null,
+    schema: null, values: {}, dirty: new Set(), sliders: {}, names: null, view: 'simple', root: null, poll: null,
   };
   /** @brief This module's UI text (modules/encoding/locales, under "encoding.ui."). */
   const T = (k, p) => _t("encoding.ui." + k, p);
@@ -185,6 +185,22 @@
     if (n) n.classList.toggle('hidden', v !== 'copy');
   }
 
+  /** @brief Turn a moved slider into the settings it stands for. It stays in S.sliders until
+   *  the server has answered, so Save waits for it. @return whether it was applied. */
+  async function applySlider(id) {
+    const quality = S.sliders[id], values = S.values;
+    const d = await fetch('/api/encoding/simple', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ group: id, quality, values }),
+    }).then(x => x.json()).catch(() => null);
+    if (S.values !== values || S.sliders[id] !== quality) return true;
+    if (!d || !d.success) return false;
+    delete S.sliders[id];
+    for (const [k, v] of Object.entries(d.values || {})) { S.values[k] = v; S.dirty.add(k); }
+    refresh();
+    return true;
+  }
+
   /** @brief The simple view's quality slider for a group. */
   function simpleRow(g) {
     const row = document.createElement('label');
@@ -197,14 +213,9 @@
     const r = row.querySelector('input'), out = row.querySelector('.media-simple-val');
     r.value = g.simple.value; out.textContent = g.simple.value;
     r.addEventListener('input', () => { out.textContent = r.value; });
-    r.addEventListener('change', async () => {
-      g.simple.value = Number(r.value);
-      const d = await fetch('/api/encoding/simple', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ group: g.id, quality: Number(r.value), values: S.values }),
-      }).then(x => x.json()).catch(() => null);
-      for (const [k, v] of Object.entries((d && d.values) || {})) { S.values[k] = v; S.dirty.add(k); }
-      refresh();
+    r.addEventListener('change', () => {
+      g.simple.value = S.sliders[g.id] = Number(r.value);
+      applySlider(g.id);
     });
     return row;
   }
@@ -355,6 +366,7 @@
     S.schema = schema;
     S.values = Object.assign({}, schema.values);
     S.dirty = new Set();
+    S.sliders = {};
     S.view = schema.view === 'expert' ? 'expert' : 'simple';
     const root = S.root;
     root.innerHTML = `<div class="flex items-center gap-3 mb-3">
@@ -441,10 +453,17 @@
       el('fn_clean_bad').checked = !!fc.bad;
       el('fn_clean_web').checked = !!fc.web;
       el('fn_clean_storage').value = fc.storage || 'windows';
+      S.names = JSON.stringify(fileNames());
     }
     if (window.applyFeatureVisibility && S.root) applyFeatureVisibility(S.root.closest('[data-settings-pane]'));
     window._mediaLoaded = true;
   };
+
+  /** @brief The filename cleanup fields' values. */
+  function fileNames() {
+    const el = id => document.getElementById(id);
+    return { bad: el('fn_clean_bad').checked, web: el('fn_clean_web').checked, storage: el('fn_clean_storage').value };
+  }
 
   /** @brief The buffered edits as an /api/update_settings body. */
   S.payload = function () {
@@ -463,20 +482,22 @@
     return { body };
   };
 
+  /** @brief Save the buffered edits. What the server refuses, or what changes during the
+   *  save, stays buffered. */
   async function persistMediaSettings() {
     if (!window._mediaLoaded) return { ok: true };
-    const { body } = S.payload();
-    const el = id => document.getElementById(id);
-    if (el('fn_clean_bad')) body.filename_cleanup = {
-      bad: el('fn_clean_bad').checked, web: el('fn_clean_web').checked, storage: el('fn_clean_storage').value };
+    while (Object.keys(S.sliders).length)
+      if (!await applySlider(Object.keys(S.sliders)[0])) return { ok: false, error: T('save_error', { error: T('slider_failed') }) };
+    const { body } = S.payload(), sent = [...S.dirty].map(k => [k, JSON.stringify(S.values[k])]);
+    const names = document.getElementById('fn_clean_bad') ? fileNames() : null;
+    if (names && JSON.stringify(names) !== S.names) body.filename_cleanup = names;
+    if (!Object.keys(body).length) return { ok: true };
     const res = await window.postSettings(body);
-    if (!res.ok) return { ok: false, error: T('save_error', { error: res.error }) };
-    const errs = Object.fromEntries(Object.entries((res.data && res.data.errors) || {})
-      .filter(([, e]) => !String(e).startsWith('applied')));
-    S.dirty = new Set();
-    window._mediaLoaded = false;   // reload the pane (new defaults, simple values) next time
-    if (Object.keys(errs).length) return { ok: false, error: T('save_error', { error: Object.entries(errs).map(([k, e]) => `${k}: ${e}`).join('; ') }) };
-    return { ok: true };
+    if (!res.ok && !res.refused) return { ok: false, error: T('save_error', { error: res.error }) };
+    const kept = k => !((k.startsWith('media_storage.') ? 'media_storage' : k) in res.refused);
+    for (const [k, v] of sent) if (kept(k) && JSON.stringify(S.values[k]) === v) S.dirty.delete(k);
+    if (body.filename_cleanup && kept('filename_cleanup')) S.names = JSON.stringify(names);
+    return res.ok ? { ok: true } : { ok: false, error: T('save_error', { error: res.error }) };
   }
   if (window.registerSettingsPersist) window.registerSettingsPersist(persistMediaSettings, 'media');
 })();

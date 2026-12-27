@@ -19,3 +19,7 @@
 ## 2.1.4
 
 - Security: `/api/music/stream` sandboxes a file that is no audio or video (an SVG, an HTML book), so its scripts don't run on this site.
+
+## 2.1.5
+
+- The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.

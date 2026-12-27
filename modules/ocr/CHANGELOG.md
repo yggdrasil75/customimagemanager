@@ -10,3 +10,7 @@
 ## 1.1.0
 
 - Read text is an action (group Text (OCR), starred by default): it runs without the vision LLM, on a file or a selection; the OCR button in the AI tooling is gone.
+
+## 1.1.1
+
+- Text boxes that could not be written are reported as a failure.

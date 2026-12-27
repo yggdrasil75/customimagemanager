@@ -195,10 +195,19 @@ class BookMetadata:
 
     # -- paths ------------------------------------------------------------------------
     def paths(self, target):
-        """! @brief (rel, abs) for a rel or absolute path; abs None outside the library."""
-        if os.path.isabs(str(target)):
-            return self.host.core.rel(target), str(target)
-        return target, self.host.safe_path(self.host.media_dir, target)
+        """! @brief (rel, abs) for a library-relative name, or for a path to the file (absolute,
+        or relative to the working directory: "media/books/a.epub"); abs None outside the
+        library."""
+        path = str(target)
+        if os.path.isabs(path):
+            return self.host.core.rel(path), path
+        fp = self.host.safe_path(self.host.media_dir, path)
+        if fp and os.path.exists(fp):
+            return target, fp
+        full = os.path.abspath(path)
+        if full.startswith(os.path.abspath(self.host.media_dir) + os.sep) and os.path.exists(full):
+            return self.host.core.rel(full), full
+        return target, fp
 
     def applies(self, target):
         """! @brief This module is the metadata home of the file: a book-kind file (by

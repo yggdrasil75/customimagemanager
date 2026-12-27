@@ -21,6 +21,7 @@ from . import exif_fields as efields
 from . import xmp_fields as xfields
 from . import exiv2_keys
 from . import exif_import
+from . import icc
 from . import png_text
 from . import xmp_import
 import shutil
@@ -468,12 +469,34 @@ _DIM_TAGS = ("Exif.Photo.PixelXDimension", "Exif.Photo.PixelYDimension",
              "Exif.Image.ImageWidth", "Exif.Image.ImageLength")
 
 
+## @property _BLOCKS
+# The metadata blocks copy_embedded copies one by one, the color profile aside.
+_BLOCKS = ("exif", "iptc", "xmp", "comment")
+
+
+def _copy_blocks(src, dst, s, d):
+    """! @brief Copy the blocks an open image `s` has into `d`. One that `d`'s format has no
+    place for is logged and skipped; the others still go in.
+    @return the names of the blocks that hold data and failed, except the comment."""
+    failed = []
+    for name in _BLOCKS:
+        if name == "comment" and not s.read_comment():
+            continue
+        try:
+            s.copy_to_another_image(d, icc=False, thumbnail=False, **{b: b == name for b in _BLOCKS})
+        except Exception as e:
+            log.warning(f"{name} copy {src} -> {dst}: {e}")
+            if name != "comment" and getattr(s, "read_" + name)():
+                failed.append(name)
+    return failed
+
+
 def copy_embedded(src, dst, width=None, height=None, orientation=1):
     """! @brief Every block of metadata src carries inside itself (EXIF, IPTC, XMP, ICC,
     comment) into dst, a derived picture (an upscale, a re-encode): all of it, then only
     what no longer holds for new pixels is set right (Orientation 1, the pixel size,
     no stale thumbnail). Formats exiv2 can't write keep their pixels and lose nothing
-    else. The sidecar is not touched (core copy_file / move_file carry it).
+    else, and a malformed color profile is the only thing left behind. The sidecar is not touched (core copy_file / move_file carry it).
     @param orientation  the Orientation dst gets: 1 for upright pixels (an upscale), the
                         source's own for pixels kept in the stored frame (an image tool:
                         its crop, measured in that frame, still fits).
@@ -482,11 +505,13 @@ def copy_embedded(src, dst, width=None, height=None, orientation=1):
         return "pyexiv2 unavailable"
     try:
         with xmp_import.open_image(src) as s, contextlib.closing(pyexiv2.Image(dst)) as d:
-            try:
-                s.copy_to_another_image(d, exif=True, iptc=True, xmp=True, comment=True,
-                                        icc=True, thumbnail=False)
-            except Exception as e:
-                log.warning(f"metadata copy {src} -> {dst}: {e}")
+            profile = icc.usable(s.read_icc())
+            failed = _copy_blocks(src, dst, s, d)
+            if profile and profile[16:20] != b"CMYK":
+                try:
+                    d.modify_icc(profile)
+                except Exception as e:
+                    log.warning(f"color profile copy {src} -> {dst}: {e}")
             orientation = int(orientation or 1) if str(orientation or 1).isdigit() else 1
             patch = {"Exif.Image.Orientation": orientation if 1 <= orientation <= 8 else 1}
             have = d.read_exif() or {}
@@ -502,4 +527,4 @@ def copy_embedded(src, dst, width=None, height=None, orientation=1):
     except Exception as e:
         log.warning(f"could not write metadata into {dst}: {e}")
         return str(e)
-    return ""
+    return f"not copied: {', '.join(failed)}" if failed else ""

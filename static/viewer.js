@@ -457,7 +457,7 @@ function makeViewer(prefix, opts) {
       !window.CIMFeatures || window.CIMFeatures.canWrite('annot.boxes');
     const regionAt = e => overlayRegionAt('main', e.offsetX / canvas.width, e.offsetY / canvas.height);
     canvas.addEventListener('mousedown', e => {
-      if (!window.currentFile) return;
+      if (!editorReady()) return;
       if (!boxesEditable()) return;   // read-only: no create/confirm/edit via canvas
       if (e.button === 0) { startX = e.offsetX; startY = e.offsetY; drawing = true; }
       else if (e.button === 1) {
@@ -501,7 +501,7 @@ function makeViewer(prefix, opts) {
       setTimeout(() => document.getElementById('modal_region_name').focus(), 80);
     });
     canvas.addEventListener('contextmenu', e => {
-      e.preventDefault(); if (!window.currentFile || !regionsVisible()) return;
+      e.preventDefault(); if (!editorReady() || !regionsVisible()) return;
       if (!boxesEditable()) return;   // read-only: no delete-box via right-click
       const i = regionAt(e);
       if (i >= 0 && currentRegions[i]) { currentRegions.splice(i, 1); drawCanvas(); triggerAutosave(); }
@@ -514,7 +514,7 @@ function makeViewer(prefix, opts) {
           seek = P('vt_seek'), timeEl = P('vt_time'), autoB = P('vt_auto'),
           dlist = document.getElementById('vt_labels'), cont = P('canvas_container');
     let file = null, doc = { tracks: [] }, W = 1, H = 1, saveTimer = null,
-        drag = null, pending = null, selId = null;
+        drag = null, pending = null, selId = null, loaded = false, unsaved = null, saving = null;
 
     // On pages that don't mount this viewer's markup (e.g. a standalone page
     // that only uses the rv_ instance), the video-overlay nodes are absent.
@@ -667,11 +667,16 @@ function makeViewer(prefix, opts) {
       timeEl.textContent = `${fmt(mediaVideo.currentTime)} / ${fmt(mediaVideo.duration)}`;
     }
     autoB.onclick = async () => {
-      if (!file) return;
+      if (!file || !loaded) return;
+      const mine = file, was = doc;
       autoB.disabled = true; const old = autoB.textContent; autoB.textContent = _t('viewer.detecting');
       try {
-        const r = await fetch(`/api/video_detect/${encodeURIComponent(file)}`, { method: 'POST' }).then(r => r.json());
-        if (r.success && r.tracks?.length) { doc.tracks = doc.tracks.concat(r.tracks); refresh(); save(); }
+        const r = await fetch(`/api/video_detect/${encodeURIComponent(mine)}`, { method: 'POST' }).then(r => r.json());
+        if (r.success && r.tracks?.length) {
+          const to = file === mine ? doc : was;
+          to.tracks = to.tracks.concat(r.tracks);
+          if (to === doc) { refresh(); save(); } else post(mine, to.tracks);
+        }
         else alert(r.error || _t('viewer.no_objects'));
       } catch (_) { alert(_t('viewer.autodetect_failed')); }
       autoB.textContent = old; autoB.disabled = false;
@@ -684,23 +689,47 @@ function makeViewer(prefix, opts) {
     new ResizeObserver(() => { if (!svg.classList.contains('hidden')) draw(); }).observe(cont);
 
     function trackAt(id) { return doc.tracks.find(t => t.id === id); }
+    /** @brief Store a video's tracks, after the save before it. */
+    function post(name, tracks) {
+      const body = JSON.stringify({ tracks });
+      saving = Promise.resolve(saving).then(() => fetch(`/api/video_tracks/${encodeURIComponent(name)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).then(r => r.json()))
+        .then(r => { if (!r.success) throw new Error(r.error || ''); })
+        .catch(() => { if (typeof showToast === 'function') showToast(_t('editor.save_failed', { file: name })); });
+      return saving;
+    }
+    /** @brief Save the open video's tracks a moment from now. */
     function save() {
-      if (!file) return; clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => { fetch(`/api/video_tracks/${encodeURIComponent(file)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tracks: doc.tracks }) }).catch(() => {}); }, 400);
+      if (!file || !loaded) return;
+      clearTimeout(saveTimer);
+      unsaved = { file, doc };
+      saveTimer = setTimeout(flush, 400);
+    }
+    /** @brief Save waiting track edits at once, to the video they were made on. */
+    function flush() {
+      clearTimeout(saveTimer);
+      const u = unsaved; unsaved = null;
+      if (u) post(u.file, u.doc.tracks);
     }
     return {
       async enable(fn) {
-        file = fn; selId = null; pending = null; drag = null; doc = { tracks: [] };
+        flush();
+        file = fn; loaded = false; selId = null; pending = null; drag = null;
+        const mine = doc = { tracks: [] };
         svg.classList.remove('hidden'); bar.classList.remove('hidden');
         svg.style.pointerEvents = isMain ? 'auto' : 'none'; svg.style.cursor = 'crosshair';
-        try { const r = await fetch(`/api/video_tracks/${encodeURIComponent(fn)}`).then(r => r.json());
-          if (r.success) doc = { tracks: r.tracks || [] }; } catch (_) {}
+        try {
+          await saving;
+          const r = await fetch(`/api/video_tracks/${encodeURIComponent(fn)}`).then(r => r.json());
+          if (doc !== mine) return;
+          if (r.success) { doc = { tracks: r.tracks || [] }; loaded = true; }
+        } catch (_) { if (doc !== mine) return; }
         syncBar(); refresh();
       },
       disable() {
-        file = null; pending = null; drag = null; if (isMain) vtTagging = false;
+        flush();
+        file = null; loaded = false; doc = { tracks: [] }; pending = null; drag = null;
+        if (isMain) vtTagging = false;
         svg.classList.add('hidden'); bar.classList.add('hidden');
         while (svg.firstChild) svg.removeChild(svg.firstChild);
       },
@@ -814,13 +843,16 @@ function makeViewer(prefix, opts) {
           cx: b.cx, cy: b.cy, w: b.w, h: b.h,
         })),
       }));
-      const old = trackB.textContent; trackB.disabled = true; trackB.textContent = _t('viewer.tracking');
+      const mine = file, old = trackB.textContent;
+      trackB.disabled = true; trackB.textContent = _t('viewer.tracking');
       try {
-        const r = await fetch(`/api/jxl_track/${encodeURIComponent(file)}`, {
+        const r = await fetch(`/api/jxl_track/${encodeURIComponent(mine)}`, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ tracks }),
         }).then(r => r.json());
-        if (r.success && r.tracks) {
+        if (currentRegionsFile !== mine) {
+          if (typeof showToast === 'function') showToast(_t('editor.result_not_applied', { file: mine }));
+        } else if (r.success && r.tracks) {
           // Replace currentRegions with the tracked keyframes, tagging each with
           // its frame time so re-tracking/saving keeps them frame-anchored.
           const flat = [];

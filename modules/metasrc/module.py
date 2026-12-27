@@ -80,7 +80,7 @@ pyexiv2, _HAVE_EXIV = optional_import("pyexiv2", quiet=True)
 MANIFEST = {
     "id":          "metasrc",
     "name":        "Metadata sources",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Look up photo / music / book metadata from external sources "
                    "(Open Library, MusicBrainz, Danbooru, ...). Source modules "
                    "register into this one.",
@@ -658,7 +658,7 @@ def register(host):
             view["note"] = T("no_matches")
         return {"success": True, "form": {"id": "search", "values": {"q": out.get("query") or ""}, "result": view}}
     # the desktop app's Lookup dialog (the page opens its own: metasrc.js)
-    host.add_panel("metasrc_lookup", T("title"), place="dialog", feature="metasrc", web=False, blocks=[
+    host.add_panel("metasrc_lookup", T("title"), place="dialog", feature="metasrc", blocks=[
         ui.status(lookup_view, id="file"),
         ui.form("search", [ui.field("q", T("search"), placeholder=T("search_ph")),
                            ui.field("source", "", "select", options_from="sources", default=""),

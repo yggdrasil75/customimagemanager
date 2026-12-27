@@ -910,36 +910,61 @@ function syncEditorTop(){
 }
 window.syncEditorTop=syncEditorTop;
 /** @brief Fill the top for `fn` (its description, the modules' fields through the
- *  file-meta hooks; its boxes and flag too, so an autosave never writes another
- *  file's), or show it empty for null. */
+ *  file-meta hooks; its boxes and flag too), or show it empty for null. */
 async function loadEditorTop(fn){
-  const prev=_topFile;
-  _topFile=fn; const seq=++_topSeq;
-  if(typeof autosaveTO!=='undefined' && autosaveTO){
-    clearTimeout(autosaveTO); autosaveTO=null;
-    // an edit still waiting goes to the file it was made on, not to the one opening
-    if(prev && prev===currentRegionsFile) saveMetadata(prev).catch(()=>{});
-  }
-  if(!fn){ setEditorEnabled(false); return; }
+  _topFile=fn;
+  if(!fn){ leaveEditorFile(); setEditorLoading(false); setEditorEnabled(false); return false; }
   clearEditorSubject();
+  return loadEditorFields(fn);
+}
+/** @brief Do the editor's fields hold the open file? False while they load: an edit made
+ *  then would belong to neither file. */
+function editorReady(){ return !!window.currentFile && currentRegionsFile===window.currentFile; }
+/** @brief The fields stop belonging to a file: a waiting edit is saved to the file it was
+ *  made on, and a box still being named is dropped. */
+function leaveEditorFile(){
+  flushAutosave();
+  _topSeq++;
+  currentRegionsFile=null;
+  if(vtTagging || pendingBox || editingBoxIdx!==null) cancelRegion();
+}
+/** @brief Lock the fields while a file's metadata loads. */
+function setEditorLoading(on){
+  for(const id of ['editor_panel','editor_tools']) document.getElementById(id)?.classList.toggle('editor-loading',on);
+  const ta=document.getElementById('meta_desc');
+  if(ta) ta.disabled=on;
+}
+/** @brief Load a file's description, boxes and flag into the editor's fields. Overtaken by
+ *  another file, or failing, it leaves nothing that could be saved to this one.
+ *  @return true when the fields hold the file. */
+async function loadEditorFields(fn){
+  leaveEditorFile();
+  const seq=_topSeq;
+  setEditorLoading(true);
   let d=null;
   try{
+    if(_metaSaves.has(fn)) await _metaSaves.get(fn);
+    if(seq!==_topSeq) return false;
     d=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({action:'read',filename:fn})}).then(r=>r.json());
   }catch(e){ d=null; }
-  if(seq!==_topSeq || window.currentFile!==fn) return;
-  if(!d || !d.success){ setEditorEnabled(false); return; }
-  setEditorEnabled(true);
-  currentRegionsFile=fn;
-  document.getElementById('meta_desc').value=d.metadata.description||'';
-  currentRegions=d.metadata.regions||[];
+  if(seq!==_topSeq) return false;
+  setEditorLoading(false);
+  if(window.currentFile!==fn) return false;
+  const ok=!!(d && d.success);
+  setEditorEnabled(ok);
+  const m=ok ? d.metadata : {};
+  if(ok) currentRegionsFile=fn;
+  document.getElementById('meta_desc').value=m.description||'';
+  currentRegions=m.regions||[];
   currentRegionsSaved=JSON.stringify(currentRegions);
-  currentFlag=d.metadata.flag||null;
+  currentFlag=m.flag||null;
   activeRegionIdx=-1; selectedRegionIdx=-1;
   if(typeof closeRegionEditor==='function') closeRegionEditor();
-  runFileMetaHooks(d.metadata, fn);
+  if(ok) runFileMetaHooks(m, fn);
   if(typeof renderRegionsList==='function') renderRegionsList();
   if(typeof renderFlagBanner==='function') renderFlagBanner();
+  return ok;
 }
 
 // -- The editor's top for something that is no file ------------------------------------
@@ -1060,7 +1085,6 @@ async function selectAllMatching(){
 }
 
 // -- File select (single) ---------------------------------------------------
-let _selectSeq=0;   // bumped each selectFile call; a load applies only if still latest
 /** @brief opts.keepCentre: load the file into the editor/controls without swapping the
  *  centre back to the image viewer - a comic page shown by the comic reader.
  */
@@ -1079,15 +1103,11 @@ async function selectFile(fn, opts){
     window.musicOpenFile(fn);
     return;
   }
-  if(typeof autosaveTO!=='undefined' && autosaveTO && window.currentFile && window.currentFile!==fn){
-    clearTimeout(autosaveTO); autosaveTO=null;
-    try{ await saveMetadata(); }catch(e){ /* keep navigating even if save failed */ }
-  }
+  leaveEditorFile();
   // Coming from book/person mode, the centre pane is showing the reader or the
   // 3d mesh; switch it back to the image viewer or the load below lands in a
   // hidden #image_pane and nothing appears to change.
   if(!opts.keepCentre && typeof setMediaMode==='function') setMediaMode('image');
-  const _mySeq=++_selectSeq;
   clearEditorSubject();
   window.currentFile=fn;
   _viewerFile=opts.keepCentre ? null : fn;
@@ -1149,51 +1169,63 @@ async function selectFile(fn, opts){
       })
       .catch(()=>{});
   }
-  const d=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action:'read',filename:fn})}).then(r=>r.json());
-  if(_mySeq!==_selectSeq) return;
-  if(d.success){
-    currentRegionsFile=fn;
-    document.getElementById('meta_desc').value=d.metadata.description||'';
-    currentRegions=d.metadata.regions||[];
-    currentRegionsSaved=JSON.stringify(currentRegions);
-    currentFlag=d.metadata.flag||null;
-    activeRegionIdx=-1;
-    selectedRegionIdx=-1;
-    closeRegionEditor();
-    runFileMetaHooks(d.metadata, fn);
-    drawCanvas();
-    renderRegionsList();
-    renderFlagBanner();
-  }
+  if(await loadEditorFields(fn)) drawCanvas();
 }
 
 // -- Autosave ---------------------------------------------------------------
+/** @property _metaSaves  File -> the promise of its last save, while it runs. */
+const _metaSaves=new Map();
+/** @brief Save the fields' file a moment from now. */
 function triggerAutosave(){
-  if(!window.currentFile) return;
+  if(!editorReady()) return;
   renderRegionsList();
   const ind=document.getElementById('save_indicator');
   ind.classList.remove('hidden','text-green-400'); ind.classList.add('text-amber-400');
   ind.innerText=_t('common.saving');
   clearTimeout(autosaveTO);
-  autosaveTO=setTimeout(()=>{ autosaveTO=null; saveMetadata(); },900);
+  const fn=currentRegionsFile;
+  autosaveTO=setTimeout(()=>{ autosaveTO=null; if(window.currentFile===fn) saveMetadata(fn); },900);
 }
-/** @brief Save the description and the boxes to `fn` (default: the open file). */
-async function saveMetadata(fn){
+/** @brief Save a waiting edit at once, to the file it was made on.
+ *  @return the promise of that save, or of one still running. */
+function flushAutosave(){
+  if(!autosaveTO) return _metaSaves.get(currentRegionsFile) || Promise.resolve(true);
+  clearTimeout(autosaveTO); autosaveTO=null;
+  return saveMetadata(currentRegionsFile);
+}
+/** @brief Save the fields to `fn` (default: the open file), after a save of it still running.
+ *  Nothing is written unless the fields are that file's.
+ *  @return a promise of whether it was kept. */
+function saveMetadata(fn){
   fn=fn||window.currentFile;
-  if(!fn) return;
-  const desc=document.getElementById('meta_desc').value;
-  const r=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({action:'write',filename:fn,description:desc,regions:currentRegions})
-  }).then(r=>r.json());
-  if(r.success){
-    const ind=document.getElementById('save_indicator');
+  if(!fn || fn!==currentRegionsFile) return Promise.resolve(false);
+  const body=JSON.stringify({action:'write',filename:fn,regions:currentRegions,
+    description:document.getElementById('meta_desc').value});
+  const job=(_metaSaves.has(fn) ? _metaSaves.get(fn).then(()=>_postMetadata(fn,body)) : _postMetadata(fn,body))
+    .finally(()=>{ if(_metaSaves.get(fn)===job) _metaSaves.delete(fn); });
+  _metaSaves.set(fn,job);
+  return job;
+}
+/** @brief Post one save of a file's fields and report how it went. @return whether it was kept. */
+async function _postMetadata(fn,body){
+  let r=null;
+  try{
+    r=await fetch('/api/metadata',{method:'POST',headers:{'Content-Type':'application/json'},body}).then(r=>r.json());
+  }catch(e){ r=null; }
+  const ok=!!(r && r.success), ind=document.getElementById('save_indicator');
+  if(!ok){
+    if(window.currentFile===fn){ ind.classList.remove('text-green-400','hidden'); ind.innerText=_t('errors.save_failed'); }
+    if(typeof showToast==='function') showToast(_t('editor.save_failed',{file:fn}));
+    return false;
+  }
+  if(window.currentFile===fn){
     ind.classList.remove('text-amber-400'); ind.classList.add('text-green-400');
     ind.innerText='✓ '+_t('common.saved');
     setTimeout(()=>{ if(ind.innerText==='✓ '+_t('common.saved')){ ind.classList.remove('text-green-400');
       ind.classList.add('text-gray-500'); } },2000);
-    if(typeof window.onBoxesSaved==='function') window.onBoxesSaved(fn);
   }
+  if(typeof window.onBoxesSaved==='function') window.onBoxesSaved(fn);
+  return true;
 }
 
 // -- File ops ---------------------------------------------------------------
@@ -1202,6 +1234,7 @@ async function moveCurrentFile(){
   const cur=window.currentFile.split('/').slice(0,-1).join('/');
   const np=prompt(_t('gallery.move_file_prompt'),cur);
   if(np===null) return;
+  await flushAutosave();
   const r=await fetch('/api/move',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({filename:window.currentFile,new_folder:np})}).then(r=>r.json());
   if(r.success){ window.currentFile=null; loadGallery(); }
@@ -1215,6 +1248,7 @@ async function moveCurrentFolder(){
   if(to===null) return;
   const dest=to.trim().replace(/^\/+|\/+$/g,'');
   if(!dest || dest===from) return;
+  await flushAutosave();
   const r=await fetch('/api/move_folder',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({folder:from,new_folder:dest})}).then(r=>r.json()).catch(()=>({success:false,error:_t('errors.network_error')}));
   if(!r.success){ alert(_t('gallery.move_failed_reason',{error:r.error||''})); return; }

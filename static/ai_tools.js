@@ -5,8 +5,11 @@
  *  The core applies regions, description and flag; every other field (a module's
  *  tags...) goes to listeners of the window event `cim:ai-result` {result, applied}:
  *  a listener that applied something sets detail.applied = true so the editor autosaves.
- *  @param d  the run's reply. */
-function applyAiResult(d){
+ *  @param d   the run's reply.
+ *  @param fn  the file it ran on; when another is open by now, the boxes and the
+ *             description are stored to `fn` instead (the server keeps the flag itself). */
+function applyAiResult(d, fn){
+  if(fn && fn!==currentRegionsFile){ storeAiResult(fn,d); return; }
   if(d.regions&&d.regions.length){ currentRegions=currentRegions.concat(d.regions); drawCanvas();
     if(typeof popoutOpen!=='undefined'&&popoutOpen&&typeof drawPopout==='function') drawPopout();
     renderRegionsList(); }
@@ -19,6 +22,22 @@ function applyAiResult(d){
   window.dispatchEvent(new CustomEvent('cim:ai-result',{detail}));
   if(d.regions||d.description||d.flag||detail.applied) triggerAutosave();
   if(d.note) showToast(d.note);
+}
+/** @brief Store a run's boxes and description to a file that is no longer open. */
+async function storeAiResult(fn,d){
+  const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({filename:fn,...body})}).then(r=>r.json());
+  let ok=true;
+  try{
+    if(_metaSaves.has(fn)) await _metaSaves.get(fn);
+    if((d.regions&&d.regions.length) || d.description){
+      const cur=await post('/api/metadata',{action:'read'}), m=cur.metadata||{};
+      const desc=(m.description||'').trim();
+      ok=!!cur.success && (await post('/api/metadata',{action:'write',regions:(m.regions||[]).concat(d.regions||[]),
+        description:d.description ? (desc ? desc+'\n\n' : '')+d.description : m.description||''})).success;
+    }
+  }catch(e){ ok=false; }
+  showToast(ok ? _t('editor.result_stored',{file:fn}) : _t('editor.result_not_applied',{file:fn}));
 }
 // -- AI box (bulk): the picked Detection model (Models tab) ------------------
 function _boxMethod(){

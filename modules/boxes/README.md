@@ -92,7 +92,9 @@ bx.classes() / add_classes(names) / save_classes() / load_classes() / labels()
 
 `rel` is a library path (an absolute media path works too). Every write goes through
 `host.update_file`, so history, caches, the files row and `file.metadata_changed`
-follow; a write that changes nothing writes nothing.
+follow; a write that changes nothing writes nothing. A write that fails answers `success`
+false with `error`, counts of 0 and the regions the file still holds; so does an index the
+file has no region for (its regions changed since they were read), and nothing is written.
 
 ## How other modules use this
 
@@ -231,8 +233,8 @@ external YOLO tools read the label files the library already has).
 
 | route | gate | |
 |---|---|---|
-| `POST /api/review_boxes {filename, decisions: [{index, action, name?}]}` | `tab.review` write | accept / deny / rename by canonical index -> `{success, accepted, denied, remaining_unconfirmed}` |
-| `POST /api/confirm_all {filename}` | `annot.boxes` write | `{success, confirmed}` |
+| `POST /api/review_boxes {filename, decisions: [{index, action, name?}]}` | `tab.review` write | accept / deny / rename by canonical index -> `{success, accepted, denied, remaining_unconfirmed, error?}` |
+| `POST /api/confirm_all {filename}` | `annot.boxes` write | `{success, confirmed, error?}` |
 | `GET /api/box_labels` | signed in | `{success, labels}`: the class list without "object" plus every `labels.pool` answer |
 
 Detection stays in the core (it runs models): `/api/bulk_box`, `/api/video_detect`, the

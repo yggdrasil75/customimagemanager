@@ -19,3 +19,7 @@
 ## 1.2.0
 
 - Smart tag is an action (group Tags, starred by default, offered only while the vision LLM is there); the Smart Tag buttons are gone.
+
+## 1.2.1
+
+- Auto-tag logs boxes that could not be written.

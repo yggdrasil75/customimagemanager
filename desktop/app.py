@@ -12,6 +12,7 @@ callbacks are run by that same loop (manual callback management), so all widget
 work happens on one thread.
 """
 
+import copy
 import hashlib
 import heapq
 import inspect
@@ -22,7 +23,7 @@ import subprocess
 import tempfile
 import time
 import webbrowser
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import dearpygui.dearpygui as dpg
 
@@ -533,15 +534,20 @@ class Desktop:
             dpg.configure_item("ltab_review", label=label + ("  " + schema.compact_count(n) if n else ""))
 
     def post(self, path, payload, then=None, refresh=False, label=None):
-        """! @brief POST in the background; show the reply's message; optionally reload the page."""
+        """! @brief POST in the background, after an edit still being saved; show the reply's
+        message; optionally reload the page."""
+        c, edit = self.client, self.controls.flush()
+
         def work():
-            r = self.client.post(path, payload)
-            return self.client.await_job(r, lambda j: self.ui(lambda: self.notify(
+            if edit:
+                edit.result()
+            r = c.post(path, payload)
+            return c.await_job(r, lambda j: self.ui(lambda: self.notify(
                 "{}: {}/{}".format(j.get("label") or label or "working", j.get("done", 0), j.get("total", 0)))))
 
         def done(r):
             if schema.reply_ok(r):
-                self.notify(r.get("message") or r.get("note") or (label or "done") + ": ok", OK)
+                self.report(r, label or "done", ": ok")
                 if refresh:
                     self.gallery.load()
                 if then:
@@ -549,6 +555,15 @@ class Desktop:
             else:
                 self.notify("{} failed: {}".format(label or path, r.get("error", "")), ERR)
         self.bg(work, done)
+
+    def report(self, r, label, done=""):
+        """! @brief Say how a finished action went: its message, or how many items failed."""
+        bad = schema.failures(r)
+        if bad:
+            self.notify(schema.t("module_ui.some_failed", "{action}: {n} failed ({error})", action=label,
+                                 n=len(bad), error=bad[0]), ERR)
+        else:
+            self.notify(r.get("message") or r.get("note") or label + done, OK)
 
     def confirm(self, text, on_yes, on_no=None, yes="Yes", no="Cancel"):
         """! @brief A small yes / no dialog (on_no: run on the second button too)."""
@@ -998,6 +1013,9 @@ class Desktop:
 
     def shutdown(self):
         """! @brief Close the session; stop the server this app started unless told to keep it."""
+        edit = self.controls.flush() if self.client else None
+        if edit:
+            wait([edit], timeout=10)
         if self.client and not self.remember():
             try:
                 self.client.logout()
@@ -1404,6 +1422,7 @@ class Desktop:
         for win in ("settings_win", "modules_win"):
             if dpg.does_item_exist(win):
                 dpg.delete_item(win)
+        self._drop_settings()
         panels.close_windows()
         self.current, self.meta, self.meta_for, self.anchor = None, {}, None, None
         self.regions, self.region_idx, self.regions_saved = [], -1, "[]"
@@ -1435,12 +1454,17 @@ class Desktop:
     def sign_out(self):
         """! @brief End the server session and go back to the sign-in window."""
         if self.client:
-            c = self.client
+            c, edit = self.client, self.controls.flush()
             s = saved.find(self.saved_path, self.url, c.username)
             if s:
                 saved.put(self.saved_path, dict(s, token=""))
                 self.render_saved()
-            self.bg(c.logout)
+
+            def leave():
+                if edit:
+                    edit.result()
+                c.logout()
+            self.bg(leave)
         self.show_login("signed out")
 
     def _server_label(self):
@@ -1618,7 +1642,7 @@ class Desktop:
             self.viewing = True
             self.layout_columns()
         self.meta, self.meta_for, self.regions, self.region_idx = {}, None, [], -1
-        dpg.set_value("meta_desc", "")     # not the last file's while this one's is read (or cannot be)
+        self.controls.clear_fields()
         self.gallery.dirty = True
         self.sync_when()                   # until the file's metadata is in
         self.gallery.scroll_to(key)
@@ -1645,13 +1669,28 @@ class Desktop:
     def reopen(self, forget=True):
         """! @brief Read the open file's metadata again (after a module or bulk action changed it).
         @param forget  the viewer drops its overlay draw list too (what the file holds may
-                       have changed); False right after opening it (the list is fresh)."""
+                       have changed); False right after opening it (the list is fresh).
+        An edit not saved yet is saved first; the fields take none until the reply is in."""
         key = self.current
         if not key:
             return
+        c, edit = self.client, self.controls.flush()
+        self.meta_for = None
+        self._reads += 1
+        mine, before = self._reads, self.controls.filled
+        dpg.configure_item("meta_desc", readonly=True)
+
+        def read():
+            if edit:
+                edit.result()
+            return c.post("/api/metadata", {"action": "read", "filename": key})
 
         def done(d):
-            if self.current != key:
+            if self.current != key or mine != self._reads:
+                return
+            if self.controls.pending == key and self.controls.filled == before:
+                self.meta_for = key
+                dpg.configure_item("meta_desc", readonly=False)
                 return
             self.meta = d.get("metadata") or {}
             self.meta_for = key if isinstance(d.get("metadata"), dict) else None
@@ -1662,10 +1701,17 @@ class Desktop:
             self.controls.load(self.meta)
             self.sync_when()
             self.events.emit("meta", key, self.meta)
-        self.bg(lambda: self.client.post("/api/metadata", {"action": "read", "filename": key}), done)
+        self.bg(read, done)
+
+    ## @property _reads  Counts the metadata reads: only the last one's reply is shown.
+    _reads = 0
 
     def after_delete(self, key):
-        """! @brief The open file was deleted: open its neighbour, list again."""
+        """! @brief A file was deleted or moved: open its neighbour when it is the open one, list
+        again."""
+        if self.current != key:
+            self.gallery.load()
+            return
         keys = self.gallery.keys()
         nxt = layout.step(keys, key, "right") or layout.step(keys, key, "left")
         self.current, self.meta, self.meta_for, self.regions = None, {}, None, []
@@ -1785,9 +1831,11 @@ class Desktop:
         def go():
             label = b.get("label") or "action"
             dpg.configure_item(sender, label=b.get("busy") or label + "...", enabled=False)
-            c = self.client
+            c, edit = self.client, self.controls.flush()
 
             def work():
+                if edit:
+                    edit.result()
                 reply, file = c.post_any(b["url"], body)
                 reply = c.await_job(reply, lambda j: self.ui(lambda: self.notify(
                     "{}: {}/{}".format(label, j.get("done", 0), j.get("total", 0)))))
@@ -1802,7 +1850,7 @@ class Desktop:
                 if not schema.reply_ok(reply):
                     self.notify("{} failed: {}".format(label, reply.get("error", "")), ERR)
                     return
-                self.notify(reply.get("message") or reply.get("note") or label + ": done", OK)
+                self.report(reply, label, ": done")
                 if isinstance(reply.get("tiles"), dict):  # changed rows: those tiles only
                     for key, fields in reply["tiles"].items():
                         self.gallery.update_entry(key, **(fields or {}))
@@ -1810,8 +1858,11 @@ class Desktop:
                     self.viewer.toggle_layer(reply["show_layer"], True)
                     self.viewer.forget()
                 on_done = b.get("on_done")
-                if on_done == "apply" and self.current == body.get("filename"):
-                    self.controls.apply_ai(reply)          # into the editor, saved with it
+                if on_done == "apply" and body.get("filename"):
+                    if self.meta_for == self.current == body["filename"]:
+                        self.controls.apply_ai(reply)
+                    else:
+                        self.controls.store_ai(body["filename"], reply)
                 elif on_done == "refile" and self.current:
                     self.reopen()
                 elif on_done == "reload":
@@ -1901,9 +1952,17 @@ class Desktop:
 
     # -- settings ---------------------------------------------------------------------------
     def open_settings(self):
-        """! @brief Read the declared settings and open the Settings window."""
+        """! @brief Read the declared settings and open the Settings window; one with changes not
+        saved yet comes forward as it is."""
         if not self.client:
             return
+        if dpg.does_item_exist("settings_win") and (self.pending or self.user_pending):
+            dpg.focus_item("settings_win")
+            return
+        self.reload_settings()
+
+    def reload_settings(self):
+        """! @brief The Settings window as the server has it: changes not saved are dropped."""
         c = self.client
         admin = bool((self.user or {}).get("is_admin", True))
 
@@ -1928,8 +1987,7 @@ class Desktop:
         """! @brief A row action's `tab` (ui_kit.row_action): a left tab, or "settings:<pane>"
         a Settings page (the window opens on it when it is closed)."""
         if not tab.startswith("settings:"):
-            if dpg.does_item_exist("settings_win"):
-                dpg.delete_item("settings_win")
+            self.close_settings()
             self.gallery.select_tab("ltab_" + tab)
             return
         self.page_id = tab[len("settings:"):]
@@ -1938,13 +1996,33 @@ class Desktop:
         else:
             self.open_settings()
 
+    def close_settings(self):
+        """! @brief Close the Settings window; changes not saved yet are asked about."""
+        if dpg.does_item_exist("settings_win"):
+            dpg.delete_item("settings_win")
+        if self.client and (self.pending or self.user_pending):
+            self.confirm(schema.t("desktop.settings_unsaved", "Settings were changed but not saved. Save them?"),
+                         self.save_settings, self._drop_settings, yes=schema.t("common.save", "Save"),
+                         no=schema.t("desktop.discard", "Discard"))
+
+    def _drop_settings(self):
+        self.pending, self.user_pending = {}, {}
+
+    def _settings_msg(self, text, color=None):
+        """! @brief How a save of the settings went: in their window, or once closed the status bar."""
+        if dpg.does_item_exist("settings_msg"):
+            dpg.set_value("settings_msg", text)
+            dpg.configure_item("settings_msg", color=color or self.colors["text"])
+        else:
+            self.notify(text, color)
+
     def _settings_window(self):
         """! @brief The Settings window: page rail, page body, Save."""
         if dpg.does_item_exist("settings_win"):
             dpg.delete_item("settings_win")
         vw, vh = self._viewport_size()
         with dpg.window(tag="settings_win", label="Settings", width=min(1100, vw - 60), height=min(760, vh - 60),
-                        min_size=(760, 420), pos=(30, 30), on_close=lambda: dpg.delete_item("settings_win")):
+                        min_size=(760, 420), pos=(30, 30), on_close=lambda: self.close_settings()):
             with dpg.group(horizontal=True):
                 with dpg.child_window(width=230, height=-36):
                     group = None
@@ -1957,7 +2035,7 @@ class Desktop:
                 dpg.add_child_window(tag="settings_body", height=-36)
             with dpg.group(horizontal=True):
                 dpg.add_button(label="Save", width=110, callback=self.save_settings)
-                dpg.add_button(label="Reload", width=110, callback=self.open_settings)
+                dpg.add_button(label="Reload", width=110, callback=self.reload_settings)
                 dpg.add_text("", tag="settings_msg")
 
     def show_page(self, pid):
@@ -1980,7 +2058,7 @@ class Desktop:
         for s in [s for s in page["sections"] if s.get("placement") == "top"]:
             self.render_section(s, body)
         for f in page["fields"]:
-            self.render_field(f, body, sink)
+            self.render_field(dict(f, value=sink[f["key"]], typed=True) if f["key"] in sink else f, body, sink)
         for s in [s for s in page["sections"] if s.get("placement") != "top"]:
             self.render_section(s, body)
         for spec in page.get("panels") or []:
@@ -2076,6 +2154,7 @@ class Desktop:
                 elif kind == "password":        # a saved secret never comes back: only what is typed is sent
                     with dpg.group(horizontal=True):
                         box = dpg.add_input_text(password=True, width=400, enabled=enabled,
+                                                 default_value=value if spec.get("typed") else "",
                                                  hint=schema.t("settings.secret_saved", "saved - type to replace it")
                                                  if spec.get("is_set") else "",
                                                  callback=lambda s, a: sink.__setitem__(key, a) if a
@@ -2091,7 +2170,8 @@ class Desktop:
                     dpg.add_input_text(default_value=schema.display_value(value), width=-20, height=110,
                                        multiline=True, enabled=enabled, callback=changed, tab_input=True)
                 elif kind == "json":
-                    dpg.add_input_text(default_value=json.dumps(value if value is not None else {}, indent=2),
+                    dpg.add_input_text(default_value=value if spec.get("typed") else
+                                       json.dumps(value if value is not None else {}, indent=2),
                                        width=-20, height=220, multiline=True, enabled=enabled, callback=changed,
                                        tab_input=True)
                 elif kind in ("date", "time", "datetime"):
@@ -2294,7 +2374,8 @@ class Desktop:
         draw()
 
     def save_settings(self):
-        """! @brief Save changed fields: settings and user settings, each through its route."""
+        """! @brief Save changed fields: settings and user settings, each through its route. What
+        the server refuses stays changed, with its reason shown."""
         c = self.client
         if not c:
             return
@@ -2302,34 +2383,50 @@ class Desktop:
         specs = {f["key"]: f for p in self.pages if p["id"] != "__user" for f in p["fields"]}
         uspecs = {f["key"]: f for f in pages.get("__user", {"fields": []})["fields"]}
         try:
-            out = {k: schema.coerce(specs[k], v) for k, v in self.pending.items() if k in specs}
-            uout = {k: schema.coerce(uspecs[k], v) for k, v in self.user_pending.items() if k in uspecs}
+            jobs = [(url, sink, {k: (copy.deepcopy(v), schema.coerce(known[k], v)) for k, v in sink.items()
+                                 if k in known}, known)
+                    for url, sink, known in (("/api/update_settings", self.pending, specs),
+                                             ("/api/user/settings", self.user_pending, uspecs))]
         except (TypeError, ValueError) as e:
-            dpg.set_value("settings_msg", "not saved: " + str(e))
+            self._settings_msg("not saved: " + str(e), ERR)
             return
-        if not out and not uout:
-            dpg.set_value("settings_msg", "nothing changed")
+        jobs = [j for j in jobs if j[2]]
+        if not jobs:
+            self._settings_msg("nothing changed")
             return
 
-        def work():
-            res = []
-            if out:
-                res.append(c.post("/api/update_settings", out))
-            if uout:
-                res.append(c.post("/api/user/settings", uout))
-            return res
+        def send(url, sent):
+            """! @brief One route's save; a failed call is a reply too, so the other still counts."""
+            try:
+                return c.post(url, {k: v for k, (_raw, v) in sent.items()})
+            except AuthError:
+                raise
+            except Exception as e:
+                return {"success": False, "error": str(e) or e.__class__.__name__}
 
         def done(res):
             errs = []
-            for r in res:
-                if not schema.reply_ok(r):
+            for r, (_url, sink, sent, known) in zip(res, jobs):
+                ok, refused = schema.reply_ok(r), schema.refused(r)
+                if not ok:
                     errs.append(r.get("error") or "failed")
                 errs += ["{}: {}".format(k, v) for k, v in (r.get("errors") or {}).items()]
-            self.pending, self.user_pending = {}, {}
-            dpg.set_value("settings_msg", "saved" if not errs else "; ".join(errs))
-            dpg.configure_item("settings_msg", color=OK if not errs else ERR)
+                for k, (raw, value) in sent.items():
+                    if not ok or k in refused:
+                        continue
+                    if k in sink and sink[k] == raw:
+                        sink.pop(k)
+                    if known[k]["kind"] == "password":
+                        known[k]["is_set"] = bool(value)
+                    else:
+                        known[k]["value"] = value
+            self._settings_msg("saved" if not errs else "not saved: " + "; ".join(errs), OK if not errs else ERR)
             self.reload_all()
-        self.bg(work, done)
+
+        def failed(e):
+            self._settings_msg("not saved: " + str(e), ERR)
+            self.fail(e)
+        self.bg(lambda: [send(url, sent) for url, _sink, sent, _known in jobs], done, failed)
 
     # -- settings sections (host.add_settings_section) -------------------------------------
     def render_section(self, sec, parent):

@@ -14,3 +14,8 @@
 ## 1.0.3
 
 - A near-duplicate's card offers its kept original, when there is one.
+
+## 1.0.4
+
+- Files merged away go to the trash bin (while that module is on) instead of being removed for good.
+- Merging a file into one of the same name (`a.png` into `a.jxl`) no longer deletes the kept file and the sidecar they share.

@@ -16,3 +16,7 @@
 ## 1.2.1
 
 - A replaced original is kept through the encoding module, so it shows under the file's Original button.
+
+## 1.2.2
+
+- The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.

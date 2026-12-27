@@ -36,7 +36,7 @@ from . import template as tpl
 MANIFEST = {
     "id":          "reorganize",
     "name":        "Reorganize (storage template)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Move files to a unified path built from a template (date, album, "
                    "people, camera, artist...) with preview, batches and undo.",
     "core":        False,
@@ -818,7 +818,7 @@ def register(host):
         host.thread_manager.wake()
         return {"success": True, "relist": True, "message": T("reorganizing", n=len(rels))}
     # the desktop app's preview and run (the page asks with a sample: reorganize.js)
-    host.add_panel("reorganize_selection", T("bulk"), place="dialog", feature=FEATURE, level="write", web=False,
+    host.add_panel("reorganize_selection", T("bulk"), place="dialog", feature=FEATURE, level="write",
                    blocks=[ui.status(selection_view, poll=1),
                            ui.form("go", [], actions=[ui.action("move", T("run"), run=selection_run,
                                                                 variant="primary")])])

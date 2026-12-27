@@ -4473,7 +4473,9 @@ def update_settings():
     _reg_errors = {}
     for _k in list(d.keys()):
         handled, err = modules.config.apply(_k, d[_k], state)
-        if handled and err:
+        if not handled:
+            _reg_errors[_k] = _tr("errors.unknown_setting", setting=repr(_k))
+        elif err:
             _reg_errors[_k] = err
     audit("update_settings", f"user={(g.get('user') or {}).get('username')!r} keys={sorted(d.keys())}")
     save_config()
@@ -7307,7 +7309,7 @@ def api_metadata():
         if not _denied("annot.boxes"):
             up["regions"] = d.get("regions", [])
         ok = update_file(fp, set=up) if up else {"success": True}
-        return jsonify({"success": ok.get("success", False)})
+        return jsonify({"success": ok.get("success", False), **({"error": ok["error"]} if ok.get("error") else {})})
 
 def _recover_lost_tier_objects(apply=False):
     """! @brief Re-home tier objects lost before DocumentIDs existed.
@@ -7414,6 +7416,36 @@ def api_delete():
         audit("delete_file", f"file={fn!r} existed={existed} permanent={permanent}")
     return jsonify({"success":True})
 
+def _delete_members(fp):
+    """! @brief The files that go when `fp` is deleted: itself and its sidecars.
+    A same-stem file that is a library item of its own stays, with the sidecars the two
+    share; a .txt goes only with a picture or video (elsewhere it is a text of its own).
+    @return absolute paths, `fp` first."""
+    base, own = os.path.splitext(fp)
+    pictures = mt.library_image_exts()
+
+    def is_item(ext):
+        if ext.lower() == own.lower() or ext.lower() in mt.SIDECAR_EXTS or not mt.is_library_file(base + ext):
+            return False
+        return ext.lower() not in pictures or _get_file_row(_rel(base + ext)) is not None
+
+    try:
+        beside = [os.path.splitext(n) for n in os.listdir(os.path.dirname(fp) or ".")]
+    except OSError:
+        beside = []
+    items = {ext for stem, ext in beside if stem == os.path.basename(base) and is_item(ext)}
+    labelled = mt.is_video(fp) or own.lower() in pictures
+    out = [fp]
+    for ext in mt.related_exts(fp):
+        if ext == own or ext in items or not os.path.exists(base + ext) \
+                or (items and ext in mt.SIDECAR_EXTS) or (ext == ".txt" and not labelled):
+            continue
+        if os.path.exists(fp) and os.path.samefile(base + ext, fp):
+            continue
+        out.append(base + ext)
+    return out
+
+
 def _delete_file(rel_path, permanent=False):
     """! @brief Delete a library file with its sidecars, thumbnail and DB rows.
 
@@ -7428,8 +7460,7 @@ def _delete_file(rel_path, permanent=False):
     if not fp:
         return None
     existed = os.path.exists(fp)
-    base = os.path.splitext(fp)[0]
-    members = [base + ext for ext in mt.related_exts(fp) if os.path.exists(base + ext)]
+    members = _delete_members(fp)
     trashed = False
     if not permanent and existed:
         module_host.emit("file.before_trash", rel_path=rel_path, abs_path=fp, members=members)
@@ -7955,7 +7986,9 @@ def api_flag():
         return jsonify({"success": False, "error": _tr("errors.file_not_found")})
     delete = bool(request.json.get("delete", False))
     reason = str(request.json.get("reason", ""))[:300]
-    update_file(fp, set={"flag": {"delete": delete, "reason": reason}})
+    res = update_file(fp, set={"flag": {"delete": delete, "reason": reason}})
+    if not res.get("success"):
+        return jsonify({"success": False, "error": res.get("error") or _tr("errors.save_failed")})
     return jsonify({"success": True})
 
 @app.route("/api/bulk_box", methods=["POST"])
@@ -8024,8 +8057,9 @@ def bulk_box():
                     pass
         if new:
             add_classes([n["class_name"] for n in new])
-            if add_regions(fp, new):
-                job["counts"]["boxed"] = job["counts"].get("boxed", 0) + 1
+            if not add_regions(fp, new):
+                raise RuntimeError(_tr("errors.save_failed"))
+            job["counts"]["boxed"] = job["counts"].get("boxed", 0) + 1
         return True
 
     res = run_bulk("AI Box", items, work, audit_action="bulk_box", errors=errors)
@@ -8553,6 +8587,7 @@ def _module_ui() -> dict:
         for e in v:
             if not on(e) or not may(e.get("feature"), e.get("level")):
                 continue
+            e = dict(e, **module_host.ui_derived(k, e))
             if k == "panels":
                 blocks = []
                 for b in e["blocks"]:

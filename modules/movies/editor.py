@@ -444,7 +444,7 @@ def register(host, *, tr):
             return {"view": {"lines": [etr("editor.empty")]}}
         return {"view": search_view(rel, search(rel, (body or {}).get("q")) or [])}
 
-    host.add_panel("movie_editor", "Movie", place="controls", feature="tab.movies", web=False, blocks=[
+    host.add_panel("movie_editor", "Movie", place="controls", feature="tab.movies", blocks=[
         ui.status(_desktop_status),
         ui.form("edit", [
             ui.field("title", "Title"), ui.field("originaltitle", "Original title"),
@@ -466,6 +466,6 @@ def register(host, *, tr):
             ui.action("search", "Search...", run=_desktop_search, ask={"label": "Title or id", "field": "q"}),
         ]),
     ])
-    host.register_controls_pane("movie_edit", "movie_editor.html", label="Movie", mode_tab=True,
+    host.register_controls_pane("movie_edit", "movie_editor.html", label="Movie",
                                 feature="tab.movies", desktop="movie_editor")
     host.add_asset("movie_editor.js")

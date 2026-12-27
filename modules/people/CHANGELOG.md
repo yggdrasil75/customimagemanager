@@ -16,3 +16,11 @@
 ## 1.1.1
 
 - The open person shows in the top of the editor: their tags and notes, editable there.
+
+## 1.1.2
+
+- A recluster believes the files: each face's name, and whether it was marked unknown or not a face, is read from its file first, and stale names in the face cache are dropped. Faces the file has no box for keep their name. The Recluster button reads every file, the background one those that changed.
+- Unknown faces and faces carved off into a new group lose the person's name in the file too, and a name given while splitting a person is written into the files.
+- "Change person" saves a waiting edit of the open file first (the web page and the desktop app).
+- Naming, assigning or removing a face says when the file could not be written, and then changes nothing for it.
+- The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.

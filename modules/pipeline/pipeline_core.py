@@ -727,7 +727,9 @@ def _autotag_process_one(rel: str) -> None:
                    for b in pb["detect"](_to_bgr(img)) or []]
     if new_regions:
         bx.add_classes([r["class_name"] for r in new_regions])
-        bx.add(abs_p, new_regions)
+        res = bx.add(abs_p, new_regions)
+        if not res.get("success"):
+            access_logger.error(f"autotag {rel}: the boxes were not written: {res.get('error')}")
     update_file(rel, db={"autotag_done": 1}, dont_write=True)
 
 def _claim_autotag_job():

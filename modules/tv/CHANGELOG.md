@@ -9,3 +9,7 @@
 - A picked show shows in the top of the editor: its title and its plot, editable there.
 - `/api/tv/edit/show/save` takes `patch`: only the fields given change.
 - The TV editor tab works again: its script (`tv_editor.js`) was never sent to the page.
+
+## 1.0.3
+
+- The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab. The desktop panel no longer says it is desktop-only.

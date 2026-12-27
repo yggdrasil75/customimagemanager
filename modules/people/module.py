@@ -43,7 +43,7 @@ from . import personlib
 MANIFEST = {
     "id":          "people",
     "name":        "People (faces tab, person records, meshes)",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Scans the library for faces/bodies, clusters them into people, "
                    "and provides the People tab, person editor and 3D views.",
     "core":        False,
@@ -273,7 +273,7 @@ def register(host):
         host.add_asset(a)
     host.register_left_pane("faces_pane.html", tab_id="faces", label="People", feature="tab.faces",
                             controls_tab="person")
-    host.register_controls_pane("person", "person_editor.html", feature="tab.faces", label="Person", mode_tab=True)
+    host.register_controls_pane("person", "person_editor.html", feature="tab.faces", label="Person")
     host.register_centre_pane("person_mesh.html")
 
     # -- background scan worker + persons cache ----------------------------

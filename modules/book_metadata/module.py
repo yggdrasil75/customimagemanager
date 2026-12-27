@@ -28,7 +28,7 @@ from . import service as svc
 MANIFEST = {
     "id":          "book_metadata",
     "name":        "Book metadata",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Reads and writes a book file's own metadata (EPUB, PDF, FB2, DOCX, "
                    "HTML, ComicInfo, XMP sidecar), its keywords and its description.",
     "core":        False,
@@ -100,6 +100,7 @@ def register(host):
         # covers in the format's own slot
         write_cover=bmw.write_cover, replace_generated_cover=bmw.replace_generated_cover,
         cover_fmts=bmw.COVER_FMTS, cover_name=bmw.COVER_NAME, set_cover=bmw.set_cover,
+        own_cover=bmr.own_cover,
         # hooks for a module that keeps its own copy (the books shelf)
         field_source=books.field_source, on_written=books.on_written, claim=books.claim,
         # the format's subject slot (the native home of dc:subject)

@@ -31,14 +31,14 @@ import common
 _HOST = None
 app = None
 _auth = None
-_db, state, MEDIA_DIR, get_safe_path, read_jxl, _to_bgr, mt, thread_manager, _index_file, _enumerate_library, _getmtime_loose, tiering, _thumb_drop, _delete_file_row, _purge_file_everywhere, audit, access_logger, _db_release_pool = (None,) * 18
+_db, state, MEDIA_DIR, get_safe_path, read_jxl, _to_bgr, mt, thread_manager, _index_file, _enumerate_library, _getmtime_loose, tiering, _delete_file, audit, access_logger, _db_release_pool = (None,) * 16
 
 
 # The core helpers _bind() fills in (declared so the names exist at module level:
 # a compiler sees them as globals rather than undeclared names).
 _HOST = _db = state = MEDIA_DIR = get_safe_path = read_jxl = _to_bgr = mt = None
 thread_manager = _index_file = _enumerate_library = _getmtime_loose = tiering = None
-_thumb_drop = _delete_file_row = _purge_file_everywhere = audit = access_logger = None
+_delete_file = audit = access_logger = None
 _db_release_pool = read_metadata = update_file = None
 
 
@@ -58,8 +58,8 @@ def _bind(host):
         "get_safe_path": host.safe_path, "read_jxl": c.read_image, "_to_bgr": c.to_bgr,
         "mt": host.media, "thread_manager": host.thread_manager,
         "_index_file": c.index_file, "_enumerate_library": c.enumerate_library,
-        "_getmtime_loose": common.getmtime_loose, "tiering": c.tiering, "_thumb_drop": c.thumb_drop,
-        "_delete_file_row": c.delete_file_row, "_purge_file_everywhere": c.purge_file_everywhere,
+        "_getmtime_loose": common.getmtime_loose, "tiering": c.tiering,
+        "_delete_file": c.delete_file,
         "audit": c.audit, "access_logger": host.logger, "_db_release_pool": c.db_release_pool,
         "read_metadata": c.read_metadata, "update_file": c.update_file,
     })
@@ -1569,10 +1569,11 @@ def _dedup_run(force):
 
 def dedup_merge():
     """! @brief Keep `target`, fold the others' description, regions and (through the
-    tagging feature, when on and allowed) tags into it, then delete the others."""
+    tagging feature, when on and allowed) tags into it, then delete the others (into the
+    trash bin, when that module is on)."""
     data   = request.json
     target = data.get("target","")
-    others = [f for f in data.get("others",[]) if f]
+    others = [f for f in data.get("others",[]) if f and f != target]
     db_id  = data.get("db_id")          # optional: remove group row when done
     skip_retrain = bool(data.get("skip_retrain"))
     tp     = get_safe_path(MEDIA_DIR, target)
@@ -1617,15 +1618,7 @@ def dedup_merge():
                 pass                    # may not edit tags: the target keeps its own
         if ok:
             for other in others:
-                op = get_safe_path(MEDIA_DIR, other)
-                if not op: continue
-                base = os.path.splitext(op)[0]
-                for ext in mt.related_exts(op):
-                    member = base + ext
-                    if os.path.exists(member): tiering.safe_remove(member)
-                _thumb_drop(other)
-                _delete_file_row(other)
-                core.remove_file(other)
+                _delete_file(other)
             # Remove the whole group row if db_id was provided
             if db_id:
                 _db().execute("DELETE FROM dedup_groups WHERE id=?", (db_id,))
@@ -1647,12 +1640,7 @@ def _dedup_merge_audio(target, tp, others, db_id):
             if not op or not os.path.exists(op):
                 continue
             core.record_seq_sample(target, other, 1)
-            base = os.path.splitext(op)[0]
-            for ext in mt.related_exts(op):
-                if os.path.exists(base + ext):
-                    tiering.safe_remove(base + ext)
-            _purge_file_everywhere(other)
-            core.remove_file(other)
+            _delete_file(other)
         if db_id:
             _db().execute("DELETE FROM dedup_groups WHERE id=?", (db_id,))
             _db().commit()

@@ -455,6 +455,21 @@ def reply_ok(reply):
     return reply.get("ok") is not False and not reply.get("error")
 
 
+def refused(reply):
+    """! @brief The settings a save did not take: {key: reason} (tiers.js postSettings). One that
+    was "applied" but whose follow-up failed is stored."""
+    errs = reply.get("errors") if isinstance(reply, dict) else None
+    return {k: v for k, v in errs.items() if not str(v).startswith("applied")} if isinstance(errs, dict) else {}
+
+
+def failures(reply):
+    """! @brief The items a bulk action could not do, as texts (a job's or a reply's `errors`)."""
+    errs = reply.get("errors") if isinstance(reply, dict) else None
+    if isinstance(errs, dict):
+        errs = ["{}: {}".format(k, v) for k, v in errs.items()]
+    return [str(e) for e in errs] if isinstance(errs, list) else []
+
+
 # -- gallery entries --------------------------------------------------------------
 def entry_key(e):
     """! @brief The identity of a gallery entry: a file's rel_path, or a container's folder."""
@@ -551,14 +566,9 @@ def left_tabs(module_ui, module_order=()):
     return sorted(out, key=lambda t: rank.get(t.get("module_id"), n))
 
 
-## @brief The controls tabs a picture shows (panes.js IMAGE_ONLY_TABS); a media mode or a
-# claiming left tab hides the metadata ones.
-IMAGE_TABS = ("main", "exif", "iptc", "xmp")
-
-
 def controls_modes(module_ui):
-    """! @brief {tab id: {"mode": bool, "kinds": [entry kinds]}} for every controls tab, a
-    desktop panel standing for a pane (register_controls_pane(desktop=)) under its own id
+    """! @brief {tab id: {"mode": bool, "kinds": [entry kinds], "pane": id}} for every
+    controls tab and the panels made for some kinds (add_panel kinds=), a desktop panel standing for a pane (register_controls_pane(desktop=)) under its own id
     too, so the panel shows exactly when the pane would."""
     out = {}
     for t in (module_ui or {}).get("controls_tabs", []):
@@ -566,13 +576,16 @@ def controls_modes(module_ui):
         out[t["id"]] = rule
         if t.get("desktop"):
             out[t["desktop"]] = rule
+    for p in (module_ui or {}).get("panels", []):
+        if p.get("kinds"):
+            out[p["id"]] = {"mode": False, "kinds": list(p["kinds"]), "pane": p["id"]}
     return out
 
 
 def controls_tab_shown(tab_id, modes, left_claim=None, entry_kind=None):
     """! @brief Whether controls tab `tab_id` shows (panes.js applyControlsMode and
     applyMediaModeTabs): a mode tab while the active left tab claims it or the open file is
-    of one of its kinds; the metadata tabs (EXIF / IPTC / XMP) not while a mode tab shows;
+    of one of its kinds; another tab with kinds for a file of those, not while a mode tab shows;
     the Editor and every other tab always.
     @param left_claim  the controls tab the active left tab claims (its controls_tab), or None.
     @param entry_kind  the open file's gallery entry kind ("image", "audio", "book", ...)."""
@@ -581,8 +594,8 @@ def controls_tab_shown(tab_id, modes, left_claim=None, entry_kind=None):
                (r["pane"] == left_claim or (entry_kind and entry_kind in r["kinds"]))}
     if rule and rule["mode"]:
         return rule["pane"] in claimed
-    if tab_id in IMAGE_TABS[1:]:
-        return not claimed
+    if rule and rule["kinds"]:
+        return not claimed and (not entry_kind or entry_kind in rule["kinds"])
     return True
 
 

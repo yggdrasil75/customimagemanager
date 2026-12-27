@@ -11,6 +11,8 @@
   const TAB = "family_devices";
   const API = "/api/family_share/devices";
   let data = null;
+  /** @property fresh  The next load starts from what the server has. */
+  let fresh = true;
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -219,8 +221,37 @@
     try { await start(); } catch (e) { box.remove(); throw e; }
   }
 
-  function render() {
+  /** @brief The save body of a device row. A new row has no full access box, and with a
+   *  pasted code and the box off the code decides (the desktop app's turns it on). */
+  function rowBody(tr) {
+    const q = (c) => tr.querySelector(c);
+    const b = { id: Number(tr.dataset.id || 0), name: q(".fd-name").value.trim() || q(".fd-name").placeholder,
+                folder: q(".fd-folder").value, scope: q(".fd-scope").value, enabled: q(".fd-en").checked };
+    const code = q(".fd-code") ? q(".fd-code").value.trim() : "";
+    if (code) b.pairing_code = code;
+    const full = q(".fd-full");
+    if (full && (full.checked || !code)) b.link_access = full.checked ? "full" : "";
+    return b;
+  }
+
+  /** @brief Store the rows still unsaved when the settings window is saved. */
+  async function persistDevices() {
+    const left = () => (fresh || !pane() ? [] : CIMRowDrafts.dirty(pane()));
+    for (let n = left().length; n > 0; n--) {
+      const tr = left()[0];
+      if (!tr) break;
+      try { await post("/save", rowBody(tr)); } catch (e) { return { ok: false, error: e.message }; }
+      await load(tr);
+    }
+    return { ok: true };
+  }
+
+  /** @brief Draw the tab; what is typed in other rows stays.
+   *  @param saved  the row that was just stored. */
+  function render(saved) {
     const p = pane(); if (!p) return;
+    const drafts = fresh ? {} : CIMRowDrafts.take(p, saved);
+    fresh = false;
     const me = data.me.display_name || data.me.username || T("this_account");
     const devs = data.devices;
     p.innerHTML = `<div class="fs-root">
@@ -242,27 +273,17 @@
     p.querySelectorAll("tbody tr").forEach((tr) => {
       const id = Number(tr.dataset.id || 0);
       const q = (c) => tr.querySelector(c);
-      const body = () => {
-        const b = { id, name: q(".fd-name").value.trim() || q(".fd-name").placeholder, folder: q(".fd-folder").value,
-                    scope: q(".fd-scope").value, enabled: q(".fd-en").checked };
-        const code = q(".fd-code") ? q(".fd-code").value.trim() : "";
-        if (code) b.pairing_code = code;
-        // a new row has no box and a pasted code with the box off: the code decides
-        // (the desktop app's turns full access on)
-        const full = q(".fd-full");
-        if (full && (full.checked || !code)) b.link_access = full.checked ? "full" : "";
-        return b;
-      };
+      const body = () => rowBody(tr);
       const add = q(".fd-add"); if (add) add.addEventListener("click", async () => {
         try {
           const d = await post("/save", body());
-          toast(T("added")); await load();
+          toast(T("added")); await load(tr);
           const tr2 = pane().querySelector(`tr[data-id="${d.id}"]`);
           if (tr2) await showQuickPair(d.id, d.peer.name, tr2.closest("table"));
         } catch (e) { toast(e.message); }
       });
       const save = q(".fd-save"); if (save) save.addEventListener("click", async () => {
-        try { await post("/save", body()); toast(T("saved")); await load(); } catch (e) { toast(e.message); }
+        try { await post("/save", body()); toast(T("saved")); await load(tr); } catch (e) { toast(e.message); }
       });
       const pairB = q(".fd-pair"); if (pairB) pairB.addEventListener("click", async () => {
         try { await showQuickPair(id, q(".fd-name").value, tr.closest("table")); } catch (e) { toast(e.message); }
@@ -272,7 +293,7 @@
       });
       const rot = q(".fd-rotate"); if (rot) rot.addEventListener("click", async () => {
         if (!confirm(T("rotate_confirm"))) return;
-        try { await post("/save", { ...body(), rotate_key_in: true }); toast(_t("family_share.ui.rotated")); await load(); } catch (e) { toast(e.message); }
+        try { await post("/save", { ...body(), rotate_key_in: true }); toast(_t("family_share.ui.rotated")); await load(tr); } catch (e) { toast(e.message); }
       });
       const ok = q(".fd-confirm"); if (ok) ok.addEventListener("click", async () => {
         await confirmDevice(id);
@@ -282,20 +303,29 @@
         try { await post("/delete", { id }); await load(); } catch (e) { toast(e.message); }
       });
     });
+    CIMRowDrafts.put(p, drafts);
     if (window.CIMFeatures && window.CIMFeatures.apply) window.CIMFeatures.apply(p);
   }
 
-  /** @brief Fetch the account's devices and draw the tab. */
-  async function load() {
+  /** @brief Fetch the account's devices and draw the tab.
+   *  @param saved  the row that was just stored. */
+  async function load(saved) {
     const p = pane(); if (!p) return;
     try {
       const r = await fetch(API);
       const d = await r.json().catch(() => ({}));
       if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
       data = d;
-    } catch (e) { p.innerHTML = `<p class="fs-err">${esc(e.message)}</p>`; return; }
-    render();
+    } catch (e) {
+      if (fresh) p.innerHTML = `<p class="fs-err">${esc(e.message)}</p>`; else toast(e.message);
+      return;
+    }
+    render(saved);
   }
 
   document.addEventListener("module-settings-tab", (ev) => { if (ev.detail === TAB) load(); });
+  if (window.registerSettingsPersist) window.registerSettingsPersist(persistDevices);
+  else (window._settingsPersistSteps = window._settingsPersistSteps || []).push(persistDevices);
+  const reopen = window.refreshModuleSettings;
+  if (typeof reopen === "function") window.refreshModuleSettings = function () { fresh = true; return reopen.apply(this, arguments); };
 })();

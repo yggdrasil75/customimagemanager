@@ -533,3 +533,24 @@ def test_tiles_reply_is_documented_and_drawn_by_both_front_ends():
                          ("desktop/app.py", 'reply.get("tiles")')):
         with open(os.path.join(root, path), encoding="utf-8") as f:
             assert needle in f.read(), path
+
+
+def test_what_follows_from_other_declarations_is_worked_out(host, client):
+    """A tab takes the pane because a left tab claims it or its kinds are no pictures, and a
+    panel is desktop-only because something names it: no module says either itself."""
+    ui = client.get("/api/module_ui").get_json()
+    tabs = {t["id"]: t["mode_tab"] for t in ui["controls_tabs"]}
+    want = {"book": True, "book_fmt": True, "comic": True, "music": True, "person": True, "tv": True,
+            "movie_edit": True, "trainer": True, "owner": False, "versions": False}
+    assert {k: v for k, v in tabs.items() if k in want} == {k: v for k, v in want.items() if k in tabs}
+    assert "book" in tabs and "person" in tabs
+    named = {c["desktop"] for c in host.ui["custom_ui"] if c["desktop"]}
+    assert named and not [p["id"] for p in ui["panels"] if p["id"] in named and p["web"]]
+    said_twice = [p["id"] for p in host.ui["panels"] if p["id"] in named and not p["web"]]
+    assert not said_twice, f"drop web=False: desktop= already says it ({said_twice})"
+
+
+def test_a_picture_tab_with_kinds_does_not_take_the_pane(host):
+    e = lambda *kinds: {"id": "not_claimed", "kinds": list(kinds)}
+    takes = lambda *kinds: host.ui_derived("controls_tabs", e(*kinds))["mode_tab"]
+    assert [takes(), takes("image"), takes("image", "book"), takes("book")] == [False, False, False, True]

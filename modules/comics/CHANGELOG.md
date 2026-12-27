@@ -15,3 +15,10 @@
 ## 1.1.1
 
 - Saving an archive's details in the comic editor updates the whole shelf entry (series, number, publisher, credits, date...), not just the title. The next book edit wrote the old series back over the new one.
+
+## 1.1.2
+
+- Unsaved edits in the Comic tab stay when the tab is redrawn or another tab is opened, and leaving the comic asks whether to save them.
+- Save sends only the edited fields, so it no longer writes old values over the Book tab's. Each tab shows what the other saved.
+- A folder comic says it shows images (`kinds`), so the tabs for images stay, instead of naming the metadata module's.
+- The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.

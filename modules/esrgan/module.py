@@ -47,7 +47,7 @@ if HAVE_TORCH:
 MANIFEST = {
     "id":          "upscale",
     "name":        "Upscale (ESRGAN)",
-    "version":     "1.2.1",
+    "version":     "1.2.2",
     "description": "AI upscaling with ESRGAN / Real-ESRGAN models, from the viewer and the bulk "
                    "bar.",
     "core":        False,
@@ -416,7 +416,7 @@ def register(host):
             d["message"] = "{}: {} {}".format(T("upscale"), len(d.get("jobs") or []), T("status.queued"))
         return d
     # the desktop app's Upscale dialog (the page opens its own: upscale.js)
-    host.add_panel("upscale_dialog", T("upscale"), place="dialog", feature=FEATURE, web=False, blocks=[
+    host.add_panel("upscale_dialog", T("upscale"), place="dialog", feature=FEATURE, blocks=[
         ui.form("run", [ui.field("factor", T("factor"), "select", options_from="factors"),
                         ui.field("mode", T("output"), "select", options_from="modes")],
                 actions=[ui.action("go", T("upscale"), run=run_upscale, variant="primary")]),

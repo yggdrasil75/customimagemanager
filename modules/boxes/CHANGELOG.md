@@ -18,3 +18,8 @@
 - No module requires this one any more: with it off, segmentation, OCR, people and the pipeline keep everything but the regions.
 - The "contain" duplicate rule (`same_object`, `split_duplicates`; service `same_object` / `duplicates`): same-class boxes by IoU or containment, moved here from the trainer.
 - `/api/bulk_box` (core), the vlm `regions` target and pipeline auto-tag add their boxes through this service; core `add_regions` redirects to `add`.
+
+## 1.0.1
+
+- Review and Confirm all report a write that failed; they always answered success. The service counts nothing as added, removed or confirmed then.
+- A change that names a box the file no longer has is refused as a whole instead of being skipped silently.

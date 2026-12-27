@@ -22,7 +22,7 @@ from . import service
 MANIFEST = {
     "id":          "boxes",
     "name":        "Boxes",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Region boxes: duplicate merging, oriented boxes, ordering, YOLO label "
                    "files, the box overlay and the box review routes.",
     "core":        False,
@@ -101,27 +101,24 @@ def register(host):
         """! @brief Review boxes of one file: {filename, decisions: [{index, action, name?}]};
         action "accept" (confirm, optionally rename), "deny" (remove), "rename".
         Indices refer to the regions of /api/metadata.
-        @return {success, accepted, denied, remaining_unconfirmed}.
+        @return {success, accepted, denied, remaining_unconfirmed, error?}.
         """
         d = request.json or {}
         fp = _file(d.get("filename", ""))
         if not fp:
             return jsonify({"success": False, "error": core.t("errors.file_not_found", None)})
-        res = svc.review(fp, d.get("decisions", []) or [])
-        res.pop("error", None)
-        res["success"] = True
-        return jsonify(res)
+        return jsonify(svc.review(fp, d.get("decisions", []) or []))
 
     def api_confirm_all():
         """! @brief Confirm every box of a file.
-        @return {success, confirmed}.
+        @return {success, confirmed, error?}.
         """
         d = request.json or {}
         fp = _file(d.get("filename", ""))
         if not fp:
             return jsonify({"success": False, "error": core.t("errors.file_not_found", None)})
         res = svc.confirm(fp)
-        return jsonify({"success": True, "confirmed": res.get("confirmed", 0)})
+        return jsonify({k: res[k] for k in ("success", "confirmed", "error") if k in res})
 
     def api_box_labels():
         """! @brief The box label pool: known classes plus every module's labels.pool answer.

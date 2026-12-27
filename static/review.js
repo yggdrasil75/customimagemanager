@@ -326,6 +326,7 @@ async function rvSave(advance){
     try{
       const res=await fetch(rr.url,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({filename:it.filename,decisions})}).then(r=>r.json());
+      if(!res.success){ showToast(res.error||_t('errors.save_failed')); return; }
       it.unconfirmed=res.remaining_unconfirmed??0;
       if(window.currentFile===it.filename) selectFile(it.filename);
     }catch(e){ showToast(_t('errors.save_failed')); return; }

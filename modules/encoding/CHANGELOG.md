@@ -31,3 +31,8 @@
 
 - PDF uploads are never converted with Calibre: "convert all" broke their pages apart. They are kept as they are.
 - Without Calibre, "convert all" keeps the books the reader opens itself (EPUB, DOCX, FB2, RTF, TXT, HTML) instead of refusing them.
+
+## 2.2.2
+
+- Settings > Media keeps every change until it is saved: a quality slider the server had not answered yet, a value it refused, and changes made after a Save that another tab stopped were dropped without a word.
+- The Tracks button is declared for videos with `kinds`; the extra `is_video` field on every file's row is gone.

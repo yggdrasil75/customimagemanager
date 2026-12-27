@@ -85,10 +85,13 @@
     const og = el ? el.textContent : "";
     if (el) { el.disabled = true; el.textContent = b.busy || (b.label + "..."); }
     try {
+      if (window.flushAutosave) await flushAutosave();
       const d = await post(b.url, body);
       if (!d.success) { alert(_t("module_ui.action_failed", { action: b.label || _t("module_ui.action"), error: d.error || "" })); return; }
-      if (b.on_done === "apply" && window.applyAiResult) applyAiResult(d);
-      if (d.message || d.note) showToast(d.message || d.note);
+      if (b.on_done === "apply" && window.applyAiResult) applyAiResult(d, body.filename);
+      if (d.background && d.errors && d.errors.length)
+        showToast(_t("module_ui.some_failed", { action: b.label || _t("module_ui.action"), n: d.errors.length, error: d.errors[0] }));
+      else if (d.message || d.note) showToast(d.message || d.note);
       if (d.tiles && window.refreshTiles) refreshTiles(d.tiles);   // changed rows: those tiles only
       // an overlay layer the reply drew on (a skeleton just estimated): shown, and the file's
       // drawing asked again
@@ -341,7 +344,7 @@
       registerLeftTab({ id: t.id, label: t.label, feature: t.feature || undefined, paneId: t.pane_id || undefined,
         controlsTab: t.controls_tab || undefined, group: t.group || undefined });
     for (const t of ui.controls_tabs || []) if (window.registerControlsTab)
-      registerControlsTab({ id: t.id, label: t.label, feature: t.feature || undefined, modeTab: t.mode_tab,
+      registerControlsTab({ id: t.id, label: t.label, feature: t.feature || undefined, modeTab: t.mode_tab, kinds: t.kinds,
         onShow: t.loader ? fn => { const ed = window[t.loader]; if (ed && typeof ed.load === "function") {
           try { ed.load(fn); } catch (e) { console.error(t.id + " load failed", e); } } } : undefined });
   }

@@ -29,10 +29,17 @@
     if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
     return d;
   }
-  // Option edits are buffered here and written by the modal's Save button
-  // (persistFamilyShare below), like the core panes; closing without Save
-  // discards them. Peers and rules are records with their own Save/Add.
+  /** @property pending  Option edits until the window's Save writes them; closing without it
+   *  drops them. Peers and rules have a Save of their own; rows still unsaved go with the
+   *  window's. */
   let pending = {};
+  /** @property fresh  The next load starts from what the server has. */
+  let fresh = true;
+  const TABLES = ["fs_peers", "fs_rules"];
+  /** @property saveRow  Table id -> fn(row), which stores one of its rows. */
+  const saveRow = {};
+  const tables = () => TABLES.map((id) => document.getElementById(id)).filter(Boolean);
+  const dirtyRows = () => (fresh ? [] : tables().flatMap((t) => CIMRowDrafts.dirty(t)));
   function setOption(key, value) {
     pending[key] = value;
     if (state) state.options[key] = value;
@@ -40,18 +47,31 @@
   }
   function markUnsaved() {
     const b = document.getElementById("fs_unsaved"); if (!b) return;
-    const n = Object.keys(pending).length;
+    const n = Object.keys(pending).length + dirtyRows().length;
     b.hidden = !n;
     b.textContent = n ? _tn("family_share.ui.unsaved", n) : "";
   }
   window.persistFamilyShare = async function () {
-    const keys = Object.keys(pending);
-    if (!keys.length) return { ok: true };
-    const res = await window.postSettings(Object.assign({}, pending));
-    if (!res.ok) return { ok: false, error: T("save_failed") };
-    pending = {};
-    markUnsaved();
-    if (window.showToast) showToast(_tn("family_share.ui.settings_saved", keys.length));
+    const sent = { ...pending }, keys = Object.keys(sent);
+    if (keys.length) {
+      const res = await window.postSettings(sent);
+      if (!res.ok && !res.refused) return { ok: false, error: `${T("save_failed")}: ${res.error}` };
+      for (const k of keys) if (!(k in res.refused) && pending[k] === sent[k]) delete pending[k];
+      markUnsaved();
+      if (!res.ok) {
+        const why = Object.entries(res.refused).map(([k, e]) => `${(OPTS.find((o) => o[0] === k) || [])[2] || k}: ${e}`);
+        return { ok: false, error: `${T("save_failed")}: ${why.join("; ")}` };
+      }
+      if (window.showToast) showToast(_tn("family_share.ui.settings_saved", keys.length));
+    }
+    for (let n = dirtyRows().length; n > 0; n--) {
+      const tr = dirtyRows()[0];
+      if (!tr) break;
+      const table = TABLES.find((id) => tr.closest("#" + id));
+      try { await saveRow[table](tr); }
+      catch (e) { return { ok: false, error: `${T("save_failed")}: ${e.message}` }; }
+      await load(tr);
+    }
     return { ok: true };
   };
   if (window.registerSettingsPersist) window.registerSettingsPersist(window.persistFamilyShare);
@@ -77,15 +97,26 @@
         <section class="fs-card" id="fs_outbox"></section>
         <section class="fs-card" id="fs_received"></section>
       </div>`;
+      p.addEventListener("input", markUnsaved);
+      p.addEventListener("change", markUnsaved);
     }
     return p;
   }
 
-  async function load() {
+  /** @brief Draw the tab from the server's state; what is typed in other rows stays.
+   *  @param saved  the row that was just stored. */
+  async function load(saved) {
     const p = shell(); if (!p) return;
     try { state = await get("/state"); Object.assign(state.options, pending); }
-    catch (e) { p.querySelector(".fs-root").innerHTML = `<p class="fs-err">${esc(e.message)}</p>`; return; }
+    catch (e) {
+      if (!fresh) { toast(e.message); return; }
+      p.querySelector(".fs-root").innerHTML = `<p class="fs-err">${esc(e.message)}</p>`;
+      return;
+    }
+    const drafts = fresh ? {} : Object.fromEntries(tables().map((t) => [t.id, CIMRowDrafts.take(t, saved)]));
+    fresh = false;
     renderIdentity(); renderOptions(); renderPeers(); renderRules(); renderPreview();
+    for (const t of tables()) CIMRowDrafts.put(t, drafts[t.id] || {});
     renderOutbox(); renderReceived(); markUnsaved();
   }
 
@@ -116,7 +147,7 @@
     el.querySelector("#fs_sync").addEventListener("click", async () => {
       try { await post("/sync"); toast(T("planning")); setTimeout(load, 1500); } catch (e) { toast(e.message); }
     });
-    el.querySelector("#fs_reload").addEventListener("click", load);
+    el.querySelector("#fs_reload").addEventListener("click", () => load());
   }
 
   // -- options -----------------------------------------------------------
@@ -243,6 +274,12 @@
       <p class="fs-help">${T("help.no_domain")}</p>
       <p class="fs-help">${T("help.setup")}</p>`;
 
+    saveRow.fs_peers = async (tr) => {
+      const q = (c) => tr.querySelector(c), raw = q(".fs-p-key").value.trim();
+      const body = rowBody(q, Number(tr.dataset.id || 0));
+      if (raw.startsWith("fs1.")) body.pairing_code = raw; else if (raw) body.key_out = raw;
+      await post("/peers/save", body);
+    };
     el.querySelectorAll("tr").forEach((tr) => {
       const id = Number(tr.dataset.id || 0);
       const q = (c) => tr.querySelector(c);
@@ -251,11 +288,8 @@
         q(".fs-p-route").hidden = kind.value === "device"; q(".fs-p-ownerbox").hidden = kind.value !== "device"; });
       const save = q(".fs-p-save"); if (save) save.addEventListener("click", async () => {
         try {
-          const raw = q(".fs-p-key").value.trim();
-          const body = rowBody(q, id);
-          if (raw.startsWith("fs1.")) body.pairing_code = raw; else if (raw) body.key_out = raw;
-          await post("/peers/save", body);
-          toast(id ? T("peer.saved") : T("peer.added")); await load();
+          await saveRow.fs_peers(tr);
+          toast(id ? T("peer.saved") : T("peer.added")); await load(tr);
         } catch (e) { toast(e.message); }
       });
       const test = q(".fs-p-test"); if (test) test.addEventListener("click", async () => {
@@ -283,7 +317,7 @@
       });
       const rot = q(".fs-p-rotate"); if (rot) rot.addEventListener("click", async () => {
         if (!confirm(T("peer.rotate_confirm"))) return;
-        try { await post("/peers/save", { ...rowBody(q, id), rotate_key_in: true }); toast(T("rotated")); await load(); }
+        try { await post("/peers/save", { ...rowBody(q, id), rotate_key_in: true }); toast(T("rotated")); await load(tr); }
         catch (e) { toast(e.message); }
       });
       const del = q(".fs-p-del"); if (del) del.addEventListener("click", async () => {
@@ -329,6 +363,13 @@
       <table class="fs-table"><thead><tr><th>${esc(T("col.mode"))}</th><th>${esc(T("col.kind"))}</th><th>${esc(T("col.value"))}</th><th>${esc(T("col.peers"))}</th><th>${esc(T("col.note"))}</th><th>${esc(T("col.on"))}</th><th></th></tr></thead>
       <tbody>${rules.map(ruleRow).join("")}${ruleRow({ mode: "share", kind: "album", value: "", recursive: 1, peers: [], name: "", enabled: 1 })}</tbody></table>
       <p class="fs-help">${T("help.rule_examples")}</p>`;
+    saveRow.fs_rules = async (tr) => {
+      const q = (c) => tr.querySelector(c);
+      const peers = [...tr.querySelectorAll(".fs-r-peers input:checked")].map((i) => Number(i.value));
+      await post("/rules/save", { id: Number(tr.dataset.id || 0), mode: q(".fs-r-mode").value, kind: q(".fs-r-kind").value,
+        value: q(".fs-r-value").value, recursive: q(".fs-r-rec").checked, peers,
+        name: q(".fs-r-name").value, enabled: q(".fs-r-en").checked });
+    };
     el.querySelectorAll("tbody tr").forEach((tr) => {
       const id = Number(tr.dataset.id || 0);
       const q = (c) => tr.querySelector(c);
@@ -343,12 +384,9 @@
         q(".fs-r-blockhint").hidden = q(".fs-r-mode").value !== "block";
       });
       q(".fs-r-save").addEventListener("click", async () => {
-        const peers = [...tr.querySelectorAll(".fs-r-peers input:checked")].map((i) => Number(i.value));
         try {
-          await post("/rules/save", { id, mode: q(".fs-r-mode").value, kind: q(".fs-r-kind").value,
-            value: q(".fs-r-value").value, recursive: q(".fs-r-rec").checked, peers,
-            name: q(".fs-r-name").value, enabled: q(".fs-r-en").checked });
-          toast(id ? T("rule.saved") : T("rule.added")); await load();
+          await saveRow.fs_rules(tr);
+          toast(id ? T("rule.saved") : T("rule.added")); await load(tr);
         } catch (e) { toast(e.message); }
       });
       const del = q(".fs-r-del"); if (del) del.addEventListener("click", async () => {
@@ -429,7 +467,7 @@
   document.addEventListener("module-settings-tab", (ev) => { if (ev.detail === ID) load(); });
   // A fresh open of the settings modal starts from what the server has.
   const _origOpen = window.refreshModuleSettings;
-  if (typeof _origOpen === "function") window.refreshModuleSettings = async function () { pending = {}; return _origOpen.apply(this, arguments); };
+  if (typeof _origOpen === "function") window.refreshModuleSettings = async function () { pending = {}; fresh = true; return _origOpen.apply(this, arguments); };
 
   // -- viewer badge: who sees the current photo --------------------------
   if (window.registerControlButton) {

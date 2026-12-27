@@ -172,6 +172,10 @@ abs, ".cim/<store>")` before (a store listed in `modules/encoding/originals.py`)
 `enc.link_original(new_rel, link)` after; `enc.originals(rel)` lists what is kept, and a row action
 `open="originals", context={"filename": rel}` shows it.
 
+A library file is deleted with `delete_file(rel)`, never `os.remove`: its sidecars go with
+it, the trash bin gets it while that module is on, and every module drops its rows. A
+same-named file that is an item of its own stays, with the sidecar the two share.
+
 A route that shows a stored file in the browser returns
 `common.guard_inline(send_file(...))`: an HTML, SVG or XML file is then sandboxed, so an
 upload can't run scripts on this site. Attachments (`as_attachment=True`) don't need it.
@@ -213,7 +217,7 @@ touching `media_types.py`.
 | `host.register_library_section(id, label=, kinds=, per_user=True)` | own a top-level library folder with a fixed meaning (music, movies, tv); see "Library sections" |
 | `host.extend_media_type(kind, exts=, mime_map=)` | add extensions to a kind another module owns (comics -> book) |
 | `host.add_worker_source(name, claim, handle, ...)` | a background worker source |
-| `host.register_controls_pane(tab_id, template, feature=, label=, mode_tab=, loader=, desktop=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=, desktop=)` / `register_centre_pane(desktop=)` / `register_app_modal(desktop=)` | server-rendered UI partials from your `templates/` (web page only); with a label / tab_id the tab that shows the pane is declared too (a left tab's `feature` defaults to `tab.<tab_id>`). `desktop=` names the panel (`add_panel(..., web=False)`) the desktop app draws instead - see "Declared UI" for when a template is still right |
+| `host.register_controls_pane(tab_id, template, feature=, label=, kinds=, loader=, desktop=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=, desktop=)` / `register_centre_pane(desktop=)` / `register_app_modal(desktop=)` | server-rendered UI partials from your `templates/` (web page only); with a label / tab_id the tab that shows the pane is declared too (a left tab's `feature` defaults to `tab.<tab_id>`). `desktop=` names the panel (`add_panel(..., web=False)`) the desktop app draws instead - see "Declared UI" for when a template is still right |
 | `host.provide_service(name, obj, priority=0)` / `get_service(name)` | publish / consume module-to-module APIs |
 | `host.register_login_check(fn)` | a step between a correct password and the session: `fn(user_row, login_data)` -> None, or `(json, status)` to answer the login instead (2FA) |
 | `host.register_password_backend(name, fn)` | another place passwords are checked (`ldap`): `fn(username, password)` -> user row or None; the auth `mode` setting picks it by name, `both` runs every backend then the local accounts. Create the account with `core.authmgr.upsert_external_user(...)` |
@@ -306,6 +310,7 @@ The core emits, modules react; the core never names a module.
 | `folder.renamed` | `old_folder, new_folder` | a whole folder moved (each file already had its `file.renamed`): repoint rows keyed by the folder itself (folder comics) |
 | `user.deleted` / `user.disabled` | `user_id, username` | an account was deleted / disabled (drop or suspend what it owns) |
 | `file.trash` | `rel_path, abs_path, members` -> truthy if moved away | claim a delete: move the file and its sidecars (`members`) out of the library instead of the core removing them (the trash module); DB rows are purged after it either way |
+| `file.restored` | `rel_path` | the trash module put a deleted file back (the core has indexed it): index it if you keep an index of its kind |
 | `file.deleted` | `rel_path` | drop your rows |
 | `file.revised` | `rel_path` | the revisions module replaced a file's content with a new or restored version (already re-indexed) |
 | `file.originals` | `rel_path` -> `[{"path", "name", "source", "ts", "label"?}]` | earlier contents of the file your module keeps (revisions: its first version); raised by the encoding module, which lists them oldest first under the file's Original button and exports the first as the original |
@@ -780,7 +785,12 @@ owns it.
 The web page and the desktop app are two front ends of one server, and neither knows a
 module: everything a module shows is declared in Python and drawn by each front end's
 core (`static/module_ui.js` and `static/module_panels.js` on the page, `desktop/` in the
-app). The handful of building blocks:
+app). **Say a thing once**: what follows from another declaration is worked out by the host
+(`host.ui_derived`), never a parameter of its own. A tab takes the pane because a left tab
+claims it or its `kinds` are no pictures; a panel is desktop-only because something names it
+with `desktop=`. Before adding a parameter, look for the one that already says it.
+
+The handful of building blocks:
 
 - **buttons** in the control areas (`add_button`), **tile badges** (`add_tile_badge`),
   **entry kinds** (`add_entry_kind`);
@@ -830,6 +840,9 @@ More places and keys a module's own page used to need:
   and album (album_activity's comments); the opener that opened it closes it.
 - `add_panel(..., columns=2)`: blocks side by side on a wide screen (Stats' Jobs beside
   Server); `order=-1` in a Settings pane: at its top (quotas' usage line).
+- `add_panel(place="controls", kinds=("image", "video"))`: a tab for those kinds of file only
+  (EXIF), the same `kinds` as `register_controls_pane` and `add_button`. A media mode that shows
+  other files of those kinds names them, `registerMediaMode({kinds: ["image"]})`, and their tabs stay.
 - view `tabs` (a fixed-height box of tabs: Stats' sources / running / recent) and
   `sections` (collapsible groups: datasets' zoos, the changelog's releases).
 - a reply `{"form": {"id", "result": view}}` shows a result in the form until the next
@@ -872,7 +885,7 @@ flow), `shared_links` (a dialog opened for the selection / file / album), `archi
 
 **Only UI too unique for the blocks** (the map, the music player, a reader) is drawn by
 your own template / script on the web page - and then the desktop app still gets a
-panel: declare it with `add_panel(..., web=False)` and name it with `desktop=` on the
+panel: declare it with `add_panel` and name it with `desktop=` on the
 `register_*_pane` / `add_button(web_call=)` call. `tests/test_module_ui_kit.py` fails
 for self-drawn web UI without one (its CUSTOM_UI_DEBT lists what predates the rule and
 may only shrink), and for desktop code that names a non-core module.
@@ -915,7 +928,7 @@ host.add_settings_section("email", "tools", status_url="/api/email/status", text
 # tab; JS adds behaviour only where there is any: registerLeftTab({id: "music", onShow})
 # merges into the declared tab (same for registerControlsTab).
 host.register_left_pane("music_pane.html", tab_id="music", label="Music", feature="tab.music")
-host.register_controls_pane("comic", "comic_pane.html", feature="comics.edit", label="Comic", mode_tab=True)
+host.register_controls_pane("comic", "comic_pane.html", feature="comics.edit", label="Comic", kinds=("comic",))
 # a pane holding an editor object: its .load(filename) runs when the tab shows
 host.register_controls_pane("exif", "exif_editor.html", feature="meta.exif", label="EXIF", loader="exifEditor")
 
@@ -1023,12 +1036,13 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   elements in one element, an area appends a registration's first element.
 - **Left tab / centre pane**: `host.register_left_pane("pane.html", tab_id=, label=,
   feature=, controls_tab=)` declares pane and tab (`controls_tab` names a
-  `mode_tab=True` controls pane shown only while your left tab is active - the
+  controls pane shown only while your left tab is active - the
   Trainer does this); `registerLeftTab({id, onShow})` in your JS adds behaviour;
   a module that takes over the centre
   (a reader, a person's mesh) pairs `host.register_centre_pane` with
-  `registerMediaMode({id, centreId, controlsTab})` and calls `setMediaMode(id)`.
-  `keepsFile: true` for a mode that shows the image viewer's own file (360).
+  `registerMediaMode({id, centreId})` and calls `setMediaMode(id)`.
+  `keepsFile: true` for a mode that shows the image viewer's own file (360);
+  `onLeave()` runs before another mode takes the centre (save or ask about edits there).
 - **The editor's top**: it follows `window.currentFile`; a mode that opens a file of its
   own sets it and calls `refreshSelectionUI()`. For something that is no file (a TV show,
   an album, an artist, a person) call `showEditorSubject({owner, kind, title, fields, gate, pane})`
@@ -1081,7 +1095,8 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
   `registerSettingsPersist(persist, tab)`: the modal's Save button runs every
   registered step, so your pane saves/discards with the rest (family_share does
   this). Write with `postSettings({key: value})`, the one client path to
-  `/api/update_settings`; a pane with no buffer of its own hands single values
+  `/api/update_settings` (its `ok` is false when the server refused a value; `refused` is
+  `{key: reason}` and the others are stored: keep the refused ones buffered); a pane with no buffer of its own hands single values
   to `queueSetting(key, value)` and the core writes them on Save.
 - **Ext areas** for injected controls: `ai_tools` (the Edit tab's Actions section: the
   actions module draws the starred actions and its picker there; put an action in the

@@ -6,7 +6,7 @@ from . import seg_core as sc
 MANIFEST = {
     "id":          "segmentation",
     "name":        "Segmentation (masks)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Turns segmenter output into region masks for the Segment buttons, the pipeline "
                    "and the background sweep.",
     "core":        False,

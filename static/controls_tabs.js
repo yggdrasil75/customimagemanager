@@ -1,7 +1,7 @@
 /* Right-panel tab controller.
  *
  * The controls pane is tabbed: "Editor" (the original AI/editing UI) plus the tabs
- * modules add (the metadata module's EXIF / IPTC / XMP are declared panels; a tab
+ * modules add (a declared panel with place "controls", or a pane of the module's own; a tab
  * may also name a page global with .load(filename)). We lazy-load the active tab for the current file and,
  * when the selected file changes, refresh whichever metadata tab is showing so
  * it never displays stale data. Panes we've never opened for a given file are
@@ -15,12 +15,10 @@
   const loaded = {};
 
   // -- generic controls-tab registry ------------------------------------------
-  // Modules register their tabs instead of the core template hard-coding them.
-  // A registered tab: {id, label, feature, onShow(filename)}. The button is
-  // injected into the controls tab-bar extension area; its pane is expected to
-  // exist as #controls_pane_<id> (module-provided partial or injected). The
-  // module doesn't know WHERE its tab goes - core places it.
-  const REGISTERED = {};   // id -> {label, feature, onShow}
+  /** @property REGISTERED  Tab id -> {label, feature, kinds, onShow(filename)}. Modules register
+   *  their tabs; the core places the button, over the pane #controls_pane_<id>. kinds: the kinds
+   *  of file the tab is for (none: any). */
+  const REGISTERED = {};
 
   // A tab is declared in Python (host.register_controls_pane(label=...)) and
   // arrives with the page; a module's JS registers only what needs code, so a
@@ -32,6 +30,7 @@
       label: spec.label || cur.label,
       feature: spec.feature || cur.feature,
       onShow: typeof spec.onShow === "function" ? spec.onShow : cur.onShow,
+      kinds: spec.kinds || cur.kinds || [],
       modeTab: spec.modeTab != null ? !!spec.modeTab : cur.modeTab,   // hidden unless a left tab claims it
       // noFile: onShow(null) runs when the tab opens with no file open (the Owner tab
       // then edits a folder's permissions); otherwise it waits for a file
@@ -60,6 +59,7 @@
       }
       // a merged registration may have brought the label / feature after the button was made
       if (t.feature) btn.setAttribute("data-feature", t.feature);
+      btn.dataset.kinds = t.kinds.join(" ");
       btn.textContent = t.label;
     }
     if (window.applyFeatureVisibility) applyFeatureVisibility(bar);

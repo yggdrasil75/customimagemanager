@@ -1113,7 +1113,7 @@ async function rescanFaces() {
       });
     }
     if (window.registerMediaMode) {
-      registerMediaMode({ id: "person", centreId: "person_pane", controlsTab: "person" });
+      registerMediaMode({ id: "person", centreId: "person_pane" });
     }
   }
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", init);

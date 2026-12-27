@@ -8,6 +8,7 @@
     "unnamed": "region"
   },
   "errors": {
+    "no_such_box": "The file has no box {index} any more. Open it again.",
     "no_read_access": "No access to {rel}.",
     "no_write_access": "No write access to {rel}."
   }

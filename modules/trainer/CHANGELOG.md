@@ -18,3 +18,8 @@
 
 - The Trainer button left the editor's AI tooling (the Trainer tab stays under More); the `ai_tooling_links` area is gone.
 - The Validation layer is offered as a toggle under the picture only while your last validation run covers the open file (`register_overlay(..., toggle="drawn")`).
+
+## 1.0.4
+
+- Renaming, confirming or deleting a set's boxes reports the pictures whose boxes could not be written.
+- The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.

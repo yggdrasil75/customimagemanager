@@ -52,7 +52,7 @@ send2trash, _HAVE_SEND2TRASH = optional_import("send2trash", "send2trash", quiet
 MANIFEST = {
     "id":          "trash",
     "name":        "Trash bin",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Deleted files go to a recycle bin (the app's own, or the "
                    "OS one) and can be restored or purged from the Trash view.",
     "core":        False,
@@ -324,6 +324,7 @@ def register(host):
             core.index_file(new_rel, force=True)
         except Exception as e:
             host.logger.error(f"trash: re-index of {new_rel} failed: {e}")
+        host.emit("file.restored", rel_path=new_rel)
         return new_rel, None
 
     def totals(sql, params):

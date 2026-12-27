@@ -324,9 +324,11 @@ async function booksSemanticSearch(q) {
  *  its reader gets the same Book tab. Returns false when relPath isn't a book.
  */
 async function booksShowFor(relPath, withFormat) {
+  await booksFlush();
   const r = await fetch('/api/books/detail?rel_path=' + encodeURIComponent(relPath));
   const d = await r.json();
   if (!d.success) return false;
+  booksFlush();
   currentBook = d.book;
   fillBookControls(currentBook);
   loadBookmarks();
@@ -360,12 +362,14 @@ async function loadBookFormat(relPath) {
 }
 
 async function openBook(relPath, section) {
+  await booksFlush();
   const r = await fetch('/api/books/detail?rel_path=' + encodeURIComponent(relPath));
   const d = await r.json();
   if (!d.success) { alert(_bkT("open_failed")); return; }
   // Comic archives are the comics module's: same reader + metadata editor as
   // folder comics. Falls back to the paged text reader when it's off.
   if (d.book.kind === 'comic' && window.openComicArchive) { openComicArchive(relPath); return; }
+  booksFlush();
   currentBook = d.book;
 
   // The book is what the centre shows now: it takes the gallery ring and the
@@ -383,6 +387,7 @@ async function openBook(relPath, section) {
 let _bookPrevFile = null;
 
 function closeBook() {
+  booksFlush();
   currentBook = null;
   if (typeof closeReader === 'function') closeReader();
   setMediaMode('image');
@@ -405,6 +410,7 @@ async function deleteCurrentBook() {
   const title = currentBook.title || currentBook.rel_path || _bkT("delete.this_book");
   if (!confirm(_bkT("delete.confirm", { title }))) return;
   const rp = currentBook.rel_path;
+  clearTimeout(booksSaveTimer); booksSaveTimer = null;
   const d = await fetch('/api/books/delete', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rel_path: rp })
@@ -460,6 +466,7 @@ function fillBookControls(b) {
   }
 
   renderBookStars(b.rating || 0);
+  _bookSaved = _bookForm();
   // the book's tags: the tagging module's box (absent while tagging is off)
   if (window.CIMTagging) window.CIMTagging.load(b.rel_path);
   renderSubjects(b.subjects || []);
@@ -538,10 +545,14 @@ function booksAutosave() {
   booksSaveTimer = setTimeout(booksSave, 700);
 }
 
-async function booksSave() {
-  if (!currentBook) return;
-  const payload = {
-    rel_path: currentBook.rel_path,
+/** @brief The editor's fields as they were loaded or last saved. */
+let _bookSaved = {};
+/** @brief The promise of the save that is running. */
+let _bookSaving = Promise.resolve();
+
+/** @brief What the editor's fields hold, as the server takes it. */
+function _bookForm() {
+  return {
     title: _bq('book_title').value,
     authors: _bq('book_authors').value.split('\n').map(s => s.trim()).filter(Boolean),
     series: _bq('book_series').value,
@@ -553,19 +564,51 @@ async function booksSave() {
     description: _bq('book_description').value,
     rating: parseInt(_bq('book_stars').dataset.rating || '0', 10),
   };
+}
+
+/** @brief Save a waiting edit at once, to the open book.
+ *  @return the promise of the last save. */
+function booksFlush() {
+  if (booksSaveTimer) booksSave();
+  return _bookSaving;
+}
+window.booksFlush = booksFlush;
+
+/** @brief Save the fields that changed since they were loaded, and only those: the others may
+ *  have been changed elsewhere meanwhile (the Comic tab, the description above the tabs).
+ *  @return the save's promise. */
+function booksSave() {
+  clearTimeout(booksSaveTimer); booksSaveTimer = null;
+  if (!currentBook) return _bookSaving;
+  const book = currentBook, form = _bookForm(), changed = {}, before = {};
+  for (const k in form) {
+    if (JSON.stringify(form[k]) === JSON.stringify(_bookSaved[k])) continue;
+    changed[k] = form[k]; before[k] = _bookSaved[k];
+  }
+  if (!Object.keys(changed).length) return _bookSaving;
+  Object.assign(_bookSaved, changed);
   const st = _bq('book_status_text');
   if (st) st.textContent = _t("common.saving");
-  try {
-    const r = await fetch('/api/books/meta', {
+  _bookSaving = _bookSaving.then(async () => {
+    const d = await fetch('/api/books/meta', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const d = await r.json();
-    if (st) st.textContent = d.success ? _t("common.saved") : (d.error || _t("errors.save_failed"));
-    Object.assign(currentBook, payload);
-  } catch (e) {
-    if (st) st.textContent = _t("errors.save_failed");
-  }
+      body: JSON.stringify({ rel_path: book.rel_path, ...changed })
+    }).then(r => r.json()).catch(() => ({ success: false }));
+    const open = currentBook === book;
+    if (d.success) {
+      Object.assign(book, changed);
+      if (open && st) st.textContent = _t("common.saved");
+      window.dispatchEvent(new CustomEvent('cim:book-saved', { detail: { rel_path: book.rel_path, fields: Object.keys(changed) } }));
+      return;
+    }
+    const why = d.error || _t("errors.save_failed");
+    if (open) {
+      Object.assign(_bookSaved, before);
+      if (st) st.textContent = why;
+    }
+    if (typeof showToast === 'function') showToast(`${book.title || book.rel_path}: ${why}`);
+  });
+  return _bookSaving;
 }
 
 async function booksExtractCurrent() {

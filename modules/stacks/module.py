@@ -73,7 +73,7 @@ from . import stacks_core as sc
 MANIFEST = {
     "id":          "stacks",
     "name":        "Stacks",
-    "version":     "1.1.2",
+    "version":     "1.1.3",
     "description": "Stacks raws with their JPEGs and burst shots into one tile; merge and split "
                    "stacks.",
     "core":        False,
@@ -1160,7 +1160,7 @@ def register(host):
             d.update(relist=True, message=T("stored", name=d.get("filename"), n=d.get("frames")))
         return d
     # the desktop app's stack window (the page has its own: stacks.js)
-    host.add_panel("stacks_window", T("btn.stack"), place="dialog", feature="stacks", web=False, blocks=[
+    host.add_panel("stacks_window", T("btn.stack"), place="dialog", feature="stacks", blocks=[
         ui.status(window_view, id="members"),
         ui.form("merge", [ui.field("format", T("animation"), "select", default="jxl",
                                    options=[["jxl", "JXL"], ["gif", "GIF"], ["webp", "WebP"], ["apng", "APNG"]]),

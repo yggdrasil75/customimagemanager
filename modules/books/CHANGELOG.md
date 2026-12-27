@@ -43,3 +43,12 @@
 ## 1.1.2
 
 - Two devices saving their reading position at almost the same moment are told apart on Windows too; the older position could overwrite the newer one.
+
+## 1.1.3
+
+- Deleting a book moves it to the trash bin (while that module is on); a restored book is back on the shelf at once. A book that can't be deleted stays on the shelf.
+- Books found by a scan get their own metadata and cover: the scan passed paths that the metadata reader took for library names, so it found nothing, used the file name as the title and drew a cover.
+- Books an earlier scan got wrong are put right at the next scan. An EPUB or unpacked book whose own cover was covered by a drawn one gets it back when the book still holds a picture named cover.
+- The Book tab saves only the fields that were changed, so it no longer writes old values over what the Comic tab, or the description above the tabs, saved.
+- An edit still waiting for its autosave is saved to its own book when another one opens or the book is closed. A failed save says so.
+- The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.

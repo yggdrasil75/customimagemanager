@@ -47,7 +47,7 @@ from . import tools
 MANIFEST = {
     "id":          "actions",
     "name":        "Actions",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "One list and one run process for every action on a file or a selection: "
                    "the AI tools, the vision LLM's prompts and image tools (posterize, filters), "
                    "with per-user favorites.",
@@ -426,7 +426,9 @@ def write_result(fp, res, tagging):
     if add and bx is not None:
         # through the boxes service: a box over an existing region fills it
         bx.add_classes([r["class_name"] for r in add["regions"] if r.get("class_name")])
-        bx.add(fp, add["regions"])
+        bres = bx.add(fp, add["regions"])
+        if not bres.get("success"):
+            raise RuntimeError(bres.get("error") or "box write failed")
         add = {}
     if add or res.get("flag"):
         upd = core.update_file(fp, add=add, set={"flag": res["flag"]} if res.get("flag") else None,

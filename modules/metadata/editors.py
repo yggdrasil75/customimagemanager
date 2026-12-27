@@ -211,7 +211,8 @@ def register(host, readers):
                             "toggle", context=True)]
         actions = [ui.action("save", m.t("common.save", "Save"), run=save, variant="primary")] \
             if kind == "exif" else []
-        host.add_panel(kind, TITLES[kind], place="controls", feature="meta." + kind, blocks=[
+        host.add_panel(kind, TITLES[kind], place="controls", feature="meta." + kind, kinds=("image", "video"),
+                       blocks=[
             ui.status(view_for(kind), id="read"),
             ui.form("edit", filters, actions=actions),
         ])

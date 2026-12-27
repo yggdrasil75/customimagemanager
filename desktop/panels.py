@@ -9,6 +9,7 @@ its routes and what their replies mean all come from /api/module_ui.
 The GUI-free half (form state, view blocks, conditions, bodies) is in schema.py.
 """
 import base64
+import copy
 import io
 import urllib.parse
 import webbrowser
@@ -60,6 +61,7 @@ class PanelView:
         self.polling = False
         self._typing = {}
         self.vtab = {}          # a view's open tab, per status block
+        self.waiting = set()
         blocks = spec.get("blocks") or []
         ncol = 1 if compact else max(1, int(spec.get("columns") or 1))
         per = -(-len(blocks) // ncol) if blocks else 1
@@ -113,6 +115,8 @@ class PanelView:
         if file != getattr(self, "last_file", file):
             for st, _g in self.forms.values():
                 st.touched = set()
+        if self.with_file and (file != getattr(self, "last_file", None)):
+            self.expect_views()
         self.last_file = file
         c, qs = self.app.client, schema.context_query(self.context())
         about = (file, self.extra.get("filenames"))
@@ -121,6 +125,8 @@ class PanelView:
             """! @brief Draw the reply, unless another file was opened while it was on its way."""
             if not self.with_file or about == (self.context().get("filename") or "", self.extra.get("filenames")):
                 self.show_view(b, g, v)
+                if b is not None and schema.reply_ok(v):
+                    self.waiting.discard(b["id"])
         for b, g in self.status:
             url = b["url"] + (("&" if "?" in b["url"] else "?") + qs if qs else "")
             self.app.bg(lambda u=url: c.get(u), lambda v, b=b, g=g: show(b, g, v),
@@ -130,7 +136,13 @@ class PanelView:
         """! @brief Read the views again for another context: what was typed belonged to the last."""
         for st, _g in self.forms.values():
             st.touched = set()
+        self.expect_views()
         self.refresh()
+
+    def expect_views(self):
+        """! @brief The forms hold another context's values until every view is read again: their
+        actions wait for that (run_action)."""
+        self.waiting = {b["id"] for b, _g in self.status}
 
     def show_view(self, block, g, view):
         """! @brief Redraw a status block's group from a fresh view."""
@@ -389,12 +401,17 @@ class PanelView:
 
     # -- actions ----------------------------------------------------------------------------
     def run_action(self, fid, a, sender=None):
-        """! @brief Run a form action: ask, confirm, then post the form's values."""
+        """! @brief Run a form action: ask, confirm, then post the form's values as they were at
+        the click, to the file they are of."""
         st = self.forms[fid][0] if fid in self.forms else None
+        if st and self.waiting:
+            self.app.notify(schema.t("module_ui.form_loading", "Still loading. Try again in a moment."), WARN)
+            return
+        values, context = copy.deepcopy(st.values()) if st else {}, self.context()
 
         def post(extra=None):
             """! @brief Post the form's values with the action's extra body."""
-            body = schema.action_body(st.values() if st else {}, self.context(), base=extra)
+            body = schema.action_body(values, context, base=extra)
             self.post(a, body, st, sender)
 
         def go():
@@ -458,16 +475,20 @@ class PanelView:
             go()
 
     def post(self, a, body, st, sender):
-        """! @brief Post an action off the UI thread and apply its reply."""
+        """! @brief Post an action off the UI thread, after an edit still being saved, and apply
+        its reply."""
         c = self.app.client
         if not c:
             return
+        edit = self.app.controls.flush()
         label = schema.plain(a.get("label") or "action")
         if sender and dpg.does_item_exist(sender):
             dpg.configure_item(sender, label=schema.plain(a.get("busy") or label + "..."), enabled=False)
 
         def work(url=a["url"], body=body):
             """! @brief The POST itself (worker thread)."""
+            if edit:
+                edit.result()
             r = c.post(url, body)
             return c.await_job(r, lambda j: None)
 
@@ -491,8 +512,8 @@ class PanelView:
             self.app.notify("{} failed: {}".format(label, (d or {}).get("error", "")), ERR)
             self.refresh()
             return
-        if d.get("message") or d.get("note"):
-            self.app.notify(d.get("message") or d.get("note"), OK)
+        if d.get("message") or d.get("note") or schema.failures(d):
+            self.app.report(d, label)
         if self.view_strip or d.get("relist"):     # what the grid lists changed: it lists again
             self.app.gallery.load()
         elif isinstance(d.get("tiles"), dict):     # changed rows: those tiles only

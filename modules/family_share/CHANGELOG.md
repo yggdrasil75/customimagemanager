@@ -18,3 +18,9 @@
 ## 1.2.0
 
 - Phone API: `books/sync` (the account's reading position and bookmarks), `books/progress`, `books/bookmarks` and `books/bookmarks/delete`. The app's book page shows them and changes them, both ways with the web reader.
+
+## 1.2.1
+
+- Saving one row in Peer share or My devices keeps what is typed in the other rows.
+- The window's Save also saves rows that still have unsaved edits.
+- A setting the server refuses stays unsaved and the message says why.

@@ -20,6 +20,8 @@ declared for the desktop, else offers the web app. Tags are not the core's: a ta
 module, when one is on, declares its own controls panel, drawn here like any other.
 """
 
+import copy
+
 import dearpygui.dearpygui as dpg
 
 from . import layout, panels, schema
@@ -337,9 +339,18 @@ class ControlsPane:
         self.apply_mode()
 
     # -- the open file ----------------------------------------------------------------------
+    def clear_fields(self, locked=True):
+        """! @brief The fields stop holding what they held: an edit not saved by now is gone.
+        @param locked  no typing until the open file's metadata is in."""
+        self.filled += 1
+        self.pending = None
+        dpg.set_value("meta_desc", "")
+        dpg.configure_item("meta_desc", readonly=locked)
+
     def load(self, meta):
         """! @brief Show a file's metadata (after /api/metadata read)."""
         a = self.app
+        self.clear_fields(locked=bool(a.current) and a.meta_for != a.current)
         dpg.set_value("meta_desc", meta.get("description") or "")
         flag = meta.get("flag")
         flagged = bool(flag) and (not isinstance(flag, dict) or flag.get("delete", True))
@@ -552,23 +563,75 @@ class ControlsPane:
     def save(self):
         """! @brief Write the open file's description and regions now."""
         a = self.app
-        if not self.pending or self.pending != a.current:
-            self.pending = None
+        if not self.pending or self.pending != a.current or not a.client:
             return
-        c = a.client
+        c, before, filled = a.client, self.saving, self.filled
         key, self.pending = self.pending, None
         payload = {"action": "write", "filename": key,
-                   "description": dpg.get_value("meta_desc") or "", "regions": a.regions}
+                   "description": dpg.get_value("meta_desc") or "", "regions": copy.deepcopy(a.regions)}
         dpg.set_value("save_indicator", "saving...")
 
-        def done(r):
-            ok = schema.reply_ok(r)
-            dpg.set_value("save_indicator", "saved" if ok else "save failed: " + str(r.get("error") or ""))
-            if ok:
-                a.gallery.update_entry(key, description=payload["description"])
-        self.saving = a.bg(lambda: c.post("/api/metadata", payload), done)
+        def work():
+            if before:
+                before.result()
+            return c.post("/api/metadata", payload)
 
-    saving = None                 # the last save's future
+        def done(r):
+            if not schema.reply_ok(r):
+                lost(r.get("error") or "")
+                return
+            if a.current == key and not self.pending:
+                dpg.set_value("save_indicator", "saved")
+            a.gallery.update_entry(key, description=payload["description"])
+
+        def lost(why):
+            """! @brief The save failed: the edit waits for the next one while the fields hold it."""
+            if self.filled == filled:
+                self.pending = key
+            if a.current == key:
+                dpg.set_value("save_indicator", "save failed: " + str(why))
+            a.notify("{} {}".format(schema.t("editor.save_failed", "Not saved: {file}", file=key), why), RED)
+
+        def failed(e):
+            lost(e)
+            a.fail(e)
+        self.saving = a.bg(work, done, failed)
+
+    ## @property saving  The last save's future: the next save, and whatever reads or changes
+    #  the file, waits for it.
+    saving = None
+    ## @property filled  Counts what the fields held: a failed save is kept only for the same.
+    filled = 0
+
+    def store_ai(self, key, d):
+        """! @brief Store a result's regions and description to the file it was made for, when the
+        fields hold another one by now (ai_tools.js storeAiResult)."""
+        a = self.app
+        if not (d.get("regions") or d.get("description")):
+            return
+        c, before = a.client, self.flush()
+
+        def work():
+            if before:
+                before.result()
+            cur = c.post("/api/metadata", {"action": "read", "filename": key})
+            if not schema.reply_ok(cur):
+                return cur
+            meta = cur.get("metadata") or {}
+            texts = [(meta.get("description") or "").strip(), d.get("description") or ""]
+            return c.post("/api/metadata", {
+                "action": "write", "filename": key, "regions": (meta.get("regions") or []) + (d.get("regions") or []),
+                "description": "\n\n".join(t for t in texts if t) if texts[1] else meta.get("description") or ""})
+
+        def done(r):
+            if schema.reply_ok(r):
+                a.notify(schema.t("editor.result_stored", "Result saved to {file}.", file=key), BLUE)
+                if a.current == key:
+                    a.reopen()
+            else:
+                a.notify("{} {}".format(schema.t("editor.save_failed", "Not saved: {file}", file=key),
+                                        r.get("error") or ""), RED)
+        self.saving = a.bg(work, done)
 
     def flush(self):
         """! @brief Save an unsaved edit at once (before another file opens).

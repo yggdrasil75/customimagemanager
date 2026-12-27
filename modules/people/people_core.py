@@ -334,6 +334,67 @@ def detach_excluded_faces() -> int:
 
 _NOT_A_NAME = {"face", "person", "object", "unknown", "unconfirmed", "confirmed"}
 
+def _region_person(region):
+    """! @brief The person a face region of a file names, "" for none. A class label in the
+    name slot ("face", "person", legacy writers) is not a person's name."""
+    name = (region.get("region_name") or "").strip()
+    labels = {str(region.get(k, "")).lower() for k in ("class_name", "region_type")}
+    return "" if name.lower() in _NOT_A_NAME | labels else name
+
+
+## @brief What a file looked like when its faces were last read by a recluster: {rel: stamp}.
+_faces_read = {}
+
+
+def _faces_from_file(rel: str) -> bool:
+    """! @brief Make one file's cached face rows say what the file says: its not-a-face and
+    unknown decisions, then each face's name. A name the file no longer gives is dropped
+    here too. A face without a region in the file is left as it is, and so is a file that
+    can't be read.
+    @return True when the file was read."""
+    abs_p = get_safe_path(MEDIA_DIR, rel)
+    if not abs_p or not os.path.exists(abs_p) or HOST.get_service("metadata").sidecar.unreadable(abs_p):
+        return False
+    pull_face_flags([rel])
+    _sync_names_from_metadata(rel)
+    faces = [r for r in read_metadata(abs_p).get("regions") or []
+             if "face" in (str(r.get("class_name", "")).lower(), str(r.get("region_type", "")).lower())
+             and all(isinstance(r.get(k), (int, float)) for k in ("cx", "cy", "w", "h"))]
+    for fid, cx, cy, w, h, name, conf, denied in _db().execute(
+            "SELECT id, cx, cy, w, h, COALESCE(name,''), COALESCE(confirmed,0), COALESCE(not_name,'') "
+            "FROM face_regions WHERE rel_path=? AND COALESCE(unknown,0)=0 AND COALESCE(not_face,0)=0",
+            (rel,)).fetchall():
+        box = {"cx": cx, "cy": cy, "w": w, "h": h}
+        near = [r for r in faces if _same_box(r, box)]
+        if not near:
+            continue
+        said = _region_person(min(near, key=lambda r: abs(r["cx"] - cx) + abs(r["cy"] - cy)))
+        if said and (said != name or not conf or said == denied):
+            _rows("face_regions", "id=?", (fid,), set={
+                "name": said, "confirmed": 1, "not_name": "" if said == denied else denied})
+        elif not said and conf:
+            _rows("face_regions", "id=?", (fid,), set={"name": "", "confirmed": 0})
+    _db().commit()
+    return True
+
+
+def _faces_from_files(everything=False):
+    """! @brief _faces_from_file for every file with cached faces, before a recluster.
+    @param everything  False skips the files that did not change since the last time."""
+    for (rel,) in _db().execute("SELECT DISTINCT rel_path FROM face_regions").fetchall():
+        abs_p = get_safe_path(MEDIA_DIR, rel)
+        if not abs_p:
+            continue
+        stamp = tuple(common.getmtime_loose(p) for p in (abs_p, os.path.splitext(abs_p)[0] + ".xmp"))
+        if not everything and _faces_read.get(rel) == stamp:
+            continue
+        try:
+            if _faces_from_file(rel):
+                _faces_read[rel] = stamp
+        except Exception as e:
+            access_logger.warning(f"people: reading the faces of {rel}: {e}")
+
+
 def _sync_names_from_metadata(rel: str) -> int:
     """! @brief Copy region names from the file's metadata onto its face_regions rows.
     @return Rows named. Metadata is the source of truth; until now it was only ever
@@ -348,13 +409,8 @@ def _sync_names_from_metadata(rel: str) -> int:
         return 0
     db, n = _db(), 0
     for r in regions:
-        name = (r.get("region_name") or "").strip()
-        # A class label in the Name slot ("face", "person", legacy writers) is
-        # not a person's name. Real names never equal the region's class/type.
-        if (not name or r.get("class_name", "face") != "face"
-                or name.lower() in _NOT_A_NAME
-                or name.lower() in {str(r.get(k, "")).lower()
-                                    for k in ("class_name", "region_type")}):
+        name = _region_person(r)
+        if not name or r.get("class_name", "face") != "face":
             continue
         got = _rows("face_regions", "rel_path=? AND abs(cx-?)<1e-3 AND abs(cy-?)<1e-3",
                     (rel, float(r["cx"]), float(r["cy"])), set={"name": name, "confirmed": 1})
@@ -649,14 +705,16 @@ def _recluster_table(table: str, default_mode: str, eps_for) -> int:
 
 def _drop_denied(ids, labels, name_by_id, not_name):
     """! @brief A face a user said is NOT someone leaves any cluster that carries that
-    confirmed name (it stays unclustered, for the user to name or leave)."""
+    confirmed name (it stays unclustered, for the user to name or leave), unless it is
+    confirmed as that person since."""
     if not not_name:
         return labels
     names = {}
     for rid, lab in zip(ids, labels):
         if lab >= 0 and name_by_id.get(rid):
             names.setdefault(lab, set()).add(name_by_id[rid])
-    return [-1 if lab >= 0 and not_name.get(rid) and not_name[rid] in names.get(lab, ()) else lab
+    return [-1 if lab >= 0 and not_name.get(rid) and not_name[rid] in names.get(lab, ())
+            and name_by_id.get(rid) != not_name[rid] else lab
             for rid, lab in zip(ids, labels)]
 
 
@@ -705,11 +763,15 @@ def _enforce_confirmed_names(ids, labels, name_by_id):
             out[p] = label_for_name[nm] if nm else label_for_name[majority_name]
     return out
 
-def _recluster() -> int:
+def _recluster(everything=False) -> int:
     """!
-    @brief Recluster every cached face embedding; confirmed names seed cluster suggestions.
+    @brief Recluster every cached face embedding; the names in the files seed the clusters,
+           whatever the cache said before.
+    @param everything  read every file's names again, not only those of files that changed.
     @return Number of face clusters found.
     """
+    _faces_from_files(everything)
+    _rows("face_regions", "COALESCE(confirmed,0)=0 AND COALESCE(name,'')<>''", set={"name": ""}, commit=True)
     eps = state.get("face_cluster_eps") or None
     total = _recluster_table("face_regions", "arcface", lambda _m: eps)
     db = _db()
@@ -1401,10 +1463,10 @@ def api_body_name():
     if cid < 0 or not name:
         return jsonify({"success": False, "error": tr("msg.cluster_and_name")})
     rows = _db().execute(
-        "SELECT rel_path,cx,cy,w,h FROM body_regions WHERE cluster_id=?",
+        "SELECT id,rel_path,cx,cy,w,h FROM body_regions WHERE cluster_id=?",
         (cid,)).fetchall()
-    touched = 0
-    for rel, cx, cy, w, h in rows:
+    touched, failed = 0, 0
+    for bid, rel, cx, cy, w, h in rows:
         abs_p = get_safe_path(MEDIA_DIR, rel)
         if not abs_p or not os.path.exists(abs_p):
             continue
@@ -1416,10 +1478,14 @@ def api_body_name():
                 r["region_name"] = name
                 r["confirmed"]   = True
                 hit = True
-        if hit:
-            update_file(abs_p, set={"regions": meta["regions"]})
-            touched += 1
-    _rows("body_regions", "cluster_id=?", (cid,), set={"name": name, "confirmed": 1}, commit=True)
+        if hit and not update_file(abs_p, set={"regions": meta["regions"]}).get("success"):
+            failed += 1
+            continue
+        touched += hit
+        _rows("body_regions", "id=?", (bid,), set={"name": name, "confirmed": 1})
+    _db().commit()
+    if failed:
+        return jsonify({"success": False, "named": touched, "error": tr("msg.write_failed", n=failed)})
     return jsonify({"success": True, "named": touched})
 
 def _person_date_flags(cluster_id: int) -> list:
@@ -1699,7 +1765,7 @@ def api_face_scan():
         HOST.set_status(f"Face scan: {verb} ({pending} image(s))...")
         return jsonify({"success": True, "status": "rescanning", "pending": pending,
                         "reset": reset, "forced": True})
-    n = _recluster()
+    n = _recluster(everything=True)
     _face_dirty["v"] = False
     return jsonify({"success": True, "clusters": n})
 
@@ -1773,26 +1839,19 @@ def api_face_name():
         return jsonify({"success": False, "error": tr("msg.cluster_and_name")})
 
     rows = _db().execute(
-        "SELECT rel_path,cx,cy,w,h FROM face_regions WHERE cluster_id=?",
+        "SELECT id,rel_path,cx,cy,w,h FROM face_regions WHERE cluster_id=?",
         (cid,)).fetchall()
-    touched = 0
-    for rel, cx, cy, w, h in rows:
-        abs_p = get_safe_path(MEDIA_DIR, rel)
-        if not abs_p or not os.path.exists(abs_p):
+    touched, failed = 0, 0
+    for fid, rel, cx, cy, w, h in rows:
+        wrote = _write_region_name(rel, cx, cy, w, h, name, True)
+        if wrote is False:
+            failed += 1
             continue
-        meta = read_metadata(abs_p)
-        hit = False
-        for r in meta["regions"]:
-            if (r.get("class_name") == "face"
-                    and abs(r["cx"] - cx) < 1e-3 and abs(r["cy"] - cy) < 1e-3):
-                r["region_name"] = name
-                r["confirmed"]   = True
-                hit = True
-        if hit:
-            update_file(abs_p, set={"regions": meta["regions"]})
-            touched += 1
-
-    _rows("face_regions", "cluster_id=?", (cid,), set={"name": name, "confirmed": 1}, commit=True)
+        touched += bool(wrote)
+        _rows("face_regions", "id=?", (fid,), set={"name": name, "confirmed": 1})
+    _db().commit()
+    if failed:
+        return jsonify({"success": False, "named": touched, "error": tr("msg.write_failed", n=failed)})
     return jsonify({"success": True, "named": touched})
 
 def api_face_split():
@@ -1815,6 +1874,10 @@ def api_face_split():
         new_id = int(top) + 1
         # A carved-off group is a user decision, not the clusterer's guess, so
         # clear name/confirmed - they'll name it themselves in the new row.
+        ids = _unname_in_files(ids)
+        if not ids:
+            return jsonify({"success": False, "error": tr("msg.write_failed", n=1)})
+        ph = ",".join("?" * len(ids))
         _rows("face_regions", f"id IN ({ph})", ids,
               set={"cluster_id": new_id, "name": "", "confirmed": 0}, commit=True)
         return jsonify({"success": True, "cluster_id": new_id, "moved": len(ids)})
@@ -1826,10 +1889,12 @@ def api_face_split():
     rows = db.execute(f"SELECT id, rel_path, cx, cy, w, h, cluster_id, COALESCE(name,''), "
                       f"COALESCE(confirmed,0), COALESCE(not_name,'') FROM face_regions WHERE id IN ({ph})",
                       ids).fetchall()
-    touched = set()
+    touched, failed = set(), 0
     for fid, rel, cx, cy, w, h, cid, name, conf, not_name in rows:
         if name and conf and HOST.check_path(rel, True):
-            _write_region_name(rel, cx, cy, w, h, "", False)
+            if _write_region_name(rel, cx, cy, w, h, "", False) is False:
+                failed += 1
+                continue
             touched.add(rel)
         _rows("face_regions", "id=?", (fid,),
               set={"cluster_id": -1, "name": "", "confirmed": 0, "user_set": 1,
@@ -1837,6 +1902,8 @@ def api_face_split():
     db.commit()
     if touched:
         push_face_flags(sorted(touched))
+    if failed:
+        return jsonify({"success": False, "moved": len(rows) - failed, "error": tr("msg.write_failed", n=failed)})
     return jsonify({"success": True, "moved": len(rows)})
 
 # -- per-region user decisions in the file (Xmp.cim.Data, key "people") -------
@@ -1975,6 +2042,22 @@ def _face_rows_by_ids(ids):
         f"SELECT id,rel_path,cx,cy,w,h,name FROM face_regions WHERE id IN ({ph})",
         [int(i) for i in ids]).fetchall()
 
+def _unname_in_files(ids) -> list:
+    """! @brief Take the confirmed names of these faces out of their files.
+    @return the ids of the faces whose files no longer name them."""
+    if not ids:
+        return []
+    ph = ",".join("?" * len(ids))
+    done = []
+    for fid, rel, cx, cy, w, h, name, conf in _db().execute(
+            f"SELECT id, rel_path, cx, cy, w, h, COALESCE(name,''), COALESCE(confirmed,0) FROM face_regions "
+            f"WHERE id IN ({ph})", [int(i) for i in ids]).fetchall():
+        if name and conf and HOST.check_path(rel, True) and _write_region_name(rel, cx, cy, w, h, "", False) is False:
+            continue
+        done.append(fid)
+    return done
+
+
 def _strip_mwg_region(rel, cx, cy):
     """! @brief Remove the matching MWG face region from an image's metadata (source of
     truth), used when a detection is declared 'not a face'."""
@@ -2028,7 +2111,10 @@ def api_face_unknown():
     ids = [int(i) for i in ids if int(i) >= 0]
     if not ids:
         return jsonify({"success": False, "error": tr("msg.no_face_ids")})
-    db = _db()
+    marked = _unname_in_files(ids)
+    if not marked:
+        return jsonify({"success": False, "error": tr("msg.write_failed", n=len(ids))})
+    ids = marked
     ph = ",".join("?" * len(ids))
     _rows("face_regions", f"id IN ({ph})", [int(i) for i in ids], commit=True,
           set={"unknown": 1, "not_face": 0, "cluster_id": -1, "name": "", "confirmed": 0})
@@ -2052,6 +2138,7 @@ def api_face_unknown_cluster():
         return jsonify({"success": False, "error": tr("msg.cluster_required")})
     db = _db()
     rels = _rels_of_cluster(cluster_id)
+    _unname_in_files([r[0] for r in db.execute("SELECT id FROM face_regions WHERE cluster_id=?", (cluster_id,))])
     n = _rows("face_regions", "cluster_id=?", (cluster_id,), commit=True,
               set={"unknown": 1, "not_face": 0, "cluster_id": -1, "name": "", "confirmed": 0})
     push_face_flags(rels)
@@ -2344,8 +2431,12 @@ def api_face_regroup():
         name = names.get(gi)
         ph = ",".join("?" * len(ids))
         if gi == keep:
-            if name:
-                _rows("face_regions", f"id IN ({ph})", ids, set={"name": name})
+            for r in db.execute(f"SELECT id, rel_path, cx, cy, w, h FROM face_regions WHERE id IN ({ph})",
+                                ids).fetchall() if name else []:
+                wrote = _write_region_name(*r[1:6], name, True)
+                files += bool(wrote)
+                if wrote is not False:
+                    _rows("face_regions", "id=?", (r[0],), set={"name": name, "confirmed": 1})
             continue
         top += 1
         rows = db.execute(f"SELECT id, rel_path, cx, cy, w, h, name, confirmed FROM face_regions "
@@ -2550,10 +2641,11 @@ def _write_region_name(rel, cx, cy, w, h, name, confirm):
     """! @brief Put a person's name on the face region at (cx, cy) in the file's metadata
     (the source of truth), adding the face region when the file lacks it; while the boxes
     module is off no region is added (the name stays in the face cache and the records).
-    @return True when the file was written."""
+    @return True when the file was written, False when that failed, None when there was
+            nothing to write to."""
     abs_p = get_safe_path(MEDIA_DIR, rel)
     if not abs_p or not os.path.exists(abs_p):
-        return False
+        return None
     meta = read_metadata(abs_p)
     regions = meta.get("regions") or []
     near = [r for r in regions if abs(float(r.get("cx", -9)) - cx) < 1e-3
@@ -2563,15 +2655,14 @@ def _write_region_name(rel, cx, cy, w, h, name, confirm):
     hit = (faces or near or [None])[0]
     if hit is None:
         if HOST.get_service("boxes") is None:
-            return False
+            return None
         hit = {"class_name": "face", "region_type": "face", "cx": cx, "cy": cy, "w": w, "h": h,
                "confirmed": True, "region_tags": [], "region_description": ""}
         regions.append(hit)
     hit["region_name"] = name
     if confirm:
         hit["confirmed"] = True
-    update_file(abs_p, set={"regions": regions}, meta=meta)
-    return True
+    return bool(update_file(abs_p, set={"regions": regions}, meta=meta).get("success"))
 
 
 def _new_cluster_id(descs) -> int:
@@ -2669,7 +2760,8 @@ def api_face_assign():
     target, name, uid = _assign_target(request.json or {})
     if target is None:
         return jsonify({"success": False, "error": name})
-    _write_region_name(rel, cx, cy, w, h, name, bool(name))
+    if _write_region_name(rel, cx, cy, w, h, name, bool(name)) is False:
+        return jsonify({"success": False, "error": tr("msg.write_failed", n=1)})
     _rows("face_regions", "id=?", (fid,), commit=True,
           set={"cluster_id": target, "name": name, "confirmed": 1 if name else 0,
                "unknown": 0, "not_face": 0, "user_set": 1, "not_name": "", "not_cluster": -1})
@@ -2687,7 +2779,8 @@ def api_face_unassign():
     if err is not None:
         return err
     fid, rel, cx, cy, w, h, old = row
-    _write_region_name(rel, cx, cy, w, h, "", False)
+    if _write_region_name(rel, cx, cy, w, h, "", False) is False:
+        return jsonify({"success": False, "error": tr("msg.write_failed", n=1)})
     _rows("face_regions", "id=?", (fid,), commit=True,
           set={"cluster_id": -1, "name": "", "confirmed": 0, "unknown": 1, "not_face": 0})
     push_face_flags([rel])

@@ -75,7 +75,7 @@ test("bulk POSTs with many filenames are chunked and the replies merged", async 
 
 test("autosave POSTs the write packet once, debounced, without tags", async () => {
   b.api.reset();
-  b.run(`window.currentFile="x.jxl"; currentRegions=[]; document.getElementById("meta_desc").value="d";
+  b.run(`window.currentFile=currentRegionsFile="x.jxl"; currentRegions=[]; document.getElementById("meta_desc").value="d";
          triggerAutosave(); triggerAutosave();`);
   assert.equal($("save_indicator").innerText, "Saving...");
   await b.tick(1000);

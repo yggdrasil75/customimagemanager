@@ -914,13 +914,18 @@ def test_controls_tabs_follow_the_open_file_and_the_left_tab(client):
     tabs = [t["id"] for t in ui["controls_tabs"]] + [p["id"] for p in schema.panels_at(ui, "controls")]
     mode_tabs = {t for t in tabs if modes.get(t, {}).get("mode")}
     assert mode_tabs, "the test app has mode tabs"
+    picture = {p["id"] for p in ui["panels"] if "image" in p["kinds"]}
+    assert {"exif", "iptc", "xmp"} <= picture
     for t in tabs:
         assert schema.controls_tab_shown(t, modes, None, "image") == (t not in mode_tabs), t
     claims = {lt["controls_tab"]: lt["id"] for lt in ui["left_tabs"] if lt.get("controls_tab")}
     for pane, left in claims.items():
         shown = {t for t in tabs if schema.controls_tab_shown(t, modes, pane, "image")}
         assert pane in shown or any(modes.get(t, {}).get("pane") == pane for t in shown), left
-        assert not shown & {"exif", "iptc", "xmp"}, left
+        assert not shown & picture, left
+    lens = schema.controls_modes({"panels": [{"id": "lens", "kinds": ["image"]}]})
+    assert [schema.controls_tab_shown("lens", lens, None, k) for k in ("image", None, "video", "book")] == \
+        [True, True, False, False]
     for t in ui["controls_tabs"]:
         for kind in t.get("kinds") or ():
             assert schema.controls_tab_shown(t["id"], modes, None, kind), (t["id"], kind)
@@ -1558,6 +1563,7 @@ def test_window_location_in_the_right_pane(window, upload):
     form = view.forms["where"][0]
     save = form.spec["actions"][0]
     pos = lambda f: d.client.get("/api/meta_editor/info", filename=f)["lat"]
+    assert _until(d, lambda: not view.waiting), "the open file's position is in"
     form.set("text", "48.8584, 2.2945")
     view.run_action("where", save)
     assert _until(d, lambda: pos(a) is not None and form.vals["lat"] == 48.8584 and not form.vals["text"])
@@ -1570,6 +1576,7 @@ def test_window_location_in_the_right_pane(window, upload):
     d.open_button_panel(next(x for x in d.module_ui["buttons"] if x["opens"] == "meta_location"
                              and x["needs"] == "selection"))
     assert view.context()["filenames"] == sorted([a, b])
+    assert _until(d, lambda: not view.waiting)
     form.set("text", "10, 20")
     view.run_action("where", save)
     assert _until(d, lambda: pos(a) == pos(b) == 10)

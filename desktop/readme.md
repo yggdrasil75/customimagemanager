@@ -73,7 +73,9 @@ The same three columns as the web page, resized by dragging the bars between the
 - **Right** (`controls.py`, controls_pane.html), in three parts:
   - the top, for every kind of file and on every tab: the file's actions, the flag
     banner, the modules' strips of the file (`editor_fields`: tags, albums, quality),
-    the description (saved a moment after the last edit) and the fields after it;
+    the description (saved a moment after the last edit) and the fields after it. Anything
+    else that changes the file waits for that save (`controls.flush()`), and a file's fields
+    take no typing until its metadata is in (`controls.ready()`);
   - the controls tabs. The Edit tab: the edit tools (`edit_tools`), the regions
     (rename, confirm, delete, region tags and description), then the Actions - the
     user's favorite actions as one-click buttons and the picker (group, action, Run, a
@@ -85,9 +87,10 @@ The same three columns as the web page, resized by dragging the bars between the
   - While a folder is selected, its controls in place of all that: Open, Move, Rename,
     Select its files (for the bulk bar), Move the selected files here, and the modules'
     buttons that need a folder.
-  The other tabs show as the page shows them: a mode tab (`mode_tab=True`) only while
+  The other tabs show as the page shows them: a mode tab (one a left tab claims, or for files the viewer can't show) only while
   the left tab that claims it is active or the open file is of one of its `kinds`, and
-  then without EXIF / IPTC / XMP (`schema.controls_tab_shown`).
+  then without the tabs made for other kinds; a panel with `kinds` (EXIF, IPTC, XMP: image and
+  video) only for a file of those (`schema.controls_tab_shown`).
 
 ## The look
 
@@ -133,7 +136,7 @@ draw each kind of declaration:
 | `host.add_button` | its area: `header_tools`, `editor_actions`, `description_tools`, `ai_tools`, `viewer_toggles`, `gallery_bulk`, a listing scope's `<arg>_tools`; `opens` opens a dialog panel; `on_done="show_files"` fills the gallery |
 | `host.add_tile_badge` / `host.add_entry_kind` | a badge on the gallery tile / how an entry of a module's kind is sized and opened |
 | `host.offer_client_service` | what the window can do with the server: `device_pairing` (Server > Pair this app) |
-| `register_controls_pane` (tab) | a controls tab: the panel the module names with `desktop=`, its desktop code, else an offer to open the web app; `mode_tab` / `kinds` decide when it shows |
+| `register_controls_pane` (tab) | a controls tab: the panel the module names with `desktop=`, its desktop code, else an offer to open the web app; its `kinds`, or the left tab that claims it, decide when it shows |
 | `register_left_pane` (tab) | a left tab: the panel named with `desktop=`, the module's desktop code, else an offer to open the web app on it (`?tab=<id>`) |
 
 A pane that needs real drawing code (a map, a reader, a player) can ship it as the

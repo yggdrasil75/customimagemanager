@@ -560,6 +560,22 @@ class Host:
                                 "module_id": self._current_module})
         self._custom_ui("dialog", template, desktop)
 
+    ## @property VIEWER_KINDS  The kinds of file the image viewer shows.
+    VIEWER_KINDS = frozenset(("image", "video"))
+
+    def ui_derived(self, kind, e):
+        """! @brief What follows from the other declarations, so no module says it twice.
+        controls_tabs: `mode_tab`, the tab takes the pane (a left tab claims it, or it is for
+        files the image viewer can't show). panels: `web`, false for one a pane, button or
+        action names as its desktop= (the page draws its own).
+        @return the fields to put over entry `e` of self.ui[kind]."""
+        if kind == "controls_tabs":
+            claimed = any(t["controls_tab"] == e["id"] for t in self.ui["left_tabs"])
+            return {"mode_tab": claimed or bool(e["kinds"]) and not self.VIEWER_KINDS & set(e["kinds"])}
+        if kind == "panels":
+            return {"web": e["web"] and not any(c["desktop"] == e["id"] for c in self.ui["custom_ui"])}
+        return {}
+
     def _custom_ui(self, kind, name, desktop):
         """! @brief Note UI a module draws itself on the web page, and the panel the desktop
         app draws for it (None: none yet - tests/test_module_ui_kit.py lists those)."""
@@ -661,7 +677,7 @@ class Host:
         @param controls_tab a controls tab shown only while this tab is active.
         @param group        "tools" puts the tab under the bar's More menu always (training
                             and admin panes); None takes a bar slot while one fits.
-        @param desktop      the id of the panel (add_panel(..., web=False)) the desktop app
+        @param desktop      the id of the panel (add_panel) the desktop app
                             draws for this module-drawn pane. Prefer a panel for both front
                             ends (add_panel) over a template; a module that must draw its own
                             web UI still gives the desktop app one."""
@@ -676,21 +692,20 @@ class Host:
                                          "module_id": self._current_module})
 
     def register_controls_pane(self, tab_id, template, *, feature=None, label=None,
-                               mode_tab=False, loader=None, desktop=None, kinds=()):
+                               loader=None, desktop=None, kinds=()):
         """! @brief Add a controls-pane partial, rendered server-side as #controls_pane_<tab_id>,
         and, with `label`, the tab that shows it (the page registers it; a module's JS adds
         behaviour with registerControlsTab({id, onShow})).
         @param template  template in this module's templates/ folder.
         @param feature   data-feature gate on the pane and tab (default: the module's own
                          feature, see _own_feature).
-        @param mode_tab  shown only while a left tab claims it (controls_tab=).
         @param loader    name of a page global whose .load(filename) fills the pane when
                          the tab shows (a module script's editor object).
         @param desktop   the panel the desktop app draws for it (see register_left_pane).
-        @param kinds     the gallery entry kinds ("audio", "book", ...) whose open file shows
-                         this mode tab. This is the one declaration of it: the page's media
-                         mode of the same id lands here (registerMediaMode names no tab), and
-                         front ends without media modes (the desktop app) go by the kinds.
+        @param kinds     the kinds of file the tab is for ("audio", "book", "image", ...); none:
+                         any. This is the one declaration of it, for every front end: a tab for
+                         files the image viewer can't show takes the pane when one opens, as a
+                         tab a left tab claims (controls_tab=) does (ui_derived).
         """
         feature = self._own_feature(feature)
         self._custom_ui("controls pane", tab_id, desktop)
@@ -700,7 +715,7 @@ class Host:
             "module_id": self._current_module})
         if label:
             self.ui["controls_tabs"].append({"id": tab_id, "label": label, "feature": feature,
-                                             "mode_tab": bool(mode_tab), "loader": loader,
+                                             "loader": loader,
                                              "kinds": [str(k) for k in kinds or ()],
                                              "desktop": desktop, "module_id": self._current_module})
 
@@ -920,15 +935,16 @@ class Host:
 
     # -- panels: declared UI made of blocks (modules/ui_kit.py) ----------------
     def add_panel(self, pid, title, *, place, blocks, feature=None, level="read", icon="",
-                  order=100, admin_only=False, group="modules", web=True, columns=1, block=False):
+                  order=100, admin_only=False, group="modules", web=True, columns=1, block=False,
+                  kinds=()):
         """! @brief A panel every front end draws from this declaration: blocks (text, a status
         view, forms with actions) in a place (left tab, controls tab, Settings tab or pane,
         dialog, or a host such as the web trainer's sub-tabs). See modules/ui_kit.py.
         @param feature  the permission to see it (read) and that its actions need at their level
                         (default: the module's own feature, else settings.<tab> for a panel in
                         a Settings tab).
-        @param web      False: only the desktop app draws it (the counterpart of a pane the
-                        module draws itself on the web page, see register_left_pane).
+        @param web      False: only the desktop app draws it. Not needed for a panel something
+                        names with desktop=: that says it.
         @param order    sorts panels at one place; below 0 in a Settings pane: at its top
                         (quotas' usage line above the user settings).
         @param columns  2 or 3: the blocks side by side on a wide screen, split evenly in
@@ -936,12 +952,16 @@ class Host:
         @param block    (place "area:...") drawn whole under its title, a block of the column,
                         rather than one inline row (Smart Tag's analysis); a panel with a form
                         always is.
+        @param kinds    (place "controls") the kinds of file the tab is for ("image", "video",
+                        "audio", "book", ...), as in register_controls_pane (default: any).
         Callables in the blocks (status(fn), action(run=fn), form(fields_url=fn)) get
         routes under /api/ui/<module>/panel/<id>/..., gated on `feature`.
         """
         where = ui_kit.parse_place(place)
         if columns not in (1, 2, 3):
             raise ValueError(f"panel {pid!r}: columns is 1, 2 or 3")
+        if kinds and where["kind"] != "controls":
+            raise ValueError(f"panel {pid!r}: kinds= is for a controls tab")
         if any(p["id"] == pid for p in self.ui["panels"]):
             raise ValueError(f"panel {pid!r} is already declared")
         feature = self._own_feature(feature)
@@ -956,6 +976,7 @@ class Host:
         self.ui["panels"].append({"id": pid, "title": title, "place": place, "where": where,
                                   "blocks": out, "feature": feature, "level": level, "icon": icon,
                                   "order": order, "web": bool(web), "columns": columns, "block": bool(block),
+                                  "kinds": [str(k) for k in kinds or ()],
                                   "module_id": self._current_module})
         return pid
 

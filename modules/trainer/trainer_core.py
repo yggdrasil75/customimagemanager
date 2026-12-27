@@ -794,7 +794,7 @@ def trainer_label_edit():
         return jsonify({"success": False, "error": tr("msg.new_name_required")}), 400
     if _JOBS_BY_SET.get(set_name):
         return jsonify({"success": False, "error": tr("msg.al_running")}), 409
-    changed = 0
+    changed, failed = 0, []
     for wp in ts.work_paths(_db(), set_name):
         fp = get_safe_path(MEDIA_DIR, wp)
         if not fp or not os.path.exists(fp):
@@ -815,8 +815,10 @@ def trainer_label_edit():
                 r["confirmed"] = True
             out.append(r)
         if hit:
-            update_file(fp, set={"regions": out}, meta=meta)
-            changed += 1
+            if update_file(fp, set={"regions": out}, meta=meta).get("success"):
+                changed += 1
+            else:
+                failed.append(wp)
     if action == "rename":
         classes = state.get("classes")
         if isinstance(classes, list) and to not in classes:
@@ -825,6 +827,9 @@ def trainer_label_edit():
                 HOST.core.save_classes()
             except Exception:
                 pass
+    if failed:
+        return jsonify({"success": False, "images": changed,
+                        "error": tr("msg.boxes_not_written", n=len(failed), first=failed[0])})
     return jsonify({"success": True, "images": changed})
 
 

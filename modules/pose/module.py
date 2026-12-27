@@ -34,7 +34,7 @@ from . import skeleton as _pose_core   # COCO topology + wholebody/tpose
 MANIFEST = {
     "id":          "pose",
     "name":        "Pose (skeleton)",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Body and whole-body pose estimation, drawn on the canvas and runnable in bulk.",
     "core":        False,          # ultralight ships without it
     "requires":    [],             # soft-needs a 'pose' provider; degrades if none
@@ -289,7 +289,9 @@ def register(host):
             regions = []
             for r in meta["regions"]:
                 r = dict(r); r.pop("pose", None); regions.append(r)
-            core.update_file(fp, set={"regions": regions}, remove={"pose": True}, meta=meta)
+            res = core.update_file(fp, set={"regions": regions}, remove={"pose": True}, meta=meta)
+            if not res.get("success"):
+                return jsonify({"success": False, "error": res.get("error") or core.t("errors.save_failed", None)})
             return jsonify({"success": True, "cleared": "image", "message": core.t("pose.ui.removed", None)})
         try:
             ri = int(ri)
@@ -301,7 +303,9 @@ def register(host):
         gone = regions[ri].pop("pose", None)
         new_pose = _pose_core.drop_person(meta.get("pose"), (gone or {}).get("keypoints") or []) \
             if gone else (meta.get("pose") or {"clear": True})
-        core.update_file(fp, set={"regions": regions, "pose": new_pose}, meta=meta)
+        res = core.update_file(fp, set={"regions": regions, "pose": new_pose}, meta=meta)
+        if not res.get("success"):
+            return jsonify({"success": False, "error": res.get("error") or core.t("errors.save_failed", None)})
         return jsonify({"success": True, "cleared": ri,
                         "remaining_people": len(new_pose.get("people") or [])})
 

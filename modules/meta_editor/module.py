@@ -43,7 +43,7 @@ from . import geo_rw, video_rotate
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
@@ -697,7 +697,7 @@ def register(host):
         return host.core.t("meta_editor.ui." + key, default, **params)
 
     pct = dict(min=0, max=100, step=0.5)
-    host.add_panel("meta_location", ui_tr("location", "Location"), place="controls", feature=FEATURE, web=False,
+    host.add_panel("meta_location", ui_tr("location", "Location"), place="controls", feature=FEATURE,
                    blocks=[ui.status(location_view, id="now"),
                            ui.form("where", [ui.field("lat", ui_tr("latitude", "Latitude"), placeholder="48.8584"),
                                              ui.field("lon", ui_tr("longitude", "Longitude"), placeholder="2.2945"),
@@ -708,7 +708,7 @@ def register(host):
                                                       run=lambda b: location_run(dict(b or {}, clear=True)),
                                                       variant="danger", on_done="clear",
                                                       confirm=ui_tr("clear_location", "Clear location") + "?")])])
-    host.add_panel("meta_dates", ui_tr("date_taken", "Date taken"), place="dialog", feature=FEATURE, web=False,
+    host.add_panel("meta_dates", ui_tr("date_taken", "Date taken"), place="dialog", feature=FEATURE,
                    blocks=[ui.text(ui_tr("dates_hint", "Writes DateTimeOriginal (and its offset) into each file.")),
                            ui.form("dates", [
                                ui.field("mode", "", "select", default="set",
@@ -729,7 +729,7 @@ def register(host):
                                         show=[["mode", ["shift"]]]),
                            ], actions=[ui.action("apply", core.t("common.apply", "Apply"), run=dates_run,
                                                  variant="primary", on_done="close")])])
-    host.add_panel("meta_crop", ui_tr("btn.crop", "Crop"), place="dialog", feature=FEATURE, web=False, blocks=[
+    host.add_panel("meta_crop", ui_tr("btn.crop", "Crop"), place="dialog", feature=FEATURE, blocks=[
         ui.status(crop_view, id="now"),
         ui.form("crop", [ui.field("left", "Left %", "number", **pct), ui.field("top", "Top %", "number", **pct),
                          ui.field("right", "Right %", "number", **pct),

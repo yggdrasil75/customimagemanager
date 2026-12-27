@@ -15,7 +15,7 @@ from . import training_select as ts
 MANIFEST = {
     "id":          "trainer",
     "name":        "Trainer",
-    "version":     "1.0.3",
+    "version":     "1.0.4",
     "description": "Build image sets, edit boxes, validate, and train YOLO / Mayaku "
                    "models locally or on a remote worker.",
     "core":        False,
@@ -93,7 +93,7 @@ def register(host):
     host.register_left_pane("trainer_pane.html", tab_id="trainer", label="Trainer", feature="tab.trainer",
                             controls_tab="trainer", group="tools")
     host.register_controls_pane("trainer", "controls_pane_trainer.html", feature="tab.trainer",
-                                label="Trainer", mode_tab=True)
+                                label="Trainer")
     def _file_deleted(rel_path):
         host.update_file(rel_path, table="training_set_members", remove=True, dont_write=True)
     host.on("file.deleted", _file_deleted)

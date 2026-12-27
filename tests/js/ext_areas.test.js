@@ -24,7 +24,7 @@ test("a registration in editor_fields, bulk_primary and bulk_more_top renders", 
 });
 
 test("applyAiResult fires cim:ai-result; the core applies description, a listener the rest", async () => {
-  b.run(`window.currentFile="x.jxl"; currentRegions=[]; document.getElementById("meta_desc").value="";
+  b.run(`window.currentFile=currentRegionsFile="x.jxl"; currentRegions=[]; document.getElementById("meta_desc").value="";
          window._aiSeen=[];
          window.addEventListener("cim:ai-result", e => { window._aiSeen.push(e.detail.result);
            if (e.detail.result.tags) e.detail.applied = true; });`);

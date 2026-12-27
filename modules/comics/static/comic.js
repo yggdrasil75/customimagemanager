@@ -3,7 +3,7 @@
 // shared by folder comics and cbz/cbr/cb7 archives), Make comic, and the
 // per-comic AI actions.
 let comicState = { target: null, kind: null, pages: [], thumbs: [], pageFiles: [], idx: 0,
-                   values: {}, writable: false };
+                   values: {}, draft: {}, writable: false };
 let _comicSchema = null;
 const _comT = (k, p) => _t('comics.ui.' + k, p);
 
@@ -29,7 +29,7 @@ async function unpackageComic(){
   if(!confirm(_comT('unpackage_confirm'))) return;
   const d=await fetch('/api/comic_delete',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({folder:comicState.target})}).then(r=>r.json());
-  if(d.success){ closeComic(); await loadFolders(); loadGallery(); showToast(_comT('unpackaged')); }
+  if(d.success){ comicState.draft={}; closeComic(); await loadFolders(); loadGallery(); showToast(_comT('unpackaged')); }
 }
 
 // -- per-comic AI actions (folder comics: pages are library files) -----------
@@ -64,8 +64,10 @@ window.comicBoxAll = comicBoxAll; window.comicPipeline = comicPipeline;
 async function openComic(target) {
   const d = await fetch('/api/comics/open?target=' + encodeURIComponent(target)).then(r => r.json());
   if (!d.success) { alert(_comT('open_failed', { error: d.error || '' })); return; }
-  comicState = { target, kind: d.kind, pages: d.pages, thumbs: d.thumbs, pageFiles: d.page_files || [],
-                 idx: 0, values: d.values || {}, writable: !!d.writable, note: d.note || '' };
+  if (comicState.target !== target) comicSettleDraft();
+  comicState = { target, kind: d.kind, pages: d.pages, thumbs: d.thumbs, pageFiles: d.page_files || [], idx: 0,
+                 title: d.title || target.split('/').pop(), values: d.values || {},
+                 draft: comicState.target === target ? comicState.draft : {}, writable: !!d.writable, note: d.note || '' };
   document.getElementById('comic_title_h').innerText = d.title || target.split('/').pop();
   document.getElementById('comic_kind_badge').innerText = d.kind === 'archive' ? d.fmt : _comT('kind_folder');
   document.querySelectorAll('[data-comic-kind]').forEach(el =>
@@ -90,7 +92,8 @@ window.openComicArchive = openComic;   // books shelf: cbz/cbr/cb7 open here, no
 let _comicPrevFile = null;
 
 function closeComic() {
-  comicState = { target: null, kind: null, pages: [], thumbs: [], pageFiles: [], idx: 0, values: {}, writable: false };
+  comicSettleDraft();
+  comicState = { target: null, kind: null, pages: [], thumbs: [], pageFiles: [], idx: 0, values: {}, draft: {}, writable: false };
   setMediaMode('image');
   const prev = _comicPrevFile; _comicPrevFile = null;
   if (prev && typeof selectFile === 'function') selectFile(prev);
@@ -200,7 +203,7 @@ async function comicRenderEditor() {
   if (!_comicSchema) {
     try { _comicSchema = (await fetch('/api/comics/schema').then(r => r.json())).schema; } catch (e) { return; }
   }
-  const vals = comicState.values || {};
+  const vals = { ...comicState.values, ...comicState.draft };
   const showEmpty = document.getElementById('comic_show_empty')?.checked;
   const folderOnly = new Set(['Title', 'Writer', 'Summary', 'Tags', 'Characters']);
   const isFolder = comicState.kind === 'folder';
@@ -238,23 +241,56 @@ async function comicRenderEditor() {
     mount.appendChild(sec);
   }
 }
+/** @brief Keep what is typed in the editor apart from the comic's values until it is saved. */
+function _comicTyped(e) {
+  const el = e.target.closest('[data-cmeta]');
+  if (!el || el.disabled || el.readOnly) return;
+  const name = el.dataset.cmeta;
+  if (el.value === String(comicState.values[name] ?? '')) delete comicState.draft[name];
+  else comicState.draft[name] = el.value;
+}
+/** @brief Ask what to do with unsaved edits before the comic goes: save them or drop them. */
+function comicSettleDraft() {
+  if (!Object.keys(comicState.draft).length) return;
+  if (confirm(_comT('unsaved_confirm', { title: comicState.title || '' }))) comicSaveMeta();
+  else comicState.draft = {};
+}
+/** @brief Save the edited fields, and only those: the others may have been changed elsewhere
+ *  meanwhile (the Book tab). */
 async function comicSaveMeta() {
-  if (!comicState.target || !comicState.writable) return;
-  const patch = {};
-  document.querySelectorAll('#comic_meta_groups [data-cmeta]').forEach(el => {
-    if (el.disabled || el.readOnly) return;
-    patch[el.dataset.cmeta] = el.value;
-  });
+  const comic = comicState, patch = { ...comic.draft };
+  if (!comic.target || !comic.writable) return;
+  if (!Object.keys(patch).length) { showToast(_t('common.saved')); return; }
+  comic.draft = {};
+  if (comic.kind === 'archive' && window.booksFlush) await booksFlush();
   const d = await fetch('/api/comics/write', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ target: comicState.target, patch }) }).then(r => r.json());
-  if (!d.success) { alert(_comT('save_failed', { error: d.error || '' })); return; }
-  Object.assign(comicState.values, patch);
-  if (patch.Title) document.getElementById('comic_title_h').innerText = patch.Title;
+    body: JSON.stringify({ target: comic.target, patch }) }).then(r => r.json()).catch(() => ({ success: false }));
+  const open = comicState.target === comic.target;
+  if (!d.success) {
+    if (open) comicState.draft = { ...patch, ...comicState.draft };
+    alert(_comT('save_failed', { error: d.error || _t('errors.save_failed') }));
+    return;
+  }
+  Object.assign(comic.values, patch);
+  if (open) {
+    Object.assign(comicState.values, patch);
+    if (patch.Title) document.getElementById('comic_title_h').innerText = patch.Title;
+    if (comic.kind === 'archive' && window.booksShowFor) booksShowFor(comic.target, false);
+  }
   showToast(_comT('meta_saved', { n: (d.written || []).length }));
-  if (comicState.kind === 'folder') loadGallery();
+  if (comic.kind === 'folder') loadGallery();
   else if (typeof booksReload === 'function') booksReload();
 }
 window.comicSaveMeta = comicSaveMeta;
+/** @brief The Book tab saved the open archive: its values here follow, the unsaved edits stay. */
+async function _comicFollowBook(e) {
+  const target = comicState.target;
+  if (comicState.kind !== 'archive' || !e.detail || e.detail.rel_path !== target) return;
+  const d = await fetch('/api/comics/open?target=' + encodeURIComponent(target)).then(r => r.json()).catch(() => null);
+  if (!d || !d.success || comicState.target !== target) return;
+  comicState.values = d.values || {};
+  comicRenderEditor();
+}
 
 async function setComicCover() {
   if (comicState.kind !== 'folder') return;
@@ -284,11 +320,16 @@ document.addEventListener('keydown', e => {
       // Archives are also books: their Book tab (books module) rides along.
       // Folder comics are pages in the library: the image tabs edit the page
       // showing in the reader (showComicPage loads it with keepCentre).
-      registerMediaMode({ id: 'comic', centreId: 'comic_pane',
-                          tabs: () => comicState.kind === 'archive' && window.booksShowFor ? ['book']
-                              : comicState.kind === 'folder' ? ['main', 'exif', 'iptc', 'xmp'] : [] });
+      registerMediaMode({ id: 'comic', centreId: 'comic_pane', onLeave: comicSettleDraft,
+                          tabs: () => comicState.kind === 'archive' && window.booksShowFor ? ['book'] : [],
+                          kinds: () => comicState.kind === 'folder' ? ['image'] : [] });
     if (window.registerControlsTab) registerControlsTab({ id: 'comic', onShow: comicRenderEditor });   // the tab itself: module.py
     document.getElementById('comic_show_empty')?.addEventListener('change', comicRenderEditor);
+    const groups = document.getElementById('comic_meta_groups');
+    groups?.addEventListener('input', _comicTyped);
+    groups?.addEventListener('change', _comicTyped);
+    window.addEventListener('cim:book-saved', _comicFollowBook);
+    window.addEventListener('beforeunload', e => { if (Object.keys(comicState.draft).length) e.preventDefault(); });
   }
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', init);
   else init();

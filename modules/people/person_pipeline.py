@@ -350,7 +350,9 @@ def step_save(items, o, env):
         try:
             if bx is not None:
                 with _timed("meta"):
-                    bx.add(it["abs"], found)
+                    res = bx.add(it["abs"], found)
+                if not res.get("success"):
+                    pc.access_logger.error(f"people scan: {rel}: the boxes were not written: {res.get('error')}")
             with _timed("embed"):
                 if it["faces"]:
                     it["face_ids"] = pc._store_faces(rel, img, it["faces"], it["face_info"],

@@ -283,6 +283,7 @@
     "set_name_required": "set + name required",
     "unknown_set": "unknown set {name}",
     "al_running": "auto-label is running on this set",
+    "boxes_not_written": "The boxes of {n} picture(s) could not be written ({first}). The others were changed.",
     "set_prompt_required": "set + prompt required",
     "no_vlm": "Vision LLM module is not enabled",
     "no_endpoint": "set the OpenAI-compatible endpoint + chat model in settings",

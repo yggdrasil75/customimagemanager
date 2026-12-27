@@ -751,6 +751,7 @@
     "group_unavailable": "Unavailable on this server.",
     "load_failed": "Media settings could not be loaded.",
     "save_error": "Media settings: {error}",
+    "slider_failed": "the quality slider could not be applied, save again",
     "tracks": {
       "warning": "Other players can't use a split video: Plex, Jellyfin, Kodi or a file manager find a picture without sound and loose track files. This app plays it, and downloads and Publish rebuild one file.",
       "missing": "missing",

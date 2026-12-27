@@ -166,6 +166,7 @@
     const choice = await pick({ allowRemove: true, ...(opts || {}) });
     if (!choice) return null;
     const body = { filename: target.filename, face_id: target.face_id, region: target.region };
+    if (window.flushAutosave) await flushAutosave();
     const res = choice.remove ? await post("/api/faces/unassign", body)
                               : await post("/api/faces/assign", { ...body, ...choice });
     if (res && res.success) {

@@ -114,3 +114,99 @@ test("my devices: quick pairing shows the words and confirms a match", { skip: s
   assert.ok(pane.textContent.includes("is paired") || pane.querySelector('tr[data-id="3"]'), pane.textContent.slice(0, 200));
   box.querySelector(".fd-close")?.click();
 });
+
+/** @brief The Peer share tab over a server with two peers and a rule. */
+async function peerTab() {
+  const b = page({ modules: ["family_share"] });
+  assert.deepEqual(b.errors, []);
+  const peer = (id, name) => ({ id, name, kind: "peer", url: `https://${name}`, route: "", folder: "", enabled: 1, pub_key: "k", has_key_out: true, fingerprint: "f" });
+  const server = b.server = { ...STATE(), peers: [peer(1, "ann"), peer(2, "bob")], users: [],
+    rules: [{ id: 5, mode: "share", kind: "tag", value: "x", recursive: 1, peers: [1], name: "", enabled: 1 }] };
+  b.api.on("/api/family_share/state", () => server);
+  b.api.on("POST /api/family_share/peers/save", c => {
+    const p = server.peers.find(x => x.id === c.body.id);
+    if (p) Object.assign(p, c.body); else server.peers.push(peer(9, c.body.name));
+    return { ok: true, id: c.body.id || 9 }; });
+  b.api.on("POST /api/family_share/rules/save", c => { Object.assign(server.rules.find(x => x.id === c.body.id), c.body); return { ok: true }; });
+  b.api.on("POST /api/update_settings", { success: true });
+  await b.run("openSettings()"); await b.tick(30);
+  b.document.querySelector('[data-settings-tab="module_family_share"]').click(); await b.tick(30);
+  b.cell = (table, id, cls) => b.document.querySelector(`#${table} tr[data-id="${id}"] .${cls}`);
+  b.fresh = cls => b.document.querySelector(`#fs_peers tr.fs-new .${cls}`);
+  b.set = (el, v, ev = "input") => { if (el.type === "checkbox") el.checked = v; else el.value = v;
+    el.dispatchEvent(new b.window.Event(ev, { bubbles: true })); };
+  return b;
+}
+
+test("saving one row keeps what is typed in the others", { skip: skipUnless("family_share") }, async () => {
+  const b = await peerTab();
+  b.set(b.cell("fs_peers", 1, "fs-p-name"), "ann2");
+  b.set(b.cell("fs_peers", 2, "fs-p-url"), "https://moved");
+  b.set(b.fresh("fs-p-kind"), "device", "change");
+  b.set(b.fresh("fs-p-name"), "phone");
+  b.set(b.cell("fs_rules", 5, "fs-r-kind"), "folder", "change");
+  b.set(b.cell("fs_rules", 5, "fs-r-value"), "trips");
+  const box = b.document.querySelector('#fs_rules tr[data-id="5"] .fs-r-peers input[value="2"]');
+  b.set(box, true, "change");
+  b.cell("fs_peers", 1, "fs-p-save").click(); await b.tick(40);
+  assert.equal(b.server.peers[0].name, "ann2");
+  assert.equal(b.server.peers[1].url, "https://bob", "the other row was not saved with it");
+  assert.equal(b.cell("fs_peers", 1, "fs-p-name").value, "ann2");
+  assert.equal(b.cell("fs_peers", 2, "fs-p-url").value, "https://moved");
+  assert.equal(b.fresh("fs-p-name").value, "phone");
+  assert.equal(b.fresh("fs-p-kind").value, "device");
+  assert.equal(b.fresh("fs-p-folder").hidden, false);
+  assert.equal(b.cell("fs_rules", 5, "fs-r-kind").value, "folder");
+  assert.equal(b.cell("fs_rules", 5, "fs-r-value").value, "trips");
+  assert.ok(b.document.querySelector('#fs_rules tr[data-id="5"] .fs-r-peers input[value="2"]').checked);
+  assert.match(b.document.getElementById("fs_unsaved").textContent, /3/);
+});
+
+test("the window's Save stores the rows still unsaved; closing without it drops them", { skip: skipUnless("family_share") }, async () => {
+  const b = await peerTab();
+  b.set(b.cell("fs_peers", 1, "fs-p-name"), "ann2");
+  b.set(b.cell("fs_peers", 2, "fs-p-name"), "bob2");
+  await b.run("saveAllSettings()"); await b.tick(40);
+  assert.deepEqual(b.server.peers.map(p => p.name), ["ann2", "bob2"]);
+  assert.ok(b.document.getElementById("settings_modal").classList.contains("hidden"));
+  await b.run("openSettings()"); await b.tick(30);
+  b.document.querySelector('[data-settings-tab="module_family_share"]').click(); await b.tick(30);
+  b.set(b.cell("fs_peers", 1, "fs-p-name"), "dropped");
+  b.run("closeSettings()"); await b.run("openSettings()"); await b.tick(30);
+  b.document.querySelector('[data-settings-tab="module_family_share"]').click(); await b.tick(30);
+  assert.equal(b.cell("fs_peers", 1, "fs-p-name").value, "ann2");
+});
+
+test("a refused option stays unsaved and says why", { skip: skipUnless("family_share") }, async () => {
+  const b = await peerTab();
+  b.api.on("POST /api/update_settings", c => ({ success: true,
+    errors: "family_share_my_url" in c.body ? { family_share_my_url: "not a URL" } : {} }));
+  b.run(`window.__toasts = []; showToast = m => window.__toasts.push(m)`);
+  b.set(b.document.getElementById("fs_myurl"), "nonsense", "change");
+  b.set(b.document.getElementById("fs_name"), "kiddo", "change");
+  await b.run("saveAllSettings()"); await b.tick(40);
+  assert.ok(!b.document.getElementById("settings_modal").classList.contains("hidden"), "the window stays open");
+  assert.match(b.val("window.__toasts").join(), /not a URL/);
+  b.set(b.document.getElementById("fs_myurl"), "https://ok", "change");
+  b.api.on("POST /api/update_settings", { success: true });
+  await b.run("saveAllSettings()"); await b.tick(40);
+  const last = b.api.find("/api/update_settings", "POST").map(c => c.body).filter(x => "family_share_my_url" in x).at(-1);
+  assert.deepEqual({ ...last }, { family_share_my_url: "https://ok" }, "only what was still unsaved");
+});
+
+test("my devices: saving one row keeps the others' edits", { skip: skipUnless("family_share") }, async () => {
+  const b = page({ modules: ["family_share"] });
+  const dev = (id, name) => ({ id, name, folder: "", scope: "personal", enabled: 1, paired: true });
+  const server = { ok: true, scopes: ["personal", "all"], inbound: true, me: { id: 7, username: "ann" },
+    server: { name: "home", fingerprint: "f", my_url: "" }, devices: [dev(3, "one"), dev(4, "two")] };
+  b.api.on("/api/family_share/devices", () => server);
+  b.api.on("POST /api/family_share/devices/save", c => { Object.assign(server.devices.find(d => d.id === c.body.id), c.body); return { ok: true }; });
+  await b.run("openSettings()"); await b.tick(30);
+  b.document.querySelector('[data-settings-tab="module_family_devices"]').click(); await b.tick(30);
+  const at = (id, c) => b.document.querySelector(`#settings_pane_module_family_devices tr[data-id="${id}"] ${c}`);
+  at(3, ".fd-name").value = "uno"; at(4, ".fd-folder").value = "inbox";
+  at(3, ".fd-save").click(); await b.tick(40);
+  assert.equal(at(3, ".fd-name").value, "uno");
+  assert.equal(at(4, ".fd-folder").value, "inbox");
+  assert.equal(server.devices[1].folder, "");
+});

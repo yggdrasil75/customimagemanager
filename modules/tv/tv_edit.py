@@ -605,7 +605,7 @@ def register(host, *, vm, upsert, tr):
                                        body={"rel_path": rel, "source": c["source"], "id": c["id"]})]}
             for c in got["candidates"]]}}
 
-    host.add_panel("tv_editor", "Episode", place="controls", feature="tab.tv", web=False, blocks=[
+    host.add_panel("tv_editor", "Episode", place="controls", feature="tab.tv", blocks=[
         ui.status(panel_status),
         ui.form("edit", [
             ui.field("season", "Season", "number", min=0), ui.field("episode", "Episode", "number", min=0),

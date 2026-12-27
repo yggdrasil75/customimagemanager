@@ -337,3 +337,66 @@ test("an editor strip opens a dialog for the open file: pickers, read-only field
   const badge = b.document.getElementById("t_x_jpg").querySelector(".cim-tile-badge");
   assert.equal(badge.textContent, "2019", "reply tiles: that tile drawn again");
 });
+
+test("a form that follows the open file posts nothing until that file's values are in", async () => {
+  const b = page();
+  const spec = { id: "ed", title: "Ed", place: "controls", where: { kind: "controls", arg: null, host: null }, feature: null,
+    web: true, module_id: "t", order: 1, blocks: [
+      { type: "status", id: "read", url: "/api/t/read", poll: null },
+      { type: "form", id: "edit", title: null, fields: [F("artist", "Artist", "text")],
+        actions: [{ id: "save", label: "Save", url: "/api/t/save" }] }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [spec] });
+  b.api.on("POST /api/t/save", { success: true });
+  const real = b.window.fetch, delay = { "a.jpg": 5, "b.jpg": 60 };
+  b.window.fetch = async (url, init) => {
+    const fn = (String(url).match(/^\/api\/t\/read\?.*filename=([^&]+)/) || [])[1];
+    if (!fn) return real(url, init);
+    await b.tick(delay[fn]);
+    return { ok: true, status: 200, headers: { get: () => "application/json" },
+      json: async () => ({ success: true, forms: { edit: { values: { artist: "artist of " + fn } } } }) };
+  };
+  await b.tick(60);
+  const p = b.window.CIMPanels.get("ed");
+  const save = () => p.runAction(spec.blocks[1].actions[0], p.forms.edit, null);
+  const sent = () => b.api.find("/api/t/save", "POST").map(c => [c.body.filename, c.body.artist]);
+  p.filename = "a.jpg"; p.refresh(); await b.tick(30);
+  p.filename = "b.jpg"; p.refresh();
+  await save();
+  assert.deepEqual(sent(), []);
+  await b.tick(90);
+  await save(); await b.tick(20);
+  assert.deepEqual(sent(), [["b.jpg", "artist of b.jpg"]]);
+
+  delay["a.jpg"] = 80; delay["b.jpg"] = 5;
+  p.filename = "a.jpg"; p.refresh();
+  p.filename = "b.jpg"; p.refresh();
+  await b.tick(120);
+  await save(); await b.tick(20);
+  assert.deepEqual(sent().at(-1), ["b.jpg", "artist of b.jpg"], "a late view of the last file is not shown");
+});
+
+test("a tab with kinds shows for the files, and in the media modes, of those kinds", async () => {
+  const b = page();
+  const tab = (id, kinds) => ({ id, title: id, place: "controls", where: { kind: "controls", arg: null, host: null },
+    feature: null, web: true, module_id: "t", order: 1, kinds, blocks: [{ type: "text", id: "x", text: id }] });
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [],
+    panels: [tab("lens", ["image"]), tab("both", ["image", "video"]), tab("notes", [])] });
+  await b.tick(60);
+  const shown = () => ["lens", "both", "notes"].filter(id =>
+    !b.document.querySelector(`.controls-tab[data-tab="${id}"]`).classList.contains("hidden")).join();
+  const open = kind => b.run(`window.currentFile = "f"; runFileMetaHooks({ media_kind: "${kind}" }, "f")`);
+  assert.equal(shown(), "lens,both,notes");
+  b.run(`setControlsTab("lens")`);
+  open("video");
+  assert.equal(shown(), "both,notes");
+  assert.equal(b.run("activeControlsTab()"), "main", "the tab left behind is not the active one");
+  open("image");
+  assert.equal(shown(), "lens,both,notes");
+  b.run(`registerMediaMode({ id: "m1", centreId: "nope" }); registerMediaMode({ id: "m2", centreId: "nope", kinds: () => ["image"] })`);
+  b.run(`setMediaMode("m1")`);
+  assert.equal(shown(), "notes");
+  b.run(`setMediaMode("m2")`);
+  assert.equal(shown(), "lens,both,notes");
+  b.run(`setMediaMode("m1"); setMediaMode("image")`);
+  assert.equal(shown(), "lens,both,notes");
+});

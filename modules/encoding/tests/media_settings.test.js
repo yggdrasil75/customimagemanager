@@ -167,3 +167,71 @@ test("separate streams: one box per library and a warning shown without hovering
   boxes[1].dispatchEvent(new b.window.Event("change", { bubbles: true }));
   assert.deepEqual(b.val("CIMMediaSettings.values.enc_video_demux"), ["music", "tv"]);
 });
+/** @brief The settings window open on the Media tab. */
+async function openWindow() {
+  const b = page({ modules: ["encoding"] });
+  await b.tick(20);
+  b.run(`window.__toasts = []; showToast = m => window.__toasts.push(m)`);
+  await b.run(`openSettings("media")`);
+  await b.tick(30);
+  b.saved = () => Object.assign({}, ...b.api.find("/api/update_settings", "POST").map(c => c.body));
+  b.isOpen = () => !b.document.getElementById("settings_modal").classList.contains("hidden");
+  return b;
+}
+const slide = (b, v) => { const r = b.document.querySelector('.media-simple[data-group="image"] input');
+  r.value = v; r.dispatchEvent(new b.window.Event("change")); };
+
+test("Save waits for a quality slider the server is still working out", async () => {
+  const b = await openWindow();
+  const real = b.window.fetch;
+  b.api.on("POST /api/encoding/simple", c => ({ success: true, values: { enc_image_quality: c.body.quality } }));
+  b.window.fetch = async (u, i) => { if (u === "/api/encoding/simple") await b.tick(60); return real(u, i); };
+  slide(b, "61");
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.equal(b.saved().enc_image_quality, 61);
+  assert.ok(!b.isOpen());
+});
+
+test("a slider that could not be applied keeps the window open and says so", async () => {
+  const b = await openWindow();
+  b.api.on("POST /api/encoding/simple", { __status: 500 });
+  slide(b, "62"); await b.tick(10);
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.ok(b.isOpen());
+  assert.match(b.val("window.__toasts").join(), /slider/);
+  b.api.on("POST /api/encoding/simple", c => ({ success: true, values: { enc_image_quality: c.body.quality } }));
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.equal(b.saved().enc_image_quality, 62);
+});
+
+test("a refused value stays unsaved; the next Save sends it and later edits again", async () => {
+  const b = await openWindow();
+  b.api.on("POST /api/update_settings", c => ({ success: true, errors: "thumb_size" in c.body ? { thumb_size: "too big" } : {} }));
+  set(b, "thumb_size", 512); set(b, "keep_raws", true);
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.ok(b.isOpen());
+  assert.match(b.val("window.__toasts").join(), /too big/);
+  assert.deepEqual(b.val("[...CIMMediaSettings.dirty]"), ["thumb_size"]);
+  b.api.calls.length = 0;
+  b.api.on("POST /api/update_settings", { success: true });
+  set(b, "thumb_size", 384); set(b, "thumb_quality", 70);
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.equal(b.saved().thumb_size, 384);
+  assert.equal(b.saved().thumb_quality, 70);
+  assert.ok(!b.isOpen());
+});
+
+test("another pane failing does not lose what is changed in Media afterwards", async () => {
+  const b = await openWindow();
+  b.api.on("POST /api/update_settings", { success: true });
+  let fail = true;
+  b.window.other = async () => (fail ? { ok: false, error: "elsewhere" } : { ok: true });
+  b.run("registerSettingsPersist(window.other)");
+  set(b, "thumb_size", 512);
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.ok(b.isOpen());
+  b.api.calls.length = 0; fail = false;
+  set(b, "thumb_size", 300);
+  await b.run("saveAllSettings()"); await b.tick(20);
+  assert.equal(b.saved().thumb_size, 300);
+});

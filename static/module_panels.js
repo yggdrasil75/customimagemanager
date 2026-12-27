@@ -367,6 +367,7 @@
       el.dataset.panel = spec.id;
       if (spec.feature) el.setAttribute("data-feature", spec.feature);
       this.vtab = {};           // a view's open tab, per status block
+      this.waiting = new Set();
       // columns: the blocks side by side on a wide screen, split evenly in order
       const ncol = el.tagName === "SPAN" ? 1 : Math.max(1, +spec.columns || 1), blocks = spec.blocks || [];
       let cols = [el];
@@ -412,6 +413,7 @@
       if (file !== this.lastFile) {
         if (this.lastFile !== undefined) for (const f of Object.values(this.forms || {})) f.touched = new Set();
         this.lastFile = file;
+        if (this.withFile) this.waiting = new Set(this.status.map(s => s.spec.id));
       }
       for (const s of this.status) {
         const qs = Object.entries(this.ctx()).filter(([, v]) => v !== undefined && v !== null && v !== "")
@@ -419,7 +421,9 @@
           .map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(typeof v === "object" ? JSON.stringify(v) : v)).join("&");
         const url = s.spec.url + (qs ? (s.spec.url.includes("?") ? "&" : "?") + qs : "");
         const d = await call(url, undefined, "GET");
+        if (this.withFile && file !== this.lastFile) return;
         this.showView(s.el, d);
+        if (d && d.success !== false) this.waiting.delete(s.spec.id);
         if (s.spec.poll && (d.busy || d.live)) again = again == null ? s.spec.poll : Math.min(again, s.spec.poll);
       }
       if (again != null) this.timer = setTimeout(() => { if (this.visible()) this.refresh(); }, again * 1000);
@@ -497,19 +501,24 @@
       }
       if (a.ask) { const v = await this.ask(a.ask); if (v === null) return; body[a.ask.field] = v; }
       if (el) el.disabled = true;
+      if (window.flushAutosave) await flushAutosave();
       const d = await call(a.url, body);
       if (el) el.disabled = false;
       await this.reply(d, null, a);
       // a gallery view's strip (Empty trash, Pack now): the grid it sits over lists again
       if (this.viewStrip && d.success && window.loadGallery) loadGallery();
     }
+    /** @brief Post a form's values to the file they are of; refused while the form still holds
+     *  another file's (`waiting`: the views not read yet for this one). */
     async runAction(a, form, el) {
       if (!a) return;
+      if (form && this.waiting.size) { toast(T("module_ui.form_loading")); return; }
       if (a.confirm && !confirm(a.confirm)) return;
       const body = Object.assign({}, this.ctx(), form ? form.values() : {});
       if (a.ask) { const v = await this.ask(a.ask); if (v === null) return; body[a.ask.field] = v; }
       const og = el ? el.textContent : "";
       if (el) { el.disabled = true; el.textContent = a.busy || (a.label + "..."); }
+      if (window.flushAutosave) await flushAutosave();
       const d = await call(a.url, body);
       if (el) { el.disabled = false; el.textContent = og; }
       await this.reply(d, form, a);
@@ -604,7 +613,7 @@
     }
     const p = inst[spec.id] = new Panel(spec, el);
     p.withFile = true;
-    if (window.registerControlsTab) registerControlsTab({ id: spec.id, label: spec.title, feature: spec.feature || undefined,
+    if (window.registerControlsTab) registerControlsTab({ id: spec.id, label: spec.title, feature: spec.feature || undefined, kinds: spec.kinds,
       onShow: fn => { p.filename = fn || null; p.refresh(); } });
   }
 

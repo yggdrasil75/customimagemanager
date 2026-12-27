@@ -9,3 +9,7 @@
 ## 1.1.0
 
 - Segment is an action (group Segment, starred by default) instead of the AI picker's entries and its own buttons; a selection runs the module's bulk segment.
+
+## 1.1.1
+
+- A file whose masks could not be written counts as failed.

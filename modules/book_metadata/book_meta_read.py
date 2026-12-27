@@ -31,7 +31,7 @@ from html.parser import HTMLParser
 
 from optional_deps import optional_import
 from . import mobi_exth
-from .book_meta_write import COMIC_FMTS, DOCX_CUSTOM, EMBEDDED_FMTS, docx_part, opf_name, read_pdf_xmp
+from .book_meta_write import COMIC_FMTS, COVER_ID, DOCX_CUSTOM, EMBEDDED_FMTS, docx_part, opf_name, read_pdf_xmp
 
 fitz, _HAVE_FITZ = optional_import("pymupdf", quiet=True)   # PyMuPDF (new name)
 if not _HAVE_FITZ:
@@ -558,6 +558,41 @@ def _opf_cover_href(opf_root) -> str | None:
         if href and mt.startswith('image/') and 'cover' in href.lower():
             return href
     return None
+
+def _own_cover_href(opf_root):
+    """! @brief The cover an OPF came with. @return (href, named): named is False when the OPF
+    names a cover this app drew, though a picture called cover is still in the book."""
+    named = _opf_cover_href(opf_root)
+    items = [el for el in opf_root.iter() if el.tag == _OPF + 'item']
+    drawn = next((el.get('href') for el in items if el.get('id') == COVER_ID), None)
+    if named != drawn:
+        return named, True
+    return next((el.get('href') for el in items if el.get('id') != COVER_ID and 'cover' in (el.get('href') or '').lower()
+                 and (el.get('media-type') or '').startswith('image/')), None), False
+
+
+def own_cover(abs_path, fmt):
+    """! @brief The cover an EPUB or unpacked book came with, also where one drawn by this
+    app was put over it.
+    @return (bytes or None, named): see _own_cover_href."""
+    try:
+        if fmt == 'epub':
+            with zipfile.ZipFile(abs_path) as z:
+                opf = _epub_opf_name(z)
+                href, named = _own_cover_href(ET.fromstring(z.read(opf)))
+                member = _zip_join(os.path.dirname(opf), href, z)
+                return (z.read(member) if member else None), named
+        if fmt == 'opf-folder':
+            href, named = _own_cover_href(ET.parse(abs_path).getroot())
+            folder = os.path.dirname(os.path.abspath(abs_path))
+            path = os.path.normpath(os.path.join(folder, href)) if href else ''
+            if path.startswith(folder + os.sep) and os.path.isfile(path):
+                with open(path, 'rb') as f:
+                    return f.read(), named
+    except Exception:
+        pass
+    return None, False
+
 
 ## @brief A manifest href resolved against the OPF's folder, as a zip member name (or None).
 def _zip_join(base, href, z) -> str | None:

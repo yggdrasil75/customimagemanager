@@ -14,3 +14,7 @@
 ## 1.2.0
 
 - Pose is an action (group Pose, starred by default): it runs from the Edit tab's Actions, the bulk bar and the desktop app through the actions module. The Pose / Pose selected buttons are gone; Remove skeleton moved to the Edit tools (only while the file has a skeleton).
+
+## 1.2.1
+
+- Remove skeleton reports a write that failed.

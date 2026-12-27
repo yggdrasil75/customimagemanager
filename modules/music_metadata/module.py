@@ -32,7 +32,7 @@ from . import audio_tags as at
 MANIFEST = {
     "id":          "music_metadata",
     "name":        "Music metadata",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Audio-format metadata: ID3, Vorbis, MP4 and ASF tags, cover art, "
                    "keywords and descriptions of audio files.",
     "core":        False,

@@ -18,3 +18,7 @@
 ## 1.1.2
 
 - The stack window offers each member's kept original.
+
+## 1.1.3
+
+- The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.

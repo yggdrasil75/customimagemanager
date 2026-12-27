@@ -9,7 +9,8 @@ file when its XMP isn't well-formed XML ("XMP Toolkit error 201": control
 characters, a bare "&", Latin-1 bytes in a UTF-8 packet - common in sidecars
 other tools wrote), which would make its EXIF, IPTC and XMP all read as nothing.
 Such a file is read from a cleaned copy instead; reading never modifies it
-(xmp_export.repair_sidecar fixes a sidecar before the app writes to it).
+(xmp_export.repair_sidecar fixes a sidecar before the app writes to it). A JPEG or WebP
+whose color profile exiv2 refuses is read the same way, without the profile (icc.py).
 """
 
 import codecs
@@ -34,6 +35,7 @@ import common
 from . import xmp_fields as xfields
 from . import iptc_fields as ifields
 from . import exif_fields as efields
+from . import icc
 
 log = logging.getLogger("xmp_import")
 
@@ -119,14 +121,28 @@ def _neutralize(data):
 
 
 class _LenientImage:
-    """! @brief Read-only stand-in for a pyexiv2.Image whose XMP exiv2 rejected: EXIF /
-    IPTC from a length-preserving cleaned copy, XMP from the properly cleaned packet.
-    Writing raises: the file itself is never touched."""
+    """! @brief Read-only stand-in for a pyexiv2.Image exiv2 rejected: EXIF / IPTC from a
+    cleaned copy, XMP from the properly cleaned packet. Writing raises: the file itself
+    is never touched."""
 
-    def __init__(self, path, body, xmp):
-        """! @brief Wrap the cleaned copy of a file (`body`) and its packet alone (`xmp`)."""
+    def __init__(self, path, body, xmp, profile=b""):
+        """! @brief Wrap the cleaned copy of a file (`body`), its packet alone (`xmp`) and
+        the color profile taken out of it."""
         self.filename = path
-        self._d, self._x = body, xmp
+        self._d, self._x, self._icc = body, xmp, profile
+
+    def read_icc(self):
+        """! @brief The color profile as the file holds it."""
+        return self._icc or (self._d.read_icc() if self._d is not None else b"")
+
+    def copy_to_another_image(self, other, exif=True, iptc=True, xmp=True, comment=True,
+                              icc=True, thumbnail=True):
+        """! @brief The blocks into another image, the XMP from the cleaned packet."""
+        rest = {"exif": exif, "iptc": iptc, "comment": comment, "icc": icc, "thumbnail": thumbnail}
+        if self._d is not None and any(rest.values()):
+            self._d.copy_to_another_image(other, xmp=False, **rest)
+        if xmp:
+            (self._x or self._d).copy_to_another_image(other, xmp=True, **dict.fromkeys(rest, False))
 
     def _xmp(self, name, empty):
         """! @brief A read method of the XMP source, or one answering `empty` without a source."""
@@ -136,7 +152,7 @@ class _LenientImage:
     def __getattr__(self, name):
         """! @brief Reads go to the cleaned copies; writes are refused."""
         if name.startswith(("modify_", "clear_", "copy_to")):
-            raise RuntimeError(f"{self.filename}: its XMP is malformed, opened read-only")
+            raise RuntimeError(f"{self.filename}: its metadata is malformed, opened read-only")
         if name in ("read_xmp", "read_xmp_detail"):
             return self._xmp(name, {})
         if name == "read_raw_xmp":
@@ -191,12 +207,36 @@ def _lenient_image(path, data=None):
     return _LenientImage(path, body, xmp)
 
 
+def _open_without_profile(path, data, error):
+    """! @brief A read-only image of a file whose color profile exiv2 refuses.
+    @param error  exiv2's refusal, raised again when the file can't be read without it."""
+    if not data:
+        if os.path.getsize(path) > _LENIENT_MAX:
+            raise error
+        with open(path, "rb") as fh:
+            data = fh.read()
+    bare, profile = icc.split(data)
+    if not profile:
+        raise error
+    try:
+        img = _LenientImage(path, pyexiv2.ImageData(bare), None, profile)
+    except Exception as e:
+        img = _lenient_image(path, bare) if "XMP Toolkit" in str(e) else None
+        if img is None:
+            raise
+        img._icc = profile
+    warn_once(path, f"malformed color profile in {path}; its other metadata was read without it")
+    return img
+
+
 def _open(path, data=None):
     """! @brief pyexiv2.Image(path) - or pyexiv2.ImageData(data) when its bytes were read
-    already - surviving malformed XMP (see open_image)."""
+    already - surviving malformed XMP and a malformed color profile (see open_image)."""
     try:
         img = pyexiv2.ImageData(data) if data else pyexiv2.Image(path)
     except Exception as e:
+        if icc.is_refusal(e):
+            return _open_without_profile(path, data, e)
         if "XMP Toolkit" not in str(e):
             raise
         img = _lenient_image(path, data or None)

@@ -332,8 +332,8 @@ window._settingsPersistSteps = window._settingsPersistSteps || [];
 
 /** @brief The one client path that writes settings: every pane, core or module, posts
  *  through it (a change to how settings are saved happens here once).
- *  -> {ok, error, data}
- */
+ *  -> {ok, error, data, refused}: refused is {key: reason} for values the server did not
+ *     take; the others of the same call are stored. */
 window.postSettings = async function (values) {
   try {
     const r = await fetch('/api/update_settings', {
@@ -341,7 +341,10 @@ window.postSettings = async function (values) {
     const data = await r.json().catch(() => ({}));
     if (!r.ok || data.success === false)
       return { ok: false, error: data.error || _t('settings.save_failed_status', { status: r.status }), data };
-    return { ok: true, data };
+    const refused = Object.fromEntries(Object.entries(data.errors || {})
+      .filter(([, why]) => !String(why).startsWith('applied')));
+    if (!Object.keys(refused).length) return { ok: true, data, refused };
+    return { ok: false, data, refused, error: Object.entries(refused).map(([k, why]) => `${k}: ${why}`).join('; ') };
   } catch (e) { return { ok: false, error: _t('errors.save_failed') }; }
 };
 window.registerSettingsPersist = function (fn, tab) {

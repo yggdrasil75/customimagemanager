@@ -418,11 +418,28 @@ _EASY_KEYS = {
 }
 
 
+def _set_number(tags, key, value):
+    """! @brief Set a track or disc number, keeping the total the file has with it: 5 over
+    "3/12" gives "5/12". A value with its own total ("5/10") is written as it is."""
+    new = str(value).strip()
+    try:
+        old = str((tags.get(key) or [""])[0])
+    except (KeyError, IndexError, TypeError):
+        old = ""
+    if "/" not in new:
+        if _split_num(old) is not None and _split_num(old) == _split_num(new):
+            return
+        total = old.partition("/")[2].strip()
+        if total:
+            new = f"{new}/{total}"
+    tags[key] = new
+
+
 def write_audio_metadata(abs_path: str, meta: dict) -> bool:
     """! @brief Write editable fields (title, artist, album, albumartist, genre, composer,
     year, track, disc, comment, keywords) back into the file. Returns True on success.
     `genre` is a list or "; "-separated text: each genre is its own tag value (ID3v2.4,
-    Vorbis, MP4 and APE all hold several)."""
+    Vorbis, MP4 and APE all hold several). A track or disc number keeps its total."""
     try:
         mf, tags, save = _open_tags(abs_path, create=True)
         if mf is None:
@@ -441,9 +458,9 @@ def write_audio_metadata(abs_path: str, meta: dict) -> bool:
             else:
                 _drop(tags, "genre")
         if meta.get("track") not in (None, ""):
-            tags["tracknumber"] = str(meta["track"])
+            _set_number(tags, "tracknumber", meta["track"])
         if meta.get("disc") not in (None, ""):
-            tags["discnumber"] = str(meta["disc"])
+            _set_number(tags, "discnumber", meta["disc"])
         if meta.get("comment") is not None:
             val = str(meta["comment"])
             if val == "":

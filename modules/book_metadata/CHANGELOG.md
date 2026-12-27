@@ -16,3 +16,8 @@
 - MOBI / AZW3: the book's own cover is read.
 - FB2 and unpacked books: the cover the book names is read, not just the first picture or `cover.jpg`.
 - Service: `set_cover(abs, fmt, jpeg)` replaces a book's cover (EPUB, OPF folder, FB2, DOCX, and MOBI / AZW3 that have one); the writer's result has `stored`.
+
+## 1.2.1
+
+- A path relative to the server's folder (`media/books/a.epub`) names the book it points to; it was looked up inside the library and read as a book without metadata.
+- Service: `own_cover(abs, fmt)`, the cover an EPUB or unpacked book came with.

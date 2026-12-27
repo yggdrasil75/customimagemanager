@@ -302,14 +302,13 @@ function applyControlsMode(tabId) {
     if (b !== modeBtn) b.classList.add('hidden');
   });
 
-  const metaTabs = ['exif', 'iptc', 'xmp'].map(
-    t => document.querySelector(`.controls-tab[data-tab="${t}"]`));
+  const kindTabs = [...document.querySelectorAll('.controls-tab')].filter(isKindTab);
   if (on) {
     if (!modeBtn) return;
     if (_controlsModePrev == null && typeof activeControlsTab === 'function')
       _controlsModePrev = activeControlsTab();
     modeBtn.classList.remove('hidden');
-    metaTabs.forEach(b => b && b.classList.add('hidden'));
+    kindTabs.forEach(b => b.classList.add('hidden'));
     if (typeof setControlsTab === 'function') setControlsTab(tabId);
   } else {
     // A book / comic / ... open in the centre keeps its controls tabs: hiding
@@ -318,12 +317,11 @@ function applyControlsMode(tabId) {
     if (inMedia) applyMediaModeTabs();
     if (_controlsModePrev == null) return;
     if (inMedia) { _controlsModePrev = null; return; }
-    metaTabs.forEach(b => {
-      if (!b) return;
-      // Respect feature gating: only unhide a metadata tab the user may see.
+    kindTabs.forEach(b => {
+      // Respect feature gating: only unhide a tab the user may see.
       const key = b.getAttribute('data-feature');
       const allowed = !window.CIMFeatures || !key || window.CIMFeatures.allowed(key);
-      b.classList.toggle('hidden', !allowed);
+      b.classList.toggle('hidden', !allowed || !fitsKinds(b, shownKinds()));
     });
     // If we were on the mode's controls tab, go back to the editor.
     if (typeof activeControlsTab === 'function' && typeof setControlsTab === 'function'
@@ -348,21 +346,46 @@ function escapeHtml(s) {
 }
 
 // -- media modes: what the centre pane shows ---------------------------------
-// 'image' is built in (the viewer + the Main/EXIF/IPTC/XMP tabs). A module
+// 'image' is built in (the viewer + the Editor and the tabs for the open file's kind). A module
 // that takes over the centre (a book reader, a person's mesh) registers a mode
 // naming its centre element and controls tab; setMediaMode shows exactly one.
 let mediaMode = 'image';
 window._mediaModes = window._mediaModes || {};
-const IMAGE_ONLY_TABS = ['main', 'exif', 'iptc', 'xmp'];
+/** @property VIEWER_KINDS  The kinds of file the image viewer shows (host.py VIEWER_KINDS). */
+const VIEWER_KINDS = ['image', 'video'];
+/** @brief Is the viewer's own file what the centre shows: in the viewer, or in a mode with keepsFile? */
+const showsViewerFile = mode => mediaMode === 'image' || !!(mode && mode.keepsFile);
+/** @property _openKind  The open file's media kind, once its metadata is in. */
+let _openKind = null;
+/** @brief Is this a controls tab for some kinds of file (kinds=), and no mode tab? */
+const isKindTab = btn => !!btn.dataset.kinds && !btn.hasAttribute('data-mode-tab');
+/** @brief Is this controls tab for one of `kinds`? */
+const fitsKinds = (btn, kinds) => btn.dataset.kinds.split(' ').some(k => kinds.includes(k));
+/** @brief The kinds of file the centre shows: the open file's in the image viewer (any it can
+ *  show until that is known), else what the media mode names. */
+function shownKinds() {
+  const cur = window._mediaModes[mediaMode];
+  if (showsViewerFile(cur)) return window.currentFile && _openKind ? [_openKind] : VIEWER_KINDS;
+  return (cur && (typeof cur.kinds === 'function' ? cur.kinds() : cur.kinds)) || [];
+}
+/** @brief The open file's kind is known: its tabs show, unless a left tab has the pane. */
+function followOpenKind(meta) {
+  _openKind = (meta && meta.media_kind) || null;
+  if (!showsViewerFile(window._mediaModes[mediaMode]) || _controlsModePrev != null) return;
+  applyMediaModeTabs();
+  const btn = document.querySelector(`.controls-tab[data-tab="${activeControlsTab()}"]`);
+  if (btn && isKindTab(btn) && btn.classList.contains('hidden')) setControlsTab('main');
+}
+if (typeof registerFileMetaHook === 'function') registerFileMetaHook(followOpenKind);
 
+/** @brief Declare something that takes the centre in place of the image viewer.
+ *  @param spec  {id, centreId}, and only what differs from the usual:
+ *    keepsFile    it shows the viewer's own file another way (360): the tabs stay as they are;
+ *    kinds        the kinds of file it shows (an array, or a function returning one): their tabs stay;
+ *    tabs         other tabs it keeps (likewise);
+ *    controlsTab  the tab it lands on, when that is not the module's own of the same id;
+ *    onLeave()    runs before another mode takes the centre. */
 function registerMediaMode(spec) {
-  // {id, centreId, controlsTab, tabs, keepsFile}: the mode lands on the module's declared mode tab
-  // of the same id (host.register_controls_pane(id, mode_tab=True, kinds=...): the one
-  // declaration every front end reads), or on controlsTab when it names another ('main');
-  // tabs (array, or a function of current state) are the other controls tabs it keeps
-  // visible - another module's mode tab ('book') or the image tabs ('main','exif',
-  // 'iptc','xmp') when the mode's content is images. keepsFile: the mode shows the image
-  // viewer's own file, so the editor's top keeps it.
   window._mediaModes[spec.id] = spec;
 }
 window.registerMediaMode = registerMediaMode;
@@ -379,14 +402,15 @@ function modeTabOf(m) {
  *  book that turned out to carry embedded metadata).
  */
 function applyMediaModeTabs() {
-  const isImage = (mediaMode === 'image');
   const cur = window._mediaModes[mediaMode];
   const extra = cur ? ((typeof cur.tabs === 'function' ? cur.tabs() : cur.tabs) || []) : [];
+  const kinds = shownKinds();
   const allModeTabs = Object.values(window._mediaModes).map(modeTabOf).filter(Boolean);
   document.querySelectorAll('.controls-tab').forEach(btn => {
     const t = btn.dataset.tab;
-    if (!IMAGE_ONLY_TABS.includes(t) && !allModeTabs.includes(t) && !btn.hasAttribute('data-mode-tab')) return;
-    const show = (isImage && IMAGE_ONLY_TABS.includes(t)) ||
+    if (isKindTab(btn)) { btn.classList.toggle('hidden', !fitsKinds(btn, kinds)); return; }
+    if (t !== 'main' && !allModeTabs.includes(t) && !btn.hasAttribute('data-mode-tab')) return;
+    const show = (t === 'main' && kinds.some(k => VIEWER_KINDS.includes(k))) ||
                  (cur && (t === modeTabOf(cur) || extra.includes(t)));
     btn.classList.toggle('hidden', !show);
   });
@@ -395,6 +419,8 @@ window.applyMediaModeTabs = applyMediaModeTabs;
 
 function setMediaMode(mode) {
   if (mode === mediaMode) { applyMediaModeTabs(); return; }
+  const left = window._mediaModes[mediaMode];
+  if (left && left.onLeave) left.onLeave();
   mediaMode = mode;
   if (typeof clearEditorSubject === 'function') clearEditorSubject();
   const isImage = (mode === 'image');

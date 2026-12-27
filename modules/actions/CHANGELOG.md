@@ -9,3 +9,8 @@
 - Image tools as presets: posterize, color filters (black & white, sepia, invert, warm, cool, vivid, muted), adjust (brightness / contrast / saturation), blur, sharpen, auto contrast. A result is a new version of the file (with the revisions module) or a copy beside it. Quick tools such as rotate stay single buttons in the Edit tools.
 - Favorites: the admin stars the actions everyone starts with in that list; each user stars or unstars their own (kept as the user setting `actions_favorites`), and "Use the default favorites" goes back to the admin's. Starring works in the web page and the desktop app.
 - Feature `image_tools` gates the image tools; `ai_tooling` the rest.
+
+## 1.0.1
+
+- Image tools keep the metadata of files without a color profile, with an odd one, and of WebP and TIFF files (metadata module).
+- A selection's run counts a file whose boxes could not be written as failed.

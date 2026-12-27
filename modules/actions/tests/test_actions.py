@@ -8,6 +8,7 @@ import os
 import shutil
 
 import numpy as np
+import pyexiv2
 import pytest
 from PIL import Image
 
@@ -334,3 +335,31 @@ def test_saving_the_list_splits_it_into_presets_and_favorites(client, host, acti
     # put things back for the other tests
     host.set_config("actions_presets", before, save=False)
     host.set_config("actions_favorites", None, save=False)
+
+
+@pytest.mark.parametrize("ext,profile", [("jpg", None), ("jpg", b"no profile " * 20), ("png", b"no profile " * 20),
+                                         ("webp", None), ("webp", b"no profile " * 20), ("tif", None)])
+def test_a_tool_keeps_the_files_metadata_whatever_its_color_profile(app, host, client, png, ext, profile):
+    """! @brief Artist, orientation and the shown picture survive a tool on every format."""
+    rel = f"{FOLDER}/meta.{ext}"
+    fp = os.path.join(app.MEDIA_DIR, rel)
+    exif = Image.Exif()
+    exif[315], exif[274] = "Ann", 6
+    kw = {"icc_profile": profile} if profile else {}
+    Image.open(png[1]).save(fp, exif=exif if ext == "tif" else exif.tobytes(), **kw)
+    host.core.index_file(rel, force=True)
+    before = host.core.read_image(fp)
+    host.set_config("actions_tool_output", "copy", save=False)
+    try:
+        j = post_json(client, "/api/actions/run", {"filename": rel, "action": "preset.invert"})
+    finally:
+        host.set_config("actions_tool_output", "version", save=False)
+    assert j["success"], j
+    made = next(n for n in os.listdir(os.path.dirname(fp)) if n.startswith("meta_"))
+    out = os.path.join(os.path.dirname(fp), made)
+    with pyexiv2.Image(out) as img:
+        got = img.read_exif()
+    assert got["Exif.Image.Artist"] == "Ann" and got["Exif.Image.Orientation"] == "6"
+    after = host.core.read_image(out)
+    assert after.shape == before.shape
+    assert np.abs(255 - after.astype(int) - before.astype(int)).mean() < 12

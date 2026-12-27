@@ -235,6 +235,25 @@ def _note_file_cover(rel_path, fmt):
     return True
 
 
+def _uncover(rel_path, abs_path, fmt):
+    """! @brief Give a book its own cover back where a drawn one was put over it.
+    @return the cover's bytes, or None when nothing had to be done."""
+    bm = _bm()
+    if bm is None or not _drawn_cover(rel_path):
+        return None
+    own, named = bm.own_cover(abs_path, fmt)
+    if not own:
+        return None
+    if not named:
+        jpg = bi.make_cover_jpeg(own, max_edge=1600)
+        res = bm.set_cover(abs_path, fmt, jpg) if jpg else {"written": False, "error": "not a picture"}
+        if not res["written"]:
+            _log().warning(f"books: giving {rel_path} its cover back: {res['error']}")
+            return None
+    _note_cover_style(rel_path, ours=False)
+    return own
+
+
 def _picked_cover_cached(rel_path):
     """! @brief True for a book whose file has no place for a cover but that was given one."""
     r = _db().execute("SELECT b.cover, s.ours FROM books b JOIN book_cover_style s ON s.rel_path=b.rel_path "
@@ -421,7 +440,13 @@ def _upsert_book(rel_path, abs_path, verdict, force=False) -> bool:
     fmt = verdict.fmt or "unknown"
     kind = verdict.kind or "book"
     meta = bi.read_metadata(abs_path, fmt)
-    fields, unwritten = _merge_row(prev, meta, unchanged)
+    fields, unwritten = _merge_row(prev, meta, unchanged, bi.guessed_fields(abs_path))
+    if prev is not None and (prev["meta_rev"] or 0) < bi.META_REV:
+        own = _uncover(rel_path, abs_path, fmt)
+        if own:
+            meta["cover_bytes"] = own
+            st = os.stat(abs_path)
+            mtime, size = st.st_mtime, st.st_size
     if meta.get("cover_bytes"):
         _note_file_cover(rel_path, fmt)
 
@@ -518,13 +543,15 @@ def _blank(key, value):
     return value in (None, "", [], {}) or (key == "rating" and not value)
 
 
-def _merge_row(prev, meta, unchanged):
+def _merge_row(prev, meta, unchanged, guess=None):
     """! @brief A book's shelf fields from its former row and what its file says now.
 
     The file wins once everything on the shelf has reached it (books.meta_rev). A value only
     the row holds is kept, unless the file was changed since and no longer has it.
     @param prev       the books row, or None.
     @param unchanged  True when the file is the one the row was made from.
+    @param guess      what the file name suggests (book_index.guessed_fields): a row value
+                      that is only this guess gives way to what the file says.
     @return (fields, those the file does not hold)."""
     file = {k: meta.get(k) for k in _META_KEYS}
     if prev is None:
@@ -533,7 +560,8 @@ def _merge_row(prev, meta, unchanged):
     out, unwritten = {}, {}
     for k, said in file.items():
         own, guessed = row[k], k in meta.get("guessed", ())
-        if _blank(k, own) or (k == "source" and own in bi.GUESSED_SOURCES):
+        if _blank(k, own) or (k == "source" and own in bi.GUESSED_SOURCES) or \
+                (not guessed and own == (guess or {}).get(k)):
             out[k] = said
         elif k == "identifiers":
             extra = {} if settled and not unchanged else {s: v for s, v in own.items()
@@ -569,14 +597,17 @@ def _settle(rel_path, abs_path, prev):
     gaps, and write what only the row holds. The text is not read again."""
     fmt = prev["fmt"] or ""
     meta = bi.read_metadata(abs_path, fmt)
-    fields, unwritten = _merge_row(prev, meta, True)
+    fields, unwritten = _merge_row(prev, meta, True, bi.guessed_fields(abs_path))
     row = {k: json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in fields.items()}
     row.update(rating=int(fields["rating"] or 0), sort_title=bi.sort_title(fields["title"]),
                meta_rev=0 if unwritten else bi.META_REV)
     _uf(rel_path, table="books", set=row, commit=False)
     _set_authors(rel_path, fields["authors"])
     _db().commit()
-    if meta.get("cover_bytes") and _note_file_cover(rel_path, fmt):
+    own = _uncover(rel_path, abs_path, fmt)
+    if own:
+        _store_cover(rel_path, abs_path, own, file_changed=True)
+    elif meta.get("cover_bytes") and (_note_file_cover(rel_path, fmt) or not prev["cover"]):
         _store_cover(rel_path, abs_path, meta["cover_bytes"], file_changed=False)
     _write_unwritten(rel_path, unwritten)
 
@@ -835,15 +866,18 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 def delete_book(rel_path: str, remove_file: bool = True) -> bool:
-    """! @brief Delete a book: its rows, its cover cache, and optionally the file."""
+    """! @brief Delete a book: its rows, its cover cache, and optionally the file, through
+    the core's delete (so the trash bin gets it).
+    @return False when the file could not be deleted; the book stays on the shelf then."""
     ap = _abs(rel_path)
-    _purge_book(rel_path)
     if remove_file and ap and os.path.exists(ap):
         try:
-            os.remove(ap)
+            CTX["delete_file"](rel_path)
         except OSError as e:
             _log().error(f"book delete {rel_path}: {e}")
+        if os.path.exists(ap):
             return False
+    _purge_book(rel_path)
     return True
 
 def _purge_book(rel_path):

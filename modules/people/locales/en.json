@@ -311,6 +311,7 @@
     "no_face_ids": "no face id(s) given",
     "no_such_cluster": "no such cluster",
     "no_such_person": "no such person",
+    "write_failed": "the name could not be written into {n} file(s); nothing was changed for them",
     "src_dst": "src and dst required",
     "bad_cluster": "bad cluster_id",
     "regroup_two_groups": "need at least two groups of face ids"

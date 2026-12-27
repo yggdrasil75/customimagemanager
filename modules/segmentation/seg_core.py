@@ -147,7 +147,9 @@ def save_masks(fp, regions):
         return "masks"
     if regions:
         bx.add_classes([r["class_name"] for r in regions])
-        bx.add(fp, regions)
+        res = bx.add(fp, regions)
+        if not res.get("success"):
+            raise RuntimeError(res.get("error") or "writing the boxes failed")
     return "regions"
 
 

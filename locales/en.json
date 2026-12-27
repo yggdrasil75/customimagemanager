@@ -300,6 +300,9 @@
   },
   "editor": {
     "editor": "Editor",
+    "save_failed": "Not saved: {file}",
+    "result_stored": "Result saved to {file}.",
+    "result_not_applied": "The result was not saved: {file} is no longer open.",
     "move": "Move",
     "confirm_boxes_title": "Confirm all boxes",
     "confirm_all": "Confirm all",
@@ -581,7 +584,9 @@
     "done": "Done.",
     "open_scope_first": "Open one first ({scope}).",
     "leave_scope": "Back to folder browsing",
-    "open_folder_first": "Open a folder first."
+    "open_folder_first": "Open a folder first.",
+    "form_loading": "Still loading. Try again in a moment.",
+    "some_failed": "{action}: {n} failed ({error})"
   },
   "tags": {
     "count_region": "{n} region",
@@ -969,6 +974,8 @@
     "gone": "The server did not come back: check its log."
   },
   "desktop": {
+    "settings_unsaved": "Settings were changed but not saved. Save them?",
+    "discard": "Discard",
     "loaded": "{n} of {total} loaded",
     "plays_in_system_player": "plays in the system player",
     "folder_view": "Folder view",

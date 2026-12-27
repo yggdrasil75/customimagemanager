@@ -73,7 +73,7 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "family_share",
     "name":        "Peer share",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Share folders, albums and tags with other instances and paired devices. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -81,7 +81,7 @@ MANIFEST = {
     "after":       ["transport", "albums", "model_share", "tagging"],
     "pip":         ["requests", "cryptography"],
     "pip_optional": ["qrcode"],   # "Code for the app" as a QR the phone scans
-    "assets":      ["family_share.js", "family_devices.js", "family_share.css"],
+    "assets":      ["row_drafts.js", "family_share.js", "family_devices.js", "family_share.css"],
 }
 
 FEATURE = "family_share"
@@ -351,6 +351,7 @@ def register(host):
     host.register_feature(DEVICES_FEATURE, "Settings: My devices tab (pair your own devices)",
                           section="settings", section_label="Settings", default="write",
                           role_defaults=_EVERYONE)
+    host.add_asset("row_drafts.js")
     host.add_asset("family_share.js")
     host.add_asset("family_devices.js")
     host.add_asset("family_share.css")

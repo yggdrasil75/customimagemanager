@@ -58,7 +58,7 @@ test("a starred button runs its action on the open file through /api/actions/run
   b.api.on("POST /api/actions/run", { success: true, description: "found it" });
   b.run(`cimActionsReload()`);
   await b.tick(20);
-  b.run(`window.currentFile = "a.jxl"; document.getElementById("meta_desc").value = ""`);
+  b.run(`window.currentFile = currentRegionsFile = "a.jxl"; document.getElementById("meta_desc").value = ""`);
   click(b, byText($(b, "actions_panel"), "Detect"));
   await b.tick(30);
   const call = b.api.last("/api/actions/run", "POST");

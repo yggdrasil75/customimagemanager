@@ -34,7 +34,7 @@ from .settings import _state, needs_av_work, thumb_params, values
 MANIFEST = {
     "id":          "encoding",
     "name":        "Encoding",
-    "version":     "2.2.1",
+    "version":     "2.2.2",
     "description": "Storage format, codecs, quality and thumbnails per media kind (Settings -> Media).",
     "core":        True,
     "requires":    [],
@@ -447,7 +447,7 @@ def register(host):
             return {"success": True, "relist": True, "refile": True,
                     "message": TT("joined", rel=new_rel) if action == "mux" else TT("splitting")}
         return run
-    host.add_panel("video_tracks", TT("title"), place="dialog", feature="data.move", web=False, blocks=[
+    host.add_panel("video_tracks", TT("title"), place="dialog", feature="data.move", blocks=[
         ui.status(tracks_view, id="now"),
         ui.form("tracks", [ui.field("split", "", "hidden"), ui.field("files", "", "hidden"),
                            ui.field("title", TT("title_label"), show=[["split", ["1"]]])],
@@ -456,11 +456,9 @@ def register(host):
                          ui.action("join", TT("join"), run=tracks_split("mux"), confirm=TT("join_confirm"),
                                    on_done="close")]),
     ])
-    # is_video on the file's rows: the Tracks button shows for videos only (when=)
-    host.register_file_enricher(lambda db, rels: {r: {"is_video": True} for r in rels if host.media.is_video(r)})
     host.add_button("edit_tools", "video_tracks", TT("title"), needs="file", feature="data.move",
                     variant="neutral", title=TT("button_tip"), web_call="videoTracksOpen()", desktop="video_tracks",
-                    when="is_video")
+                    kinds=("video",))
 
     host.add_route("/api/encoding/streams/tracks", api_tracks, feature="tab.gallery")
     host.add_route("/api/encoding/streams/tracks/save", api_tracks_save, methods=["POST"], feature="data.move",

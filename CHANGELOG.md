@@ -159,7 +159,18 @@
 - Comicinfo properly works.
 - Properly support pdf and DOCX metadata for series info
 - Book lookups download the cover into the book.
-
+- TIFF and WebP files could lose metadata when using anything but the default color profiles.
+- Switching files too fast could write metadata to wrong file.
+- Dedup merge goes to trash, not gone.
+- deleting files with the same name doesnt delete eachother. though this will likely need something to distinguish sidecars better in the future.
+- book and comics tabs dont conflict and overwrite.
+- editing a track number doesnt break the album total
+- books found by scan works right now.
+- media and peer share report invalid settings instead of silently failing.
+- box changes report failures better.
+- reclustering prefers the files over the database.
+- Right pane sometimes saved to the next file. fixed.
+- background actions have alerts.
 
 ### UI Changes
 
@@ -267,6 +278,9 @@
 - `host.add_config_key(..., secret=True)` for a password, key or token: encrypted on disk, never sent to a front end.
   `host.core.seal` / `unseal` for a secret in a table of your own. `common.clean_api_key` validates a key.
 - New event `index.check` (`rel_path, size` -> a reason): keep a file a scan found out of the library.
+- New event `file.restored` (`rel_path`): the trash module put a file back.
+- `registerMediaMode({onLeave})`; `postSettings` answers `ok: false` and `refused` when the server did not take a value.
+- `editorReady()`: whether the editor's fields hold the open file. Check it before changing `currentRegions`.
 - The vision LLM's action routes moved to the actions module (old URLs still answer).
 - The revisions service's `new_version(rel, src, comment)`; metadata `copy_embedded(...,
   orientation=)`.

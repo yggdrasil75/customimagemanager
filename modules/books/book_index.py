@@ -193,7 +193,7 @@ TEXT_REV = 1
 ## @property META_REV
 # Raised when the shelf rows of older versions have to be compared with their files again
 # (book_routes._settle).
-META_REV = 1
+META_REV = 2
 ## @property NATIVE_FORMATS
 # Formats whose text is read here, without Calibre.
 NATIVE_FORMATS = {'epub', 'opf-folder', 'text', 'html', 'fb2', 'docx', 'rtf', 'pdf'}
@@ -785,7 +785,9 @@ def ensure_tables(db):
 
 def walk_candidates(media_dir: str):
     """! @brief Yield (rel_path, abs_path, Verdict) for every book candidate under
-    `media_dir`. Directory context is computed once per directory."""
+    `media_dir`, as absolute paths whatever `media_dir` is given as. Directory context is
+    computed once per directory."""
+    media_dir = os.path.abspath(media_dir)
     for root, dirs, files in os.walk(media_dir):
         base = os.path.basename(root)
         if base.startswith('.'):
@@ -866,16 +868,20 @@ def read_metadata(abs_path: str, fmt: str) -> dict:
         except Exception:
             pass
 
+    guess = guessed_fields(abs_path)
     meta['guessed'] = [k for k in ('title', 'authors', 'source') if not meta[k]]
-    if not meta['title']:
-        meta['title'] = _title_from_filename(abs_path)
-    if not meta['authors']:
-        a = _author_from_filename(abs_path)
-        if a:
-            meta['authors'] = [a]
+    for k, v in guess.items():
+        if not meta[k]:
+            meta[k] = v
     if not meta['source']:
         meta['source'] = _guess_source(abs_path, meta)
     return meta
+
+
+def guessed_fields(path: str) -> dict:
+    """! @brief The title and authors a book's file name suggests."""
+    author = _author_from_filename(path)
+    return {'title': _title_from_filename(path), 'authors': [author] if author else []}
 
 
 def embedded_metadata(abs_path: str, fmt: str) -> list[dict]:

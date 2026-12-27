@@ -160,7 +160,13 @@ class People:
                 else:
                     a.notify((res or {}).get("error") or "Could not change the person.", (248, 113, 113))
                 then and then(res)
-            a.bg(lambda: a.client.post(url, body), done)
+            c, edit = a.client, a.controls.flush()
+
+            def work():
+                if edit:
+                    edit.result()
+                return c.post(url, body)
+            a.bg(work, done)
         self.pick(picked, allow_remove=True)
 
     def change_region(self, i, then=None):

@@ -143,3 +143,12 @@ def test_a_picked_cover_stays_through_a_reindex(shelf, rel):
 def test_a_comics_cover_is_fixed(shelf):
     rel = shelf("fixed.cbz", lambda p: _cbz(p, "<ComicInfo><Title>One</Title></ComicInfo>"))
     assert br.cover_state(rel) == "fixed" and not br.set_cover(rel, _picture((1, 2, 3)))["success"]
+
+
+def test_a_book_edit_of_one_field_keeps_the_comic_editors(client, shelf):
+    rel = shelf("one_field.cbz", lambda p: _cbz(
+        p, "<ComicInfo><Title>One</Title><Series>Old</Series><Number>1</Number></ComicInfo>"))
+    assert post_json(client, "/api/comics/write", {"target": rel, "patch": {"Series": "New", "Number": "7"}})["success"]
+    assert post_json(client, "/api/books/meta", {"rel_path": rel, "publisher": "Q"})["success"]
+    m = bi.read_metadata(media_path(rel), "cbz")
+    assert (m["title"], m["series"], m["series_index"], m["publisher"]) == ("One", "New", 7, "Q")

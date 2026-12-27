@@ -39,6 +39,25 @@ def test_comment_and_fields_roundtrip_every_container(tmp_path, ext):
     assert (m["title"], m["artist"], m["comment"], m["keywords"]) == ("Tïtle", "", "", [])
 
 
+@pytest.mark.parametrize("ext", ["mp3", "wav", "flac", "ogg", "m4a", "wma", "aac"])
+def test_a_track_number_keeps_the_album_total(tmp_path, ext):
+    p = str(tmp_path / f"n.{ext}")
+    _tone(p, ext)
+
+    def said():
+        _f, tags, _save = at._open_tags(p)
+        return [str(tags[k][0]) for k in ("tracknumber", "discnumber")]
+    assert at.write_audio_metadata(p, {"track": "3/12", "disc": "1/2"})
+    assert said() == ["3/12", "1/2"]
+    assert at.write_audio_metadata(p, {"track": 5, "disc": 2})
+    assert said() == ["5/12", "2/2"]
+    assert at.write_audio_metadata(p, {"title": "T", "track": "5"})
+    assert said() == ["5/12", "2/2"]
+    assert at.write_audio_metadata(p, {"track": "4/10"})
+    assert said() == ["4/10", "2/2"]
+    assert at.read_audio_metadata(p)["track"] == 4
+
+
 def test_keywords_use_the_exiftool_fields(tmp_path):
     """ID3 'TKWD' PodcastKeywords and MP4 'keyw' Keyword, one comma-separated value."""
     for ext, key in (("mp3", "TKWD"), ("m4a", "keyw"), ("wav", "TKWD")):

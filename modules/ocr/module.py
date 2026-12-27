@@ -17,7 +17,7 @@ import common
 MANIFEST = {
     "id":          "ocr",
     "name":        "OCR (text in images)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Detect text lines as regions and append them to the description, "
                    "with whichever OCR model is picked (RapidOCR, EasyOCR, vision LLM).",
     "core":        False,
@@ -96,11 +96,12 @@ def register(host):
             tg = host.get_service("tagging")
             if tg is not None:
                 tg.add(core.rel(fp), [TEXT_TAG], confirmed=False)
-        if new:
-            bx.add(fp, new)
+        stored = bx.add(fp, new) if new else {"success": True}
         if res.get("text"):
             # the description is the metadata module's: a new paragraph, once
             host.get_service("metadata").description.append(fp, "Detected text: " + res["text"])
+        if not stored.get("success"):
+            raise RuntimeError(stored.get("error") or "writing the boxes failed")
         return new
     host.register_action_target("ocr", _action)
 

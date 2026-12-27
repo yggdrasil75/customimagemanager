@@ -10,3 +10,7 @@
 
 - Settings -> Reorganize is a declared panel: the templates (per library and per kind, Save / reset to default), the template language and example moves, the scope, Preview, Run, Cancel and Undo.
 - Reorganize selected is a declared button (the page keeps its sample confirm; the desktop app gets a declared dialog). reorganize.js keeps only the bulk-bar flow.
+
+## 1.1.1
+
+- The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.

@@ -17,7 +17,7 @@ from . import comic_pages as cp
 MANIFEST = {
     "id":          "comics",
     "name":        "Comics",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Folder comics (comic.json, reader modal, page pipeline) and comic "
                    "archive (cbz/cbr/cb7) page rendering for the books shelf.",
     "core":        False,
@@ -99,7 +99,7 @@ def register(host):
     host.add_route("/api/comics/write", cc.api_comics_write, methods=["POST"], feature="comics.edit", level="write", action="comic_meta", fields=("target",))
     host.add_asset("comic.js")
     host.register_centre_pane("comic_pane.html")
-    host.register_controls_pane("comic", "comic_editor.html", feature="comics.edit", label="Comic", mode_tab=True,
+    host.register_controls_pane("comic", "comic_editor.html", feature="comics.edit", label="Comic",
                                 kinds=("comic",))
 
     # Pages of a comic folder never appear in the flat gallery / folder counts.
