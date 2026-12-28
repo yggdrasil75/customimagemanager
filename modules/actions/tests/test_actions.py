@@ -355,7 +355,7 @@ def test_a_tool_keeps_the_files_metadata_whatever_its_color_profile(app, host, c
     finally:
         host.set_config("actions_tool_output", "version", save=False)
     assert j["success"], j
-    made = next(n for n in os.listdir(os.path.dirname(fp)) if n.startswith("meta_"))
+    made = next(n for n in os.listdir(os.path.dirname(fp)) if n.startswith("meta_") and n.endswith("." + ext))
     out = os.path.join(os.path.dirname(fp), made)
     with pyexiv2.Image(out) as img:
         got = img.read_exif()
