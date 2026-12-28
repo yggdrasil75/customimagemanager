@@ -22,3 +22,7 @@
 ## 1.2.1
 
 - The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.
+
+## 1.2.2
+
+- Lookups that run side by side use the calling job's threads.

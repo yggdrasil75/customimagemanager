@@ -34,7 +34,7 @@ from .settings import _state, needs_av_work, thumb_params, values
 MANIFEST = {
     "id":          "encoding",
     "name":        "Encoding",
-    "version":     "2.2.2",
+    "version":     "2.2.3",
     "description": "Storage format, codecs, quality and thumbnails per media kind (Settings -> Media).",
     "core":        True,
     "requires":    [],
@@ -514,4 +514,4 @@ def register(host):
                    level="write", admin=True)
     host.add_asset("media_settings.js")
     host.add_asset("video_tracks.js")
-    host.on_startup(lambda: host.add_worker_source("encoding_jobs", jobs.claim, jobs.handle))
+    host.on_startup(lambda: host.add_worker_source("encoding_jobs", jobs.claim, jobs.handle, priority=5))

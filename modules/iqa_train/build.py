@@ -413,7 +413,7 @@ def build(host, datasets, sizes, active=None, use_ratings=False, max_images=100_
 def start(host, target=None, **kw):
     if progress["running"]:
         return False
-    threading.Thread(target=target or build, args=(host,), kwargs=kw, daemon=True, name="iqa-train").start()
+    host.thread_manager.start("iqa_train", lambda: (target or build)(host, **kw), priority=5)
     return True
 
 

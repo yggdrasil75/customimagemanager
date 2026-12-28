@@ -216,7 +216,8 @@ touching `media_types.py`.
 | `host.register_gallery_filter(clause)` | hide container members (comic pages) from the flat gallery |
 | `host.register_library_section(id, label=, kinds=, per_user=True)` | own a top-level library folder with a fixed meaning (music, movies, tv); see "Library sections" |
 | `host.extend_media_type(kind, exts=, mime_map=)` | add extensions to a kind another module owns (comics -> book) |
-| `host.add_worker_source(name, claim, handle, ...)` | a background worker source |
+| `host.add_worker_source(name, claim, handle, priority=6, ...)` | a background worker source (see "Background jobs") |
+| `host.thread_manager.start(name, fn, *args, priority=3)` | run a batch job on a thread of its own (see "Background jobs") |
 | `host.register_controls_pane(tab_id, template, feature=, label=, kinds=, loader=, desktop=)` / `register_left_pane(template, tab_id=, label=, feature=, controls_tab=, desktop=)` / `register_centre_pane(desktop=)` / `register_app_modal(desktop=)` | server-rendered UI partials from your `templates/` (web page only); with a label / tab_id the tab that shows the pane is declared too (a left tab's `feature` defaults to `tab.<tab_id>`). `desktop=` names the panel (`add_panel(..., web=False)`) the desktop app draws instead - see "Declared UI" for when a template is still right |
 | `host.provide_service(name, obj, priority=0)` / `get_service(name)` | publish / consume module-to-module APIs |
 | `host.register_login_check(fn)` | a step between a correct password and the session: `fn(user_row, login_data)` -> None, or `(json, status)` to answer the login instead (2FA) |
@@ -714,6 +715,80 @@ has its options as params plus `enabled`, and a step that cannot run here says
 why on its node. The graphs are the `task_pipelines` setting, saved through
 `/api/update_settings`.
 
+## Background jobs
+
+Every thread comes from the thread manager, never from `threading.Thread`, `Timer` or
+`ThreadPoolExecutor` (`tests/test_one_way_in.py` checks it). Every job has a name, shown in
+Settings -> Stats & jobs, and a priority an admin can change there:
+
+| priority | what | while it runs |
+|---|---|---|
+| 0 | foreground: somebody at work in the browser or an app | every job pauses, none starts |
+| 1-4 | live: 1 a playing video, 2 music and uploads, 3 (default) bulk edits and scans the user started, 4 bulk uploads | everything with a higher number pauses |
+| 5-9 | background: models, integrity; storage tiering goes from 10 to 1 by how full the disk is | started in this order, pauses nothing |
+| 10 | only when nothing else runs at all | pauses as soon as anything else runs |
+
+```python
+tm = host.thread_manager
+
+def reindex(force):
+    for rel in tm.paced(rels()):          # may pause before each item
+        index(rel, force)
+tm.start("my_index", reindex, True)       # the user asked for it: live
+tm.start("my_backfill", reindex, False, priority=7)
+
+host.add_worker_source("my_queue", claim, handle, priority=6)    # a durable queue
+```
+
+- A job pauses only at `tm.paced(...)` / `tm.checkpoint()`, so a long loop needs one. Call
+  it where no lock is held that another job may want. If the whole job runs under a lock, use
+  `tm.lock()` instead of `threading.Lock()`: the holder then gets the priority of whoever
+  waits. A job with a database transaction open is not paused.
+- `tm.rest(seconds)` instead of `time.sleep` while the job waits for something outside (a
+  retry, a rate limit): a resting job holds nobody back.
+- Use a stable name (not one per run); `key=` says what this run is about.
+- `with tm.task(name, priority=):` makes a block of a loop thread a job.
+- `tm.every(name, seconds, fn, priority=, due=)` runs a job on a schedule (`priority` may be a
+  function: its urgency is asked for again at every look), `tm.later(name,
+  seconds, fn, *args)` once after a delay (asking again starts the wait over: a burst ends
+  in one run). `tm.cancel_later(name)` forgets either.
+- `q = tm.queue(name, handle, priority=, batch=)`, then `q.put(item)`: a list in memory one
+  job works off. For one that survives a restart use `add_worker_source`.
+- `tm.helper(name, fn)`: a second thread of the running job (one that feeds or reads a
+  child process). `with tm.pool(n) as ex:` fans out inside a job at its fair CPU share;
+  `io=True` when the threads only wait for a site or a server.
+- `tm.checkpoint(process=popen)` stops a child process while the job is paused.
+- `tm.service(name, fn)`: a server or a loop that lives as long as the app. It has no
+  priority, so work it finds goes to `start()` or a queue. `tm.executor(n, name)`: a pool
+  its owner keeps.
+- A model call from a request counts as priority 0 by itself.
+- Requests of a client in use pause the jobs by themselves (`modules/threading/client_use.py`): input within the
+  last minute, reported by the web page (cookie `cim_active`), the desktop and the phone app
+  (header `X-CIM-Use`). A repeated GET counts as polling, `poll=True` says so at once. A
+  player's requests (`Range`, a video or audio file name) count as 1 or 2 on any route;
+  `tm.hold(priority)` does it for one that can't be told that way. `g.priority` is the
+  request's own priority, for the database and the models.
+- SQLite connections are limited (`db_max_connections`). A job gives its thread's connection
+  back at its end.
+
+### Writing to the database
+
+SQLite has one write lock per file: no row, page or table locks, whatever the indexes. The
+writes of this process therefore take turns (`db_gate.py`), from a connection's first
+INSERT / UPDATE / DELETE to its commit. Reads never wait in that line (with the database on a
+network share, where WAL is off, one can wait for a commit). What a module does:
+
+- Collect first, write last, commit at once. No file, model or network call between a
+  write and its `commit()`: everyone else's write waits for it.
+- In a long loop commit per item (or per small batch), not once at the end.
+- Give every column an UPDATE / DELETE looks rows up by an index, `rel_path` included when
+  it isn't the first column of the primary key. A scan holds the lock for its whole length.
+- Look before a cleanup that usually finds nothing: a SELECT costs no turn.
+- One connection per thread (`host.db()`). A write on a second one while the first is open
+  fails at once.
+
+A write that holds the lock for over a second is logged and shown in Stats & jobs.
+
 ## Models: capabilities, providers, the Models tab
 
 The app has a **model broker**. A *capability* is a named job with a fixed I/O
@@ -760,8 +835,18 @@ host.provide_model(
 - `host.broker.on_select(fn)` runs after any selection change.
 - **Weights** live under `models/<backend>/<chore>/` via
   `model_registry.model_dir(backend, cap)` / `list_weights(...)`; nothing
-  downloads into the cwd. Back loaders with `model_registry` so models share
-  one memory/VRAM budget with LRU eviction.
+  downloads into the cwd. Back loaders with `model_registry` (`register` +
+  `acquire`) so models share the VRAM and RAM budgets: room is made before a load by
+  unloading idle models, the least recently used first. Models the loader acquires are
+  kept while a call to the handle runs. A model is also unloaded after
+  `model_idle_minutes` without use, so ask for it again (`request_model`) instead of
+  keeping it for hours, and wrap a batch that needs the same models for every file in
+  `with model_registry.track(keep=True):` (`core.run_bulk` does).
+- **No model outside the broker.** A module's own model (a scorer, an aligner) is
+  registered with `model_registry` too and used under `with model_registry.lease(key):`, or
+  declared as an internal capability with `host.declare_capability(id, hidden=True)`.
+  `with host.broker.using(cap, provider=, role=) as run:` holds a provider for a block (one
+  user at a time), so it can't be unloaded in between.
 
 Consumers:
 

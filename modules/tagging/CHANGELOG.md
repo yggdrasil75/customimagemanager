@@ -9,3 +9,7 @@
 ## 1.2.0
 
 - The desktop app's Tags panel sits in the editor (like the page's tag box), and it gets Add tags / Remove tags on the selection (declared buttons that ask for the tags; the page keeps its bulk-bar box).
+
+## 1.2.1
+
+- Renaming a tag, rewriting tags and the first fill of the tag table are jobs (`tag_rename`, `tag_rewrite`, `tagging_backfill`).

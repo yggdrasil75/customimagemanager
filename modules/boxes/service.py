@@ -275,7 +275,7 @@ class Boxes:
         rels = [r[0] for r in self.host.db().execute(
             "SELECT rel_path FROM metadata_index WHERE ns='xmp' AND tag='cim:Masks'").fetchall()]
         n = 0
-        for rel in rels:
+        for rel in self.host.thread_manager.paced(rels):
             try:
                 n += bool(self.adopt_masks(rel)["adopted"])
             except Exception as e:

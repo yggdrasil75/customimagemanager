@@ -20,3 +20,8 @@
 ## 1.2.2
 
 - The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.
+
+## 1.2.3
+
+- Upscales are the job `upscale` (live, priority 3) in Settings -> Stats & jobs.
+- Its queue is one of the thread manager's.

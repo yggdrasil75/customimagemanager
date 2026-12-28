@@ -55,6 +55,7 @@ import time
 from flask import jsonify, request
 
 from modules import ui_kit as ui
+from modules.threading import thread_manager
 
 from . import dht as dhtmod
 from . import guard as guardmod
@@ -64,7 +65,7 @@ from . import sealed
 MANIFEST = {
     "id":          "remote_access",
     "name":        "Remote access",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Reach this server from paired phones anywhere, without port forwarding. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -186,8 +187,7 @@ class Runner:
                     loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
                 loop.close()
 
-            self.thread = threading.Thread(target=main, name="remote_access", daemon=True)
-            self.thread.start()
+            self.thread = thread_manager.service("remote_access", main)
             ready.wait(10)
             if "error" in box or "server" not in box:
                 self.error = box.get("error", "did not start")
@@ -260,13 +260,13 @@ def register(host):
                           dedupe_key="remote_access:" + info.get("address", kind))
             finally:
                 host.core.db_close()
-        threading.Thread(target=tell, name="remote_access_alert", daemon=True).start()
+        host.thread_manager.start("remote_access_alert", tell, key=kind)
 
     guard = guardmod.Guard(log, alert)
     runner = Runner(log, guard)
     # beside library.db (a dot-file: the library scan skips it)
     runner.dht_state_path = os.path.join(os.path.abspath(host.media_dir), ".remote_access_dht.json")
-    state = {"timer": None, "devices_at": 0.0, "devices": [], "note": "", "lock": threading.Lock()}
+    state = {"devices_at": 0.0, "devices": [], "note": "", "lock": threading.Lock()}
 
     validators = {
         "remote_access_builtin_gateways": bool,
@@ -280,12 +280,7 @@ def register(host):
 
     def changed(new, old):
         """! @brief A saved setting: restart once the whole save has landed."""
-        t = state["timer"]
-        if t is not None:
-            t.cancel()
-        state["timer"] = threading.Timer(0.5, apply)
-        state["timer"].daemon = True
-        state["timer"].start()
+        host.thread_manager.later("remote_access_restart", 0.5, apply)
 
     def blocked_changed(new, old):
         """! @brief The blocklist applies at once, without restarting the link."""
@@ -393,19 +388,12 @@ def register(host):
             else:
                 apply()
 
-    def refresh_devices():
-        """! @brief Every DEVICE_REFRESH seconds, in case a pairing didn't say so (another process
-        edited the table); family_share calls devices_changed() itself on every save."""
-        while True:
-            time.sleep(DEVICE_REFRESH)
-            try:
-                devices_changed()
-            except Exception as e:
-                log.error("remote_access: device refresh: %s" % e)
-
     def on_startup():
+        """! @brief Start the link, and look at the devices every DEVICE_REFRESH seconds in case a
+        pairing didn't say so (family_share calls devices_changed() itself on every save)."""
         apply()
-        threading.Thread(target=refresh_devices, name="remote_access_devices", daemon=True).start()
+        host.thread_manager.every("remote_access_devices", DEVICE_REFRESH, devices_changed,
+                                  due=lambda: devices() != state["devices"], priority=5)
 
     host.on_startup(on_startup)
     transport = host.get_service("transport")          # optional: None while off

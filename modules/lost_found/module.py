@@ -31,7 +31,7 @@ from flask import jsonify
 MANIFEST = {
     "id":          "lost_found",
     "name":        "Lost and found",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Finds files in the storage tiers that nothing in the library uses, "
                    "and moves the ones the library has no copy of into a Lost and Found "
                    "folder.",
@@ -256,8 +256,7 @@ class LostAndFound:
                         "rel_path, match, reason, at) VALUES (?,?,?,?,?,?,?,?,?)",
                         (obj, tier, size, sha, item["action"], item["rel_path"], item["match"],
                          reason, report["at"]))
-            if apply:
-                db.commit()
+                    db.commit()
         for rel in to_index:              # after the tier stores are free again
             try:
                 self.host.core.index_file(rel, force=True)
@@ -291,19 +290,12 @@ class LostAndFound:
             self.lock.release()
 
     def start_run(self, apply=True):
-        threading.Thread(target=self.run, kwargs={"apply": apply},
-                         name="lost-found", daemon=True).start()
+        self.host.thread_manager.start("lost_found", self.run, apply=apply)
 
-    def loop(self):
-        """! @brief The schedule: a scan every `lostfound_interval_hours` (0: by hand only)."""
-        while True:
-            time.sleep(TICK)
-            hours = self.interval_hours()
-            if not hours:
-                continue
-            if self.state["last"] and time.time() - self.state["last"] < hours * 3600:
-                continue
-            self.run(apply=True)
+    def due(self):
+        """! @brief True when the scheduled scan is due: every `lostfound_interval_hours` (0: by hand only)."""
+        hours = self.interval_hours()
+        return bool(hours) and not (self.state["last"] and time.time() - self.state["last"] < hours * 3600)
 
 
 def _gb(n):
@@ -398,7 +390,6 @@ def register(host):
                  {"id": "scan", "label": tr("ui.scan"), "run": act_scan, "variant": "primary",
                   "confirm": tr("ui.scan_confirm", folder=lf.folder())}])
 
-    host.on_startup(lambda: threading.Thread(target=lf.loop, name="lost-found-schedule",
-                                             daemon=True).start())
+    host.on_startup(lambda: host.thread_manager.every("lost_found", TICK, lf.run, priority=8, due=lf.due))
     host.provide_service("lost_found", {"scan": lf.scan, "run": lf.run})
     host.logger.info("lost_found module registered")

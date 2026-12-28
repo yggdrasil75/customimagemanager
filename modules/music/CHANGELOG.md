@@ -23,3 +23,9 @@
 ## 2.1.5
 
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.
+
+## 2.1.6
+
+- Reindex, Embed, Identify, the import of uploaded songs and the cover backfill are jobs (`music_index`, `music_embed`, `music_identify`, `music_import`, `music_covers`) with a priority in Settings -> Stats & jobs.
+- The import queue (`music_import`) and the delayed similar-songs update are run by the thread manager.
+- Old plays are found through an index.

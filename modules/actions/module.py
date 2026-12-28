@@ -47,7 +47,7 @@ from . import tools
 MANIFEST = {
     "id":          "actions",
     "name":        "Actions",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "One list and one run process for every action on a file or a selection: "
                    "the AI tools, the vision LLM's prompts and image tools (posterize, filters), "
                    "with per-user favorites.",
@@ -528,7 +528,8 @@ def run(body):
         write_result(fp, res, tagging)
         return True
     return jsonify(core.bulk_reply(core.run_bulk(f"{a['label']}", items, work,
-                                                 audit_action="action_run", errors=errors)))
+                                                 audit_action="action_run", errors=errors,
+                                                 source="actions")))
 
 
 # -- the image tools -------------------------------------------------------------------

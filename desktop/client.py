@@ -36,6 +36,22 @@ def path_url(prefix, rel, **query):
     return url + ("?" + urllib.parse.urlencode(q) if q else "")
 
 
+class Use:
+    """! @brief Whether somebody uses the window: input within the last minute. The server lets
+    its background jobs go on for a window that is only open."""
+    last = 0.0
+
+    @classmethod
+    def touch(cls):
+        """! @brief The mouse or a key was used."""
+        cls.last = time.monotonic()
+
+    @classmethod
+    def headers(cls):
+        """! @brief The header every request carries."""
+        return {"X-CIM-Use": "active" if time.monotonic() - cls.last < 60 else "idle"}
+
+
 class Client(upload.Session):
     """! @brief An authenticated session for the desktop app.
 
@@ -52,7 +68,7 @@ class Client(upload.Session):
     # -- transport ---------------------------------------------------------------
     def raw(self, method, path, body=None, headers=None, timeout=60):
         """! @brief One request; adds the Bearer header when signed in with a key."""
-        h = dict(headers or {})
+        h = {**Use.headers(), **(headers or {})}
         if self.api_key:
             h["Authorization"] = "Bearer " + self.api_key
         return super().raw(method, path, body, h, timeout)
@@ -179,7 +195,7 @@ class Client(upload.Session):
         (a declared button's route may send_file()).
         @return (reply dict, None) for JSON, else ({"success": True}, (filename, bytes)).
         """
-        h = {"Content-Type": "application/json"}
+        h = {"Content-Type": "application/json", **Use.headers()}
         h.update(self.headers())
         if self.api_key:
             h["Authorization"] = "Bearer " + self.api_key

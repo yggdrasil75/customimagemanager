@@ -694,6 +694,7 @@ class Albums:
         """! @brief Store a member's manual position (DB and its cim:Data album_positions)."""
         self._db().execute("UPDATE album_members SET position=? WHERE album=? AND rel_path=?",
                            (pos, album, rel))
+        self._db().commit()
         try:
             cur = self.host.core.file_data(rel, "album_positions")
             cur = dict(cur) if isinstance(cur, dict) else {}
@@ -743,7 +744,7 @@ class Albums:
                 if n in member_of and isinstance(p, int):
                     db.execute("UPDATE album_members SET position=? WHERE album=? AND rel_path=? "
                                "AND position IS NULL", (p, n, rel))
-        db.commit()
+            db.commit()
 
     def stale(self, mark):
         """! @brief What the mirror may have missed while this module was off.
@@ -763,7 +764,7 @@ class Albums:
         """! @brief Re-read membership from the files (None: every library file)."""
         if rel_paths is None:
             rel_paths = [r[0] for r in self._db().execute("SELECT rel_path FROM files").fetchall()]
-        for rel in rel_paths:
+        for rel in self.host.thread_manager.paced(rel_paths):
             self.refresh(rel)
 
     def push(self):

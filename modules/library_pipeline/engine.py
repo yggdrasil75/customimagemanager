@@ -25,9 +25,9 @@ group's facts, so a preview reads like the result.
 import datetime
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 
 from modules.pipeline.dataflow import Dataflow
+from modules.threading import thread_manager
 
 from . import clustering as cl
 
@@ -579,17 +579,17 @@ def _pmap(ctx, fn, items, before=None):
                 before(i)
             out.append(fn(it))
         return out
-    ex = ThreadPoolExecutor(max_workers=n, thread_name_prefix="library-ai")
-    try:
-        futs = [ex.submit(fn, it) for it in items]
-        out = []
-        for i, f in enumerate(futs):
-            if before:
-                before(i)
-            out.append(f.result())
-        return out
-    finally:
-        ex.shutdown(wait=True, cancel_futures=True)
+    with thread_manager.pool(n, "library-ai", io=True) as ex:
+        try:
+            futs = [ex.submit(fn, it) for it in items]
+            out = []
+            for i, f in enumerate(futs):
+                if before:
+                    before(i)
+                out.append(f.result())
+            return out
+        finally:
+            ex.shutdown(wait=True, cancel_futures=True)
 
 
 def _ask(ctx, prompt, group, samples, verify=None):

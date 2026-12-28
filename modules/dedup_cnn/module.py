@@ -24,9 +24,11 @@ HEURDU_1.0_<size>.pt). With 1.0 picked but no 1.0 checkpoint anywhere, the
 3D clip model here until HEURDUV (modules/dedup_cnn_video) answers first.
 """
 
+import contextlib
 import os
 
 import common
+import model_registry
 
 from . import dup_cnn as _cnn_mod
 from . import dup_cnn_video as _vid_mod
@@ -34,7 +36,7 @@ from . import dup_cnn_video as _vid_mod
 MANIFEST = {
     "id":          "dedup_cnn",
     "name":        "Advanced heuristic duplicates (CNN)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Learned CNN duplicate scorers for images and video. Higher "
                    "accuracy on hard near-dupes; needs torch.",
     "core":        False,
@@ -60,7 +62,27 @@ def register(host):
 
     models_dir = os.path.abspath(host.core.models_dir)
     vid_path = os.path.join(models_dir, "dup_cnn_video.pt")
-    vid_cnn = _vid_mod.DupVideoCNN.load(vid_path, 1.0)
+
+    def _build_clip():
+        m = _vid_mod.DupVideoCNN.load(vid_path, 1.0)
+        if not (m and m.available and m.trained):
+            raise RuntimeError(f"{vid_path} did not load")
+        return m
+
+    def _clip_loader():
+        model_registry.register("heurdu:clip", _build_clip, cost_mb=64, gpu=model_registry.on_gpu())
+        m = model_registry.acquire("heurdu:clip")
+        if m is None:
+            why = model_registry.error("heurdu:clip")
+            model_registry.unload("heurdu:clip")
+            raise RuntimeError(why)
+        return m.predict
+    host.declare_capability("dedup.clip", label="Duplicate clip scorer", hidden=True,
+                            summary="Probability that two sampled clips are the same video (0..1).",
+                            input="two lists of BGR frames", output="float 0..1")
+    host.provide_model("dedup.clip", "dup_cnn_video", label="DupVideoCNN", loader=_clip_loader,
+                       available=lambda: bool(_cnn_mod._HAVE_TORCH) and os.path.exists(vid_path),
+                       reason="no trained dup_cnn_video.pt", cost_mb=64, gpu=model_registry.on_gpu())
 
     # The image model is a capability: HEURDU (the shipped size series on
     # HuggingFace) is picked in Settings > Models like any other model. A size
@@ -69,7 +91,7 @@ def register(host):
     host.declare_capability("dedup.pair", label="Duplicate pair scorer",
                             summary="Probability that two images are the same asset (0..1).",
                             input="two BGR images", output="float 0..1")
-    loaded, failed = {}, {}
+    failed = {}
     host.add_config_key("dup_cnn_max_mp", default=16, validate=lambda v: max(1, int(v or 16)))
     host.add_config_key("dup_cnn_anim_max_mp", default=64, validate=lambda v: max(1, int(v or 64)))
     host.add_config_key("heurdu_release", default="0.9",
@@ -141,18 +163,35 @@ def register(host):
     def _size():
         return str(host.model_variant("dedup.pair")["size"] or "medium")
 
+    def _build(size):
+        path = _path_for(size)
+        m = _cnn_mod.DupCNN.load(path)
+        if not m.trained:
+            raise RuntimeError(f"HEURDU {size}: checkpoint {path} did not load: {m.error or 'unknown error'}")
+        host.logger.info(f"dedup_cnn: loaded HEURDU {m.version} {size} from {path} "
+                         f"(width {m.width_mult}, depth {m.depth}, {m.params} params)")
+        return m
+
     def _loader(cap="dedup.pair"):
         size = _size()
-        m = loaded.get(_key(size))
+        key = "heurdu:" + _key(size)
+        model_registry.register(key, lambda: _build(size), cost_mb=64, gpu=model_registry.on_gpu())
+        m = model_registry.acquire(key)
         if m is None:
-            path = _path_for(size)
-            m = _cnn_mod.DupCNN.load(path)
-            if not m.trained:
-                raise RuntimeError(f"HEURDU {size}: checkpoint {path} did not load: {m.error or 'unknown error'}")
-            loaded[_key(size)] = m
-            host.logger.info(f"dedup_cnn: loaded HEURDU {m.version} {size} from {path} "
-                             f"(width {m.width_mult}, depth {m.depth}, {m.params} params)")
-        return lambda a, b: m.predict(a, b, _device())
+            why = model_registry.error(key)
+            model_registry.unload(key)
+            raise RuntimeError(why or f"HEURDU {size} did not load")
+
+        def score(a, b):
+            return m.predict(a, b, _device())
+        score.net = m
+        score.registry_key = key
+        return score
+
+    def _resident(size):
+        """! @brief The size's network when it is loaded, else None; never loads it."""
+        with model_registry.no_load():
+            return model_registry.acquire("heurdu:" + _key(size))
 
     def _device():
         return "cuda" if _cnn_mod.torch.cuda.is_available() else "cpu"
@@ -160,7 +199,7 @@ def register(host):
     host.provide_model("dedup.pair", "heurdu", label="HEURDU", family="HEURDU",
                        sizes=_all_sizes(), loader=_loader,
                        available=lambda: bool(_cnn_mod._HAVE_TORCH),
-                       reason="needs torch", cost_mb=64, gpu=False, supports_conf=False,
+                       reason="needs torch", cost_mb=64, gpu=model_registry.on_gpu(), supports_conf=False,
                        settings=[{"key": "dup_cnn_max_mp", "label": "Strip size (megapixels)", "kind": "number",
                                   "help": "Images are compared at native resolution; larger ones are encoded in "
                                           "overlapping strips of about this many megapixels to bound memory "
@@ -179,27 +218,23 @@ def register(host):
                             "medium for most, large+ if you have the GPU. Sizes download from "
                             "huggingface.co/" + HF_REPO + " on first use.")
 
+    @contextlib.contextmanager
     def _img_model():
-        """! @brief The DupCNN for the selected size (loaded through the broker).
+        """! @brief A context with the DupCNN of the selected size, held through the broker.
         Raises with the reason when there is none, so dedup can say why."""
         size = _size()
         until, why = failed.get(size, (0, ""))
         if until > _cnn_mod.time.time():
             raise RuntimeError(why)                   # said so already; retry in a while, not per pair
-        m = loaded.get(_key(size))
-        if m is not None:
-            return m
         try:
-            host.request_model("dedup.pair")
+            handle = host.request_model("dedup.pair")
         except Exception as e:
             why = f"no image model for size '{size}': {type(e).__name__}: {e}"
             failed[size] = (_cnn_mod.time.time() + 600, why)
             host.logger.warning(f"dedup_cnn: {why} (check Settings > Models > HEURDU; retrying in 10 min)")
             raise RuntimeError(why)
-        m = loaded.get(_key(size))
-        if m is None:
-            raise RuntimeError(f"model for size '{size}' was requested but not registered as loaded")
-        return m
+        with handle.use() as score:
+            yield score.net
 
     def _available():
         return bool(_cnn_mod._HAVE_TORCH)
@@ -217,7 +252,7 @@ def register(host):
 
     def _tag():
         size = _size()
-        m = loaded.get(_key(size))
+        m = _resident(size)
         rel = f":v{m.version}" if (m is not None and m.temporal) else ""
         return f"cnn:{size}:{_ckpt_stamp(size)}{rel}"
 
@@ -226,19 +261,28 @@ def register(host):
 
     def _score_group(imgs):
         """! @brief NxN matrix for a group of BGR images: encode once, compare many, native resolution."""
-        return _img_model().score_group(imgs, _device(), _max_px())[0]
+        with _img_model() as m:
+            return m.score_group(imgs, _device(), _max_px())[0]
 
     def _score_batch(ctxs):
         """! @brief Pairwise contract: image pairs one at a time (align + encode +
         compare); video pairs through the clip model. Groups should use
         score_group instead, this is the fallback."""
-        out = [None] * len(ctxs)
-        m, m_err = None, None
         if any(c.get("kind") != "audio" and (not c.get("is_video") or c.get("kind") == "anim") for c in ctxs):
             try:
-                m = _img_model()
+                held = _img_model()
+                m = held.__enter__()
             except Exception as e:
-                m_err = e
+                return _score_with(None, e, ctxs)
+            try:
+                return _score_with(m, None, ctxs)
+            finally:
+                held.__exit__(None, None, None)
+        return _score_with(None, None, ctxs)
+
+    def _score_with(m, m_err, ctxs):
+        """! @brief _score_batch with the image network at hand (None: why in m_err)."""
+        out = [None] * len(ctxs)
         errs = []
         for i, c in enumerate(ctxs):
             if c.get("kind") == "audio":
@@ -255,9 +299,9 @@ def register(host):
                 continue
             if c.get("is_video"):
                 rf, of = c.get("ref_frames"), c.get("other_frames")
-                if rf and of and vid_cnn and vid_cnn.available and vid_cnn.trained:
+                if rf and of and os.path.exists(vid_path):
                     try:
-                        out[i] = vid_cnn.predict(rf, of)
+                        out[i] = host.request_model("dedup.clip")(rf, of)
                     except Exception as e:
                         errs.append(e)
                 continue
@@ -278,16 +322,17 @@ def register(host):
     def _change_map(a, b):
         """! @brief For the UI: (score, change map [H/8,W/8] 0..1 in a's frame, b warped
         onto a, overlap mask) or None when there is no model / no alignment."""
-        try:
-            m = _img_model()
-        except Exception:
-            return None
         r = _cnn_mod.align(a, b)
         if r is None:
             return None
         warped, ov = r
-        fa, fb = m.encode(a, _device(), _max_px()), m.encode(warped, _device(), _max_px())
-        cm = m.compare(fa, fb)
+        try:
+            with _img_model() as m:
+                fa, fb = m.encode(a, _device(), _max_px()), m.encode(warped, _device(), _max_px())
+                cm = m.compare(fa, fb)
+        except Exception as e:
+            host.logger.warning(f"dedup_cnn: change map: {e}")
+            return None
         return _cnn_mod.pair_score(cm, ov), cm, warped, ov
 
     scorers.register({
@@ -303,7 +348,7 @@ def register(host):
         user just trained (Trainer > Dedup) or re-picked in Settings. Newly
         trained sizes become selectable; `active` (the trainer's active size)
         becomes the live pick and is persisted."""
-        loaded.clear()
+        model_registry.clear("heurdu:")
         failed.clear()
         try:
             prov = host.broker._providers.get("dedup.pair", {}).get("heurdu")
@@ -325,18 +370,18 @@ def register(host):
 
     def _status():
         size = host.model_variant("dedup.pair")["size"]
-        m = loaded.get(_key(size))
+        m = _resident(size) if size else None
         return {"available": bool(_cnn_mod._HAVE_TORCH), "trained": bool(m and m.trained),
                 "error": (failed.get(size) or (0, ""))[1],
                 "size": size or "", "params": getattr(m, "params", 0) if m else 0}
 
     host.provide_service("dedup_cnn", {
-        "reload": _reload, "video": vid_cnn, "status": _status,
+        "reload": _reload, "status": _status,
         "sizes": lambda: _cnn_mod.parse_sizes(host.config.get("dup_cnn_sizes")),
         "clip_t": _vid_mod.CLIP_T,
         "encode_pair": _cnn_mod.encode_pair,
         "change_map": _change_map,
         "encode_clip_pair": _vid_mod.encode_pair,
-        "image_model": _img_model, "release": _release,
+        "release": _release,
     })
     host.logger.info("dedup_cnn: registered CNN scorer; HEURDU provides dedup.pair")

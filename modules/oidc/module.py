@@ -11,7 +11,7 @@ from . import protocol
 MANIFEST = {
     "id":          "oidc",
     "name":        "Single sign-on (OIDC / OAuth2)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Sign in with an OpenID Connect or OAuth2 provider (Keycloak, Authentik, Entra ID, Google, GitHub, ...).",
     "core":        False,
     "requires":    ["auth"],
@@ -113,7 +113,8 @@ def register(host):
             created     REAL,
             last_login  REAL,
             PRIMARY KEY (provider, subject)
-        );""", kind="state")
+        );
+        CREATE INDEX IF NOT EXISTS idx_oidc_links_user ON oidc_links(user_id);""", kind="state")
     host.add_public_prefix(PREFIX)
     db = host.db
 

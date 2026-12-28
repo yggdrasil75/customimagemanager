@@ -20,6 +20,7 @@ import app.cim.family.CimUri
 import app.cim.family.Images
 import app.cim.family.Prefs
 import app.cim.family.Song
+import app.cim.family.quietly
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -170,10 +171,12 @@ object Downloads {
  */
 @OptIn(markerClass = [UnstableApi::class])
 class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) { quietly { download() } }
+
+    private fun download(): Result {
         val ctx = applicationContext
         val db = OfflineDb.get(ctx)
-        if (!Prefs.get(ctx).paired) return@withContext Result.success()
+        if (!Prefs.get(ctx).paired) return Result.success()
         val tried = HashSet<String>()
         while (!isStopped) {
             val s = db.nextQueued() ?: break
@@ -196,10 +199,10 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 }
                 db.finish(rel, ok, if (ok) "" else "incomplete")
             } catch (e: Exception) {
-                if (isStopped) return@withContext Result.retry()
+                if (isStopped) return Result.retry()
                 db.finish(rel, false, e.message ?: e.toString())
             }
         }
-        if (isStopped) Result.retry() else Result.success()
+        return if (isStopped) Result.retry() else Result.success()
     }
 }

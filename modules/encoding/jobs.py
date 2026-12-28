@@ -171,12 +171,14 @@ class Jobs:
 
     # -- the work ------------------------------------------------------------------
     def _tick(self, label):
-        """! @brief One file done: progress line every 10 files."""
+        """! @brief One file done: progress line every 10 files, then room for urgent jobs."""
         with self.lock:
             self.state["done"] += 1
             d, t = self.state["done"], self.state["total"]
         if d % 10 == 0 or d == t:
             self.host.set_status(f"{label}: {d} / {t}")
+        if self.host.thread_manager is not None:
+            self.host.thread_manager.checkpoint()
 
     def _err(self, rel, msg):
         """! @brief Record a per-file failure."""

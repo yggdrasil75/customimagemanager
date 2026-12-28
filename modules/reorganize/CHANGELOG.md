@@ -14,3 +14,7 @@
 ## 1.1.1
 
 - The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.
+
+## 1.1.2
+
+- A run is a live job (priority 4) and pauses between two files for more urgent work.

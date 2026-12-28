@@ -31,7 +31,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "sessions",
     "name":        "Sessions & devices",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "List the browsers and apps signed in to an account, log one out, "
                    "or log out everywhere else.",
     "core":        False,
@@ -156,11 +156,7 @@ def register(host):
                 host.logger.debug(f"sessions: activity write skipped: {e}")
             finally:
                 host.core.db_close()
-        # on a thread of its own: the first request after a sign-in must not wait for a
-        # busy database (normally this is done well within the wait)
-        t = threading.Thread(target=write, name="session-activity", daemon=True)
-        t.start()
-        t.join(0.2)
+        host.thread_manager.start("session_activity", write, priority=host.thread_manager.FOREGROUND).join(0.2)
         return None
 
     host.app.before_request(touch)

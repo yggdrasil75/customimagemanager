@@ -127,7 +127,7 @@ def test_info_section(client):
 def test_declared_panel_views(client, host):
     """! The tab is a declared panel laid out as it was: Jobs beside Server (columns=2);
     Jobs has the bars, the summary and one box with the Sources (every source, Pause /
-    Resume per row, re-read every 3 s), Running and Recent tabs."""
+    Resume and the priority per row, re-read every 3 s), Running, Recent and Models tabs."""
     host.thread_manager.register_source("stats_test_ui", lambda: None, lambda j: None)
     ui = client.get("/api/module_ui").get_json()
     p = next(p for p in ui["panels"] if p["id"] == "stats_panel")
@@ -136,7 +136,7 @@ def test_declared_panel_views(client, host):
     urls = {b["id"]: b.get("url") for b in p["blocks"]}
     v = client.get(urls["jobs"]).get_json()
     assert v["live"] and v["items"][0]["title"] and len(v["lines"]) == 2
-    assert [t["id"] for t in v["tabs"]] == ["sources", "running", "history"]
+    assert [t["id"] for t in v["tabs"]] == ["sources", "running", "history", "models"]
     src = v["tabs"][0]["view"]["table"]["rows"]
     row = next(r for r in src if r["cells"][0] == "stats_test_ui")    # idle sources listed too
     assert row["tone"] == "muted" and row["actions"][0]["url"] == "/api/stats/jobs/pause"
@@ -147,3 +147,39 @@ def test_declared_panel_views(client, host):
     client.post("/api/stats/jobs/resume", json={"source": "stats_test_ui"})
     s = client.get(urls["server"]).get_json()
     assert s["lines"] and s["items"][0]["title"]
+
+
+def test_priority_raise_lower_reset(client, host):
+    """! A source's priority is changed in steps or set, saved, and put back."""
+    host.thread_manager.register_source("stats_test_prio", lambda: None, lambda j: None, priority=6)
+
+    def post(**body):
+        return client.post("/api/stats/jobs/priority", json={"source": "stats_test_prio", **body})
+    try:
+        assert post(delta=-1).get_json()["priority"] == 5
+        assert host.config["job_priorities"]["stats_test_prio"] == 5
+        assert _sources(client)["stats_test_prio"]["priority"] == 5
+        assert post(priority=2).get_json()["priority"] == 2
+        assert post(delta=99).get_json()["priority"] == 10
+        assert post(priority=11).status_code == 400 and post(priority="x").status_code == 400
+    finally:
+        assert post(reset=True).get_json()["priority"] == 6
+    assert "stats_test_prio" not in host.config["job_priorities"]
+    assert client.post("/api/stats/jobs/priority", json={"source": "nope", "delta": 1}).status_code == 404
+
+
+def test_unload_model(client):
+    import model_registry
+    model_registry.register("test:stats-model", object, cost_mb=1)
+    model_registry.acquire("test:stats-model")
+    body = {"key": "test:stats-model"}
+    assert any(m["key"] == body["key"] for m in client.get("/api/stats/jobs").get_json()["models"])
+    with model_registry.lease(body["key"]):
+        assert client.post("/api/stats/models/unload", json=body).status_code == 409
+    assert client.post("/api/stats/models/unload", json=body).get_json()["success"]
+    assert client.post("/api/stats/models/unload", json=body).status_code == 404
+
+
+def test_db_connections_reported(client):
+    db = client.get("/api/stats/jobs").get_json()["db"]
+    assert 0 < db["open"] and 0 < db["limit"] and db["peak"] >= db["open"]

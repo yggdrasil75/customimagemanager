@@ -740,7 +740,7 @@ class HostAcl:
         if self.host.config.get("_fsacl_sync_jobs"):     # tests: in the caller's thread
             self._safe_push(rel, is_dir)
             return
-        threading.Thread(target=self._safe_push, args=(rel, is_dir), name="fsacl-push", daemon=True).start()
+        self.host.thread_manager.start("host_acl_push", self._safe_push, rel, is_dir, key=rel)
 
     def _safe_push(self, rel, is_dir):
         try:
@@ -910,5 +910,5 @@ class HostAcl:
         if self.host.config.get("_fsacl_sync_jobs"):     # tests: run in the caller's thread
             wrap()
         else:
-            threading.Thread(target=wrap, name=f"fsacl-{kind}", daemon=True).start()
+            self.host.thread_manager.start("host_acl", wrap, key=kind)
         return True

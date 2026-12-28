@@ -5,6 +5,7 @@ import app.cim.family.ApiV2
 import app.cim.family.Prefs
 import app.cim.family.R
 import app.cim.family.Song
+import app.cim.family.Use
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -54,13 +55,13 @@ object Radio {
 
     /** @brief POST music/radio/position: the listener is at [positionMs] into [rel]. */
     fun position(ctx: Context, rel: String, positionMs: Long) {
-        ApiV2(Prefs.get(ctx)).postJson("music/radio/position",
+        ApiV2(Prefs.get(ctx), use = Use.BACKGROUND).postJson("music/radio/position",
             JSONObject().put("rel_path", rel).put("position_ms", positionMs.coerceAtLeast(0L)))
     }
 
     /** @brief POST music/radio/played: this track counts as played (radio spacing). */
     fun played(ctx: Context, rel: String) {
-        ApiV2(Prefs.get(ctx)).postJson("music/radio/played", JSONObject().put("rel_path", rel))
+        ApiV2(Prefs.get(ctx), use = Use.BACKGROUND).postJson("music/radio/played", JSONObject().put("rel_path", rel))
     }
 
     fun setError(msg: String) { st.value = st.value.copy(loading = false, error = msg) }

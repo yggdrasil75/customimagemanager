@@ -331,6 +331,27 @@ async function reconcileLibrary(ev){
   setTimeout(poll,300);
 }
 
+/** @brief Tells the server whether somebody uses the page: a cookie each input renews for a
+ *  minute, and one while a video plays. A page that is only open holds up no background job
+ *  (client_use.py). */
+(()=>{
+  const cookie=(name,secs)=>{ document.cookie=`${name}=1; path=/; max-age=${secs}; SameSite=Lax`; };
+  let used=0, played=0;
+  const use=(e)=>{
+    if(e && e.type==='pointermove' && !e.movementX && !e.movementY) return;
+    if(Date.now()-used>5000){ used=Date.now(); cookie('cim_active',60); }
+  };
+  for(const ev of ['pointermove','pointerdown','keydown','wheel','touchstart'])
+    window.addEventListener(ev,use,{capture:true,passive:true});
+  if(!document.hidden) use();
+  const film=(e)=>e.target.videoWidth>0 && !(e.target.loop && e.target.muted);
+  document.addEventListener('timeupdate',(e)=>{
+    if(film(e) && !e.target.paused && Date.now()-played>2000){ played=Date.now(); cookie('cim_video',8); }
+  },true);
+  for(const ev of ['pause','ended'])
+    document.addEventListener(ev,(e)=>{ if(film(e)){ played=0; cookie('cim_video',0); } },true);
+})();
+
 // -- Polling ----------------------------------------------------------------
 async function fetchState(){
   try{

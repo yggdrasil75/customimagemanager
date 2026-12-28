@@ -18,6 +18,7 @@ minutes (the reason is logged once), so the next scorer - the legacy model
 or the naive score - answers meanwhile.
 """
 
+import contextlib
 import os
 import threading
 import time
@@ -28,6 +29,7 @@ from collections import OrderedDict
 import numpy as np
 
 import common
+import model_registry
 
 from . import seq_models
 from .seq_align import dtw_score
@@ -66,7 +68,7 @@ def register_seq_module(host, *, cls, kind, cap, cap_label, cap_summary, cap_inp
     sizes_key = f"{prefix}_sizes"
     host.add_config_key(sizes_key, default=seq_models.sizes_text(cls.SIZES), validate=lambda v: str(v or ""))
     host.declare_capability(cap, label=cap_label, summary=cap_summary, input=cap_input, output="float 0..1")
-    loaded, failed = {}, {}
+    failed = {}
     emb_cache, emb_lock = OrderedDict(), threading.Lock()
 
     def _local_paths(size):
@@ -140,41 +142,50 @@ def register_seq_module(host, *, cls, kind, cap, cap_label, cap_summary, cap_inp
     def _device():
         return "cuda" if seq_models._HAVE_TORCH and seq_models.torch.cuda.is_available() else "cpu"
 
+    def _build(size):
+        path = _path_for(size)
+        m = cls.load(path)
+        if not m.trained:
+            raise RuntimeError(f"{cls.FAMILY} {size}: {path} did not load: {m.error or 'unknown error'}")
+        host.logger.info(f"{prefix}: loaded {cls.FAMILY} {size} from {path} ({m.params} params)")
+        return m
+
     def _loader(cap_=cap):
         size = _size()
-        m = loaded.get(size)
+        key = f"{prefix}:{size}"
+        model_registry.register(key, lambda: _build(size), cost_mb=cost_mb, gpu=model_registry.on_gpu())
+        m = model_registry.acquire(key)
         if m is None:
-            path = _path_for(size)
-            m = cls.load(path)
-            if not m.trained:
-                raise RuntimeError(f"{cls.FAMILY} {size}: {path} did not load: {m.error or 'unknown error'}")
-            loaded[size] = m
-            host.logger.info(f"{prefix}: loaded {cls.FAMILY} {size} from {path} ({m.params} params)")
-        return lambda a, b: m.score_paths(a, b, _device())
+            why = model_registry.error(key)
+            model_registry.unload(key)
+            raise RuntimeError(why or f"{cls.FAMILY} {size} did not load")
+
+        def score(a, b):
+            return m.score_paths(a, b, _device())
+        score.net = m
+        score.registry_key = key
+        return score
 
     host.provide_model(cap, prefix, label=cls.FAMILY, family=cls.FAMILY, sizes=_all_sizes(), loader=_loader,
                        available=_available, reason=_reason,
-                       cost_mb=cost_mb, gpu=False, supports_conf=False, note=note)
+                       cost_mb=cost_mb, gpu=model_registry.on_gpu(), supports_conf=False, note=note)
 
+    @contextlib.contextmanager
     def _model():
+        """! @brief A context with the picked size's network, held through the broker."""
         size = _size()
         until, why = failed.get(size, (0, ""))
         if until > time.time():
             raise RuntimeError(why)
-        m = loaded.get(size)
-        if m is not None:
-            return m
         try:
-            host.request_model(cap)
+            handle = host.request_model(cap)
         except Exception as e:
             why = f"no {cls.FAMILY} model for size '{size}': {type(e).__name__}: {e}"
             failed[size] = (time.time() + 600, why)
             host.logger.warning(f"{prefix}: {why} (check Settings > Models > {cls.FAMILY}; retrying in 10 min)")
             raise RuntimeError(why)
-        m = loaded.get(size)
-        if m is None:
-            raise RuntimeError(f"{cls.FAMILY} size '{size}' was requested but not registered as loaded")
-        return m
+        with handle.use() as score:
+            yield score.net
 
     def _available():
         if not seq_models._HAVE_TORCH:
@@ -210,17 +221,19 @@ def register_seq_module(host, *, cls, kind, cap, cap_label, cap_summary, cap_inp
         return e
 
     def _score_batch(ctxs):
-        m = _model()                      # raises with the reason: the registry records it
+        """! @brief One score per pair, None where a file can't be read. Raises with the reason
+        when there is no model: the scorer registry records it."""
         tag = _tag()
         out = []
-        for c in ctxs:
-            pa, pb = c.get("ref_path"), c.get("other_path")
-            if not pa or not pb:
-                out.append(None); continue
-            ea, eb = _embed(m, pa, tag), _embed(m, pb, tag)
-            if ea is None or eb is None:
-                out.append(None); continue
-            out.append(dtw_score(1.0 - m.sim_matrix(ea, eb)))
+        with _model() as m:
+            for c in ctxs:
+                pa, pb = c.get("ref_path"), c.get("other_path")
+                if not pa or not pb:
+                    out.append(None); continue
+                ea, eb = _embed(m, pa, tag), _embed(m, pb, tag)
+                if ea is None or eb is None:
+                    out.append(None); continue
+                out.append(dtw_score(1.0 - m.sim_matrix(ea, eb)))
         return out
 
     scorers.register({"id": prefix, "label": cls.FAMILY, "available": _available, "priority": priority,
@@ -228,7 +241,7 @@ def register_seq_module(host, *, cls, kind, cap, cap_label, cap_summary, cap_inp
                       "tag": _tag, "kinds": (kind,)})
 
     def _reload(active=None):
-        loaded.clear(); failed.clear()
+        model_registry.clear(f"{prefix}:"); failed.clear()
         with emb_lock:
             emb_cache.clear()
         try:
@@ -250,7 +263,8 @@ def register_seq_module(host, *, cls, kind, cap, cap_label, cap_summary, cap_inp
 
     def _status():
         size = _size()
-        m = loaded.get(size)
+        with model_registry.no_load():
+            m = model_registry.acquire(f"{prefix}:{size}")
         return {"available": bool(seq_models._HAVE_TORCH), "trained": bool(m and m.trained),
                 "error": failed.get(size, (0, ""))[1], "size": size, "params": m.params if m else 0}
 

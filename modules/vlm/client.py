@@ -16,6 +16,7 @@ import time
 import numpy as np
 import requests
 
+from modules.threading import thread_manager
 from optional_deps import optional_import
 from . import keywords
 cv2, _HAVE_CV2 = optional_import("cv2")
@@ -180,7 +181,7 @@ def list_models(endpoint=None, key=None, ttl=20, wait=False):
         return _fetch_models(base, key, ttl)
     if base not in _MODELS_INFLIGHT:
         _MODELS_INFLIGHT.add(base)
-        threading.Thread(target=_fetch_models, args=(base, key, ttl), daemon=True).start()
+        thread_manager.service("llm_models", _fetch_models, base, key, ttl)
     return hit[1] if hit else []
 
 

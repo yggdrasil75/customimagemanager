@@ -20,6 +20,8 @@ Everything the people machinery in the core still needs (embedding,
 clustering, shape aggregation, model errors) is exposed as the
 "faces" service so the core never imports this package.
 """
+import contextlib
+
 from flask import jsonify
 
 from modules.model_broker import NoProviderError
@@ -30,7 +32,7 @@ import model_registry
 MANIFEST = {
     "id":          "faces",
     "name":        "Faces (detect, identify, shape)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Face detection, identity embeddings, gender / age and 3D face shape.",
     "core":        False,
     "requires":    [],
@@ -266,6 +268,21 @@ def register(host):
         except NoProviderError:
             return None
 
+    def _within(cap, provider, fn):
+        """! @brief fn, run as a call to that provider: the services below use its model too."""
+        def call(*args, **kwargs):
+            try:
+                held = host.broker.using(cap, provider)
+            except Exception as e:
+                host.logger.debug(f"faces: {cap}:{provider}: {e}")
+                held = contextlib.nullcontext()
+            with held:
+                return fn(*args, **kwargs)
+        return call
+
+    def _pack_call(fn):
+        return _within("embed.faces", "buffalo", fn)
+
     host.provide_service("faces", {
         "embed_faces": embed_faces,
         "estimate_shape": estimate_shape,
@@ -276,27 +293,27 @@ def register(host):
         "detector_options": lambda: [{"value": "", "label": "Stock (size)"}] +
                                     [{"value": d["id"], "label": d["label"]}
                                      for d in registry.list_detectors() if d.get("custom")],
-        "analyze_faces": facelib.analyze_faces,
-        "face_attributes": facelib.face_attributes,
-        "have_attributes": facelib.have_attributes,
-        "refine_kps": facelib.refine_kps,
-        "scrfd_detect": facelib.scrfd_detect,
-        "yunet_detect": yunet.detect,
+        "analyze_faces": _pack_call(facelib.analyze_faces),
+        "face_attributes": _pack_call(facelib.face_attributes),
+        "have_attributes": _pack_call(facelib.have_attributes),
+        "refine_kps": _pack_call(facelib.refine_kps),
+        "scrfd_detect": _within("detect.faces", "scrfd", facelib.scrfd_detect),
+        "yunet_detect": _within("detect.faces", "yunet", yunet.detect),
         "cheetah_available": cheetah.available,
         "cheetah_ready": _cheetah_ready,
-        "cheetah_analyze": cheetah.analyze,
+        "cheetah_analyze": _within("detect.persons", "cheetah", cheetah.analyze),
         "cheetah_runtime": cheetah.resolved_runtime,
-        "cheetah_reid": cheetah.reid,
+        "cheetah_reid": _within("detect.persons", "cheetah", cheetah.reid),
         "cheetah_registry_key": lambda: cheetah.KEY,
         "insight_registry_key": facelib.insight_registry_key,
-        "have_identity_embedder": facelib.have_identity_embedder,
+        "have_identity_embedder": _pack_call(facelib.have_identity_embedder),
         "identity_available": facelib.identity_available,   # status probe: loads nothing
         "recognition_model": facelib.recognition_model,
         "face_model_error": facelib.face_model_error,
         "device_desc": facelib.device_desc,
         "DEFAULT_EPS": facelib.DEFAULT_EPS,
         "cluster": facelib.cluster,
-        "face_shape": facelib.face_shape,
+        "face_shape": _pack_call(facelib.face_shape),
         "list_models": facelib.list_models,
         "mesh_to_obj": mesh.mesh_to_obj,
     })

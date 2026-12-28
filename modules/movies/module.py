@@ -32,7 +32,6 @@ and SRT to VTT come from the video_metadata service.
 """
 import json
 import os
-import threading
 import time
 
 from flask import request, jsonify, Response
@@ -42,7 +41,7 @@ from . import editor, identify_pipeline, movie_import
 MANIFEST = {
     "id":          "movies",
     "name":        "Movies",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Movie library with posters, fanart, .nfo metadata and subtitles; Movies tab.",
     "core":        False,
     "requires":    ["video_metadata"],
@@ -263,7 +262,7 @@ def register(host):
                         out.append((host.core.rel(ap), ap))
         return out
 
-    _scan_lock = threading.Lock()
+    _scan_lock = host.thread_manager.lock()
 
     def index_all(force=False):
         """! @brief Walk the movies sections; rows of files that are gone are dropped.
@@ -284,7 +283,7 @@ def register(host):
                         continue
                     host.update_file(r["rel_path"], table="movies", remove=True, dont_write=True)
                 state.update(total=len(paths), indexed=0)
-                for rp, ap in paths:
+                for rp, ap in host.thread_manager.paced(paths):
                     try:
                         upsert(rp, ap, force=force)
                     except Exception as e:
@@ -486,8 +485,7 @@ def register(host):
     def reindex():
         if state["indexing"]:
             return jsonify({"success": True, "message": tr("msg.already_scanning")})
-        threading.Thread(target=index_all, args=(bool((request.json or {}).get("force")),),
-                         daemon=True).start()
+        host.thread_manager.start("movies_index", index_all, bool((request.json or {}).get("force")))
         return jsonify({"success": True, "message": tr("msg.scanning")})
 
     def subtitle(filename):

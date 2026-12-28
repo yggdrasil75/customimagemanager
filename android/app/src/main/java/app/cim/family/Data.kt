@@ -6,11 +6,16 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import okhttp3.Call
+import okhttp3.EventListener
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -273,15 +278,48 @@ class AccountException(msg: String) : ApiException(msg)
 
 internal val ACCOUNT_CODES = setOf("account_disabled", "account_deleted", "no_owner", "forbidden")
 
+/** @brief What [request] is for (Api puts it on its requests). */
+private fun useOf(request: Request): Use = request.tag(Use::class.java) ?: Use.SCREEN
+
+/** @brief Tells ScreenFirst while a request runs, its answer's body included. */
+private object RunningCalls : EventListener() {
+    override fun callStart(call: Call) = ScreenFirst.begin(useOf(call.request()))
+    override fun callEnd(call: Call) = ScreenFirst.end(useOf(call.request()))
+    override fun callFailed(call: Call, ioe: java.io.IOException) = ScreenFirst.end(useOf(call.request()))
+}
+
+/** @brief A piece of a background upload, sent in slices: a screen gets the connection
+ *  between two of them. */
+private class YieldingBody(private val type: MediaType, private val data: ByteArray, private val size: Int) : RequestBody() {
+    override fun contentType(): MediaType = type
+    override fun contentLength(): Long = size.toLong()
+    override fun writeTo(sink: BufferedSink) {
+        var at = 0
+        while (at < size) {
+            ScreenFirst.await(Use.BACKGROUND, ScreenFirst.SLICE_WAIT_MS)
+            val n = minOf(SLICE, size - at)
+            sink.write(data, at, n)
+            sink.flush()
+            at += n
+        }
+    }
+    private companion object { const val SLICE = 64 * 1024 }
+}
+
 /** @brief Talks to the paired server. Every push is sealed to the server's pinned
- *  key; every read comes back sealed to ours. */
-class Api(private val prefs: Prefs, private val baseOverride: String? = null) {
+ *  key; every read comes back sealed to ours. use: what its calls are for;
+ *  more urgent ones go first, here (ScreenFirst) and on the server. */
+class Api(private val prefs: Prefs, private val baseOverride: String? = null, private val use: Use = Use.SCREEN) {
+    /** How many files this backup run sends: a big one lets the server's other uploads go first. */
+    var batch = 0
     internal val http: OkHttpClient get() = HTTP
     // the paired URL when it answers, else the local end of the remote link (Remote.kt)
     private val base get() = (baseOverride ?: Remote.base(prefs)) + "/api/family_share/inbound"
 
     internal fun req(path: String): Request.Builder = Request.Builder().url(base + path)
         .header("X-Family-Peer", prefs.deviceName).header("X-Family-Key", prefs.serverKey)
+        .header("X-CIM-Use", ScreenFirst.header(use)).tag(Use::class.java, use)
+        .apply { if (batch > 0) header("X-Upload-Count", batch.toString()) }
 
     internal fun sealer() = Crypto.Sealer(prefs.privateKey, prefs.serverPub ?: throw ApiException(prefs.str(R.string.error_not_paired)))
 
@@ -399,7 +437,7 @@ class Api(private val prefs: Prefs, private val baseOverride: String? = null) {
                 val n = minOf(chunk.toLong(), size - offset).toInt()
                 raf.seek(offset)
                 raf.readFully(buf, 0, n)
-                val put = req("/upload/$id?offset=$offset").put(buf.toRequestBody(octet, 0, n)).build()
+                val put = req("/upload/$id?offset=$offset").put(if (use == Use.BACKGROUND) YieldingBody(octet, buf, n) else buf.toRequestBody(octet, 0, n)).build()
                 try {
                     http.newCall(put).execute().use { r ->
                         if (r.code == 409) {
@@ -464,6 +502,12 @@ class Api(private val prefs: Prefs, private val baseOverride: String? = null) {
         private const val PUSH_CHUNK_RETRIES = 5
         /** One connection pool for every Api / ApiV2 instance. */
         private val HTTP: OkHttpClient = OkHttpClient.Builder()
+            .eventListener(RunningCalls)
+            .addInterceptor { chain ->
+                val use = useOf(chain.request())
+                ScreenFirst.await(use, if (use == Use.BACKGROUND) ScreenFirst.CALL_WAIT_MS else ScreenFirst.PLAYER_WAIT_MS)
+                chain.proceed(chain.request())
+            }
             .connectTimeout(20, TimeUnit.SECONDS).readTimeout(10, TimeUnit.MINUTES).writeTimeout(10, TimeUnit.MINUTES).build()
     }
 }

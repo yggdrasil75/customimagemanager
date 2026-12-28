@@ -22,7 +22,7 @@ from . import gallery as gl
 MANIFEST = {
     "id":              "public_figures",
     "name":            "Public figures",
-    "version":         "1.0.1",
+    "version":         "1.0.2",
     "description":     "Suggest famous people's names for faces that match them (a gallery from Wikidata)",
     "core":            False,
     "default_enabled": False,
@@ -196,7 +196,7 @@ def register(host):
         if not gl._HAVE_CV2:
             return {"success": False, "error": tr("msg.no_opencv")}
         ctx = {"model": model, "path": path, "detect": detect, "embed": embed}
-        if not gl.start_build(ctx, int(host.config.get("public_figures_limit") or 20000),
+        if not gl.start_build(host.thread_manager, ctx, int(host.config.get("public_figures_limit") or 20000),
                               int(host.config.get("public_figures_min_sitelinks") or 30)):
             return {"success": False, "error": tr("msg.busy")}
         host.core.audit("public_figures_build", f"model={gl.model_tag(model())}")

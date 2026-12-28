@@ -65,6 +65,7 @@ from . import peer_client as pc
 from . import pairing
 from . import crypto
 
+from modules.threading import client_use
 from optional_deps import optional_import
 
 # the device pairing code as a QR on the server's screen, for the phone's camera
@@ -73,7 +74,7 @@ qrcode, HAVE_QRCODE = optional_import("qrcode", quiet=True)
 MANIFEST = {
     "id":          "family_share",
     "name":        "Peer share",
-    "version":     "1.2.1",
+    "version":     "1.2.2",
     "description": "Share folders, albums and tags with other instances and paired devices. End-to-"
                    "end encrypted.",
     "core":        False,
@@ -117,6 +118,9 @@ SCOPES = ("personal", "all")                     # what a phone sees of its owne
 LINK_ACCESS = ("", "full")                       # over the link: phone/uploader API | the whole app
 _EVERYONE = {"viewer": "write", "uploader": "write", "custom": "write"}
 INBOUND_PREFIX = "/api/family_share/inbound/"
+## @brief The inbound routes a phone's screens use, and those of them its player reports to by itself.
+SCREEN_STEPS = ("caps", "timeline", "thumb", "media", "frames", "api/")
+QUIET_STEPS = ("api/music/radio/played", "api/music/radio/position", "api/books/progress")
 MAX_ATTEMPTS = 6
 PLAN_CHUNK = 500            # per-path plans bigger than this become a full pass
 _ADMIN_ONLY = {"viewer": "block", "uploader": "block", "custom": "block"}
@@ -892,7 +896,29 @@ def register(host):
                 _write(_seen)
             except Exception:
                 pass
+        level = _use(peer)
+        g.priority = host.thread_manager.BACKGROUND if level is None else level
+        if level is not None and level <= client_use.MUSIC and not _uploads():
+            host.thread_manager.hold(level)
         return peer
+
+    def _uploads():
+        return request.path[len(INBOUND_PREFIX):].split("/")[0] in ("push", "upload")
+
+    def _use(peer):
+        """! @brief A phone's request as the app describes it (client_use.HEADER): 0 for a screen
+        in use, 1 a video, 2 music, an upload by its run's size; None when nobody waits, as for
+        other instances' calls. An app that says nothing is judged by the route."""
+        step = request.path[len(INBOUND_PREFIX):]
+        if _uploads():
+            return client_use.upload_priority(request.headers)
+        said = request.headers.get(client_use.HEADER)
+        if said:
+            return {"active": client_use.SCREEN, "video": client_use.VIDEO, "music": client_use.MUSIC}.get(said) \
+                if _kind(peer) == "device" else None
+        if _kind(peer) == "device" and step.startswith(SCREEN_STEPS) and not step.startswith(QUIET_STEPS):
+            return client_use.SCREEN
+        return None
 
     def _kind(peer):
         """! @brief "device" (a phone running the app) or "peer" (another instance)."""
@@ -1193,7 +1219,8 @@ def register(host):
                 return {"ok": False, "error": str(reason), "error_code": "refused"}, 413
         meta_json = json.dumps(ingest_meta)
         try:
-            outcome, payload, code = core.ingest_inline(spool, orig_name, dest, meta_json)
+            outcome, payload, code = ("retry", {}, 503) if core.upload_would_wait() \
+                else core.ingest_inline(spool, orig_name, dest, meta_json)
         except Exception as e:
             log.error(f"family_share: inline ingest crashed for {orig_name}: {e}", exc_info=True)
             outcome, payload, code = "retry", {}, 503

@@ -45,7 +45,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "favorites",
     "name":        "Favorites",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Per-user favorites: hearts on tiles and in the viewer, bulk favorite, a "
                    "Favorites view and the fav: search token.",
     "core":        False,
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS favorites (
     added     REAL,
     PRIMARY KEY (username, rel_path)
 );
+CREATE INDEX IF NOT EXISTS idx_favorites_file ON favorites(rel_path);
 """
 
 FEATURE = "favorites"
@@ -144,7 +145,7 @@ def register(host):
                     host.update_file(rel, table="favorites", key={"username": name},
                                      remove=True, dont_write=True, commit=False)
                     changed += 1
-        db.commit()
+            db.commit()
         return changed
 
     def _push():

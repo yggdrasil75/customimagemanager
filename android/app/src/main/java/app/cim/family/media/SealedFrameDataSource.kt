@@ -22,6 +22,7 @@ import app.cim.family.FramesResult
 import app.cim.family.HttpApiException
 import app.cim.family.Prefs
 import app.cim.family.R
+import app.cim.family.Use
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -94,7 +95,8 @@ class SealedFrameDataSource(private val ctx: Context, private val mode: Int) : B
     /** @brief Fetch the frames holding `position` (and a few after it). */
     private fun fill(batch: Int) {
         val first = FrameMath.frameOf(position, chunk)
-        val res: FramesResult = ApiV2(Prefs.get(ctx)).frames(rel, first, batch)
+        val res: FramesResult = ApiV2(Prefs.get(ctx), use = when (mode) {
+            MODE_STREAM -> Use.MUSIC; MODE_VIDEO -> Use.VIDEO; else -> Use.BACKGROUND }).frames(rel, first, batch)
         size = res.size
         SIZES[rel] = res.size
         buf = res.data
@@ -145,6 +147,7 @@ class SealedFrameDataSource(private val ctx: Context, private val mode: Int) : B
         const val MODE_STREAM = 0
         const val MODE_PREFETCH = 1
         const val MODE_DOWNLOAD = 2
+        const val MODE_VIDEO = 3
 
         /** Plaintext sizes seen per rel_path (they only change when the file does). */
         val SIZES = ConcurrentHashMap<String, Long>()

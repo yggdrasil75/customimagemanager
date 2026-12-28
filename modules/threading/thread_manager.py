@@ -1,10 +1,19 @@
 """! @file
-@brief The global thread manager: fair-share worker pools, the background
-processor that runs every durable queue, and memory / VRAM admission."""
+@brief The global thread manager: every job's priority (0-10), the background
+processor that runs the durable queues, fair-share pools, and memory / VRAM admission.
+
+Priorities, lower first:
+  0     foreground: someone is waiting for it. Everything else yields.
+  1-4   live batch jobs: every job with a higher number pauses while one runs.
+  5-9   background: started in order, never pausing what already runs.
+  10    runs only while nothing else does.
+A running job pauses at its next checkpoint() (paced() has one per item)."""
 import os
 import time
 import threading
 import collections
+import itertools
+import logging
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
@@ -20,14 +29,24 @@ try:
 except Exception:
     torch = None
 
+import model_registry
+
+FOREGROUND = 0
+LIVE = 3
+LIVE_MAX = 4
+BACKGROUND = 6
+IDLE_ONLY = 10
 RESERVED_SLOTS = 1
 IDLE_SECONDS = 60
-HISTORY_SIZE = 200  # finished jobs kept for the stats dashboard
+HISTORY_SIZE = 200
 ERROR_MAX_CHARS = 300
 MEM_BUDGET_FRAC = 0.8
-VRAM_BUDGET_FRAC = 0.85
 MODEL_OVERHEAD = 1.05
 MODEL_SETTLE_SECONDS = 8.0
+## @brief A job paused this long takes one step, so a lock it holds can't block others for good.
+PAUSE_STEP_SECONDS = 60.0
+## @brief How long a client's request keeps the jobs below it waiting for the next one: a screen is many small requests.
+HOLD_SECONDS = 2.0
 
 def _gpu_kind():
     if torch is None:
@@ -43,7 +62,6 @@ def _gpu_kind():
             return "shared"
         if any(t in name for t in ("integrated", "igpu", " apu", "radeon graphics",
                                    "iris", "uhd graphics", "hd graphics", "vega")):
-            # integrated GPU names (Intel iGPU, AMD APU / Vega)
             return "shared"
         total_ram = 0
         if psutil is not None:
@@ -52,7 +70,6 @@ def _gpu_kind():
             except Exception:
                 total_ram = 0
         if total_ram and vram and abs(vram - total_ram) / total_ram < 0.12:
-            # its VRAM is system RAM
             return "shared"
         return "dedicated"
     except Exception:
@@ -70,7 +87,6 @@ def _detect_mem_limit_mb():
         except Exception:
             total = 0
     limit = 0
-    # cgroup v2
     for path in ("/sys/fs/cgroup/memory.max",
                  "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
         try:
@@ -81,7 +97,6 @@ def _detect_mem_limit_mb():
                 break
         except Exception:
             continue
-    # an 'unlimited' cgroup reports a huge sentinel
     if limit and (limit < (total or limit + 1)) and limit < (1 << 62):
         return limit / (1024 * 1024)
     if total:
@@ -92,7 +107,8 @@ def _default_max():
     n = os.cpu_count() or 8
     return max(2, n)
 
-_TLS = threading.local()  # .worker: True on a pool job thread
+## @brief .job: the _Job this thread works for.
+_TLS = threading.local()
 
 ## @brief fn(error) run on the job's thread after every background job (error: what it
 ## raised, or None). The app's DB layer ends a transaction a job left open here, as it
@@ -107,12 +123,144 @@ def on_job_end(fn):
         _JOB_END_HOOKS.append(fn)
 
 
-def _job_end(error):
-    for fn in list(_JOB_END_HOOKS):
+## @brief fn() run as the last thing on a thread made by start().
+_THREAD_END_HOOKS = []
+## @brief fn() -> False when this thread can't be paused now (an open DB transaction).
+_PAUSE_GUARDS = []
+
+
+def on_thread_end(fn):
+    """! @brief Run fn() at the end of every thread made by start()."""
+    if fn not in _THREAD_END_HOOKS:
+        _THREAD_END_HOOKS.append(fn)
+
+
+def on_pause(fn):
+    """! @brief Ask fn() before a job pauses; False lets it run on to its next checkpoint."""
+    if fn not in _PAUSE_GUARDS:
+        _PAUSE_GUARDS.append(fn)
+
+
+def _run_hooks(hooks, *args):
+    for fn in list(hooks):
         try:
-            fn(error)
+            fn(*args)
         except Exception:
             pass
+
+
+def _pausable():
+    try:
+        return all(fn() is not False for fn in list(_PAUSE_GUARDS))
+    except Exception:
+        return False
+
+
+def clean_priority(value):
+    """! @brief A priority as an int in 0-10. @throws ValueError for anything else."""
+    p = int(value)
+    if not FOREGROUND <= p <= IDLE_ONLY:
+        raise ValueError("priority must be 0-10")
+    return p
+
+
+def _adopt_job(job, nice):
+    """! @brief Pool thread initializer: work for `job`, reniced when it is background work."""
+    _TLS.job = job
+    if nice:
+        _nice_worker()
+
+
+class _Job:
+    """! @brief One piece of work the manager knows of.
+    @property slot     it takes a pool slot (a source's job; a start() thread has its own).
+    @property fixed    an interactive request: always priority 0, never paused.
+    @property waiting  not started yet.
+    @property paused   stopped at a checkpoint.
+    @property resting  in rest(): it waits for something outside, so nobody waits for it.
+    @property boost    priority lent by a job waiting for a lock this one holds.
+    """
+    __slots__ = ("name", "key", "started", "slot", "fixed", "waiting", "paused", "resting", "boost", "call", "thread")
+
+    def __init__(self, name, key=None, slot=False, fixed=False, waiting=False):
+        self.name, self.key, self.started = name, key, time.time()
+        self.slot, self.fixed, self.waiting = slot, fixed, waiting
+        self.paused = self.resting = False
+        self.boost = self.call = self.thread = None
+
+
+class _Queue:
+    """! @brief A queue worked off by one job at a time: the job starts with the first item
+    and ends when the queue is empty."""
+
+    def __init__(self, tm, name, handle, priority, batch):
+        self._tm, self._name, self._handle = tm, name, handle
+        self._priority, self._batch = priority, batch
+        self._lock = threading.Lock()
+        self._items = collections.deque()
+        self._running = False
+
+    def put(self, item, urgent=False):
+        """! @brief Add an item. @param urgent  next in line, as a live job: someone waits for it."""
+        with self._lock:
+            self._items.appendleft(item) if urgent else self._items.append(item)
+            start, self._running = not self._running, True
+        self._tm._default_to(self._name, LIVE if urgent else self._priority)
+        if start:
+            self._tm.start(self._name, self._drain, priority=LIVE if urgent else self._priority)
+
+    def __len__(self):
+        return len(self._items)
+
+    def _drain(self):
+        while True:
+            self._tm.checkpoint()
+            with self._lock:
+                items = [self._items.popleft() for _ in range(min(self._batch, len(self._items)))]
+                if not items:
+                    self._running = False
+                    return
+            try:
+                self._handle(items if self._batch > 1 else items[0])
+            except Exception as e:
+                logging.getLogger("access").error(f"{self._name}: {type(e).__name__}: {e}", exc_info=True)
+
+
+class _InheritLock:
+    """! @brief A lock whose holder runs at the priority of whoever waits for it, so a
+    paused job can't keep a more urgent one waiting. Use as a threading.Lock."""
+
+    def __init__(self, tm):
+        self._tm = tm
+        self._lock = threading.Lock()
+        self._holder = None
+
+    def acquire(self, blocking=True):
+        me = getattr(_TLS, "job", None)
+        if not self._lock.acquire(blocking=False):
+            if not blocking:
+                return False
+            want = self._tm.current_priority()
+            while not self._lock.acquire(timeout=0.5):
+                self._tm._lend(self._holder, want)
+        self._holder = me
+        return True
+
+    def release(self):
+        holder, self._holder = self._holder, None
+        self._lock.release()
+        self._tm._lend(holder, None)
+
+    def locked(self):
+        return self._lock.locked()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
 
 
 def _nice_worker(nice=10):
@@ -131,15 +279,409 @@ class ThreadManager:
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._active = 0  # live tasks sharing the spares
-        self._get_last_activity = None  # set by set_activity_source()
+        self._turn = threading.Condition(self._lock)
+        self._active = 0
+        self._get_last_activity = None
+        self._in_request = lambda: True
         self._foreground = None
-        self._inflight = set()  # running futures, for slot accounting
-        # -- instrumentation (read by the stats module) --
-        self._stats = {}       # source name -> counters (see _stat)
-        self._paused = set()   # source names the processor skips
-        self._running = {}     # future -> {"source", "key", "started"}
+        self._holds = {}
+        self._last_hold = 0.0
+        self._request_priority = lambda: FOREGROUND
+        self._sources = {}
+        self._services = {}
+        self._schedules = {}
+        self._jobs = set()
+        self._defaults = {}
+        self._overrides = {}
+        self._last_turn = {}
+        self._turns = itertools.count(1)
+        self._stats = {}
+        self._paused = set()
         self._history = collections.deque(maxlen=HISTORY_SIZE)
+
+    def priority(self, name):
+        """! @brief The priority of a source or task: the admin's, else its own; a promoted
+        source (set_foreground) is at least a live job."""
+        with self._lock:
+            p = self._overrides.get(name, self._defaults.get(name, BACKGROUND))
+            return min(p, LIVE) if self._foreground == name else p
+
+    def default_priority(self, name):
+        """! @brief The priority a source or task was registered with."""
+        with self._lock:
+            return self._defaults.get(name, BACKGROUND)
+
+    def known(self, name):
+        """! @brief True for a registered source or a task that has run."""
+        with self._lock:
+            return name in self._sources or name in self._defaults or name in self._stats
+
+    def priorities(self):
+        """! @brief The admin's overrides {name: priority}."""
+        with self._lock:
+            return dict(self._overrides)
+
+    def set_priorities(self, overrides):
+        """! @brief Replace every override; running jobs follow at once."""
+        clean = {str(k): clean_priority(v) for k, v in (overrides or {}).items()}
+        with self._turn:
+            self._overrides = clean
+            self._turn.notify_all()
+        self.wake()
+
+    def _priority_of(self, job):
+        if job.fixed:
+            return FOREGROUND
+        p = self.priority(job.name)
+        return p if job.boost is None else min(p, job.boost)
+
+    def current_priority(self):
+        """! @brief The priority of the job this thread works for; 0 for a request."""
+        job = getattr(_TLS, "job", None)
+        if job is not None:
+            return self._priority_of(job)
+        return self._request_priority() if self._in_request() else BACKGROUND
+
+    def set_request_source(self, in_request, priority=None):
+        """! @brief Set fn() -> True on a thread that is answering a request, and fn() -> that
+        request's priority (0 without it)."""
+        self._in_request = in_request
+        if priority is not None:
+            self._request_priority = priority
+
+    def interactive(self):
+        """! @brief True when someone waits for this thread: a request, not a job."""
+        job = getattr(_TLS, "job", None)
+        return job.fixed if job is not None else bool(self._in_request()) and self._request_priority() == FOREGROUND
+
+    def lock(self):
+        """! @brief A lock for state a paced job holds while it runs (see _InheritLock)."""
+        return _InheritLock(self)
+
+    def _lend(self, job, priority):
+        """! @brief Raise the holder of a lock to a waiter's priority (None ends it)."""
+        if job is None or job.boost == priority:
+            return
+        with self._turn:
+            job.boost = priority
+            self._turn.notify_all()
+
+    def _blocked(self, priority, me=None):
+        """! @brief True while a running job keeps work of `priority` from running.
+        @param me  the job asking, once it runs; None for one that has not started."""
+        now = time.monotonic()
+        if any(p < priority and now < until for p, until in self._holds.items()):
+            return True
+        for j in self._jobs:
+            if j is me or j.waiting or j.resting or j.name in self._paused:
+                continue
+            q = self._priority_of(j)
+            if priority >= IDLE_ONLY and (me is None or q < priority):
+                return True
+            if q <= LIVE_MAX and q < priority:
+                return True
+        return False
+
+    def _wait_turn(self, job, starting=False, at_most=None):
+        """! @brief Block until `job` may run. A running job is let on after
+        PAUSE_STEP_SECONDS, unless an admin paused it; one that starts after `at_most`."""
+        give_up = None if at_most is None else time.monotonic() + at_most
+        step_at = time.monotonic() + PAUSE_STEP_SECONDS
+        with self._turn:
+            while True:
+                held = job.name in self._paused
+                if not held and not self._blocked(self._priority_of(job), None if starting else job):
+                    break
+                if not starting and not held and time.monotonic() >= step_at:
+                    break
+                if give_up is not None and time.monotonic() >= give_up:
+                    break
+                if not starting and not job.paused:
+                    job.paused = True
+                    self.wake()
+                self._turn.wait(1.0)
+            job.paused = job.waiting = False
+
+    def yield_wanted(self):
+        """! @brief True when checkpoint() would pause this thread's job now: for a job that
+        ends early and goes on later instead of standing still."""
+        job = getattr(_TLS, "job", None)
+        if job is None or job.fixed:
+            return False
+        with self._lock:
+            return job.name in self._paused or self._blocked(self._priority_of(job), job)
+
+    def checkpoint(self, process=None):
+        """! @brief Pause here while a more urgent job runs or this one is paused. Call it
+        between two items of a long job, holding no lock another job may need (or a lock()).
+        Does nothing on a thread that runs no job.
+        @param process  a running subprocess.Popen the job waits for: stopped meanwhile.
+        @return the seconds it paused."""
+        if not self.yield_wanted() or not _pausable():
+            return 0.0
+        began = time.monotonic()
+        child = None
+        if process is not None and psutil is not None:
+            try:
+                child = psutil.Process(process.pid)
+                child.suspend()
+            except psutil.Error:
+                child = None
+        try:
+            self._wait_turn(_TLS.job)
+        finally:
+            if child is not None:
+                try:
+                    child.resume()
+                except psutil.Error:
+                    pass
+        return time.monotonic() - began
+
+    def rest(self, seconds):
+        """! @brief time.sleep for a job that waits for something outside (a retry, disk space,
+        a site's rate limit): it holds nobody back meanwhile. Then a checkpoint()."""
+        job = getattr(_TLS, "job", None)
+        if job is not None:
+            with self._turn:
+                job.resting = True
+                self._turn.notify_all()
+            self.wake()
+        try:
+            time.sleep(seconds)
+        finally:
+            if job is not None:
+                job.resting = False
+        self.checkpoint()
+
+    def paced(self, items):
+        """! @brief Iterate `items` with a checkpoint() before each."""
+        for item in items:
+            self.checkpoint()
+            yield item
+
+    def _add(self, job, priority=None):
+        with self._turn:
+            if priority is not None:
+                self._defaults[job.name] = clean_priority(priority)
+            self._jobs.add(job)
+            self._turn.notify_all()
+
+    def _drop(self, job):
+        with self._turn:
+            self._jobs.discard(job)
+            self._turn.notify_all()
+        self.wake()
+
+    @contextmanager
+    def _performing(self, job, at_most=None):
+        """! @brief Run the block as `job`: its turn, its thread, its bookkeeping."""
+        error, began = None, False
+        _TLS.job = job
+        try:
+            self._wait_turn(job, starting=True, at_most=at_most)
+            self._record_start(job)
+            began = True
+            yield
+        except BaseException as e:
+            error = e
+            raise
+        finally:
+            _TLS.job = None
+            if began:
+                self._record_finish(job, error)
+            self._drop(job)
+
+    @contextmanager
+    def task(self, name, priority=LIVE, key=None, at_most=None):
+        """! @brief Run the block as the job `name` on this thread, once it is its turn.
+        Inside another job it is part of that one.
+        @param at_most  seconds to wait for the turn: somebody waits for the answer."""
+        if getattr(_TLS, "job", None) is not None:
+            yield
+            return
+        job = _Job(name, key, waiting=True)
+        self._add(job, priority)
+        with self._performing(job, at_most):
+            yield
+
+    def start(self, name, target, *args, priority=LIVE, key=None, **kwargs):
+        """! @brief Run target(*args, **kwargs) as the job `name` on a thread of its own: the
+        replacement for threading.Thread in a batch job. A call equal to one still waiting
+        for its turn is not queued twice.
+        @param name      a stable name: what Stats & jobs lists and prioritizes.
+        @param priority  1-4 live, 5-9 background, 10 only when idle.
+        @param key       what this run is about, shown beside the name.
+        @return the thread."""
+        call = (target, args, kwargs)
+        with self._lock:
+            for j in self._jobs:
+                if j.waiting and j.name == name and j.call == call:
+                    return j.thread
+            job = _Job(name, key, waiting=True)
+            job.call = call
+            job.thread = threading.Thread(target=self._run_thread, args=(job,), name=name, daemon=True)
+            self._add(job, priority)
+        job.thread.start()
+        return job.thread
+
+    def _run_thread(self, job):
+        target, args, kwargs = job.call
+        if self._priority_of(job) > LIVE_MAX:
+            _nice_worker()
+        error = None
+        try:
+            with self._performing(job):
+                try:
+                    target(*args, **kwargs)
+                except BaseException as e:
+                    error = e
+                    raise
+                finally:
+                    _run_hooks(_JOB_END_HOOKS, error)
+        except Exception as e:
+            logging.getLogger("access").error(f"job {job.name} failed: {type(e).__name__}: {e}", exc_info=True)
+        finally:
+            _run_hooks(_THREAD_END_HOOKS)
+
+    def service(self, name, target, *args, **kwargs):
+        """! @brief A thread that serves or waits as long as the app or its owner lives (a
+        server, a link's loop, a child process's output): listed, but no job, so it has no
+        priority and is never paused. Work it finds goes to start() or a source.
+        @return the started thread."""
+        def run():
+            try:
+                target(*args, **kwargs)
+            finally:
+                _run_hooks(_THREAD_END_HOOKS)
+        t = threading.Thread(target=run, name=name, daemon=True)
+        with self._lock:
+            self._services = {n: s for n, s in self._services.items() if s[0].is_alive()}
+            self._services[f"{name}#{id(t)}"] = (t, time.time())
+            t.start()
+        return t
+
+    def services(self):
+        """! @brief The live service threads: [{name, started}]."""
+        with self._lock:
+            return [{"name": t.name, "started": at} for t, at in self._services.values() if t.is_alive()]
+
+    def helper(self, name, target, *args, **kwargs):
+        """! @brief A second thread of the job that calls it (one that feeds or watches the
+        first): it has the job's priority and pauses with it. @return the started thread."""
+        job = getattr(_TLS, "job", None)
+
+        def run():
+            _TLS.job = job
+            try:
+                target(*args, **kwargs)
+            finally:
+                _TLS.job = None
+                _run_hooks(_THREAD_END_HOOKS)
+        t = threading.Thread(target=run, name=name, daemon=True)
+        t.start()
+        return t
+
+    def every(self, name, seconds, fn, priority=BACKGROUND, due=None, first=None):
+        """! @brief Run fn() as the job `name` again and again; skipped while it still runs.
+        @param seconds  between two looks.
+        @param due      fn() -> False to skip this time (cheap: it runs on the processor).
+        @param priority a number, or fn() -> one: asked again at every look, also for a run
+                        that waits or works.
+        @param first    seconds until the first look, when not `seconds`."""
+        self._schedule(name, seconds if first is None else first,
+                       {"every": seconds, "fn": fn, "args": (), "priority": priority, "due": due})
+
+    def later(self, name, seconds, fn, *args, priority=LIVE):
+        """! @brief Run fn(*args) as the job `name` once, `seconds` from now. Asking again
+        before that starts the wait over, so a burst ends in one run."""
+        self._schedule(name, seconds, {"every": None, "fn": fn, "args": args, "priority": priority, "due": None})
+
+    def queue(self, name, handle, priority=LIVE, batch=1):
+        """! @brief A queue the job `name` works off one item at a time (see _Queue.put).
+        @param handle  fn(item), or fn([items]) with batch > 1; its errors are logged.
+        @return the queue."""
+        return _Queue(self, name, handle, priority, batch)
+
+    def _default_to(self, name, priority):
+        with self._turn:
+            self._defaults[name] = clean_priority(priority)
+            self._turn.notify_all()
+
+    def cancel_later(self, name):
+        """! @brief Forget what every() or later() planned under `name`."""
+        with self._lock:
+            self._schedules.pop(name, None)
+
+    def _schedule(self, name, seconds, plan):
+        with self._lock:
+            self._schedules[name] = {**plan, "at": time.monotonic() + seconds, "thread": None}
+            self._ensure_processor()
+        self.wake()
+
+    def _run_schedules(self):
+        """! @brief Start what is due. @return seconds until the next one (at most 1)."""
+        now = time.monotonic()
+        with self._lock:
+            ready = [(n, s) for n, s in self._schedules.items() if s["at"] <= now]
+            for n, s in ready:
+                if s["every"] is None:
+                    del self._schedules[n]
+                else:
+                    s["at"] = now + s["every"]
+        for name, s in ready:
+            alive = s["thread"] is not None and s["thread"].is_alive()
+            if alive and not callable(s["priority"]):
+                continue
+            try:
+                if not alive and s["due"] is not None and not s["due"]():
+                    continue
+                priority = clean_priority(s["priority"]() if callable(s["priority"]) else s["priority"])
+            except Exception as e:
+                logging.getLogger("access").error(f"schedule {name}: {type(e).__name__}: {e}")
+                continue
+            if alive:
+                self._default_to(name, priority)
+            else:
+                s["thread"] = self.start(name, s["fn"], *s["args"], priority=priority)
+        with self._lock:
+            return min([1.0] + [max(0.0, s["at"] - now) for s in self._schedules.values()])
+
+    def executor(self, workers, name):
+        """! @brief A ThreadPoolExecutor its owner keeps and shuts down: a server's request
+        threads, a decoder shared by many jobs. For the fan-out inside one job use pool()."""
+        return ThreadPoolExecutor(max_workers=max(1, int(workers)), thread_name_prefix=name)
+
+    @contextmanager
+    def foreground_request(self, name="request"):
+        """! @brief Priority 0 for the block: a request someone waits for. Every job pauses
+        at its next checkpoint and none starts. Does nothing outside a request."""
+        if getattr(_TLS, "job", None) is not None or not self.interactive():
+            yield
+            return
+        job = _TLS.job = _Job(name, fixed=True)
+        self._add(job)
+        try:
+            yield
+        finally:
+            _TLS.job = None
+            self._drop(job)
+
+    def hold(self, priority=FOREGROUND, seconds=HOLD_SECONDS):
+        """! @brief A client's request that goes before the jobs: every job below `priority`
+        pauses at its next checkpoint and none starts for `seconds`.
+        @param priority  0 somebody at work on a screen, 1 a video, 2 music."""
+        with self._lock:
+            self._last_hold = time.time()
+            self._holds[priority] = max(self._holds.get(priority, 0.0), time.monotonic() + seconds)
+
+    def last_hold(self):
+        """! @brief Epoch of the last hold()."""
+        return self._last_hold
+
+    def would_wait(self, name, priority):
+        """! @brief True when a job `name` of `priority` could not start right now."""
+        with self._lock:
+            return name in self._paused or self._blocked(self._overrides.get(name, priority))
 
     def _stat(self, name):
         """! @brief The counter record of a source (created on first use; call under the lock)."""
@@ -151,27 +693,22 @@ class ThreadManager:
                 "last_started": None, "last_finished": None, "last_error": ""}
         return s
 
-    def _record_start(self, name, fut, key, now):
-        """! @brief Count a dispatched job and remember it as running."""
+    def _record_start(self, job):
+        """! @brief Count a started job."""
         with self._lock:
-            s = self._stat(name)
+            job.started = time.time()
+            s = self._stat(job.name)
             s["started"] += 1
             s["running"] += 1
-            s["last_started"] = now
-            self._running[fut] = {"source": name, "key": key, "started": now}
+            s["last_started"] = job.started
 
-    def _record_finish(self, name, box, key, started, error):
-        """! @brief Count a finished job: duration, outcome, the history ring.
-        @param box  {"fut": future}, filled by _dispatch under the lock (so it is set
-                    by the time this acquires the lock, however fast the job was)."""
+    def _record_finish(self, job, error):
+        """! @brief Count a finished job: duration, outcome, the history ring."""
         now = time.time()
-        secs = max(0.0, now - started)
-        err = ""
-        if error is not None:
-            err = f"{type(error).__name__}: {error}"[:ERROR_MAX_CHARS]
+        secs = max(0.0, now - job.started)
+        err = f"{type(error).__name__}: {error}"[:ERROR_MAX_CHARS] if error is not None else ""
         with self._lock:
-            fut = box.get("fut")
-            s = self._stat(name)
+            s = self._stat(job.name)
             s["running"] = max(0, s["running"] - 1)
             s["done" if error is None else "failed"] += 1
             s["total_seconds"] += secs
@@ -180,25 +717,25 @@ class ThreadManager:
             s["last_finished"] = now
             if error is not None:
                 s["last_error"] = err
-            self._running.pop(fut, None)
-            self._history.append({"source": name, "key": key, "started": started,
-                                  "seconds": round(secs, 4), "ok": error is None,
-                                  "error": err})
+            self._history.append({"source": job.name, "key": job.key, "started": job.started,
+                                  "seconds": round(secs, 4), "ok": error is None, "error": err})
 
     def pause_source(self, name):
-        """! @brief Stop dispatching a source's jobs (running ones finish); it stays registered.
-        @return True when the source exists."""
-        with self._lock:
-            known = name in getattr(self, "_sources", {})
+        """! @brief Stop starting a source's or task's jobs; running ones stop at their next
+        checkpoint. @return True when it exists."""
+        with self._turn:
+            known = self.known(name)
             if known:
                 self._paused.add(name)
+                self._turn.notify_all()
         return known
 
     def resume_source(self, name):
         """! @brief Dispatch a paused source again. @return True when it was paused."""
-        with self._lock:
+        with self._turn:
             was = name in self._paused
             self._paused.discard(name)
+            self._turn.notify_all()
         if was:
             self.wake()
         return was
@@ -209,13 +746,13 @@ class ThreadManager:
             return sorted(self._paused)
 
     def source_stats(self):
-        """! @brief Per-source counters plus paused state and the running jobs:
+        """! @brief Per source and task: counters, priority, paused state and its jobs:
         {name: {started, done, failed, running, total_seconds, last_seconds, max_seconds,
-        last_started, last_finished, last_error, avg_seconds, paused,
-        running_jobs: [{key, started, seconds}]}}."""
+        last_started, last_finished, last_error, avg_seconds, paused, priority, default_priority,
+        overridden, waiting, running_jobs: [{key, started, seconds, yielding}]}}."""
         now = time.time()
         with self._lock:
-            names = set(getattr(self, "_sources", {})) | set(self._stats)
+            names = set(self._sources) | set(self._stats) | set(self._defaults)
             out = {}
             for name in sorted(names):
                 s = dict(self._stat(name))
@@ -224,10 +761,14 @@ class ThreadManager:
                 s["total_seconds"] = round(s["total_seconds"], 4)
                 s["max_seconds"] = round(s["max_seconds"], 4)
                 s["paused"] = name in self._paused
+                s["priority"] = self.priority(name)
+                s["default_priority"] = self.default_priority(name)
+                s["overridden"] = name in self._overrides
+                mine = [j for j in self._jobs if j.name == name]
+                s["waiting"] = sum(1 for j in mine if j.waiting)
                 s["running_jobs"] = [
-                    {"key": r["key"], "started": r["started"],
-                     "seconds": round(now - r["started"], 3)}
-                    for f, r in self._running.items() if r["source"] == name and not f.done()]
+                    {"key": j.key, "started": j.started, "seconds": round(now - j.started, 3),
+                     "yielding": j.paused} for j in mine if not j.waiting]
                 out[name] = s
             return out
 
@@ -253,23 +794,19 @@ class ThreadManager:
     def face_batch_size(self):
         kind = self.gpu_kind()
         if kind == "dedicated":
-            # Batch size from the card's total VRAM (activations are transient):
-            # ~8 GB -> 16, ~16 GB -> 32, ~32 GB -> 64.
             vram_gb = 0.0
             try:
                 if torch is not None and torch.cuda.is_available():
                     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
             except Exception:
                 vram_gb = 0.0
-            n = int(vram_gb * 2)  # ~2 images per GB
-            # power of two, 4..64
+            n = int(vram_gb * 2)
             b = 1
             while b * 2 <= n:
                 b *= 2
             return max(4, min(64, b))
         if kind == "shared":
             return 4
-        # CPU only: one image per core
         return max(1, min(8, (os.cpu_count() or 1)))
 
     def slots_for(self, want=None):
@@ -289,33 +826,35 @@ class ThreadManager:
         with self._lock:
             self._active = max(0, self._active - 1)
 
-    def pool(self, want=None, name=None):
-        """! @brief A ThreadPoolExecutor sized to this task's fair share, for a `with` block:
+    def pool(self, want=None, name=None, io=False):
+        """! @brief A ThreadPoolExecutor sized to this task's fair share, for a `with` block.
+        Its threads work for the caller's job.
+        @param io  they wait for something else (an LLM server, a site): `want` of them, whatever
+                   the CPU share.
 
             with tm.pool(want=8) as ex:
                 ex.map(...)
         """
-        return _ManagedPool(self, want, name)
+        return _ManagedPool(self, want, name, io)
 
     def run(self, fn, iterable, want=None, name=None):
         """! @brief executor.map over a fair-share pool. @return results in input order."""
         with self.pool(want=want, name=name) as ex:
             return list(ex.map(fn, iterable))
 
-    ## @brief Register a durable work source for the background processor.
-    # One thread round-robins the sources and fills every free pool slot with
-    # claim() results; a source never owns threads.
-    # @param claim   fn() -> the next job, or None.
-    # @param handle  fn(job) runs it.
-    # @param key_of  fn(job) -> serialisation key (one job per key at a time).
-    # @param cost_of fn(job) -> MB to reserve.
-    def register_source(self, name, claim, handle, key_of=None, cost_of=None):
+    def register_source(self, name, claim, handle, key_of=None, cost_of=None, priority=BACKGROUND):
+        """! @brief Register a durable work source for the background processor, which fills
+        the free pool slots with claim() results in priority order; equals take turns.
+        @param claim     fn() -> the next job, or None.
+        @param handle    fn(job) runs it.
+        @param key_of    fn(job) -> serialisation key (one job per key at a time).
+        @param cost_of   fn(job) -> MB to reserve.
+        @param priority  0-10, see the file header.
+        """
         with self._lock:
-            srcs = getattr(self, "_sources", None)
-            if srcs is None:
-                srcs = self._sources = {}
-            srcs[name] = {"claim": claim, "handle": handle,
-                          "key_of": key_of, "cost_of": cost_of}
+            self._defaults[name] = clean_priority(priority)
+            self._sources[name] = {"claim": claim, "handle": handle,
+                                   "key_of": key_of, "cost_of": cost_of}
             self._ensure_processor()
 
     def can_afford(self, cost_mb, inflight_hint=None):
@@ -328,9 +867,9 @@ class ThreadManager:
         if self.mem_budget_mb() <= 0:
             return True
         with self._lock:
-            running = len({f for f in getattr(self, "_inflight", ()) if not f.done()})
+            running = sum(1 for j in self._jobs if j.slot)
         if (inflight_hint if inflight_hint is not None else running) == 0:
-            return True  # one always runs
+            return True
         return self.mem_headroom_mb() >= cost_mb
 
     def wake(self):
@@ -340,15 +879,18 @@ class ThreadManager:
             ev.set()
 
     def set_foreground(self, name):
-        with self._lock:
+        """! @brief Promote a source to a live job until its queue is empty."""
+        with self._turn:
             self._foreground = name
+            self._turn.notify_all()
         self.wake()
 
     def clear_foreground(self, name=None):
-        """! @brief End foreground promotion (only for `name` when given, so a stale clear can't cancel a newer one)."""
-        with self._lock:
+        """! @brief End the promotion (only of `name` when given, so a stale clear can't cancel a newer one)."""
+        with self._turn:
             if name is None or self._foreground == name:
                 self._foreground = None
+            self._turn.notify_all()
         self.wake()
 
     def foreground(self):
@@ -356,178 +898,116 @@ class ThreadManager:
             return self._foreground
 
     def _ensure_processor(self):
-        # called under _lock; starts the processor once
+        """! @brief Start the processor once (call under the lock). Live and background jobs
+        have separate pools: a thread's nice value can be raised but not lowered again."""
         if getattr(self, "_proc_started", False):
             return
         self._proc_started = True
         self._wake = threading.Event()
-        self._ex = ThreadPoolExecutor(max_workers=self.max_slots(),
-                                      thread_name_prefix="bg", initializer=_nice_worker)
-        threading.Thread(target=self._process_loop, daemon=True,
-                         name="bg-processor").start()
+        n = self.max_slots()
+        self._pools = {
+            True: ThreadPoolExecutor(max_workers=n * (LIVE_MAX + 1), thread_name_prefix="live"),
+            False: ThreadPoolExecutor(max_workers=n * (LIVE_MAX + 1), thread_name_prefix="bg", initializer=_nice_worker)}
+        threading.Thread(target=self._process_loop, daemon=True, name="bg-processor").start()
 
-    def _free_slots(self):
-        # spare slots minus running jobs
+    def _can_start(self, name):
+        """! @brief True when a job of `name` may take a pool slot now. A live job counts only
+        jobs at least as urgent: the others pause, or finish beside it."""
         with self._lock:
-            self._inflight = {f for f in self._inflight if not f.done()}
-            return self.spare() - len(self._inflight), len(self._inflight)
+            p = self.priority(name)
+            if self._blocked(p):
+                return False
+            busy = [self._priority_of(j) for j in self._jobs if j.slot and not (j.paused or j.resting)]
+            if p == FOREGROUND:
+                return busy.count(FOREGROUND) < self.max_slots()
+            if p <= LIVE_MAX:
+                return sum(1 for q in busy if q <= p) < self.spare()
+            return len(busy) < self.spare()
 
     def _dispatch(self, src_name, src):
-        claim, handle = src["claim"], src["handle"]
+        """! @brief Claim one job of a source and hand it to a pool. @return False when it had none."""
         key_of, cost_of = src["key_of"], src["cost_of"]
         try:
-            job = claim()
+            work = src["claim"]()
         except Exception:
             return False
-        if job is None:
+        if work is None:
             return False
-        key = (key_of(job) if key_of else None) or None
+        key = (key_of(work) if key_of else None) or None
         cost = 0.0
         if cost_of:
             try:
-                cost = float(cost_of(job) or 0.0)
+                cost = float(cost_of(work) or 0.0)
             except Exception:
                 cost = 0.0
-        self._commit_mem(cost)
-        started = time.time()
-        box = {}  # holds the future once submitted, for the stats bookkeeping
-        def _run(j=job, k=key, c=cost):
-            _TLS.worker = True
+        job = _Job(src_name, key, slot=True)
+
+        def _run():
+            _TLS.job = job
             error = None
             try:
-                try:
-                    handle(j)
-                except BaseException as e:  # record, then re-raise unchanged
-                    error = e
-                    raise
+                src["handle"](work)
+            except BaseException as e:
+                error = e
+                raise
             finally:
-                _TLS.worker = False
-                _job_end(error)
-                self._record_finish(src_name, box, k, started, error)
-                self._uncommit_mem(c)
-                if k:
-                    self.release_key(k)
-                self.wake()
-        with self._lock:
-            try:
-                fut = self._ex.submit(_run)
-            except RuntimeError:  # executor gone: interpreter exiting
-                self._exiting = True
-                self._uncommit_mem(cost)
-                if key:
-                    self.release_key(key)
-                return False
-            fut._src_name = src_name  # tag the source, for _foreground_idle
-            self._inflight.add(fut)
-            box["fut"] = fut
-            self._record_start(src_name, fut, key, started)
+                _run_hooks(_JOB_END_HOOKS, error)
+                _TLS.job = None
+                self._record_finish(job, error)
+                self._release_job(key, cost)
+                self._drop(job)
+
+        self._commit_mem(cost)
+        self._record_start(job)
+        self._add(job)
+        try:
+            self._pools[self.priority(src_name) <= LIVE_MAX].submit(_run)
+        except RuntimeError:
+            self._exiting = True
+            self._release_job(key, cost)
+            self._drop(job)
+            return False
         return True
 
+    def _release_job(self, key, cost):
+        self._uncommit_mem(cost)
+        if key:
+            self.release_key(key)
+
     def _process_loop(self):
-        POLL = 1.0
         while not getattr(self, "_exiting", False):
             try:
-                self._process_once(POLL)
+                pause = self._run_schedules()
+                if not self._process_once():
+                    self._wake.wait(timeout=pause)
+                    self._wake.clear()
             except Exception:
-                # A bug in one source must not kill the only background thread: log and go on.
-                time.sleep(POLL)
+                time.sleep(1.0)
 
-    def _process_once(self, POLL):
-        free, _ = self._free_slots()
-        if free <= 0:
-            self._wake.wait(timeout=POLL); self._wake.clear(); return
+    def _process_once(self):
+        """! @brief One pass: start what may start, the most urgent source first and equals in
+        turn, one job at a time. @return True when a job started."""
         with self._lock:
-            all_sources = dict(getattr(self, "_sources", {}))
-            fg = self._foreground
-            paused = set(self._paused)
-        if not all_sources:
-            self._wake.wait(timeout=POLL); self._wake.clear(); return
-
-        # A promoted (foreground) source gets the whole pool until it has nothing
-        # pending or running; then round-robin resumes.
-        if fg is not None:
-            src = all_sources.get(fg)
-            if src is None:  # promoted source gone
-                self.clear_foreground(fg); return
-            if fg in paused:  # paused while promoted: wait, don't drop the promotion
-                self._wake.wait(timeout=POLL); self._wake.clear(); return
-            started = 0
-            while free > 0:
-                if self._dispatch(fg, src):
-                    free -= 1; started += 1
-                else:
-                    break
-            if started == 0:
-                if self._foreground_idle(fg):
-                    self.clear_foreground(fg)
-                else:
-                    self._wake.wait(timeout=POLL); self._wake.clear()
-            return
-
-        ordered = self._rr_order(all_sources, paused)
-        started_any = False
-        for i, (name, src) in enumerate(ordered):
-            if free <= 0:
+            ready = {n: s for n, s in self._sources.items() if n not in self._paused}
+        started = False
+        while ready:
+            name = min(ready, key=lambda n: (self.priority(n), self._last_turn.get(n, 0)))
+            if not self._can_start(name):
                 break
-            with self._lock:  # a promotion may arrive mid-pass
-                if self._foreground is not None:
-                    return
-            started = 0
-            while free > 0:
-                if self._dispatch(name, src):
-                    free -= 1; started += 1; started_any = True
-                else:
-                    break
-            if started and i == 0 and self._source_idle(name):
-                # this source produced work and is drained: the next source leads
-                self._advance_rr(name)
-            # free slots left: try the next source
-
-        if not started_any:
-            self._wake.wait(timeout=POLL); self._wake.clear()
-
-    def _rr_order(self, all_sources, paused=()):
-        """! @brief Sources in service order, rotated so the cursor's source goes first;
-        paused sources are left out."""
-        items = [(n, s) for n, s in all_sources.items() if n not in paused]
-        cur = getattr(self, "_rr_cursor", None)
-        if cur is not None:
-            idx = next((i for i, (n, _) in enumerate(items) if n == cur), 0)
-            items = items[idx:] + items[:idx]
-        return items
-
-    def _advance_rr(self, drained_name):
-        """! @brief Move the cursor past a drained source so no source always leads."""
-        with self._lock:
-            names = list(getattr(self, "_sources", {}).keys())
-        if not names:
-            return
-        try:
-            i = names.index(drained_name)
-        except ValueError:
-            return
-        self._rr_cursor = names[(i + 1) % len(names)]
+            if self._dispatch(name, ready[name]):
+                self._last_turn[name] = next(self._turns)
+                started = True
+                continue
+            del ready[name]
+            if name == self.foreground() and not self.inflight(name):
+                self.clear_foreground(name)
+        return started
 
     def inflight(self, name=None):
-        """! @brief Jobs running for one source, or all."""
+        """! @brief Jobs running for one source or task, or all."""
         with self._lock:
-            self._inflight = {f for f in self._inflight if not f.done()}
-            return sum(1 for f in self._inflight
-                       if name is None or getattr(f, "_src_name", None) == name)
-
-    def _source_idle(self, name):
-        """! @brief True when a source has no jobs running."""
-        with self._lock:
-            self._inflight = {f for f in self._inflight if not f.done()}
-            return not any(getattr(f, "_src_name", None) == name
-                           for f in self._inflight)
-
-    def _foreground_idle(self, name):
-        """! @brief True when the foreground source has no jobs running."""
-        with self._lock:
-            self._inflight = {f for f in self._inflight if not f.done()}
-            return not any(getattr(f, "_src_name", None) == name
-                           for f in self._inflight)
+            return sum(1 for j in self._jobs
+                       if not j.waiting and not j.fixed and (name is None or j.name == name))
 
     def rss_mb(self):
         """! @brief Resident memory in MB, or 0."""
@@ -536,7 +1016,7 @@ class ThreadManager:
                 return _PROC.memory_info().rss / (1024 * 1024)
             except Exception:
                 pass
-        try:  # /proc fallback
+        try:
             with open(f"/proc/{os.getpid()}/statm") as f:
                 pages = int(f.read().split()[1])
             return pages * (os.sysconf("SC_PAGE_SIZE") / (1024 * 1024))
@@ -574,8 +1054,7 @@ class ThreadManager:
         @return {busy, spare, free, mem, saturated}.
         """
         with self._lock:
-            inflight = getattr(self, "_inflight", None)
-            busy = len({f for f in inflight if not f.done()}) if inflight else 0
+            busy = sum(1 for j in self._jobs if j.slot and not (j.paused or j.resting))
         spare = self.spare()
         free  = spare - busy
         mem   = self.memory_pressure()
@@ -608,18 +1087,9 @@ class ThreadManager:
         return k
 
     def vram_budget_mb(self):
-        """! @brief Budget for dedicated VRAM: CIM_VRAM_BUDGET_MB, else a share of the card.
-        0 disables (shared GPUs use the RAM budget).
-        """
-        if self.gpu_kind() != "dedicated":
-            return 0
-        if torch is None:
-            return 0
-        try:
-            total = torch.cuda.get_device_properties(0).total_memory / (1024 * 1024)
-            return int(total * VRAM_BUDGET_FRAC)
-        except Exception:
-            return 0
+        """! @brief Budget for dedicated VRAM: a share of the card less what other programs
+        hold (model_registry). 0 without one (shared GPUs use the RAM budget)."""
+        return model_registry.vram_budget_mb() if self.gpu_kind() == "dedicated" else 0
 
     def vram_headroom_mb(self):
         """! @brief VRAM budget left (inf without one)."""
@@ -634,7 +1104,7 @@ class ThreadManager:
             d = str(device).lower()
             on_cuda = d.startswith("cuda") or d.startswith("gpu")
             if not on_cuda:
-                return "ram"  # CPU, MPS, anything not CUDA
+                return "ram"
             return "vram" if self.gpu_kind() == "dedicated" else "ram"
         if gpu and self.gpu_kind() == "dedicated":
             return "vram"
@@ -655,7 +1125,6 @@ class ThreadManager:
             if committed <= 0:
                 return True
             return self.vram_headroom_mb() >= cost_mb
-        # RAM: a CPU model, or a shared GPU
         return self.can_afford(cost_mb)
 
     def reserve_model(self, cost_mb, gpu=False, device=None):
@@ -704,17 +1173,13 @@ class ThreadManager:
             held.add(key)
             return True
 
-    # Job admission per model (load-time memory is reserve_model's job):
-    #   GPU model: each job reserves a working set sized from the model, against
-    #              the device budget minus loaded models; gpu_max_jobs is an
-    #              optional ceiling (0 = memory alone).
-    #   external:  the concurrency its provider declared.
-    #   CPU model: not gated here; slots and the RAM budget bound it.
-    JOB_MIN_MB = 384  # even a tiny model needs activations
-    JOB_FRAC = 0.5  # working set ~ half the model
+    JOB_MIN_MB = 384
+    JOB_FRAC = 0.5
 
     def register_model(self, key, *, gpu=False, resource=None, concurrency=1, cost_mb=0):
-        """! @brief Sign a model up for job admission (key "<capability>:<provider>").
+        """! @brief Sign a model up for job admission (key "<capability>:<provider>"). A GPU
+        model's job reserves a working set of device memory, an external one a slot of its
+        concurrency; a CPU model's is bound by the pool and the RAM budget alone.
         @param resource     external backend name; its budget is `concurrency`.
         @param gpu          budget it against device memory; neither = CPU.
         """
@@ -785,7 +1250,7 @@ class ThreadManager:
             if len(jobs) >= self.spare():
                 return None
             cost = self.job_cost_mb(key)
-            if jobs and self.gpu_job_headroom_mb() < cost:  # one always runs
+            if jobs and self.gpu_job_headroom_mb() < cost:
                 return None
             tok = f"gpujob#{getattr(self, '_gpu_job_seq', 0)}"
             self._gpu_job_seq = getattr(self, "_gpu_job_seq", 0) + 1
@@ -820,22 +1285,25 @@ class ThreadManager:
 
     @contextmanager
     def foreground_use(self, resource):
-        """! @brief Context manager: hold background claims on `resource` off while it is used interactively."""
+        """! @brief Context manager for interactive use of `resource` ("gpu", "cpu", an endpoint):
+        no background job gets it meanwhile, and the use counts as priority 0."""
         with self._lock:
             fg = getattr(self, "_fg_use", None)
             if fg is None:
                 fg = self._fg_use = {}
             fg[resource] = fg.get(resource, 0) + 1
         try:
-            yield
+            with self.foreground_request(resource):
+                yield
         finally:
             with self._lock:
                 self._fg_use[resource] = max(0, self._fg_use.get(resource, 1) - 1)
             self.wake()
 
     def in_worker(self):
-        """! @brief True on a pool job thread."""
-        return bool(getattr(_TLS, "worker", False))
+        """! @brief True on a thread that runs a job (a source's, a task's, or its pool)."""
+        job = getattr(_TLS, "job", None)
+        return job is not None and not job.fixed
 
     def key_free(self, key):
         """! @brief True when `key` is free (peek only)."""
@@ -906,7 +1374,6 @@ class _ModelReservation:
         if new_target == self._target:
             return
         if self._active and self._cost > 0:
-            # move the commitment across pools
             if self._target == "vram":
                 self._tm._uncommit_vram(self._cost)
                 self._tm._commit_mem(self._cost)
@@ -943,7 +1410,7 @@ class _ModelReservation:
             return
         def _release(cost=self._cost):
             self._tm._uncommit_mem(cost)
-        self._active = False  # settled; the timer frees the bytes
+        self._active = False
         t = threading.Timer(delay, _release)
         t.daemon = True
         t.start()
@@ -960,16 +1427,19 @@ class _ModelReservation:
 class _ManagedPool:
     """! @brief What ThreadManager.pool() returns: counts the task and sizes the executor."""
 
-    def __init__(self, tm, want, name):
+    def __init__(self, tm, want, name, io=False):
         self._tm = tm
+        self._io = io
         self._want = want
         self._name = name
         self._ex = None
 
     def __enter__(self):
-        self._tm._enter()
-        workers = self._tm.slots_for(self._want)
-        kw = {"max_workers": workers, "initializer": _nice_worker}
+        if not self._io:
+            self._tm._enter()
+        workers = max(1, int(self._want or 1)) if self._io else self._tm.slots_for(self._want)
+        kw = {"max_workers": workers, "initializer": _adopt_job,
+              "initargs": (getattr(_TLS, "job", None), self._tm.current_priority() > LIVE_MAX)}
         if self._name:
             kw["thread_name_prefix"] = self._name
         self._ex = ThreadPoolExecutor(**kw)
@@ -980,10 +1450,10 @@ class _ManagedPool:
             if self._ex is not None:
                 self._ex.shutdown(wait=True)
         finally:
-            self._tm._leave()
+            if not self._io:
+                self._tm._leave()
         return False
 
-# process-wide manager and module-level shortcuts
 MANAGER = ThreadManager()
 
 max_slots = MANAGER.max_slots
@@ -1028,6 +1498,33 @@ try_acquire_slot = MANAGER.try_acquire_slot
 foreground_use = MANAGER.foreground_use
 in_worker = MANAGER.in_worker
 inflight = MANAGER.inflight
+priority = MANAGER.priority
+default_priority = MANAGER.default_priority
+known = MANAGER.known
+priorities = MANAGER.priorities
+set_priorities = MANAGER.set_priorities
+current_priority = MANAGER.current_priority
+set_request_source = MANAGER.set_request_source
+interactive = MANAGER.interactive
+checkpoint = MANAGER.checkpoint
+yield_wanted = MANAGER.yield_wanted
+rest = MANAGER.rest
+paced = MANAGER.paced
+task = MANAGER.task
+start = MANAGER.start
+service = MANAGER.service
+services = MANAGER.services
+helper = MANAGER.helper
+every = MANAGER.every
+later = MANAGER.later
+queue = MANAGER.queue
+cancel_later = MANAGER.cancel_later
+executor = MANAGER.executor
+foreground_request = MANAGER.foreground_request
+hold = MANAGER.hold
+last_hold = MANAGER.last_hold
+would_wait = MANAGER.would_wait
+lock = MANAGER.lock
 ingest_pressure = MANAGER.ingest_pressure
 source_stats = MANAGER.source_stats
 history = MANAGER.history

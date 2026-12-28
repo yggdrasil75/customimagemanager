@@ -10,3 +10,8 @@
 - Keeps album membership through sync, sidecar rebuild (including names salvaged from a broken sidecar), rename and delete; a background pass rereads files indexed since the last pass.
 - A sidecar that exiv2 rejects never clears a file's album membership: writes carry its albums verbatim, re-reads leave the mirror alone and membership changes are refused.
 - Access errors of the feature actions are translated.
+
+## 1.0.1
+
+- The album backfill is the job `albums_backfill` (background, priority 7): it pauses while live work runs.
+- Reordering an album, a library sync and a sidecar rebuild write each row on its own: other writers no longer wait while files are written.

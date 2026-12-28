@@ -55,7 +55,7 @@ object Images {
     }
 
     /** @brief The decrypted bytes (disk cache, offline copy, or the server). */
-    fun bytesBlocking(ctx: Context, key: String): ByteArray? {
+    fun bytesBlocking(ctx: Context, key: String, use: Use = Use.SCREEN): ByteArray? {
         val h = hash(key)
         val off = File(offlineDir(ctx), h)
         if (off.exists()) return try { off.readBytes() } catch (e: Exception) { null }
@@ -68,7 +68,7 @@ object Images {
         if (t != null && System.currentTimeMillis() - t < FAIL_RETRY_MS) return null
         val prefs = Prefs.get(ctx)
         if (!prefs.paired) return null
-        val got: ByteArray? = try { fetch(prefs, key) } catch (e: Exception) { null }
+        val got: ByteArray? = try { fetch(prefs, key, use) } catch (e: Exception) { null }
         if (got == null || got.isEmpty()) { failed[key] = System.currentTimeMillis(); return null }
         try { f.writeBytes(got) } catch (e: Exception) { }
         trim(ctx)
@@ -79,7 +79,7 @@ object Images {
     fun saveOffline(ctx: Context, key: String) {
         val off = File(offlineDir(ctx), hash(key))
         if (off.exists()) return
-        val b = bytesBlocking(ctx, key) ?: return
+        val b = bytesBlocking(ctx, key, use = Use.BACKGROUND) ?: return
         try { off.writeBytes(b) } catch (e: Exception) { }
     }
 
@@ -90,20 +90,20 @@ object Images {
         diskDir(ctx).deleteRecursively()
     }
 
-    private fun fetch(prefs: Prefs, key: String): ByteArray? = when {
-        key.startsWith("api:") -> ApiV2(prefs).getBytes(key.substring(4)).first
+    private fun fetch(prefs: Prefs, key: String, use: Use): ByteArray? = when {
+        key.startsWith("api:") -> ApiV2(prefs, use).getBytes(key.substring(4)).first
         key.startsWith("file:") -> {
             val rel = key.substring(5)
-            val thumb: ByteArray? = try { Api(prefs).thumb(rel) } catch (e: Exception) { null }
-            thumb ?: wholeFile(prefs, rel)
+            val thumb: ByteArray? = try { Api(prefs, use = use).thumb(rel) } catch (e: Exception) { null }
+            thumb ?: wholeFile(prefs, rel, use)
         }
         else -> null
     }
 
     /** @brief A small library image through frames (posters when the account lacks the
      *  gallery feature that inbound/thumb needs). Gives up past 16 MiB. */
-    private fun wholeFile(prefs: Prefs, rel: String): ByteArray? {
-        val api = ApiV2(prefs)
+    private fun wholeFile(prefs: Prefs, rel: String, use: Use): ByteArray? {
+        val api = ApiV2(prefs, use)
         val first = api.frames(rel, 0, 16)
         if (first.totalFrames > 16) return null
         return first.data

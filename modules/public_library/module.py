@@ -47,7 +47,7 @@ from . import arrange
 MANIFEST = {
     "id":          "public_library",
     "name":        "Public libraries (Plex / Jellyfin layout)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Keeps the public movies, TV, music and books folders in the layout Plex and "
                    "Jellyfin read, and publishes private items into them.",
     "core":        False,
@@ -88,7 +88,6 @@ def register(host):
 
     state = {"queue": set(), "last": 0.0, "running": False, "result": None, "paused": False}
     lock = threading.Lock()
-    wake = threading.Event()
 
     def db_rows(sql, args=()):
         try:
@@ -225,26 +224,15 @@ def register(host):
         if sid in SECTIONS and not user:
             with lock:
                 state["queue"].add(rel)
-                state["last"] = time.time()
-            wake.set()
+            host.thread_manager.later("public_library", state.get("settle", SETTLE_S), arrange_new, priority=5)
 
-    def worker():
-        while True:
-            wake.wait()
-            # quiet for `settle` seconds since the last new file (re-read each pass: a
-            # shorter settle set meanwhile applies at once)
-            while time.time() - state["last"] < state.get("settle", SETTLE_S):
-                time.sleep(min(0.5, max(0.05, state.get("settle", SETTLE_S) - (time.time() - state["last"]))))
-            with lock:
-                batch, state["queue"] = sorted(state["queue"]), set()
-                wake.clear()
-            batch = [r for r in batch if os.path.isfile(os.path.join(media_dir, r))]
-            if batch:
-                try:
-                    run_moves(batch)
-                except Exception as e:
-                    log.error(f"public_library: arranging failed: {e}")
-    threading.Thread(target=worker, name="public-library-arrange", daemon=True).start()
+    def arrange_new():
+        """! @brief Arrange the new files, once none came for `settle` seconds."""
+        with lock:
+            batch, state["queue"] = sorted(state["queue"]), set()
+        batch = [r for r in batch if os.path.isfile(os.path.join(media_dir, r))]
+        if batch:
+            run_moves(batch)
 
     host.on("file.indexed", lambda rel_path, abs_path=None, **_: enqueue(rel_path))
     host.on("upload.stored", lambda rel_path, **_: enqueue(rel_path))
@@ -254,7 +242,7 @@ def register(host):
         if state["paused"]:
             return
         if direction == "pull" and rel_paths is None and host.config.get("public_library_arrange", True):
-            threading.Thread(target=arrange_all, daemon=True).start()
+            host.thread_manager.start("public_library", arrange_all, priority=5)
     host.on("library.sync", _sync)
 
     # -- routes -------------------------------------------------------------------------
@@ -274,7 +262,7 @@ def register(host):
             return jsonify({"success": False, "error": tr("msg.unknown_section")}), 400
         if state["running"]:
             return jsonify({"success": False, "error": tr("msg.already_running")}), 409
-        threading.Thread(target=arrange_all, args=(only,), daemon=True).start()
+        host.thread_manager.start("public_library", arrange_all, only, priority=5)
         return jsonify({"success": True, "started": True})
 
     def api_status():

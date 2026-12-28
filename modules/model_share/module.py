@@ -32,15 +32,14 @@ import threading
 
 from flask import jsonify, request, send_file
 
-from optional_deps import optional_import
+from modules.model_broker import NoProviderError
 
 # class names / ONNX export of a .pt need ultralytics (pip_optional: sharing works without)
-YOLO, _HAVE_YOLO = optional_import("ultralytics", attr="YOLO", quiet=True)
 
 MANIFEST = {
     "id":          "model_share",
     "name":        "Model share",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Lets devices download a YOLO box model by name or class, optionally as ONNX / "
                    "NCNN / TFLite.",
     "core":        False,
@@ -88,11 +87,11 @@ def register(host):
                 return list(d.get("classes") or [])
         except (OSError, ValueError):
             pass
-        if not _HAVE_YOLO:
+        yolo = host.get_service("yolo")
+        if yolo is None:
             return []
         try:
-            names = YOLO(path).names
-            names = [names[k] for k in sorted(names)] if isinstance(names, dict) else list(names or [])
+            names = yolo["classes"](path)
         except Exception as e:
             log.warning(f"model_share: class names of {path}: {e}")
             return []
@@ -184,8 +183,10 @@ def register(host):
         """! @brief Path of the model in `fmt`, exporting (and caching) it on first use."""
         if fmt == "pt":
             return m["path"], m["file"] if m["source"] != "trained" else f"{m['name']}.pt"
-        if not _HAVE_YOLO:
-            raise RuntimeError(f"exporting to {fmt} needs ultralytics on the server")
+        try:
+            convert = host.request_model("box.export")
+        except NoProviderError:
+            raise RuntimeError(f"exporting to {fmt} needs the YOLO module and ultralytics on the server")
         stem = os.path.splitext(m["path"])[0]
         out = stem + FORMATS[fmt]
         label = (m["name"] if m["source"] == "trained" else os.path.splitext(m["file"])[0])
@@ -196,7 +197,7 @@ def register(host):
             if not fresh:
                 host.set_status(f"Exporting {label} to {fmt}...")
                 try:
-                    got = YOLO(m["path"]).export(format=fmt)
+                    got = convert(m["path"], fmt)
                 finally:
                     host.set_status("Ready.")
                 if got and os.path.abspath(str(got)) != os.path.abspath(out) and os.path.exists(str(got)):

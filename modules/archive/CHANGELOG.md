@@ -8,3 +8,7 @@
 ## 1.0.2
 
 - The Archive button is in the editor's Edit tab (button area `edit_tools`) instead of under the picture: it changes the file, and under the picture stay the display controls.
+
+## 1.0.3
+
+- The archive sweep is the scheduled job `archive`.

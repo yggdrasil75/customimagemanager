@@ -36,7 +36,7 @@ import common
 MANIFEST = {
     "id":          "yolo",
     "name":        "YOLO (Ultralytics)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Ultralytics YOLO models for face/object detection, "
                    "segmentation and pose. Provides the default model for each "
                    "of those capabilities.",
@@ -578,6 +578,27 @@ def register(host):
     def _classes_of(model_path, chore="detect"):
         names = getattr(_loader_for(model_path, chore)(), "names", {}) or {}
         return [names[k] for k in sorted(names)] if isinstance(names, dict) else list(names)
+
+    def _export(model_path, fmt):
+        """! @brief Convert weights to another format. An export changes the model it runs on, so
+        it gets one of its own, unloaded afterwards. @return the path written."""
+        key = f"yolo:export:{_canon(model_path)}"
+        model_registry.register(key, lambda: YOLO(_canon(model_path)), cost_mb=250, gpu=model_registry.on_gpu(),
+                                model_path=_canon(model_path))
+        try:
+            with model_registry.lease(key):
+                model = model_registry.acquire(key)
+                if model is None:
+                    raise RuntimeError(model_registry.error(key) or f"{model_path} did not load")
+                return model.export(format=fmt)
+        finally:
+            model_registry.unload(key)
+
+    host.declare_capability("box.export", summary="A detector's weights in another format.",
+                            input="path of the .pt, format", output="path of the exported model",
+                            label="Detector export", hidden=True)
+    host.provide_model("box.export", "yolo", label="YOLO", family="YOLO", loader=lambda: _export,
+                       available=_avail, reason=reason, cost_mb=250, gpu=model_registry.on_gpu())
 
     host.provide_service("yolo", {"detector": _detector, "classes": _classes_of})
 

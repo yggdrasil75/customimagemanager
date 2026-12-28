@@ -23,3 +23,7 @@
 
 - Review and Confirm all report a write that failed; they always answered success. The service counts nothing as added, removed or confirmed then.
 - A change that names a box the file no longer has is refused as a whole instead of being skipped silently.
+
+## 1.0.2
+
+- Adopting stored masks is the job `boxes_adopt_masks` (background, priority 7).

@@ -27,7 +27,7 @@ object VideoPlayers {
             .build()
         val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
         return ExoPlayer.Builder(ctx)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(MediaCache.playbackFactory(ctx)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(MediaCache.playbackFactory(ctx, SealedFrameDataSource.MODE_VIDEO)))
             .setLoadControl(load)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)

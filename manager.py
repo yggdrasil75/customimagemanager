@@ -25,13 +25,16 @@ import signal
 from datetime import datetime, timedelta, timezone
 from collections import OrderedDict
 import thread_manager
+from modules.threading import client_use
 from flask import Flask, render_template, request, jsonify, send_file, Response, g, has_request_context
 YOLO, _HAVE_YOLO = optional_import("ultralytics", attr="YOLO")
 imagecodecs, _HAVE_IMAGECODECS = optional_import("imagecodecs")
 Image, _HAVE_PIL = optional_import("PIL.Image")
 ImageOps, _ = optional_import("PIL.ImageOps")
+resource, _ = optional_import("resource")
 import object_grouping as og
 import common
+import db_gate
 import file_session
 import media_types as mt
 # Settings > Media: filename cleanup (the storage format per kind, media_storage,
@@ -205,6 +208,7 @@ def _decode_cached(path, mtime):
 
 # -- SQLite: one connection per thread --
 _db_local = threading.local()
+_thumbdb_local = threading.local()
 
 # Every connection handed out, keyed by id() (connections can't be weakly
 # referenced) with the thread it belongs to, so they can be closed at exit and as
@@ -212,6 +216,33 @@ _db_local = threading.local()
 _all_conns = {}                  # id(conn) -> (conn, thread)
 _all_conns_lock = threading.Lock()
 DB_BUSY_TIMEOUT_MS = 30000
+## @brief Signalled whenever a connection closes.
+_db_gate = threading.Condition(_all_conns_lock)
+## @brief How long a thread waits for a free connection before it opens one over the limit.
+DB_WAIT_SECONDS = 5.0
+_db_usage = {"waiting": 0, "peak": 0, "over": 0}
+
+def _db_limit() -> int:
+    """! @brief Most SQLite connections open at once (setting db_max_connections, 0 = auto:
+    by the request and worker threads, within an eighth of the open-file limit, since one
+    WAL connection holds three files)."""
+    n = int(state.get("db_max_connections") or 0)
+    if n > 0:
+        return n
+    n = max(64, 4 * (int(state.get("wsgi_threads") or 8) + thread_manager.max_slots()))
+    if resource is not None:
+        files = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        if files > 0:
+            n = min(n, max(16, files // 8))
+    return n
+
+def _db_stats() -> dict:
+    """! @brief {open, limit, waiting, peak, over}: connections now and at most, threads
+    waiting for one, and how often one was opened over the limit.
+    "write": the library's write queue (db_gate.WriteGate.snapshot)."""
+    with _all_conns_lock:
+        out = {"open": len(_all_conns), "limit": _db_limit(), **_db_usage}
+    return {**out, "write": _write_gate(os.path.abspath(DB_PATH)).snapshot()}
 
 # What every connection is doing, for the report a "database is locked" error logs:
 # id(conn) -> {"sql": last statement, "at": when it started, "txn": when the open
@@ -282,22 +313,50 @@ def _count_cache_forget(conn_id: int) -> None:
             del _count_cache[k]
 
 
-def _register_conn(conn):
-    """! @brief Track a new per-thread connection, closing those of threads that have
-    ended. A thread that never called _db_close() (every short-lived worker a module
-    starts per event) otherwise kept its connection - three file handles in WAL mode:
-    the db, -wal and -shm - until the process ran out of them (EMFILE)."""
-    with _all_conns_lock:
-        dead = [k for k, (_c, t) in _all_conns.items() if not t.is_alive()]
-        stale = [_all_conns.pop(k)[0] for k in dead]
-        _all_conns[id(conn)] = (conn, threading.current_thread())
+def _reap_conns() -> list:
+    """! @brief Forget the connections of threads that have ended (call under the lock).
+    @return them, for the caller to close without the lock."""
+    dead = [k for k, (_c, t) in _all_conns.items() if not t.is_alive()]
     for k in dead:
         _conn_trace.pop(k, None)
-    for c in stale:
+    return [_all_conns.pop(k)[0] for k in dead]
+
+def _close_quietly(conns) -> None:
+    for c in conns:
         try:
             c.close()
         except Exception:
             pass
+
+def _db_admit() -> None:
+    """! @brief Wait for room under the connection limit before opening one. A thread that
+    may hold what the others need never waits for good: past DB_WAIT_SECONDS it opens one."""
+    end = time.monotonic() + DB_WAIT_SECONDS
+    with _db_gate:
+        stale = _reap_conns()
+        limit = _db_limit()
+        while len(_all_conns) >= limit:
+            left = end - time.monotonic()
+            if left <= 0:
+                _db_usage["over"] += 1
+                access_logger.warning(f"db: {len(_all_conns)} connections open (limit {limit}); opening one more")
+                break
+            _db_usage["waiting"] += 1
+            try:
+                _db_gate.wait(min(left, 0.5))
+            finally:
+                _db_usage["waiting"] -= 1
+            stale += _reap_conns()
+    _close_quietly(stale)
+
+def _register_conn(conn):
+    """! @brief Track a new per-thread connection, closing those of threads that have ended:
+    each holds three file handles in WAL mode."""
+    with _db_gate:
+        stale = _reap_conns()
+        _all_conns[id(conn)] = (conn, threading.current_thread())
+        _db_usage["peak"] = max(_db_usage["peak"], len(_all_conns))
+    _close_quietly(stale)
 
 # How each DB file is opened, decided once by the first connection (_sqlite_pick_mode):
 # abs path -> (uri, journal mode). Every later connection to it opens the same way.
@@ -391,8 +450,7 @@ def _fs_locks_probe(fcntl, dirpath, timeout):
             except OSError:
                 pass
     t0 = time.monotonic()
-    th = threading.Thread(target=probe, daemon=True, name="fs-lock-probe")
-    th.start()
+    th = thread_manager.service("fs_lock_probe", probe)
     th.join(timeout)
     if res.get("ok"):
         return True, ""
@@ -472,28 +530,23 @@ def _sqlite_pick_mode(path):
         f"({_sqlite_fstype(path) or 'unknown'}): {'; '.join(tried)}. "
         f"Put the media folder on a local disk.")
 
-class _Conn(sqlite3.Connection):
-    """! @brief A connection whose commits can be held back: inside _db_batch() a
-    commit() is a no-op (the batch commits once at its end) and a rollback() undoes
-    only the current savepoint, so code written to commit as it goes runs unchanged
-    as one step of a larger transaction."""
-    _batch = False
-    _sp = None
+## @brief abs path -> the write queue of that database file.
+_write_gates = {}
 
-    def commit(self):
-        if not self._batch:
-            super().commit()
-
-    def rollback(self):
-        if self._batch and self._sp:
-            self.execute(f"ROLLBACK TO {self._sp}")
-        else:
-            super().rollback()
-
+def _write_gate(key):
+    """! @brief The write queue of a database file (created on first use)."""
+    with _sqlite_modes_lock:
+        gate = _write_gates.get(key)
+        if gate is None:
+            gate = _write_gates[key] = db_gate.WriteGate(
+                stuck_seconds=DB_BUSY_TIMEOUT_MS / 1000.0, priority=thread_manager.current_priority,
+                on_slow=lambda held, thread, sql: access_logger.warning(
+                    f"db: {thread} held the write lock of {os.path.basename(key)} for {held:.1f}s, from: {sql}"))
+        return gate
 
 def _sqlite_open(path) -> sqlite3.Connection:
     """! @brief A new connection to `path`, opened the way _sqlite_pick_mode chose,
-    with busy_timeout and journal mode set.
+    with busy_timeout and journal mode set and its writes going through the file's queue.
     """
     key = os.path.abspath(path)
     with _sqlite_modes_lock:
@@ -501,16 +554,18 @@ def _sqlite_open(path) -> sqlite3.Connection:
         if mode is None:
             mode = _sqlite_modes[key] = _sqlite_pick_mode(key)
     uri, jm = mode
-    conn = sqlite3.connect(uri, uri=True, check_same_thread=False,
-                           timeout=DB_BUSY_TIMEOUT_MS / 1000.0, factory=_Conn)
-    # busy_timeout first: changing the journal mode itself needs a lock.
+    conn = sqlite3.connect(uri, uri=True, check_same_thread=False, isolation_level="IMMEDIATE",
+                           timeout=DB_BUSY_TIMEOUT_MS / 1000.0, factory=db_gate.Connection)
     conn.execute(f"PRAGMA busy_timeout={DB_BUSY_TIMEOUT_MS}")
-    conn.execute(f"PRAGMA journal_mode={jm}")
+    if conn.execute("PRAGMA journal_mode").fetchone()[0].upper() != jm:
+        conn.execute(f"PRAGMA journal_mode={jm}")
+    conn.gate = _write_gate(key)
     return conn
 
 def _db() -> sqlite3.Connection:
     conn = getattr(_db_local, 'conn', None)
     if conn is None:
+        _db_admit()
         conn = _sqlite_open(DB_PATH)
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA cache_size=-32000")  # 32 MB page cache
@@ -606,7 +661,32 @@ def _db_end_job(error=None):
     except Exception:
         pass
 
+def _db_idle_here() -> bool:
+    """! @brief False while this thread has a transaction open: a job paused then would
+    keep the write lock from every other writer."""
+    conn = getattr(_db_local, 'conn', None)
+    return conn is None or not conn.in_transaction
+
+def _db_release(_error=None) -> None:
+    """! @brief The end of a request or a job: give this thread's connections back when others
+    wait for one or over half the limit is open; else keep them for the next one."""
+    with _all_conns_lock:
+        crowded = _db_usage["waiting"] > 0 or len(_all_conns) > _db_limit() // 2
+    if crowded:
+        _db_close()
+
+@app.after_request
+def _db_release_after(resp):
+    """! @brief Release the connections once the response is sent (a streamed one still reads)."""
+    if not thread_manager.in_worker():
+        resp.call_on_close(_db_release)
+    return resp
+
 thread_manager.on_job_end(_db_end_job)
+thread_manager.on_job_end(_db_release)
+thread_manager.on_thread_end(lambda: _db_close())
+thread_manager.on_pause(_db_idle_here)
+thread_manager.set_request_source(has_request_context, lambda: g.get("priority", thread_manager.FOREGROUND))
 
 @app.teardown_request
 def _db_rollback_leaked(exc=None):
@@ -624,14 +704,17 @@ def _db_rollback_leaked(exc=None):
             pass
 
 def _db_close():
-    """! @brief Close this thread's connection. Worker threads that used _db() must
-    call it; otherwise the connection and its file handles live until exit.
+    """! @brief Close this thread's connections (library and thumbnails). Worker threads that
+    used _db() must call it; otherwise they and their file handles live until the thread ends.
     """
-    conn = getattr(_db_local, 'conn', None)
-    if conn is not None:
-        _db_local.conn = None
-        with _all_conns_lock:
+    for local in (_db_local, _thumbdb_local):
+        conn = getattr(local, 'conn', None)
+        if conn is None:
+            continue
+        local.conn = None
+        with _db_gate:
             _all_conns.pop(id(conn), None)
+            _db_gate.notify()
         _count_cache_forget(id(conn))
         _conn_trace.pop(id(conn), None)
         try:
@@ -639,10 +722,7 @@ def _db_close():
                 conn.rollback()
         except Exception:
             pass
-        try:
-            conn.close()
-        except Exception:
-            pass
+        _close_quietly([conn])
 
 
 def _db_release_pool(ex, n_workers):
@@ -704,7 +784,8 @@ def _init_db():
             rel_path    TEXT DEFAULT '',   -- set once processed
             created     REAL NOT NULL,
             updated     REAL NOT NULL,
-            upload_ctx  TEXT DEFAULT '{}'  -- who sent it (+ module extras), see _upload_ctx
+            upload_ctx  TEXT DEFAULT '{}', -- who sent it (+ module extras), see _upload_ctx
+            bulk        INTEGER DEFAULT 1  -- 0: a few files or the web page (client_use.py)
         );
         CREATE INDEX IF NOT EXISTS idx_uq_status ON upload_queue(status, id);
 
@@ -833,6 +914,9 @@ def _init_db():
     try:
         if "upload_ctx" not in {r[1] for r in db.execute("PRAGMA table_info(upload_queue)")}:
             db.execute("ALTER TABLE upload_queue ADD COLUMN upload_ctx TEXT DEFAULT '{}'")
+            db.commit()
+        if "bulk" not in {r[1] for r in db.execute("PRAGMA table_info(upload_queue)")}:
+            db.execute("ALTER TABLE upload_queue ADD COLUMN bulk INTEGER DEFAULT 1")
             db.commit()
     except Exception:
         pass
@@ -2362,6 +2446,7 @@ def _build_index_background():
         for rel in _enumerate_library():
             batch.append(rel)
             if len(batch) >= 64:
+                thread_manager.checkpoint()
                 count += sum(_index_files(ex, batch))
                 batch = []
                 state["status_text"] = f"Indexing... {count} updated so far"
@@ -3428,12 +3513,11 @@ def update_file(target=None, *, set=None, add=None, remove=None, exif=None, xmp=
         return {"success": False, "changed": [], "error": str(e)}
 
 
-_thumbdb_local = threading.local()
-
 def _thumbdb() -> sqlite3.Connection:
     """! @brief This thread's connection to the thumbnail cache."""
     conn = getattr(_thumbdb_local, 'conn', None)
     if conn is None:
+        _db_admit()
         conn = _sqlite_open(THUMB_DB)
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA cache_size=-32000")
@@ -3660,7 +3744,6 @@ def thumb_bytes(rel_path: str, abs_path: str, mtime: float | None = None):
     return data, _thumb_mime(data)
 
 
-_yolo_registered = set()
 
 def _canonical_yolo_path(model_path):
     p = model_path
@@ -3670,51 +3753,6 @@ def _canonical_yolo_path(model_path):
         return os.path.realpath(p)
     except Exception:
         return os.path.abspath(p)
-
-def _yolo_key(model_path):
-    return f"manager:yolo:{_canonical_yolo_path(model_path)}"
-
-def _build_yolo(model_path):
-    if not _HAVE_YOLO:
-        raise RuntimeError("ultralytics is not installed on this server; "
-                           "YOLO detection/segmentation is unavailable")
-    canon = _canonical_yolo_path(model_path)
-    access_logger.info("Loading YOLO model %s", canon)
-    m = YOLO(canon)
-    # Pin to the GPU (ROCm shows as cuda); ultralytics' auto-device leaves these
-    # .pt detectors on the CPU under ROCm.
-    try:
-        if model_registry.on_gpu():
-            m.to(model_registry.device())
-    except Exception:
-        pass
-    try:
-        m.fuse()
-    except Exception:
-        pass
-    return m
-
-def _load_yolo(model_path):
-    """! @brief Load a YOLO model through the model registry (one memory budget, LRU).
-    Call _load_yolo.cache_clear() when a setting repoints a model path.
-    """
-    key = _yolo_key(model_path)
-    if key not in _yolo_registered:
-        model_registry.register(
-            key, (lambda p=model_path: _build_yolo(p)),
-            cost_mb=250, gpu=og.has_gpu(), model_path=_canonical_yolo_path(model_path))
-        _yolo_registered.add(key)
-    return model_registry.acquire(key)
-
-def _load_yolo_cache_clear():
-    """! @brief Drop every YOLO model loaded here."""
-    for k in list(_yolo_registered):
-        try:
-            model_registry.unload(k)
-        except Exception:
-            pass
-
-_load_yolo.cache_clear = _load_yolo_cache_clear
 
 _SIZES = ("n", "s", "m", "l", "x")
 def _detect_objects(img_bgr, keep_classes: set | None = None, conf: float | None = None) -> list:
@@ -3923,13 +3961,22 @@ def _folder_tree(counts: dict) -> dict:
 # idle-only background work from ever running.
 # Modules add theirs with host.add_route(..., poll=True).
 _POLL_PATHS = {"/api/state", "/api/workers", "/api/tiers/status", "/api/training_log"}
+_clients = client_use.Requests(thread_manager.hold, mt.kind)
 
 @app.before_request
 def _touch_activity():
+    """! @brief What this request is for: the jobs below it pause, and only use counts as
+    activity (modules/threading/client_use.py)."""
     global _last_activity
-    if request.path in _POLL_PATHS:
-        return
-    _last_activity = time.time()
+    level, used = _clients.note(request, _POLL_PATHS, g.get("user") is not None)
+    if level is not None:
+        g.priority = level
+    if used:
+        _last_activity = time.time()
+
+def _activity():
+    """! @brief When the app was last used: what a client did or played (see _touch_activity)."""
+    return max(_last_activity, thread_manager.last_hold())
 
 @app.route("/")
 def index(): return render_template("app.html")
@@ -4837,12 +4884,14 @@ def _spool_upload_to_disk(file, orig_name):
     file.save(spool_path)
     return spool_path
 
-def _enqueue_spooled_upload(spool_path, orig_name, folder, metadata, pred):
+def _enqueue_spooled_upload(spool_path, orig_name, folder, metadata, pred, bulk=False):
     """! @brief Queue a spooled upload, or fold a repeat POST into its pending job.
+    @param bulk  one of many, whatever the request says.
     @return the response tuple; 500 (spool removed) when queueing fails.
     """
     now = time.time()
     upload_ctx = json.dumps(_upload_ctx())
+    bulk = int(bulk or g.get("priority", client_use.BULK_UPLOAD) > client_use.UPLOAD)
     def _enqueue():
         db = _db()
         # a job for this name is pending: fold the repeat into it
@@ -4854,9 +4903,9 @@ def _enqueue_spooled_upload(spool_path, orig_name, folder, metadata, pred):
             return ("dup", dup["id"])
         cur = db.execute(
             "INSERT INTO upload_queue"
-            "(spool_path, orig_name, folder, metadata, status, created, updated, upload_ctx) "
-            "VALUES(?,?,?,?,'pending',?,?,?)",
-            (spool_path, orig_name, folder, metadata, now, now, upload_ctx))
+            "(spool_path, orig_name, folder, metadata, status, created, updated, upload_ctx, bulk) "
+            "VALUES(?,?,?,?,'pending',?,?,?,?)",
+            (spool_path, orig_name, folder, metadata, now, now, upload_ctx, bulk))
         db.commit()
         return ("new", cur.lastrowid)
     try:
@@ -4878,7 +4927,23 @@ def _enqueue_spooled_upload(spool_path, orig_name, folder, metadata, pred):
     return jsonify({"success": True, "queued": True, "queue_id": qid,
                     "filename": pred}), 202
 
+def _upload_job():
+    """! @brief (job name, priority) of this request's uploads."""
+    prio = g.get("priority", client_use.BULK_UPLOAD) if has_request_context() else client_use.BULK_UPLOAD
+    return ("upload", client_use.UPLOAD) if prio <= client_use.UPLOAD else ("upload_bulk", client_use.BULK_UPLOAD)
+
+def _upload_would_wait():
+    """! @brief True while something more urgent runs than this request's uploads."""
+    return thread_manager.would_wait(*_upload_job())
+
 def _process_spooled_inline(spool_path, orig_name, folder, metadata):
+    """! @brief _convert_spooled as the job `upload` / `upload_bulk`, after a minute at the latest:
+    the client waits for the receipt."""
+    name, prio = _upload_job()
+    with thread_manager.task(name, priority=prio, key=orig_name, at_most=thread_manager.PAUSE_STEP_SECONDS):
+        return _convert_spooled(spool_path, orig_name, folder, metadata)
+
+def _convert_spooled(spool_path, orig_name, folder, metadata):
     """! @brief Convert and index a spooled upload in the request thread, through the
     same code as the queue worker.
     @return (outcome, payload, status): "done" (real receipt, spool removed),
@@ -5056,7 +5121,7 @@ def _ingest_spooled(spool_path, orig_name, folder, metadata, pred, mode="auto"):
     if mode == "auto":
         # inline while the pool keeps up
         try:
-            inline = not thread_manager.ingest_pressure()["saturated"]
+            inline = not thread_manager.ingest_pressure()["saturated"] and not _upload_would_wait()
         except Exception:
             inline = True
     else:
@@ -5132,7 +5197,7 @@ def _expand_uploaded_archive(path, fname, folder):
             os.close(fd)
             os.replace(os.path.join(work, *rel.split("/")), spool)
             resp = _enqueue_spooled_upload(spool, name, dest, meta_json, _predicted_rel(
-                get_safe_path(MEDIA_DIR, dest) or MEDIA_DIR, name))
+                get_safe_path(MEDIA_DIR, dest) or MEDIA_DIR, name), bulk=len(files) >= client_use.BULK_FILES)
             body, code = resp if isinstance(resp, tuple) else (resp, 200)
             if code < 400:
                 queued += 1
@@ -5637,23 +5702,24 @@ def _spool_disk_full(db) -> bool:
     _spool_space["full"] = full
     return full
 
-def _claim_upload_job():
+def _claim_upload_job(bulk=None):
+    """! @brief The next queued upload: of the bulk runs (1), of the others (0) or of all."""
     def _claim():
         db = _db()
         db.rollback()
         if _spool_disk_full(db):
             return None   # stays pending; the pool asks again every second
         rows = db.execute(
-            "SELECT id, spool_path, orig_name FROM upload_queue q WHERE status='pending' "
+            "SELECT id, spool_path, orig_name FROM upload_queue q WHERE status='pending' AND bulk=IFNULL(?, bulk) "
             "AND NOT EXISTS ("
             "  SELECT 1 FROM upload_queue p WHERE p.status='processing' "
             "  AND p.orig_name=q.orig_name AND IFNULL(p.folder,'')=IFNULL(q.folder,'')) "
-            "ORDER BY attempts ASC, id ASC LIMIT 8").fetchall()
+            "ORDER BY attempts ASC, id ASC LIMIT 8", (bulk,)).fetchall()
         if not rows:
             return None
         costed = [(r, _spool_cost_mb(r["spool_path"], r["orig_name"])) for r in rows]
         target, cost = None, 0.0
-        ours = thread_manager.inflight("upload")
+        ours = thread_manager.inflight("upload") + thread_manager.inflight("upload_bulk")
         for r, c in costed:
             if thread_manager.can_afford(c, inflight_hint=ours):
                 target, cost = r["id"], c
@@ -5708,6 +5774,7 @@ def _process_upload_job(job) -> tuple[str, str, str]:
             g.upload_ctx = json.loads(job.get("upload_ctx") or "{}") or {}
         except (TypeError, ValueError):
             g.upload_ctx = {}
+        g.priority = client_use.BULK_UPLOAD if job.get("bulk", 1) else client_use.UPLOAD
         resp = _run_upload()
         body, code = (resp if isinstance(resp, tuple) else (resp, 200))
         payload = body.get_json(silent=True) or {}
@@ -5772,7 +5839,7 @@ def _handle_upload_job(job):
             db.commit()
         try: _db_retry(_requeue)
         except Exception: pass
-        time.sleep(min(30.0, 0.5 * max(1, job["attempts"])))  # capped backoff
+        thread_manager.rest(min(30.0, 0.5 * max(1, job["attempts"])))
         return
 
     _finish_upload_job(job["id"], outcome == "done", detail, rel)
@@ -5821,8 +5888,11 @@ def _upload_job_cost_mb(job):
 
 def _register_upload_source():
     thread_manager.register_source(
-        "upload", _claim_upload_job, _handle_upload_job,
-        cost_of=_upload_job_cost_mb)
+        "upload", lambda: _claim_upload_job(0), _handle_upload_job,
+        cost_of=_upload_job_cost_mb, priority=client_use.UPLOAD)
+    thread_manager.register_source(
+        "upload_bulk", lambda: _claim_upload_job(1), _handle_upload_job,
+        cost_of=_upload_job_cost_mb, priority=client_use.BULK_UPLOAD)
 
 _upload_threads = []  # for liveness reporting
 
@@ -5965,7 +6035,7 @@ def _handle_janitor_job(job):
 def _register_janitor_source():
     """! @brief Put the janitor on the thread manager (replaces the old 15-minute thread)."""
     thread_manager.register_source(_JANITOR_SOURCE, _claim_janitor_job,
-                                   _handle_janitor_job, key_of=lambda j: j["key"])
+                                   _handle_janitor_job, key_of=lambda j: j["key"], priority=8)
 
 def _janitor_expire_sessions(db, now=None):
     """! @brief Drop upload sessions idle longer than upload_session_hours, and stale
@@ -7513,7 +7583,7 @@ def _request_restart():
     def stop():
         time.sleep(0.5)
         _thread.interrupt_main()
-    threading.Thread(target=stop, daemon=True, name="cim-restart").start()
+    thread_manager.service("restart", stop)
 
 
 def _restart_status():
@@ -7565,7 +7635,8 @@ def job_status(job_id: str) -> dict | None:
         return dict(j, errors=list(j["errors"])) if j else None
 
 def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
-             audit_action: str | None = None, errors: list | None = None) -> dict:
+             audit_action: str | None = None, errors: list | None = None,
+             source: str = "bulk") -> dict:
     """! @brief Run `work(item, job)` over `items` inline (few items) or on a background
     thread (many), and return the reply body for the request.
     @param work    fn(item, job) -> True when the item counted as done; raise or
@@ -7575,6 +7646,7 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
                    the worker has no request context.
     @param label   shown in the header status line.
     @param errors  failures known before the job starts (files that didn't resolve).
+    @param source  the task name whose priority it runs at (Settings > Stats & jobs).
     @return {"success": True, "background": False, done, errors, counts, total} when
             run inline, else {"success": True, "background": True, "job": {...}}.
     """
@@ -7595,8 +7667,9 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
             job["done"] += 1
 
     if len(items) <= inline_max:
-        for it in items:
-            _one(it)
+        with thread_manager.foreground_request(source):
+            for it in items:
+                _one(it)
         job["running"] = False
         job["finished"] = time.time()
         return {"success": True, "background": False, "done": job["done"],
@@ -7615,10 +7688,11 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
 
     def _run():
         try:
-            for i, it in enumerate(items):
-                _one(it)
-                if i % 10 == 9 or i == len(items) - 1:
-                    module_host.set_status(f"{label}: {i + 1}/{len(items)}")
+            with model_registry.track(keep=True):
+                for i, it in enumerate(thread_manager.paced(items)):
+                    _one(it)
+                    if i % 10 == 9 or i == len(items) - 1:
+                        module_host.set_status(f"{label}: {i + 1}/{len(items)}")
         finally:
             job["running"] = False
             job["finished"] = time.time()
@@ -7626,9 +7700,8 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
             module_host.set_status(f"{label}: done ({job['done']} ok" + (f", {bad} failed)" if bad else ")"))
             if audit_action:
                 audit(audit_action, f"user={actor!r} files={len(items)} ok={job['done']} failed={bad}")
-            _db_close()  # the worker's per-thread connection
 
-    threading.Thread(target=_run, name=f"cim-job-{job['id']}", daemon=True).start()
+    thread_manager.start(source, _run, key=label)
     return {"success": True, "background": True, "job": job_status(job["id"])}
 
 def cimlogger_actor() -> str:
@@ -7662,7 +7735,7 @@ def start_sync(mode: str = "quick") -> bool:
         _sync_state.update(running=True, mode=mode, phase="starting", done=0, total=0,
                            started=time.time(), finished=None, result=None, error=None)
         _sync_done.clear()
-    threading.Thread(target=_run_sync, args=(mode,), daemon=True, name="cim-sync").start()
+    thread_manager.start("sync", _run_sync, mode, key=mode)
     return True
 
 def _sync_progress(phase=None, done=None, total=None):
@@ -7691,7 +7764,7 @@ def _sync_push() -> dict:
         "WHERE metadata_error IS NOT NULL AND metadata_error != ''").fetchall()
     _sync_progress("push", 0, len(rows))
     pushed = failed = 0
-    for i, r in enumerate(rows, 1):
+    for i, r in enumerate(thread_manager.paced(rows), 1):
         res = update_file(r["rel_path"], force=True)
         if res.get("success"):
             pushed += 1
@@ -7730,7 +7803,7 @@ def _sync_pull(full: bool) -> list:
     _sync_progress("pull", 0, len(rels))
     done, updated = 0, []
     with thread_manager.pool(want=8, name="sync") as ex:
-        for i in range(0, len(rels), 64):
+        for i in thread_manager.paced(range(0, len(rels), 64)):
             batch = rels[i:i + 64]
             for rel, ok in zip(batch, _index_files(ex, batch, force=True)):
                 if ok:
@@ -7773,11 +7846,8 @@ def _run_sync(mode: str) -> None:
         _sync_done.set()
     module_host.set_status(summary)
     access_logger.info(summary)
-    try:
-        module_host.emit("notify", username="admins", kind="sync", title=summary.split(":")[0],
-                         body=summary, level="error" if error else "info")
-    finally:
-        _db_close()
+    module_host.emit("notify", username="admins", kind="sync", title=summary.split(":")[0],
+                     body=summary, level="error" if error else "info")
 
 def _launch_check(db, marker_path: str, now: float | None = None) -> dict:
     """! @brief Spot a DB that predates the last launch (restored, or deleted and recreated),
@@ -8013,7 +8083,6 @@ def bulk_box():
     if method == "llm" and (_llm is None or not _llm.get("configured", lambda: True)()):
         return jsonify({"success": False, "error": _tr("errors.llm_not_configured")})
 
-    yolo = _load_yolo(model) if method == "yolo" else None
     detect = None
     if method == "detect":
         try:
@@ -8035,15 +8104,11 @@ def bulk_box():
                     new.append({"class_name": b.get("class_name") or "object", "cx": cb["cx"], "cy": cb["cy"],
                                 "w": cb["w"], "h": cb["h"], "confirmed": False})
         elif method == "yolo":
-            res = yolo(img, verbose=False, conf=0.25)
-            if res and res[0].boxes:
-                for box in res[0].boxes:
-                    cid = int(box.cls[0].item()); name = res[0].names[cid]
-                    cx, cy, w, h = box.xywhn[0].tolist()
-                    cb = _clamp_box({"cx":cx,"cy":cy,"w":w,"h":h})
-                    if cb:
-                        new.append({"class_name": name, "cx": cb["cx"], "cy": cb["cy"],
-                                    "w": cb["w"], "h": cb["h"], "confirmed": False})
+            for b in _detect_obb_or_box(_to_bgr(img), model, conf=0.25):
+                cb = _clamp_box(b)
+                if cb:
+                    new.append({"class_name": b["class_name"], "cx": cb["cx"], "cy": cb["cy"],
+                                "w": cb["w"], "h": cb["h"], "confirmed": False})
         else:
             svc = module_host.get_service("llm")
             boxes = svc["call"](prompt, _to_bgr(img), "boxes") if svc else []
@@ -8153,9 +8218,8 @@ _core_api = SimpleNamespace(
     library_section=_library_section, section_folders=_section_folders,
     section_clause=_section_clause, library_sections=mt.library_sections,
     api_upload=api_upload, auth=_auth, authmgr=_authmgr, features=features, save_classes=save_classes,
-    model_key=_yolo_key,
     read_image=read_jxl, to_bgr=_to_bgr, resolve_media=_resolve_media, rel=_rel,
-    db_retry=_db_retry, db_close=_db_close, db_release_pool=_db_release_pool,
+    db_retry=_db_retry, db_close=_db_close, db_stats=_db_stats, db_release_pool=_db_release_pool,
     read_metadata=read_metadata,
     update_file=update_file, register_metadata_writer=register_metadata_writer,
     register_container_writer=register_container_writer,
@@ -8171,10 +8235,11 @@ _core_api = SimpleNamespace(
     background_instances=_background_instances,
     detect_boxes_batch=_detect_obb_or_box_batch, detect_objects=_detect_objects,
     read_pose_from_xmp=lambda path: metadata_sidecar.read_field(path, "pose"),
-    last_activity=lambda: _last_activity,
+    last_activity=_activity,
     current_user=lambda: (getattr(g, "user", None) or {}).get("username", ""),
     object_grouping=og,
-    ingest_inline=_process_spooled_inline, enqueue_spooled_upload=_enqueue_spooled_upload,
+    ingest_inline=_process_spooled_inline, upload_would_wait=lambda: _upload_would_wait(),
+    enqueue_spooled_upload=_enqueue_spooled_upload,
     upload_context=lambda: _upload_ctx(),
     delete_file=_delete_file,
     search_catalog=_search_catalog, move_file=_move_file, copy_file=_copy_file, rebuild_sidecar=_rebuild_sidecar, upload_file=_upload_file,
@@ -8663,8 +8728,9 @@ def _listen_address(argv, env):
 
 if __name__=='__main__':
     from waitress import serve
-    thread_manager.set_activity_source(lambda: _last_activity)
+    thread_manager.set_activity_source(_activity)
     model_registry.set_memory_hook(lambda cost_mb, gpu: thread_manager.reserve_model(cost_mb, gpu))
+    model_registry.set_sources(ram_headroom=thread_manager.mem_headroom_mb, priority=thread_manager.current_priority)
     modules.model_broker.set_lease_hook(model_registry.lease)  # a model stays resident while a call runs
     model_registry.log_backend(access_logger)
     model_registry.standardize_onnx(access_logger)  # every onnxruntime session uses onnx_providers()
@@ -8683,7 +8749,7 @@ if __name__=='__main__':
     def _store_tiers_cfg(cfg):
         state["tiers"] = cfg
         save_config()
-    tiering.start(MEDIA_DIR, _db, lambda: _last_activity,
+    tiering.start(MEDIA_DIR, _db, _activity,
                   load_stored_cfg=_load_tiers_cfg, store_cfg=_store_tiers_cfg,
                   read_document_id=_document_id, ensure_document_id=_ensure_document_id)
 
@@ -8704,11 +8770,11 @@ if __name__=='__main__':
             access_logger.info("Sync finished; starting background work")
         else:
             access_logger.info("Starting background indexer...")
-            threading.Thread(target=_build_index_background, daemon=True).start()
+            thread_manager.start("library_index", _build_index_background, priority=5)
         access_logger.info("Registering background sources (autotag, face, upload)...")
         _start_upload_workers()
         thread_manager.wake()
-    threading.Thread(target=_boot_tiering_then_workers, daemon=True, name="cim-boot").start()
+    thread_manager.service("boot", _boot_tiering_then_workers)
     # --host / --port (or CIM_HOST / CIM_PORT): the desktop app runs a private server on
     # 127.0.0.1; the default stays every interface on 8000
     _host, _port = _listen_address(sys.argv[1:], os.environ)

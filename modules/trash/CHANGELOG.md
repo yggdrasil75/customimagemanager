@@ -8,3 +8,8 @@
 
 - Event `file.restored` (`rel_path`), so modules with an index of their own take a restored file back.
 - Books and dedup merges use the bin too.
+
+## 1.0.3
+
+- The cleanup is the scheduled job `trash_sweep`.
+- Items are found by file through an index.

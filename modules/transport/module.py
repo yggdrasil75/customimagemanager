@@ -64,7 +64,7 @@ from . import https
 MANIFEST = {
     "id":          "transport",
     "name":        "Connection security",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "An HTTPS port with its certificates, refuse plain HTTP from other machines, trust only "
                    "listed proxies, HSTS.",
     "core":        False,
@@ -424,15 +424,10 @@ def register(host):
         HSTS_KEY: lambda v: v in (True, 1, "1", "true", "on", "yes"),
         PORT_KEY: _port, CERT_KEY: _pem_file, CERTKEY_KEY: _pem_file, NAMES_KEY: clean_names,
     }
-    pending = {"timer": None}
 
     def https_changed(_new, _old):
         """! @brief A saved HTTPS setting: restart the port once the whole save has landed."""
-        if pending["timer"] is not None:
-            pending["timer"].cancel()
-        pending["timer"] = threading.Timer(0.5, https_apply)
-        pending["timer"].daemon = True
-        pending["timer"].start()
+        host.thread_manager.later("https_restart", 0.5, https_apply)
 
     host.add_settings_tab(TAB, "Connection security", admin_only=True, group="admin")
     for key, dflt in DEFAULTS.items():

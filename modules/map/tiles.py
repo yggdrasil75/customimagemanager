@@ -22,9 +22,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime
 
+from modules.threading import thread_manager
 from optional_deps import optional_import
 
 pm, HAVE_PMTILES = optional_import("pmtiles.tile")
@@ -282,7 +282,7 @@ class Tiles:
         """! @brief Download in the background. @return False when one is running."""
         if self.job["running"]:
             return False
-        threading.Thread(target=self.download, kwargs=kw, name="map-offline", daemon=True).start()
+        thread_manager.start("map_offline", self.download, priority=5, **kw)
         return True
 
     def download(self, source, points, world_zoom, detail_zoom, max_mb):
@@ -322,13 +322,14 @@ class Tiles:
             todo = chunks(spans)
             self.job.update(total=len(todo))
             db, count = self.db(), 0
-            with ThreadPoolExecutor(4) as pool:
+            with thread_manager.pool(4, "map-offline", io=True) as pool:
                 for i in range(0, len(todo), 16):           # a few at a time: what is held in memory
+                    thread_manager.checkpoint()
                     self._check()
                     part = todo[i:i + 16]
+                    got = list(pool.map(lambda c: arc.read(c[0], c[1]), part))
                     with db:
-                        for (start, _size, members), data in zip(
-                                part, pool.map(lambda c: arc.read(c[0], c[1]), part)):
+                        for (start, _size, members), data in zip(part, got):
                             for off, ln in members:
                                 blob = data[off - start:off - start + ln]
                                 blob = gzip.compress(blob) if plain else blob

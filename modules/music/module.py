@@ -54,7 +54,7 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.5",
+    "version":     "2.1.6",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
@@ -294,7 +294,7 @@ def register(host):
     def _covers_turned_on(new, old):
         """! @brief Turned on: songs already in the library without art get a waveform now."""
         if new and not old:
-            threading.Thread(target=backfill_art, name="song-covers", daemon=True).start()
+            host.thread_manager.start("music_covers", backfill_art, priority=9)
     host.add_config_key("music_generate_covers", default=True, on_change=_covers_turned_on,
                         validate=lambda v: str(v).strip().lower() not in ("0", "false", "no", "off", ""))
     host.add_settings_field(key="music_generate_covers", label="Make a waveform cover for songs without art",
@@ -436,7 +436,7 @@ def register(host):
             have = {r["rel_path"]: r for r in db().execute(
                 "SELECT rel_path, mtime, art, ours, style FROM music_art").fetchall()}
             gen = _gen_covers()
-            for rp in dict.fromkeys(rels):
+            for rp in host.thread_manager.paced(dict.fromkeys(rels)):
                 h = have.get(rp)
                 bare = h is not None and gen and not h["art"]
                 if h is not None and not bare and not (h["ours"] and (h["style"] or 0) < ART_STYLE):
@@ -451,7 +451,7 @@ def register(host):
                 _drop_art(rp)
         finally:
             _backfill_busy.clear()
-    host.on("library.reconcile", lambda: threading.Thread(target=backfill_art, daemon=True).start())
+    host.on("library.reconcile", lambda: host.thread_manager.start("music_covers", backfill_art, priority=9))
 
     def song_thumbs():
         """! @brief Songs with a picture (the encoding module's Regenerate thumbnails)."""
@@ -486,7 +486,7 @@ def register(host):
                             paths.append((host.core.rel(ap), ap))
             _drop_outside()
             state.update(total=len(paths), indexed=0)
-            for rp, ap in paths:
+            for rp, ap in host.thread_manager.paced(paths):
                 if not _is_video(ap):
                     _art_safe(rp, ap)       # first: writing a waveform cover changes the file
                 try:
@@ -566,7 +566,7 @@ def register(host):
                 "SELECT rel_path FROM music" if force else _PENDING_SQL,
                 () if force else (sig, sig)).fetchall()
             state.update(emb_total=len(rows), emb_done=0)
-            for r in rows:
+            for r in host.thread_manager.paced(rows):
                 rp = r["rel_path"]
                 ap = host.safe_path(host.media_dir, rp)
                 if ap and os.path.exists(ap):
@@ -755,7 +755,7 @@ def register(host):
                                                                 (organize and _is_audio(rel_path))):
             music_import.enqueue(rel_path, organize=hint)
         elif _is_music(rel_path):
-            threading.Thread(target=index_all, daemon=True).start()
+            host.thread_manager.start("music_index", index_all)
         return None
     host.on("upload.stored", _upload_stored)
 
@@ -983,8 +983,7 @@ def register(host):
                         "can_cluster": bool(ml.HAVE_SKLEARN)})
 
     def reindex():
-        threading.Thread(target=index_all, args=(bool((request.json or {}).get("force")),),
-                         daemon=True).start()
+        host.thread_manager.start("music_index", index_all, bool((request.json or {}).get("force")))
         return jsonify({"success": True})
 
     def embed():
@@ -992,8 +991,7 @@ def register(host):
             _audio_handle()
         except RuntimeError as e:
             return jsonify({"success": False, "error": str(e)})
-        threading.Thread(target=embed_all, args=(bool((request.json or {}).get("force")),),
-                         daemon=True).start()
+        host.thread_manager.start("music_embed", embed_all, bool((request.json or {}).get("force")))
         return jsonify({"success": True})
 
     def recluster(k=None):
@@ -1673,6 +1671,7 @@ def register(host):
             played_at REAL NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_music_plays_path ON music_plays(rel_path, played_at);
+        CREATE INDEX IF NOT EXISTS idx_music_plays_time ON music_plays(played_at);
         CREATE TABLE IF NOT EXISTS music_radio (
             k TEXT PRIMARY KEY, v TEXT
         );
@@ -2179,6 +2178,6 @@ def register(host):
                 return hits, out, err
             svc["register_similar_finder"]("audio", finder)
         elif tries < 20:
-            threading.Timer(1.0, _hook_similar, args=(tries + 1,)).start()
+            host.thread_manager.later("music_similar_hook", 1.0, _hook_similar, tries + 1)
     _hook_similar()
     log.info("music module: audio kind, tables, /api/music/*, Music tab registered")

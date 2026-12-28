@@ -17,3 +17,7 @@
 - An address with 10 failed attempts in 15 minutes is held for an hour: unknown devices there are dropped unread, a paired device still gets in. Settings -> Info lists those addresses and blocks one for good (also "Blocked addresses" in the module's settings), which closes its live links too.
 - Admins get a notification when an address is held, or when many addresses fail together.
 - Several servers on one network are tested to keep apart, over the DHT and a gateway.
+
+## 1.2.1
+
+- The link's loop is a listed service, its device check and delayed restart are planned by the thread manager.

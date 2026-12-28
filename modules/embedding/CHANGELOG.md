@@ -8,3 +8,8 @@
 ## 1.1.0
 
 - Embed for search is an action on a selection (group Analysis).
+
+## 1.1.1
+
+- Its worker threads come from the thread manager.
+- Cluster summaries are saved one cluster at a time.

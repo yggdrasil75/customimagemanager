@@ -112,6 +112,10 @@ def _uf(*a, **kw):
     kw.setdefault("dont_write", True)
     return CTX["update_file"](*a, **kw)
 
+def _jobs():
+    """! @brief The thread manager."""
+    return CTX["thread_manager"]
+
 def _media():
     return CTX["media_dir"]
 
@@ -684,7 +688,7 @@ def _index_background(force=False):
             if rp not in have:
                 _purge_book(rp)
 
-        for rel, ap, v in found:
+        for rel, ap, v in _jobs().paced(found):
             try:
                 _upsert_book(rel, ap, v, force=force)
             except Exception as e:
@@ -851,11 +855,9 @@ def sha_exists(sha: str) -> str | None:
         if not ap or not os.path.exists(ap):
             continue
         h = _sha256_file(ap)
-        _uf(rr["rel_path"], table="books", set={"sha256": h}, commit=False)
+        _uf(rr["rel_path"], table="books", set={"sha256": h})
         if h == sha:
-            db.commit()
             return rr["rel_path"]
-    db.commit()
     return None
 
 def _sha256_file(path: str) -> str:
@@ -942,7 +944,7 @@ def _extract_rows(rels):
         return
     book_state.update(extracting=True, status="extracting", ext_total=len(rels), ext_done=0)
     try:
-        for rel in rels:
+        for rel in _jobs().paced(rels):
             try:
                 _extract_one(rel)
             except Exception as e:
@@ -1068,7 +1070,7 @@ def _comic_background(rel_path, do_panels, do_ocr, force, rtl, per_panel):
             book_state["last_error"] = "No OCR engine wired up."
             return
 
-        for n in range(total):
+        for n in _jobs().paced(range(total)):
             if _comic_cancel.is_set():
                 book_state["last_error"] = f"Cancelled at page {n} of {total}."
                 break
@@ -1160,7 +1162,7 @@ def _embed_background(force=False):
         rows = _db().execute(f"SELECT rel_path FROM books WHERE {due}", params).fetchall()
         book_state["emb_total"] = len(rows)
         book_state["emb_done"] = 0
-        for r in rows:
+        for r in _jobs().paced(rows):
             rp = r["rel_path"]
             try:
                 _embed_one(rp, sig)
@@ -1698,7 +1700,7 @@ def register(host, ctx: dict):
     @host.route("/api/books/reindex", methods=["POST"], feature="tab.books", level="write")
     def books_reindex():
         force = bool((request.json or {}).get("force"))
-        threading.Thread(target=_index_background, args=(force,), daemon=True).start()
+        _jobs().start("book_index", _index_background, force)
         return jsonify({"success": True})
 
     @host.route("/api/books/extract", methods=["POST"], feature="tab.books", level="write")
@@ -1706,8 +1708,7 @@ def register(host, ctx: dict):
         d = request.json or {}
         if d.get("rel_path"):
             return jsonify({"success": True, "status": _extract_one(d["rel_path"])})
-        threading.Thread(target=_extract_background, args=(bool(d.get("force")),),
-                         daemon=True).start()
+        _jobs().start("book_extract", _extract_background, bool(d.get("force")))
         return jsonify({"success": True})
 
     @host.route("/api/books/embed", methods=["POST"], feature="tab.books", level="write")
@@ -1716,7 +1717,7 @@ def register(host, ctx: dict):
         if not ctx["embed_enabled"]():
             return jsonify({"success": False,
                             "error": tr("msg.pick_embed_model")})
-        threading.Thread(target=_embed_background, args=(force,), daemon=True).start()
+        _jobs().start("book_embed", _embed_background, force)
         return jsonify({"success": True})
 
     # -- browsing -------------------------------------------------------------
@@ -1999,11 +2000,8 @@ def register(host, ctx: dict):
         if do_ocr and _ocr_fn() is None:
             return jsonify({"success": False,
                             "error": tr("msg.no_ocr")})
-        threading.Thread(
-            target=_comic_background,
-            args=(rp, do_panels, do_ocr, bool(d.get("force")),
-                  bool(d.get("rtl")), bool(d.get("per_panel"))),
-            daemon=True).start()
+        _jobs().start("comic_analysis", _comic_background, rp, do_panels, do_ocr, bool(d.get("force")),
+                      bool(d.get("rtl")), bool(d.get("per_panel")), key=rp)
         return jsonify({"success": True})
 
     @host.route("/api/books/comic/cancel", methods=["POST"], feature="tab.books", level="write")
@@ -2329,4 +2327,4 @@ def register(host, ctx: dict):
 
 def start_background(force=False):
     """! @brief Called from manager.py's __main__ block, mirroring the music indexer."""
-    threading.Thread(target=_index_background, args=(force,), daemon=True).start()
+    _jobs().start("book_index", _index_background, force, priority=5)

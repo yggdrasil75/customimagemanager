@@ -23,7 +23,6 @@ Dot folders, sidecars and non-library files are invisible. The settings tab
 shows the server state, connected sessions and recent events.
 """
 import os
-import threading
 import time
 
 from flask import jsonify
@@ -33,7 +32,7 @@ from . import ftp_server
 MANIFEST = {
     "id":          "ftp",
     "name":        "FTP server",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Browse, download and upload the library over FTP / FTPS with the app's "
                    "accounts.",
     "core":        False,
@@ -117,16 +116,10 @@ def register(host):
         "ftp_max_cons_per_ip": _int(1, 1000),
         "ftp_open_when_auth_off": bool,
     }
-    pending = {"timer": None}
 
     def changed(new, old):
         """! @brief A saved setting: restart once the whole save has landed."""
-        t = pending["timer"]
-        if t is not None:
-            t.cancel()
-        pending["timer"] = threading.Timer(0.5, apply)
-        pending["timer"].daemon = True
-        pending["timer"].start()
+        host.thread_manager.later("ftp_restart", 0.5, apply)
 
     for key, dflt in DEFAULTS.items():
         host.add_config_key(key, default=dflt, validate=validators[key], on_change=changed, tab=TAB)
@@ -248,10 +241,7 @@ def register(host):
                                         "title": "Restart the FTP server with the saved settings"}])
     def apply_now():
         """! @brief Apply the settings now, dropping a restart a save scheduled."""
-        t = pending["timer"]
-        if t is not None:
-            t.cancel()
-            pending["timer"] = None
+        host.thread_manager.cancel_later("ftp_restart")
         apply()
 
     host.provide_service("ftp", {"apply": apply_now, "running": runner.running, "stop": runner.stop})

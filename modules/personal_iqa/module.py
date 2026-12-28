@@ -50,7 +50,7 @@ random replay of already-seen ones; val MSE + Spearman reported; the provider
 is only 'available' once it beats the base IQA's Spearman on the val set.
 Capacity tier follows the rating count; growing vs rebuilding is a setting.
 """
-import json, os, random, threading, time, zlib
+import json, os, random, time, zlib
 
 from flask import jsonify
 
@@ -70,7 +70,7 @@ import model_registry
 MANIFEST = {
     "id":          "personal_iqa",
     "name":        "Personal IQA (learned taste)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Quality scorer trained on your star ratings. Needs torch.",
     "core":        False,
     "requires":    ["rating"],
@@ -363,7 +363,7 @@ def register(host):
                      tile=json.loads(row["tiles"]), base_iqa=row["base_iqa"])
             return o
         o = _encode(_decode(rel_path), _path(rel_path))
-        host.update_file(rel_path, table="personal_iqa_cache", dont_write=True, commit=False,
+        host.update_file(rel_path, table="personal_iqa_cache", dont_write=True,
                          defaults={"trained": 0},
                          set={"mtime": mtime, "key": key,
                               "embed": json.dumps(o["embed"][0] if o["embed"] else []),
@@ -449,7 +449,7 @@ def register(host):
                     pass
             if ext:
                 host.update_file(table="personal_iqa_cache", where=("rel_path=?", (rel_path,)),
-                                 dont_write=True, commit=False,
+                                 dont_write=True,
                                  set={"extra": json.dumps({"face": out["face"], "face_raw": out["face_raw"],
                                                            "pose": pose, "face_done": proc["face"],
                                                            "pose_done": proc["pose"]})})
@@ -558,8 +558,6 @@ def register(host):
                 fresh = bool(r["trained"]) and r["cm"] == r["mtime"] and r["key"] == key
                 s = {"rel": r["rel_path"], "feats": fe, "y": stars[r["rel_path"]] / 5.0, "seen": fresh}
                 (val if _is_val(r["rel_path"]) else train).append(s)
-                if i % 25 == 0: db.commit()
-            db.commit()
             if not train or not val:
                 state["text"] = ("Personal IQA: not enough complete images for a train/val split "
                                  f"(skipped for missing {skipped})."); return
@@ -680,7 +678,6 @@ def register(host):
                 r = db.execute("SELECT mtime FROM files WHERE rel_path=?", (rel_path,)).fetchone()
                 mtime = r["mtime"] if r else None
             fe = features(db, rel_path, mtime, img_bgr)
-            db.commit()
             f, mk, t = net.batch([fe], mdl.dims, model_registry.device())
             with torch.no_grad():
                 q = float(torch.sigmoid(mdl(f, mk, t)).item())
@@ -717,7 +714,7 @@ def register(host):
         if state["busy"]:
             return jsonify({"success": False, "error": tr("msg.running")})
         state["busy"] = True; state["text"] = "[Personal IQA] starting..."
-        threading.Thread(target=_train, daemon=True).start()
+        host.thread_manager.start("personal_iqa_train", _train)
         return jsonify({"success": True, "message": tr("msg.started")})
 
     def api_status():

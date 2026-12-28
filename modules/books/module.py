@@ -25,7 +25,6 @@ search asks its files_with); the books table's old `tags` column is no longer us
 """
 
 import logging
-import threading
 
 from . import book_genres
 from . import book_id
@@ -36,7 +35,7 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.1.3",
+    "version":     "1.1.4",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
@@ -162,6 +161,7 @@ def register(host):
         # a book entering the library: its own metadata (subjects, ...) into its sidecar
         "adopt":         lambda: host.get_service("metadata_adopt"),
         "current_user":  host.current_user,
+        "thread_manager": host.thread_manager,
         "files_clause":  host.files_clause,     # access policies (ownership): listings
         "check_path":    host.check_path,       # and per-book routes see only what's allowed
         "generate_covers": lambda: str(host.config.get("books_generate_covers", True)).strip().lower()
@@ -170,7 +170,7 @@ def register(host):
     def _covers_turned_on(new, old):
         """! @brief Turned on: books already on the shelf without a cover get one now."""
         if new and not old:
-            threading.Thread(target=_backfill_safe, name="book-covers", daemon=True).start()
+            host.thread_manager.start("book_covers", _backfill_safe, priority=9)
 
     def _backfill_safe():
         try:

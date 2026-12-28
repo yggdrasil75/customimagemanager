@@ -478,7 +478,7 @@ def _embed_hand_face_later(face_id):
                 _upsert_region_embeddings("face_regions", r[0], [box], vecs, mode)
         except Exception as e:
             access_logger.warning(f"embedding hand-added face {face_id}: {e}")
-    threading.Thread(target=run, daemon=True, name=f"hand-face-{face_id}").start()
+    thread_manager.start("hand_face", run, key=str(face_id))
 
 def _store_bodies(rel: str, persons: list, vecs: list, faces=None, face_ids=None) -> None:
     """! @brief Cache person boxes with their body vectors, each bound to the face row
@@ -622,7 +622,7 @@ def _claim_face_job():
 def _register_face_source():
     thread_manager.register_source(
         "face", _claim_face_job, _face_process_one,
-        key_of=lambda job: "face-scan")
+        key_of=lambda job: "face-scan", priority=5)
 
 # The background pass is the Models tab's People pipeline switch (person_pipeline
 # registers its sweep); bodies dirty mirrors _face_dirty for the body recluster.
@@ -937,16 +937,13 @@ def rebuild_persons_cache() -> int:
     """! @brief Rebuild the persons DB cache from the .persons source-of-truth files.
     @return Number of cluster->uuid mappings restored.
     """
+    rows = [(cid, desc["uuid"]) for desc in personlib.list_all(MEDIA_DIR)
+            for cid in desc.get("clusters", {}).get("face", [])]
     db = _db()
     db.execute("DELETE FROM persons")
-    n = 0
-    for desc in personlib.list_all(MEDIA_DIR):
-        for cid in desc.get("clusters", {}).get("face", []):
-            db.execute("INSERT OR REPLACE INTO persons(cluster_id, uuid) VALUES (?,?)",
-                       (cid, desc["uuid"]))
-            n += 1
+    db.executemany("INSERT OR REPLACE INTO persons(cluster_id, uuid) VALUES (?,?)", rows)
     db.commit()
-    return n
+    return len(rows)
 
 def _person_cluster_skeletons(cluster_id: int, rel_set: set) -> list:
     """! @brief Per-image skeletons for one appearance, matched to that person's body box.
@@ -2006,8 +2003,8 @@ def pull_face_flags(rel_paths=None) -> int:
             else:
                 _rows("face_regions", "id=? AND (COALESCE(not_face,0)=1 OR COALESCE(unknown,0)=1)",
                       (r["id"],), set={"not_face": 0, "unknown": 0})
+        db.commit()
         n += 1
-    db.commit()
     return n
 
 

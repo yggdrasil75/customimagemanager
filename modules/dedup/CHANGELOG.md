@@ -19,3 +19,8 @@
 
 - Files merged away go to the trash bin (while that module is on) instead of being removed for good.
 - Merging a file into one of the same name (`a.png` into `a.jxl`) no longer deletes the kept file and the sidecar they share.
+
+## 1.0.5
+
+- A scan is the job `dedup_scan` (live, priority 3); it pauses while it indexes files when something more urgent runs.
+- The sequence model loads through the model registry.

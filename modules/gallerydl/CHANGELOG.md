@@ -13,3 +13,7 @@
 
 - Logins, cookies and extra options are encrypted in app_config.json.
 - A cookies.txt is written only for the time gallery-dl runs, into the job's temporary folder. The copies in gdl_cookies/ are deleted at the next start.
+
+## 1.0.4
+
+- The thread that watches gallery-dl belongs to its download job and pauses with it.

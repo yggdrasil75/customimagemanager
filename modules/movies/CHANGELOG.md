@@ -7,3 +7,7 @@
 ## 1.0.2
 
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab. The desktop panel no longer says it is desktop-only.
+
+## 1.0.3
+
+- Rescan is the job `movies_index` (live, priority 3) and pauses between two files for more urgent work.

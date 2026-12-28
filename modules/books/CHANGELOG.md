@@ -52,3 +52,9 @@
 - The Book tab saves only the fields that were changed, so it no longer writes old values over what the Comic tab, or the description above the tabs, saved.
 - An edit still waiting for its autosave is saved to its own book when another one opens or the book is closed. A failed save says so.
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.
+
+## 1.1.4
+
+- Reindex, Extract text, Embed, the comic analysis and the cover backfill are jobs (`book_index`, `book_extract`, `book_embed`, `comic_analysis`, `book_covers`) with a priority in Settings -> Stats & jobs; they pause between two books or pages for more urgent work.
+- Regrouping genres is the job `book_genres`.
+- Hashing books for the duplicate check saves each hash at once instead of keeping the database locked until the last book.

@@ -514,7 +514,7 @@ def register(host, tab, deep):
         repairs[rel] = {"state": "running", "detail": "", "at": time.time()}
         if not repair_src["registered"]:
             host.add_worker_source("integrity-repair", _repair_claim, _repair_handle,
-                                   key_of=lambda job: job["key"])
+                                   key_of=lambda job: job["key"], priority=4)
             repair_src["registered"] = True
         repair_queue.append(rel)
         tm.wake()
@@ -999,4 +999,4 @@ def register(host, tab, deep):
            "check_meta": check_meta, "fix_meta": fix_meta,
            "repair": repair, "repair_async": repair_async, "repairs": repairs, "startup": _startup}
     host.provide_service("integrity.health", api)
-    return api
+    return api

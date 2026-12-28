@@ -12,7 +12,6 @@ management routes /api/review_boxes, /api/confirm_all and /api/box_labels. See
 README.md.
 """
 import os
-import threading
 
 from flask import jsonify, request
 
@@ -22,7 +21,7 @@ from . import service
 MANIFEST = {
     "id":          "boxes",
     "name":        "Boxes",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Region boxes: duplicate merging, oriented boxes, ordering, YOLO label "
                    "files, the box overlay and the box review routes.",
     "core":        False,
@@ -51,7 +50,7 @@ def register(host):
     # `masks` field) become regions: every file that has some, after startup and after a
     # sync's pull
     def _adopt_masks():
-        threading.Thread(target=svc.adopt_all_masks, daemon=True, name="boxes_adopt_masks").start()
+        host.thread_manager.start("boxes_adopt_masks", svc.adopt_all_masks, priority=7)
     host.on_startup(_adopt_masks)
     host.on("library.sync", lambda direction, rel_paths=None: _adopt_masks() if direction == "pull" else None)
 

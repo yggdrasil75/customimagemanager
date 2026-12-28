@@ -73,7 +73,7 @@ from . import stacks_core as sc
 MANIFEST = {
     "id":          "stacks",
     "name":        "Stacks",
-    "version":     "1.1.3",
+    "version":     "1.1.4",
     "description": "Stacks raws with their JPEGs and burst shots into one tile; merge and split "
                    "stacks.",
     "core":        False,
@@ -302,6 +302,11 @@ def register(host):
             """! @brief The stack entry a file's own data holds, or None."""
             st = (data(rel) or {}).get("stack")
             return st if isinstance(st, dict) and st.get("id") else None
+
+        for rel in rels:
+            for m in (claim(rel) or {}).get("members") or []:
+                if isinstance(m, str):
+                    data(m)
 
         _tl.pulling = True
         try:
@@ -722,7 +727,7 @@ def register(host):
                 _job["want_raw"] = True      # first run: pair the existing library
         except Exception:
             pass
-        host.add_worker_source("stacks", _claim, _handle)
+        host.add_worker_source("stacks", _claim, _handle, priority=5)
         _flush()  # file data the startup consistency check left pending
 
     host.on_startup(_startup)

@@ -50,12 +50,13 @@ object MediaCache {
     fun key(rel: String): String = CimUri.of(rel)
 
     /** @brief Everything the player reads: offline (read-only) -> lru (read/write) -> server,
-     *  and non-cim URIs (subtitle files) through DefaultDataSource. */
-    fun playbackFactory(ctx: Context): DataSource.Factory {
+     *  and non-cim URIs (subtitle files) through DefaultDataSource.
+     *  @param mode MODE_VIDEO goes before MODE_STREAM (music). */
+    fun playbackFactory(ctx: Context, mode: Int = SealedFrameDataSource.MODE_STREAM): DataSource.Factory {
         val app = ctx.applicationContext
         val lruLayer = CacheDataSource.Factory()
             .setCache(lru(app))
-            .setUpstreamDataSourceFactory(SealedFrameDataSource.Factory(app, SealedFrameDataSource.MODE_STREAM))
+            .setUpstreamDataSourceFactory(SealedFrameDataSource.Factory(app, mode))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val offlineLayer = CacheDataSource.Factory()
             .setCache(offline(app))

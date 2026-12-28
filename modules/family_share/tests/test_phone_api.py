@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from modules.threading import client_use
+
 from modules.family_share import crypto as fc
 from modules.family_share import peer_client as pc
 from modules.family_share import module as fsm
@@ -513,3 +515,26 @@ def test_a_book_position_and_bookmarks_go_both_ways(app, client, phone):
         assert client.get("/api/books/bookmarks", query_string={"rel_path": rel}).get_json()["bookmarks"] == []
     finally:
         client.post("/api/books/delete", json={"rel_path": rel})
+
+
+@pytest.mark.parametrize("path,says,level", [
+    ("timeline", None, 0), ("api/list", None, 0), ("frames?p=x", None, 0),
+    ("timeline", "active", 0), ("timeline", "idle", None), ("api/list", "idle", None),
+    ("frames?p=x", "video", 1), ("frames?p=x", "music", 2), ("frames?p=x", "background", None),
+    ("ping", None, None), ("api/music/radio/played", None, None)])
+def test_a_phones_request_holds_up_the_jobs_below_it(app, client, phone, monkeypatch, path, says, level):
+    tm = app.thread_manager
+    held, seen = [], []
+    monkeypatch.setattr(tm, "hold", lambda p=0, *a: held.append(p))
+    monkeypatch.setattr(fsm, "proxy_allowed", lambda *a: seen.append(tm.current_priority()) or False)
+    client.get(IN + path, headers={**phone["headers"], **({client_use.HEADER: says} if says else {})})
+    assert held[-1:] == ([] if level is None else [level])
+    if path.startswith("api/"):
+        assert seen == [tm.BACKGROUND if level is None else level]
+
+
+def test_a_stranger_cannot_hold_up_the_jobs(app, client, monkeypatch):
+    held = []
+    monkeypatch.setattr(app.thread_manager, "hold", lambda *a: held.append(a))
+    assert client.get(IN + "timeline", headers={pc.HEADER_PEER: "x", pc.HEADER_KEY: "y"}).status_code == 401
+    assert held == []

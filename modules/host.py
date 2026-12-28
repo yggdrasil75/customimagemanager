@@ -1146,10 +1146,11 @@ class Host:
                                        "tone": tone, "feature": feature, "when": when,
                                        "module_id": self._current_module})
 
-    def add_worker_source(self, name, claim, handle, key_of=None, cost_of=None):
-        """! @brief Register a thread-manager work source (see thread_manager.register_source)."""
+    def add_worker_source(self, name, claim, handle, key_of=None, cost_of=None, priority=6):
+        """! @brief Register a thread-manager work source (see thread_manager.register_source).
+        @param priority  1-4 pauses everything below it, 5-9 background, 10 only when idle."""
         self.thread_manager.register_source(
-            name, claim, handle, key_of=key_of, cost_of=cost_of)
+            name, claim, handle, key_of=key_of, cost_of=cost_of, priority=priority)
 
     def add_background_sweep(self, cap_id, pending, run, batch=1, progress=None):
         """! @brief Give a capability's "run in background" switch its work.
@@ -1351,7 +1352,7 @@ class Host:
                                                     " +%d more" % (len(j["keys"]) - 1) if len(j.get("keys") or ()) > 1 else ""))
 
     def declare_capability(self, cap_id, *, summary, input, output, label=None,
-                           background=False, group=None, media="image", kind="model"):
+                           background=False, group=None, media="image", kind="model", hidden=False):
         """! @brief Declare a new capability contract (first declarer owns it).
         Only for capabilities the core doesn't declare already.
         @param group  a Models-tab subsection to list it in ("people"), else the main list.
@@ -1359,11 +1360,12 @@ class Host:
                       of its "run in the background on every ..." switch).
         @param kind   "model", or "pipeline" for one that runs the other capabilities of
                       its group in order (drawn as the group's head in the Models tab).
+        @param hidden kept out of the Models tab: nothing for a user to pick.
         """
         return self.broker.declare(cap_id, summary=summary, input=input,
                                    output=output, owner=self._current_module,
                                    label=label, background=background, group=group,
-                                   media=media, kind=kind)
+                                   media=media, kind=kind, hidden=hidden)
 
     def provide_model(self, cap_id, provider_id, *, label, loader,
                       transform=None, available=None, reason="",

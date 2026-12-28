@@ -24,3 +24,9 @@
 - "Change person" saves a waiting edit of the open file first (the web page and the desktop app).
 - Naming, assigning or removing a face says when the file could not be written, and then changes nothing for it.
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.
+
+## 1.1.3
+
+- The face scan runs at priority 5, live (3) when started with the button. Taking excluded pictures out of People is the job `people_exclude`.
+- Rebuilding the person cache reads the person files before it locks the database; a library sync writes each file's face flags on its own.
+- Hand drawn faces are read by the job `hand_face`.

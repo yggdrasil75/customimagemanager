@@ -57,7 +57,7 @@ xs_cluster, _HAVE_CLUSTER = optional_import("xstatic.pkg.leaflet_markercluster")
 MANIFEST = {
     "id":          "map",
     "name":        "Map",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "World map of geotagged photos and videos, offline place names, "
                    "plus gps:/near:/bbox:/location: search.",
     "core":        False,
@@ -269,7 +269,7 @@ def register(host):
                 db.commit()
                 pending.clear()
 
-            for rel in rels:
+            for rel in host.thread_manager.paced(rels):
                 scan["done"] += 1
                 fp = _abs(rel)
                 if not fp:
@@ -307,8 +307,7 @@ def register(host):
         """! @brief Start the position scan (then the places sweep) in a thread."""
         if scan["running"]:
             return
-        threading.Thread(target=_scan_then_place, kwargs={"force": force},
-                         name="map-scan", daemon=True).start()
+        host.thread_manager.start("map_scan", _scan_then_place, force=force, priority=7)
 
     def _scan_then_place(force=False):
         """! @brief Thread body: the position scan, then the places sweep, then approximate positions."""
@@ -319,7 +318,7 @@ def register(host):
     # -- places -------------------------------------------------------------
     pstate = {"running": False, "done": 0, "total": 0, "finished": 0.0,
               "available": places.available()}
-    place_lock = threading.Lock()
+    place_lock = host.thread_manager.lock()
     writing = threading.local()
 
     def _aliases():
@@ -349,6 +348,7 @@ def register(host):
         if len(auto) != len(rows):
             return 0
         write = bool(host.config.get("map_write_places", True))
+        found = []
         for (rel, lat, lon), a in zip(rows, auto):
             fp = _abs(rel)
             have = geo.read_places(fp) if fp else {}
@@ -362,6 +362,8 @@ def register(host):
             row, source = places.merge(a, have)
             vals = {c: row.get(c) or "" for c in _PLACE_COLS}
             vals.update(lat=lat, lon=lon, source=source)
+            found.append((rel, vals))
+        for rel, vals in found:
             host.update_file(rel, table="places", set=vals, dont_write=True, commit=False)
         db.commit()
         return len(rows)
@@ -392,7 +394,7 @@ def register(host):
                 db = host.db()
                 rows = _stale_rows(db, rels, force)
                 pstate["total"] = len(rows)
-                for i in range(0, len(rows), _PLACE_BATCH):
+                for i in host.thread_manager.paced(range(0, len(rows), _PLACE_BATCH)):
                     pstate["done"] += _place_batch(db, rows[i:i + _PLACE_BATCH])
                 if rels is None:
                     host.update_file(table="places", where=(
@@ -414,7 +416,7 @@ def register(host):
     def _approx_toggled(on):
         """! @brief Setting change: drop the approximate rows, or build them in the background."""
         if on:
-            threading.Thread(target=_approx_sweep, name="map-approx", daemon=True).start()
+            host.thread_manager.start("map_approx", _approx_sweep, priority=7)
             return
         host.update_file(table="places", where=("source = 'approx'", ()), remove=True,
                          dont_write=True, commit=False)
@@ -447,7 +449,7 @@ def register(host):
             if force or seen is None or abs(seen - mtime) > 1e-6:
                 todo.append((rel, fp, mtime))
         placed = 0
-        for i in range(0, len(todo), _PLACE_BATCH):
+        for i in host.thread_manager.paced(range(0, len(todo), _PLACE_BATCH)):
             part = todo[i:i + _PLACE_BATCH]
             haves = [geo.read_places(fp) for _rel, fp, _m in part]
             hits = places.forward(haves)
@@ -469,7 +471,7 @@ def register(host):
             db.commit()
         return placed
 
-    approx_q = {"rels": set(), "timer": None}
+    approx_q = {"rels": set(), "planned": False}
     approx_lock = threading.Lock()
 
     def _approx_later(rel):
@@ -477,16 +479,14 @@ def register(host):
         edit) is handled by one pass over the city table a moment later."""
         with approx_lock:
             approx_q["rels"].add(rel)
-            if approx_q["timer"] is None:
-                t = threading.Timer(_APPROX_DEBOUNCE, _approx_flush)
-                t.daemon = True
-                approx_q["timer"] = t
-                t.start()
+            if not approx_q["planned"]:
+                approx_q["planned"] = True
+                host.thread_manager.later("map_approx", _APPROX_DEBOUNCE, _approx_flush, priority=7)
 
     def _approx_flush():
         """! @brief Timer body: run the queued files through _approx_sweep."""
         with approx_lock:
-            rels, approx_q["rels"], approx_q["timer"] = list(approx_q["rels"]), set(), None
+            rels, approx_q["rels"], approx_q["planned"] = list(approx_q["rels"]), set(), False
         try:
             _approx_sweep(rels)
         except Exception as e:
@@ -535,7 +535,7 @@ def register(host):
             _places_sweep(force=True)
             _approx_sweep(force=True)
             return
-        for rel in rels:
+        for rel in host.thread_manager.paced(rels):
             try:
                 refresh(rel)
             except Exception as e:
@@ -566,8 +566,8 @@ def register(host):
     def _on_sync(direction=None, rel_paths=None):
         """! @brief library.sync: a pull rebuilds the caches in the background."""
         if direction == "pull":
-            threading.Thread(target=_sync_job, args=(list(rel_paths) if rel_paths is not None else None,),
-                             name="map-sync", daemon=True).start()
+            host.thread_manager.start("map_sync", _sync_job, list(rel_paths) if rel_paths is not None else None,
+                                      priority=7)
 
     def _on_deleted(rel_path):
         """! @brief file.deleted: drop the file's cache rows."""
@@ -829,18 +829,13 @@ def register(host):
         return bool(host.config.get("map_offline_auto")) and not store.job["running"] and \
             time.time() - store.info().get("updated", 0) > host.config["map_offline_days"] * 86400
 
-    def _updater():
-        """! @brief Daemon thread: download the offline map again when it is due."""
-        while True:
-            time.sleep(_UPDATE_CHECK)
-            try:
-                err = offline_start() if offline_due() else None
-                if err:
-                    host.logger.warning(f"map: offline map update: {err}")
-            except Exception as e:
-                host.logger.error(f"map: offline map update: {e}")
+    def _update():
+        """! @brief Download the offline map again."""
+        err = offline_start()
+        if err:
+            host.logger.warning(f"map: offline map update: {err}")
 
-    host.on_startup(lambda: threading.Thread(target=_updater, name="map-offline-updates", daemon=True).start())
+    host.on_startup(lambda: host.thread_manager.every("map_offline_update", _UPDATE_CHECK, _update, due=offline_due))
     host.add_settings_section("map", "offline", title="Offline map", status=offline_view, poll=2, text=(
         "OpenStreetMap data from Protomaps: the whole world in outline, and streets around your photos."),
         actions=[{"id": "download", "label": "Download / update now", "run": offline_run, "variant": "primary"},

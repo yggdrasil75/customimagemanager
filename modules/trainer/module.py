@@ -15,7 +15,7 @@ from . import training_select as ts
 MANIFEST = {
     "id":          "trainer",
     "name":        "Trainer",
-    "version":     "1.0.4",
+    "version":     "1.0.5",
     "description": "Build image sets, edit boxes, validate, and train YOLO / Mayaku "
                    "models locally or on a remote worker.",
     "core":        False,
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS training_set_members(
     added    REAL,
     PRIMARY KEY(set_name, rel_path));
 CREATE INDEX IF NOT EXISTS idx_tsm_set ON training_set_members(set_name);
+CREATE INDEX IF NOT EXISTS idx_tsm_file ON training_set_members(rel_path);
 CREATE TABLE IF NOT EXISTS training_set_meta(
     set_name TEXT PRIMARY KEY,
     weights  TEXT,

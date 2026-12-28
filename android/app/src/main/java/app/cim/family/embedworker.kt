@@ -19,10 +19,12 @@ import java.util.concurrent.TimeUnit
  * while on-device search is on (and, by default, only while charging).
  */
 class EmbedWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) { quietly { index() } }
+
+    private fun index(): Result {
         val prefs = Prefs.get(applicationContext)
-        if (!prefs.onDeviceSearch || !OnDevice.installed(applicationContext)) return@withContext Result.success()
-        try {
+        if (!prefs.onDeviceSearch || !OnDevice.installed(applicationContext)) return Result.success()
+        return try {
             LocalIndex.update(applicationContext, limit = 2000, stop = { isStopped })
             Result.success()
         } catch (e: Exception) { Result.retry() }

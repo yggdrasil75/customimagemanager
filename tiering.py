@@ -25,9 +25,9 @@ the tier's own disk (<tier>/cim-objects/.manifest.db) that holds every object's
 rel_path whatever its kind - music, books, .cue files and files whose sidecar could
 not be written included - and survives media/ being lost or full. restore_orphans()
 rebuilds lost symlinks from the sidecar, then the manifest, then a sha256 match
-against the `files` table. Moves run in a daemon thread while the server is idle:
-copy, fsync, verify, swap the symlink, delete the old copy, throttled to
-`throttle_mbps`. gc_orphans() deletes only objects marked deleted on purpose (a
+against the `files` table. Moves are the job `storage_tiering`, more urgent the fuller
+the media/ disk is (priority_for): copy, fsync, verify, swap the symlink, delete the old
+copy, throttled to `throttle_mbps` and while the server is idle unless it is urgent. gc_orphans() deletes only objects marked deleted on purpose (a
 tombstone in the manifest): an object nothing points at is otherwise a lost file,
 kept until it is relinked.
 """
@@ -38,6 +38,8 @@ try:
     import media_types as mt          # what kind each unindexed file is
 except Exception:
     mt = None
+
+from modules.threading import thread_manager
 
 log = logging.getLogger("tiering")
 if not log.handlers:
@@ -70,6 +72,12 @@ _state = {
     "load_stored_cfg": None,  # fn() -> saved config or None
     "store_cfg": None,  # fn(cfg): save config
     "cfg": None,
+    "looked": 0.0,
+    "files": 0,
+    "misplaced": 0,
+    "full": False,
+    "planned_at": 0.0,
+    "at_most": 10,
     "lock": threading.Lock(),
     "run": {  # progress of the current / last rebalance
         "active": False, "phase": "idle", "planned": 0, "done": 0,
@@ -409,6 +417,8 @@ def plan(db=None, aggressive=False, pin_tiered=False):
         moves.append({"rel": f["rel"], "from": cur, "to": tgt, "size": f["size"],
                       "indexed": f["indexed"]})
 
+    _state.update(files=len(files), misplaced=len(moves), planned_at=time.monotonic())
+
     stats = []
     for i, t in enumerate(tiers):
         files_n, actual = _walk_usage(_object_root(t["path"]))
@@ -601,7 +611,7 @@ def _refresh_usage_bg():
             log.error(f"storage usage: {e}")
         finally:
             _usage_bg["running"] = False
-    threading.Thread(target=run, name="storage-usage", daemon=True).start()
+    thread_manager.start("storage_usage", run, priority=5)
 
 
 def _partial_usage():
@@ -797,8 +807,7 @@ def _fcntl_locks_ok(dirpath, timeout=5.0):
             if tmp:
                 try: os.remove(tmp)
                 except OSError: pass
-    th = threading.Thread(target=probe, daemon=True, name="tier-lock-probe")
-    th.start()
+    th = thread_manager.service("tier_lock_probe", probe)
     th.join(timeout)
     return bool(res.get("ok"))
 
@@ -818,8 +827,7 @@ def _manifest_probe(uri, timeout):
                 c.close()
         except Exception as e:
             res["err"] = f"{type(e).__name__}: {e}"
-    th = threading.Thread(target=probe, daemon=True, name="tier-manifest-probe")
-    th.start()
+    th = thread_manager.service("tier_manifest_probe", probe)
     th.join(timeout + 5)
     if res.get("ok"):
         return None
@@ -1465,27 +1473,88 @@ def _idle():
     ga = _state["get_last_activity"]
     return (time.time() - ga()) >= cfg.get("idle_sec", 120) if ga else True
 
-def _run_moves(moves, cfg, run, aggressive):
-    """! @brief Execute planned moves, waiting for idle as rebalance does.
+## @brief A share under this counts as none: of the media/ disk used or free, of files misplaced.
+MARGIN = 0.01
+## @brief Seconds until a full media/ disk is looked at again when nothing could leave it.
+FULL_RETRY_SECONDS = 600
+
+def _disk_used():
+    """! @brief The share of the media/ disk that is used, 0-1 (0 when unknown)."""
+    try:
+        du = shutil.disk_usage(_state["media_dir"])
+        return du.used / ((du.used + du.free) or 1)
+    except OSError:
+        return 0.0
+
+def _disk_full():
+    return _disk_used() > 1 - MARGIN
+
+def priority_for(used, misplaced):
+    """! @brief The priority of moving files, the more urgent of two scales.
+    @param used       share of the media/ disk used: 10 under 1%, then 9 to 2 as it fills, 1
+                      with under 1% free.
+    @param misplaced  share of files not on their tier: 10 under 1%, then 9 to 5: files on
+                      the wrong tier alone never pause other work."""
+    if used > 1 - MARGIN:
+        return 1
+    disk = 10 if used < MARGIN else 9 - int(8 * (used - MARGIN) / (1 - 2 * MARGIN))
+    files = 10 if misplaced < MARGIN else max(5, 9 - int(5 * misplaced))
+    return max(2, min(disk, files))
+
+def priority():
+    """! @brief The priority of `storage_tiering` now; counts the misplaced files again (in the
+    background) when that is longer ago than the rebalance interval."""
+    cfg = _state["cfg"] or load_cfg()
+    if not cfg["enabled"] or not cfg["tiers"]:
+        return _state["at_most"]
+    if time.monotonic() - _state["planned_at"] > max(60, cfg["interval_sec"]):
+        _state["planned_at"] = time.monotonic()
+        _status_stats(0)
+    share = _state["misplaced"] / _state["files"] if _state["files"] else 0.0
+    return min(_state["at_most"], priority_for(_disk_used(), share))
+
+def _leaving(moves, cfg):
+    """! @brief The moves that free space on the media/ disk, the biggest files first."""
+    def disk(path):
+        try:
+            return os.stat(path).st_dev
+        except OSError:
+            return None
+    here = disk(_state["media_dir"])
+    tiers = [disk(t["path"]) for t in cfg["tiers"]]
+    return sorted((m for m in moves if (here if m["from"] is None else tiers[m["from"]]) == here
+                   and tiers[m["to"]] not in (here, None)), key=lambda m: -m["size"])
+
+def _run_moves(moves, cfg, run, aggressive, evacuating=False):
+    """! @brief Execute planned moves. Below the live priorities they wait until the server is
+    idle; a full media/ disk also lifts the throttle, and ends a run not planned for it.
     @return False when the run was cancelled."""
     for mv in moves:
+        thread_manager.checkpoint()
         if run["cancel"]:
             run["phase"] = "cancelled"; return False
-        if not aggressive and not run.get("force") and not _idle():
+        def wait():
+            return not (aggressive or run.get("force") or run["cancel"] or _idle()
+                        or priority() <= thread_manager.LIVE_MAX)
+        if wait():
             run["phase"] = "waiting for idle"
-            while not run.get("force") and not _idle() and not run["cancel"]:
-                time.sleep(5)
+            while wait():
+                thread_manager.rest(5)
             if run["cancel"]:
                 run["phase"] = "cancelled"; return False
             run["phase"] = "moving"
+        full = _disk_full()
+        if full and not evacuating:
+            return True
         run["current"] = mv["rel"]
         try:
-            moved = _execute_move(mv, cfg, mbps=0 if aggressive else None)
+            moved = _execute_move(mv, cfg, mbps=0 if aggressive or full else None)
         finally:
             run["current"] = None
         if moved:
             run["done"] += 1
             run["moved_bytes"] += mv["size"]
+            _state["misplaced"] = max(0, _state["misplaced"] - 1)
         else:
             run["errors"] += 1
     return True
@@ -1517,11 +1586,62 @@ class exclusive:
         return False
 
 
+def _rebalance(run, aggressive):
+    """! @brief The body of a rebalance: relink lost objects (even with tiering off), empty
+    media/ into the room the tiers have, then plan again and balance the tiers, so a full
+    media/ disk never waits behind moves between tiers. A cancelled run deletes nothing."""
+    try:
+        cfg = load_cfg()
+        if cfg["tiers"]:
+            run["phase"] = "restore"
+            sync_manifest(cfg)
+            _state["dangling"] = len(repair_dangling(cfg)[1])
+            adopt_ids(cfg)
+            restore_orphans(cfg)
+        if not cfg["enabled"] or not cfg["tiers"]:
+            run["phase"] = "disabled"; return
+        for t in cfg["tiers"]:
+            os.makedirs(_object_root(t["path"]), exist_ok=True)
+        probe = os.path.join(_object_root(cfg["tiers"][0]["path"]),
+                             ".linktest-" + uuid.uuid4().hex[:8])
+        try:
+            os.symlink(__file__, probe); os.remove(probe)
+        except OSError as e:
+            run["phase"] = f"error: symlinks unavailable ({e})"; return
+        for pin in (True, False):
+            full = _disk_full()
+            moves, _ = plan(aggressive=aggressive or full, pin_tiered=pin)
+            if full:
+                moves = _leaving(moves, cfg)
+                log.warning(f"media/ disk has under {MARGIN:.0%} free: {len(moves)} file(s) can leave it")
+            run["planned"] = run["done"] + run["errors"] + len(moves)
+            run["phase"] = "moving"
+            if aggressive or pin:
+                log.info(f"{'media/ -> tiers' if pin else 'tier rebalance'}: {len(moves)} moves"
+                         + (", unthrottled" if aggressive else ""))
+            if not _run_moves(moves, cfg, run, aggressive, full):
+                break
+        if run["phase"] == "cancelled":
+            return
+        run["phase"] = "gc"
+        gc_orphans()
+        run["phase"] = "idle"
+    except Exception as e:
+        log.error(f"rebalance failed: {e}")
+        run["phase"] = f"error: {e}"
+    finally:
+        run["active"] = False
+        _state["at_most"] = 10
+        run["last_run"] = time.time()
+        _status_cache["at"] = 0.0
+
+
 def rebalance(block=False, aggressive=False, manual=False):
     """! @brief Start a rebalance.
     @param block       wait for it to finish.
-    @param aggressive  no hysteresis, idle wait or throttle (used at boot).
-    @param manual      "Rebalance now": no idle wait (throttle still applies). A run already
+    @param aggressive  no hysteresis, idle wait or throttle (used at boot, whose jobs wait
+                       for it: priority 9 at most).
+    @param manual      "Rebalance now": a live job (3), no idle wait (throttle still applies). A run already
                        waiting for idle is told to stop waiting.
     """
     run = _state["run"]
@@ -1538,64 +1658,28 @@ def rebalance(block=False, aggressive=False, manual=False):
                 return
             run.update(active=True, phase="planning", planned=0, done=0,
                        moved_bytes=0, errors=0, cancel=False, force=manual)
-        try:
-            cfg = load_cfg()
-            if cfg["tiers"]:
-                # Relink lost objects first, even with tiering off: the objects exist.
-                run["phase"] = "restore"
-                sync_manifest(cfg)            # what is linked now, before anything changes
-                _state["dangling"] = len(repair_dangling(cfg)[1])
-                adopt_ids(cfg)
-                restore_orphans(cfg)
-            if not cfg["enabled"] or not cfg["tiers"]:
-                run["phase"] = "disabled"; return
-            for t in cfg["tiers"]:
-                os.makedirs(_object_root(t["path"]), exist_ok=True)
-            # symlink support (Windows)
-            probe = os.path.join(_object_root(cfg["tiers"][0]["path"]),
-                                 ".linktest-" + uuid.uuid4().hex[:8])
-            try:
-                os.symlink(__file__, probe); os.remove(probe)
-            except OSError as e:
-                run["phase"] = f"error: symlinks unavailable ({e})"; return
-            # Two passes: first empty media/ into the room the tiers have left, every
-            # tiered file staying where it is; then plan again on the disks as they are
-            # now and rebalance the tiers. With a single plan, files leaving a full
-            # media/ disk waited behind demotions out of tiers judged over budget while
-            # media/ was still full.
-            for pin in (True, False):
-                moves, _ = plan(aggressive=aggressive, pin_tiered=pin)
-                run["planned"] = run["done"] + run["errors"] + len(moves)
-                run["phase"] = "moving"
-                if aggressive or pin:
-                    log.info(f"{'media/ -> tiers' if pin else 'tier rebalance'}: {len(moves)} moves"
-                             + (", unthrottled" if aggressive else ""))
-                if not _run_moves(moves, cfg, run, aggressive):
-                    break
-            if run["phase"] == "cancelled":
-                return                      # a cancelled run deletes nothing
-            run["phase"] = "gc"
-            gc_orphans()
-            run["phase"] = "idle"
-        except Exception as e:
-            log.error(f"rebalance failed: {e}")
-            run["phase"] = f"error: {e}"
-        finally:
-            run["active"] = False
-            run["last_run"] = time.time()
-            _status_cache["at"] = 0.0
+        _rebalance(run, aggressive)
+    if manual or not run["active"]:
+        _state["at_most"] = thread_manager.LIVE if manual else 9 if aggressive else 10
     if block:
-        work()
+        with thread_manager.task("storage_tiering", priority=priority()):
+            work()
     else:
-        threading.Thread(target=work, daemon=True).start()
+        thread_manager.start("storage_tiering", work, priority=priority())
 
-def _loop():
-    while True:
-        cfg = _state["cfg"] or load_cfg()
-        time.sleep(max(60, cfg.get("interval_sec", 3600)))
-        cfg = load_cfg()
-        if cfg["enabled"] and cfg["tiers"] and _idle():
-            rebalance(block=True)
+def _due():
+    """! @brief True when the scheduled rebalance should run: every interval_sec while the server
+    is idle; busy or not when the media/ disk makes it a live job, at once when it is full."""
+    cfg = _state["cfg"] or load_cfg()
+    full = bool(cfg["enabled"] and cfg["tiers"]) and _disk_full()
+    wait = max(60, cfg.get("interval_sec", 3600))
+    if full:
+        wait = 60 if _state["run"]["done"] or not _state["full"] else min(wait, FULL_RETRY_SECONDS)
+    if time.monotonic() - _state["looked"] < wait:
+        return False
+    _state.update(looked=time.monotonic(), full=full)
+    cfg = load_cfg()
+    return bool(cfg["enabled"] and cfg["tiers"] and (_idle() or priority() <= thread_manager.LIVE_MAX))
 
 def start(media_dir, db_factory, get_last_activity,
           load_stored_cfg=None, store_cfg=None,
@@ -1604,6 +1688,7 @@ def start(media_dir, db_factory, get_last_activity,
     @param read_document_id    fn(path) -> the file's DocumentID or None.
     @param ensure_document_id  fn(abs_path, id=None) -> its DocumentID, created if missing.
     """
+    _state["looked"] = time.monotonic()
     _state["read_document_id"] = read_document_id
     _state["ensure_document_id"] = ensure_document_id
     _state["media_dir"] = os.path.abspath(media_dir)
@@ -1612,7 +1697,7 @@ def start(media_dir, db_factory, get_last_activity,
     _state["load_stored_cfg"] = load_stored_cfg
     _state["store_cfg"] = store_cfg
     load_cfg()
-    threading.Thread(target=_loop, daemon=True).start()
+    thread_manager.every("storage_tiering", 60, lambda: rebalance(block=True), priority=priority, due=_due)
 
 def moving():
     """! @brief What a rebalance is doing right now, cheaply (no disk walk).
@@ -1646,7 +1731,7 @@ def _status_stats(max_age=30.0):
         finally:
             _status_lock.release()
     # the plan loads every file row and walks the tiers: never in the request
-    threading.Thread(target=run, name="storage-plan", daemon=True).start()
+    thread_manager.start("storage_plan", run, priority=5)
     return _status_cache["stats"]
 
 

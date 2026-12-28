@@ -107,6 +107,8 @@ class Session(object):
         self.auth_enabled = False
         self.user = None
         self.config = {}
+        ## @brief How many files this run sends: a big run lets the server's other uploads go first.
+        self.batch = 0
         self._lock = threading.Lock()
         # Bumped per login, so a 401 from a request sent before someone else's
         # re-login just retries.
@@ -244,8 +246,11 @@ class Session(object):
         return self._generation
 
     def headers(self):
-        """! @brief Headers for a POST / PUT (CSRF when signed in)."""
-        return {"X-CSRF-Token": self.csrf} if self.csrf else {}
+        """! @brief Headers for a POST / PUT (CSRF when signed in, the size of an upload run)."""
+        h = {"X-CSRF-Token": self.csrf} if self.csrf else {}
+        if self.batch:
+            h["X-Upload-Count"] = str(self.batch)
+        return h
 
     def logout(self):
         """! @brief End the server-side session (best effort)."""
@@ -1414,6 +1419,7 @@ def bulk_upload(source_dir, server_url, workers, max_attempts, initial_backoff,
 
     endpoint = "{}/api/upload".format(server_url.rstrip('/'))
     total    = len(files)
+    session.batch = total
     print("[*] Found {} file(s).  Server: {}".format(total, endpoint))
     _mode_desc = {"sync":  "sync (inline convert; true receipt per file)",
                   "spool": "spool (server queues; converts later)",

@@ -37,6 +37,7 @@ def ensure_tables(db):
         added    REAL,
         PRIMARY KEY(set_name, rel_path))""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_tsm_set ON training_set_members(set_name)")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tsm_file ON training_set_members(rel_path)")
     db.execute("""CREATE TABLE IF NOT EXISTS training_set_meta(
         set_name TEXT PRIMARY KEY,
         weights  TEXT,

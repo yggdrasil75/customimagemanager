@@ -29,7 +29,7 @@ import dearpygui.dearpygui as dpg
 
 import upload
 from . import extensions, imaging, layout, panels, route, saved, schema, theme
-from .client import AuthError, Client, SecondFactorRequired
+from .client import AuthError, Client, SecondFactorRequired, Use
 from .controls import ControlsPane
 from .gallery import GalleryPane
 from .server import ServerManager, is_local
@@ -756,6 +756,9 @@ class Desktop:
                 dpg.add_text("not connected", tag="sb_server", color=MUTED)
         with dpg.handler_registry():
             dpg.add_key_press_handler(callback=lambda s, k: self.on_key(k))
+            for used in (dpg.add_mouse_move_handler, dpg.add_mouse_wheel_handler, dpg.add_mouse_click_handler,
+                         dpg.add_key_press_handler):
+                used(callback=lambda: Use.touch())
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=lambda: self.on_click())
             dpg.add_mouse_double_click_handler(button=dpg.mvMouseButton_Left,
                                                callback=lambda: self.client and self.gallery.double_click())
@@ -1935,6 +1938,7 @@ class Desktop:
 
         def work():
             c.server_config()
+            c.batch = len(files)
             counts = {}
             for i, p in enumerate(files):
                 src = base if base else os.path.dirname(p)

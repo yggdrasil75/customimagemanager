@@ -50,6 +50,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        ScreenFirst.touch()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        ScreenFirst.touch()
+    }
+
     override fun onDestroy() {
         // The player service keeps playing on its own; drop this UI's controller.
         if (isFinishing) PlayerConnection.release()

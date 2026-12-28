@@ -26,7 +26,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "version",
     "name":        "Version & updates",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Shows the installed version and changelog, publishes the `about` "
                    "service and checks GitHub for a newer release.",
     "core":        False,
@@ -349,22 +349,14 @@ def register(host):
         except ValueError:
             return True
 
-    def _loop():
-        """! @brief Check at startup, then whenever a check is due; a toggle flip is picked up within a minute."""
-        first = True
-        while True:
-            try:
-                if (first and host.config.get("version_check_enabled", True)) or _due():
-                    check_now()
-            except Exception as e:
-                log.error("version check failed: %s" % e)
-            first = False
-            time.sleep(60)
+    started = {"checked": False}
 
-    def _start():
-        """! @brief Start the daemon check thread once the server is up."""
-        threading.Thread(target=_loop, name="version-check", daemon=True).start()
-    host.on_startup(_start)
+    def _look():
+        """! @brief At startup, then whenever a check is due; a toggle flip is picked up within a minute."""
+        first, started["checked"] = not started["checked"], True
+        return (first and host.config.get("version_check_enabled", True)) or _due()
+
+    host.on_startup(lambda: host.thread_manager.every("version_check", 60, check_now, priority=5, due=_look, first=0))
 
     # Settings > Info: the update banner, the changelog and (admins) Check for updates, declared
     def T(key, **p):

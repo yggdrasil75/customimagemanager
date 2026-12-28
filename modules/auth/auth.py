@@ -30,12 +30,13 @@ import time
 import secrets
 import functools
 import logging
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime
 
 from flask import request, jsonify, redirect, g, render_template
 from werkzeug.security import generate_password_hash, check_password_hash
 
+from modules.threading import thread_manager
 import features
 import capabilities
 from cimlogger import audit
@@ -278,7 +279,7 @@ class Auth:
         # sessions signed in to but not in the table yet (token -> row), and the one thread
         # that writes them
         self._pending = {}
-        self._writer = ThreadPoolExecutor(1, thread_name_prefix="auth-writes")
+        self._writer = thread_manager.executor(1, "auth-writes")
         # module authenticators (host.register_authenticator), tried before the cookie
         self.authenticators = []
         # fn(event, **kw) for account lifecycle: "user.deleted" (user_id, username) and
@@ -336,6 +337,7 @@ class Auth:
             ip          TEXT,
             FOREIGN KEY(user_id) REFERENCES auth_users(id) ON DELETE CASCADE
         );
+        CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
         """)
         have = {row[1] for row in db.execute("PRAGMA table_info(auth_users)")}
         for col, ddl in (("role", "TEXT NOT NULL DEFAULT 'custom'"),

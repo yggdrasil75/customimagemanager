@@ -18,3 +18,8 @@
 
 - Damaged pictures the encoder refuses are kept as uploaded when part of them still shows, and listed in Review -> Corrupt files at once.
 - Repairing a picture keeps its EXIF and turns it upright.
+
+## 1.3.1
+
+- Checks run at priority 8 and end early whenever a more urgent job wants to run; repairs a user asked for run live (4).
+- The helper threads of the damage check belong to its job.

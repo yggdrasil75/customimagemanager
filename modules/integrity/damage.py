@@ -32,6 +32,8 @@ import json
 import numpy as np
 from PIL import Image, ImageFile
 
+from modules.threading import thread_manager
+
 ## @brief Level names by upper bound of the damage fraction, mildest first.
 LEVELS = (("ok", 0.0), ("minor", 0.01), ("moderate", 0.10), ("major", 0.50), ("severe", 0.9999),
           ("unreadable", 1.0))
@@ -297,16 +299,13 @@ def _run(cmd, timeout, abort=None, poll=1.0, feed=None):
     feeder = None
     if feed is not None:
         # the file goes in on stdin from the caller's own (hashing) read: one read of it
-        feeder = threading.Thread(target=feed, args=(os.fdopen(wfd, "wb"),), daemon=True)
-        feeder.start()
+        feeder = thread_manager.helper("damage-feed", feed, os.fdopen(wfd, "wb"))
 
     def pump(src, dst):
         for line in src:
             dst.append(line)
-    ts = [threading.Thread(target=pump, args=(p.stdout, out), daemon=True),
-          threading.Thread(target=pump, args=(p.stderr, err), daemon=True)]
-    for t in ts:
-        t.start()
+    ts = [thread_manager.helper("damage-out", pump, p.stdout, out),
+          thread_manager.helper("damage-err", pump, p.stderr, err)]
     stop_at = time.monotonic() + timeout
     rc = None
     while True:

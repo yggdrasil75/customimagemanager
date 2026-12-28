@@ -23,7 +23,7 @@ from . import build_seq as bs
 MANIFEST = {
     "id":          "dedup_train",
     "name":        "Dedup train (build shipped models)",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Train the duplicate-detector CNN from this library and your dedup feedback. Off"
                    " by default.",
     "core":        False,

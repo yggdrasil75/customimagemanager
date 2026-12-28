@@ -28,3 +28,7 @@
 
 - The API key and the confirming API key: each is never sent to the browser or the desktop app again (the box says that one is saved; type to replace it, Remove clears it) and is encrypted in app_config.json.
 - A key is trimmed, an empty one is the default (none), and one with spaces or line breaks in it is refused.
+
+## 1.4.2
+
+- Asking the LLM server for its models runs as a listed service thread.

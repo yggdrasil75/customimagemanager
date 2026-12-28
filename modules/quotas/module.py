@@ -45,7 +45,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "quotas",
     "name":        "Storage quotas",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Per-user storage limits (per account, per group or a global default); "
                    "uploads past the limit are refused, files copied in are left out of the library.",
     "core":        False,
@@ -291,7 +291,7 @@ def register(host):
         except Exception as e:
             log.error("quotas: rescan failed: %s" % e)
 
-    host.on_startup(lambda: threading.Thread(target=_rescan_quiet, name="quotas-rescan", daemon=True).start())
+    host.on_startup(lambda: host.thread_manager.start("quotas_rescan", _rescan_quiet, priority=7))
     host.on("library.reconcile", _rescan_quiet)
 
     # -- files copied straight into a user's folder ----------------------------------

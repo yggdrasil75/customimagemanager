@@ -36,7 +36,7 @@ from flask import jsonify, request
 MANIFEST = {
     "id":          "notifications",
     "name":        "Notifications",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "In-app notifications with a bell in the header; other modules post "
                    "comments, shared-link uploads and storage alerts to it.",
     "core":        False,
@@ -410,22 +410,13 @@ def register(host):
         return jsonify({"success": True, "ids": ids})
 
     # -- retention sweep ---------------------------------------------------------
-    def _sweep_loop():
-        """! @brief Daemon loop: sweep once a day."""
-        while True:
-            time.sleep(SWEEP_INTERVAL)
-            try:
-                notes.sweep()
-            except Exception as e:
-                host.logger.error(f"notifications sweep failed: {e}")
-
     def _start():
-        """! @brief Startup: sweep once, then start the daily sweep thread."""
+        """! @brief Startup: sweep once, then once a day."""
         try:
             notes.sweep()
         except Exception as e:
             host.logger.error(f"notifications startup sweep failed: {e}")
-        threading.Thread(target=_sweep_loop, name="notifications-sweep", daemon=True).start()
+        host.thread_manager.every("notifications_sweep", SWEEP_INTERVAL, notes.sweep, priority=8)
     host.on_startup(_start)
 
     host.add_asset("notifications.js")

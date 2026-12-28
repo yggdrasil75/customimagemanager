@@ -813,7 +813,7 @@ def run_job(rels, report=False, env=None):
     JOB.update(running=True, done=0, total=len(rels), started=time.time(), finished=None, report=[],
                mode="report" if report else "apply")
     try:
-        for batch in group_by_show(rels):
+        for batch in _host().thread_manager.paced(group_by_show(rels)):
             items = [{"rel": r} for r in batch]
             try:
                 run(items, dict(env or {}, report=report))
@@ -833,7 +833,7 @@ def start_job(rels, report=False, env=None):
         if JOB["running"]:
             return False
         JOB["running"] = True
-    threading.Thread(target=run_job, args=(rels, report, env), name="tv-identify", daemon=True).start()
+    _host().thread_manager.start("tv_identify", run_job, rels, report, env)
     return True
 
 

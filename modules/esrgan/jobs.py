@@ -55,10 +55,9 @@ class Jobs:
         self.host = host
         self.cfg = cfg
         self.lock = threading.Lock()
-        self.cond = threading.Condition(self.lock)
         self.jobs = {}          # id -> job dict
         self.order = []         # ids, oldest first
-        self.thread = None
+        self.queue = host.thread_manager.queue("upscale", self._handle)
 
     # -- queue ------------------------------------------------------------
     def submit(self, rel, factor, mode, user):
@@ -66,15 +65,13 @@ class Jobs:
                "user": user or "", "status": "queued", "progress": 0.0, "message": "",
                "error": "", "result": "", "created": time.time(), "started": None,
                "finished": None, "cancel": False}
-        with self.cond:
+        with self.lock:
             self.jobs[job["id"]] = job
             self.order.append(job["id"])
             self._trim()
-            if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._loop, name="upscale", daemon=True)
-                self.thread.start()
-            self.cond.notify_all()
-        return dict(job)
+            out = dict(job)
+        self.queue.put(job)
+        return out
 
     def _trim(self):
         done = [i for i in self.order if self.jobs[i]["status"] in ("done", "error", "canceled")]
@@ -106,22 +103,20 @@ class Jobs:
         with self.lock:
             job.update(kw)
 
-    def _loop(self):
-        while True:
-            with self.cond:
-                job = next((self.jobs[i] for i in self.order if self.jobs[i]["status"] == "queued"), None)
-                if job is None:
-                    self.cond.wait(timeout=60)
-                    continue
-                job.update(status="running", started=time.time())
-            try:
-                result = self.run(job)
-                self._set(job, status="done", result=result, progress=1.0, message="", finished=time.time())
-            except Canceled:
-                self._set(job, status="canceled", finished=time.time())
-            except Exception as e:
-                self.host.logger.error(f"upscale {job['rel']} failed: {e}", exc_info=True)
-                self._set(job, status="error", error=str(e), finished=time.time())
+    def _handle(self, job):
+        """! @brief Run one queued job, unless it was canceled meanwhile."""
+        with self.lock:
+            if job["status"] != "queued":
+                return
+            job.update(status="running", started=time.time())
+        try:
+            result = self.run(job)
+            self._set(job, status="done", result=result, progress=1.0, message="", finished=time.time())
+        except Canceled:
+            self._set(job, status="canceled", finished=time.time())
+        except Exception as e:
+            self.host.logger.error(f"upscale {job['rel']} failed: {e}", exc_info=True)
+            self._set(job, status="error", error=str(e), finished=time.time())
 
     # -- one job ----------------------------------------------------------
     def run(self, job):

@@ -8,7 +8,6 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from flask import request, jsonify
 
@@ -443,14 +442,14 @@ def fan_out(fn, items, workers=None):
     workers = max(1, min(int(workers or _llm_workers()), len(items) or 1))
     if workers == 1:
         return [fn(it) for it in items]
-    ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="llm-bulk")
-    try:
-        return list(ex.map(fn, items))
-    finally:
-        release = getattr(getattr(HOST, "core", None), "db_release_pool", None)
-        if release:
-            release(ex, workers)
-        ex.shutdown(wait=True, cancel_futures=True)
+    with thread_manager.pool(workers, "llm-bulk", io=True) as ex:
+        try:
+            return list(ex.map(fn, items))
+        finally:
+            release = getattr(getattr(HOST, "core", None), "db_release_pool", None)
+            if release:
+                release(ex, workers)
+            ex.shutdown(wait=True, cancel_futures=True)
 
 def _known_context(fp, meta=None):
     """! @brief Assemble what the app already knows about a file so the pipeline can name
@@ -754,4 +753,5 @@ def _claim_autotag_job():
     return row[0]
 
 def _register_autotag_source():
-    thread_manager.register_source("autotag", _claim_autotag_job, _autotag_process_one)
+    thread_manager.register_source("autotag", _claim_autotag_job, _autotag_process_one,
+                                   priority=7)

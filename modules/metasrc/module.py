@@ -67,7 +67,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 
 from flask import request, jsonify
 
@@ -80,7 +79,7 @@ pyexiv2, _HAVE_EXIV = optional_import("pyexiv2", quiet=True)
 MANIFEST = {
     "id":          "metasrc",
     "name":        "Metadata sources",
-    "version":     "1.2.1",
+    "version":     "1.2.2",
     "description": "Look up photo / music / book metadata from external sources "
                    "(Open Library, MusicBrainz, Danbooru, ...). Source modules "
                    "register into this one.",
@@ -556,8 +555,7 @@ def register(host):
                 c["source"] = s["id"]; c["source_label"] = s["label"]
             return out, ""
         cands, errors = [], []
-        # ponytail: one thread per source, no cap - a handful of sources is the realistic max
-        with ThreadPoolExecutor(max_workers=max(1, len(srcs))) as ex:
+        with host.thread_manager.pool(len(srcs), "metasrc", io=True) as ex:
             for out, err in ex.map(_one, srcs):
                 cands += out
                 if err:

@@ -38,13 +38,14 @@ import os
 import random
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 
 import imagecodecs
 import numpy as np
 
 from optional_deps import optional_import
 
+from modules.threading import thread_manager
 from . import synth
 
 cv2, _HAVE_CV2 = optional_import("cv2")
@@ -460,10 +461,10 @@ def build(host, paths, feedback=None, sizes=None, active=None, max_images=200_00
             if len(groups) == 1:
                 run(next(iter(groups.values())))
             else:                                     # each device trains its sizes at the same time
-                with ThreadPoolExecutor(len(groups)) as ex:
+                with thread_manager.pool(len(groups), "train", io=True) as ex:
                     list(ex.map(run, groups.values()))
 
-        with ThreadPoolExecutor(1) as pre:          # prepares the NEXT chunk while the GPU trains this one
+        with thread_manager.pool(1, "train-prepare", io=True) as pre:
             for ep in range(int(epochs)):
                 progress["epoch"] = ep + 1
                 order = list(train_idx)
@@ -559,7 +560,7 @@ def build(host, paths, feedback=None, sizes=None, active=None, max_images=200_00
 def start(host, **kw):
     if progress["running"]:
         return False
-    threading.Thread(target=build, args=(host,), kwargs=kw, daemon=True, name="dedup-train").start()
+    host.thread_manager.start("dedup_train", lambda: build(host, **kw), priority=5)
     return True
 
 

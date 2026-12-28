@@ -48,7 +48,7 @@ from .library import Library
 MANIFEST = {
     "id":          "library_pipeline",
     "name":        "Library pipeline (automatic albums)",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Groups trips, events, places and people, names them with the LLM, and creates "
                    "albums, tags and folders from them.",
     "core":        False,
@@ -184,6 +184,7 @@ class Runner:
     def _progress(self, msg):
         if self.state["cancel"]:
             raise engine.Cancelled("cancelled")
+        self.host.thread_manager.checkpoint()
         self.state["progress"] = msg
         self.host.set_status("Library pipeline: %s" % msg)
 
@@ -204,8 +205,7 @@ class Runner:
             db.commit()
             rid = cur.lastrowid
             self.state.update(running=True, run_id=rid, phase="planning", progress="", cancel=False)
-        threading.Thread(target=self._run, args=(rid, mode, graph, only), daemon=True,
-                         name="library-pipeline").start()
+        self.host.thread_manager.start("library_pipeline", self._run, rid, mode, graph, only)
         return rid
 
     def apply_async(self, rid, ids):
@@ -213,8 +213,7 @@ class Runner:
             if self.state["running"]:
                 return False
             self.state.update(running=True, run_id=rid, phase="applying", progress="", cancel=False)
-        threading.Thread(target=self._apply_thread, args=(rid, ids), daemon=True,
-                         name="library-pipeline-apply").start()
+        self.host.thread_manager.start("library_pipeline", self._apply_thread, rid, ids)
         return True
 
     def _run(self, rid, mode, graph, only=None):
@@ -584,17 +583,8 @@ def register(host):
             return None
         return mode
 
-    def loop():
-        while True:
-            time.sleep(TICK_SECONDS)
-            try:
-                mode = due()
-                if mode:
-                    runner.start(mode)
-            except Exception as e:
-                host.logger.error("library pipeline schedule: %s" % e)
-
-    host.on_startup(lambda: threading.Thread(target=loop, daemon=True, name="library-pipeline-auto").start())
+    host.on_startup(lambda: host.thread_manager.every("library_pipeline_schedule", TICK_SECONDS,
+                                                      lambda: runner.start(due() or "preview"), due=due, priority=6))
     host.add_asset("library_pipeline.js")
     host.add_asset("library_pipeline.css", kind="css")
     host.provide_service("library_pipeline", {"run": runner.start, "status": lambda: dict(runner.state),

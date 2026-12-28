@@ -38,7 +38,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "album_activity",
     "name":        "Album activity",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Comments and likes on albums and on the files inside them, "
                    "with an activity drawer in the album view.",
     "core":        False,
@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS album_activity (
 );
 CREATE INDEX IF NOT EXISTS album_activity_album_created ON album_activity(album, created);
 CREATE INDEX IF NOT EXISTS album_activity_album_path ON album_activity(album, rel_path);
+CREATE INDEX IF NOT EXISTS idx_album_activity_file ON album_activity(rel_path);
 CREATE UNIQUE INDEX IF NOT EXISTS album_activity_like_once
     ON album_activity(album, COALESCE(rel_path, ''), username) WHERE kind='like';
 """
@@ -216,7 +217,7 @@ def register(host):
                              "VALUES (?,?,?,?,?,?)",
                              (e["album"], rel, e["username"], e["kind"], e["text"], e["created"]))
                 changed += 1
-        db().commit()
+            db().commit()
         return changed
 
     def _push():

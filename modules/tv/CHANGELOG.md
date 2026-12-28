@@ -13,3 +13,8 @@
 ## 1.0.3
 
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab. The desktop panel no longer says it is desktop-only.
+
+## 1.0.4
+
+- Rescan and Identify are the jobs `tv_index` and `tv_identify` (live, priority 3).
+- Saves a show before it reads its episodes, and removes empty shows only when there are any, so other writers wait less.

@@ -6,6 +6,7 @@ undone alone; "file.indexed" goes out after the commit."""
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+import db_gate
 
 import pytest
 from PIL import Image
@@ -37,13 +38,13 @@ def test_batch_writes_every_file_in_one_commit(app, host, pngs, monkeypatch):
     # the files (their handlers then write on their own; the thumbnail cache is
     # another database)
     seen, commits = [], []
-    main, real = app._db(), app._Conn.commit
+    main, real = app._db(), db_gate.Connection.commit
 
     def commit(self):
         if self is main and not seen and not self._batch:
             commits.append(1)
         real(self)
-    monkeypatch.setattr(app._Conn, "commit", commit)
+    monkeypatch.setattr(db_gate.Connection, "commit", commit)
     # first in line, so `seen` is set before any module's handler commits
     hook = lambda rel_path, abs_path=None, **_: seen.append((rel_path, rel_path in _rows(app, [rel_path])))
     host.event_hooks.setdefault("file.indexed", []).insert(0, hook)

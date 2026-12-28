@@ -26,3 +26,7 @@
 ## 1.4.0
 
 - Rate quality is an action (group Quality) for the file and the selection; the Rate / Rate selected buttons are gone (Rate library stays in Review).
+
+## 1.4.1
+
+- Reading the ratings of an existing library is the background job `rating_backfill` (priority 7).

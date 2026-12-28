@@ -63,3 +63,37 @@ def test_train_clips_and_score_animation():
     assert same > 0.7 and other < 0.5, (same, other)
     trim = m.score_animation(list(runs[0]), list(b[0][:2]))
     assert 0.3 < trim < same, trim
+
+
+@needs_torch
+def test_scorer_lives_in_the_model_registry(app, host, client):
+    """! The network is loaded, counted and unloaded by the registry, and comes back by itself."""
+    import model_registry
+    path = os.path.join(host.core.models_dir, "dup_cnn_regtest.pt")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    m = dc.DupCNN.sized("nano"); m.trained = True
+    assert m.save(path)
+    svc = host.get_service("dedup_cnn")
+    before = host.broker.selected_id("dedup.pair"), dict(host.broker.variant("dedup.pair"))
+    key = "heurdu:0.9:regtest"
+    try:
+        assert svc["reload"]("regtest")
+        assert not svc["status"]()["params"], "nothing is loaded by asking for the status"
+        fr = _frames(2, 3)
+        reg = host.get_service("dedup_scorers")
+        cnn = next(s for s in reg._scorers if s["id"] == "cnn")
+        first = cnn["score_group"](fr)
+        assert key in {d["key"] for d in model_registry.details()} and not model_registry.in_use(key)
+        assert svc["status"]()["params"] == m.params
+        with host.broker.using("dedup.pair") as score:
+            assert model_registry.in_use(key) or app.modules.model_broker._LEASE is None
+            assert score.net.params == m.params
+        assert key in model_registry.unload_idle()
+        assert np.allclose(first, cnn["score_group"](fr))
+        out = cnn["score_batch"]([{"kind": "image", "ref_bgr": fr[0], "other_bgr": fr[1]}])
+        assert 0.0 <= out[0] <= 1.0
+        assert svc["change_map"](fr[0], fr[0]) is not None
+    finally:
+        os.remove(path)
+        model_registry.clear("heurdu:")
+        host.broker.select("dedup.pair", before[0] or "heurdu", before[1].get("size"))

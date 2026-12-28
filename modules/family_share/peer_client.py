@@ -29,6 +29,7 @@ from . import crypto
 
 HEADER_PEER = "X-Family-Peer"
 HEADER_KEY = "X-Family-Key"
+HEADER_BACKGROUND = "X-Family-Background"
 INBOUND = "/api/family_share/inbound"
 
 

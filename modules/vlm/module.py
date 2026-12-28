@@ -33,7 +33,7 @@ from . import client, actions, book_tools, keywords
 MANIFEST = {
     "id":          "vlm",
     "name":        "Vision LLM (OpenAI-compatible)",
-    "version":     "1.4.1",
+    "version":     "1.4.2",
     "description": "Uses the configured vision-capable chat model for detection, "
                    "classification, tagging, description and quality judgement.",
     "core":        False,

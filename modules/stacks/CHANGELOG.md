@@ -22,3 +22,8 @@
 ## 1.1.3
 
 - The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.
+
+## 1.1.4
+
+- Rescans run at priority 5.
+- A library sync reads the files before it locks the database.

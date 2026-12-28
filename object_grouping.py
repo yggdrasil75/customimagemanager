@@ -23,7 +23,6 @@ hnswlib, _HAVE_HNSW = optional_import("hnswlib", quiet=True)
 cKDTree, _HAVE_SCIPY = optional_import("scipy.spatial", attr="cKDTree", quiet=True)
 from collections import Counter
 
-_CNN = {"loaded": False, "model": None, "path": None, "dim": 0}
 MIN_IMAGE_PX = 256  # short side below this: skipped
 MAX_IMAGE_PX = 2048  # long side is downscaled to this right after decode
                             # A full-resolution decode of very large images exhausted RAM; nothing
@@ -66,23 +65,18 @@ def _build_cnn(arch):
     except Exception:
         return None
 
-_cnn_registered = set()
-
-def _load_cnn(model_path=None):
-    arch = model_path or "efficientnet_b0"
+def _cnn_embed(crops_bgr, arch=None):
+    """! @brief Embed BGR crops with a timm CNN, loaded when needed and held while it runs.
+    @return (N, dim) float32, or None when the CNN can't load."""
+    arch = arch or "efficientnet_b0"
     key = f"og:cnn:{arch}"
     model_registry.register(key, (lambda a=arch: _build_cnn(a)),
                             cost_mb=300, gpu=has_gpu())
-    got = model_registry.acquire(key)
-    if not got:
-        _CNN.update(loaded=True, req=arch, model=None)
-        return False
-    model, dim = got
-    _CNN.update(loaded=True, req=arch, model=model, path=arch, dim=dim)
-    return True
+    with model_registry.lease(key):
+        got = model_registry.acquire(key)
+        return _cnn_forward(got[0], crops_bgr) if got else None
 
-def _cnn_embed(crops_bgr):
-    """! @brief Embed BGR crops with the loaded CNN. @return (N, dim) float32."""
+def _cnn_forward(model, crops_bgr):
     xs = []
     for c in crops_bgr:
         rgb = cv2.cvtColor(c[:, :, :3], cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
@@ -96,7 +90,7 @@ def _cnn_embed(crops_bgr):
     if has_gpu():
         t = t.to("cuda")
     with torch.no_grad():
-        feat = _CNN["model"](t)
+        feat = model(t)
         feat = F.normalize(feat, dim=1)
     return feat.detach().cpu().numpy().astype(np.float32)
 
@@ -150,8 +144,8 @@ def embed_regions(img_bgr, boxes, depth=None, cnn_model=None):
         crops.append(img_bgr[y1:y2, x1:x2])
         dcrops.append(depth[y1:y2, x1:x2] if depth is not None else None)
     try:
-        if _load_cnn(cnn_model):
-            emb = _cnn_embed(crops)
+        emb = _cnn_embed(crops, cnn_model)
+        if emb is not None:
             # Depth tells look-alike objects at different distances apart.
             if depth is not None:
                 extra = np.array([[dc.mean(), dc.std()] if dc is not None and dc.size

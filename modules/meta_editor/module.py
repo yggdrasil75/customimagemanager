@@ -43,7 +43,7 @@ from . import geo_rw, video_rotate
 MANIFEST = {
     "id":          "meta_editor",
     "name":        "Metadata editor: location, dates, rotate, crop",
-    "version":     "1.2.1",
+    "version":     "1.2.2",
     "description": "Edit GPS and dates (one file or many), rotate losslessly and crop non-"
                    "destructively.",
     "core":        False,
@@ -241,7 +241,7 @@ def register(host):
                 jobs.pop(old["id"], None)
 
         def work():
-            for rel, fp in items:
+            for rel, fp in host.thread_manager.paced(items):
                 try:
                     err = fn(rel, fp)
                 except Exception as e:
@@ -258,7 +258,7 @@ def register(host):
             host.set_status(f"{label}: done ({job['total'] - bad} ok"
                             + (f", {bad} failed)" if bad else ")"))
 
-        threading.Thread(target=work, name=f"meta_editor-{jid}", daemon=True).start()
+        host.thread_manager.start("meta_editor", work, key=label)
         return jsonify({"success": True, "background": True, "job": dict(job)})
 
     def _versions(rels):

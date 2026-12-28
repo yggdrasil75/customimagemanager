@@ -5,8 +5,9 @@ running (and what is slow) plus server statistics.
 The thread manager counts every job it dispatches per worker source (started,
 done, failed, durations, the last error) and keeps the last 200 finished jobs;
 this module shows them in Settings -> Stats & jobs (Admin group) with a Pause /
-Resume switch per source, the jobs running right now with their elapsed time,
-the upload queue by status, and the memory / VRAM budgets as bars. A second
+Resume switch and a priority (0-10, Raise / Lower) per source, the jobs running
+right now with their elapsed time, the loaded models with an Unload button, the
+upload queue by status, and the memory / VRAM / DB connection budgets as bars. A second
 panel shows the server: library counts per media kind and bytes, disk free /
 total under the media folder, the DB and thumbnail cache sizes, users (with
 per-user usage when the quotas module is on), loaded models, enabled modules,
@@ -20,8 +21,10 @@ status serve as a fallback. Nothing here requires another module: ownership,
 quotas, tiering and an `about` service are used only when present.
 
 Routes: GET /api/stats/jobs, POST /api/stats/jobs/pause|resume {source},
-GET /api/stats/server, GET /api/stats/slow?n=20 (feature "stats"; pause /
-resume and the per-user table are admin only). An Info section "Server"
+POST /api/stats/jobs/priority {source, priority | delta | reset},
+POST /api/stats/models/unload {key},
+GET /api/stats/server, GET /api/stats/slow?n=20 (feature "stats"; the POST
+routes and the per-user table are admin only). An Info section "Server"
 (files, uptime, version) is added through the info.sections event.
 """
 import json
@@ -41,7 +44,7 @@ import model_registry
 MANIFEST = {
     "id":          "stats",
     "name":        "Server stats & jobs",
-    "version":     "1.0.1",
+    "version":     "1.1.0",
     "description": "Jobs dashboard and server statistics.",
     "core":        False,
     "requires":    [],
@@ -163,7 +166,7 @@ def register(host):
             total = files = missing = 0
             try:
                 rels = [r[0] for r in db().execute("SELECT rel_path FROM files")]
-                for rel in rels:
+                for rel in tm.paced(rels):
                     fp = host.safe_path(host.media_dir, rel)
                     n = _file_size(fp) if fp else 0
                     if n:
@@ -185,13 +188,7 @@ def register(host):
         except Exception as e:
             log.error("stats: library measurement failed: %s" % e)
 
-    def _measure_loop():
-        """! @brief Measure at startup, then every MEASURE_EVERY seconds."""
-        while True:
-            _measure_quiet()
-            time.sleep(MEASURE_EVERY)
-
-    host.on_startup(lambda: threading.Thread(target=_measure_loop, name="stats-measure", daemon=True).start())
+    host.on_startup(lambda: tm.every("stats_measure", MEASURE_EVERY, _measure_quiet, priority=10, first=0))
 
     def library_bytes():
         """! @brief {bytes, source, updated, measuring}: the cached walk, else quota_files,
@@ -375,7 +372,7 @@ def register(host):
         return jsonify({"success": True, "status": tm.status(), "sources": tm.source_stats(),
                         "history": tm.history(50), "upload_queue": upload_queue_counts(),
                         "pressure": tm.ingest_pressure(), "paused": tm.paused_sources(),
-                        "now": time.time()})
+                        "models": model_registry.details(), "db": core.db_stats(), "now": time.time()})
 
     def _pause_or_resume(resume):
         body = request.get_json(silent=True) or {}
@@ -391,6 +388,44 @@ def register(host):
             return jsonify({"success": False, "error": "unknown source '%s'" % name}), 404
         return jsonify({"success": True, "source": name, "paused": tm.paused_sources(),
                         "message": core.t("stats.ui." + ("resumed" if resume else "paused_src"), None, name=name)})
+
+    def api_priority():
+        """! @brief Set, raise or lower a source's or task's priority (admin); saved.
+        @param source    its name.
+        @param priority  0 foreground, 1-4 live (pauses what is below), 5-9 background, 10 only when idle.
+        @param delta     change it by this instead.
+        @param reset     true: back to its own default."""
+        body = request.get_json(silent=True) or {}
+        name = str(body.get("source") or "").strip()
+        if not tm.known(name):
+            return jsonify({"success": False, "error": "unknown source '%s'" % name}), 404
+        chosen = tm.priorities()
+        now = chosen.pop(name, tm.default_priority(name))
+        try:
+            if body.get("reset"):
+                now = tm.default_priority(name)
+            elif body.get("delta") is not None:
+                now = max(tm.FOREGROUND, min(tm.IDLE_ONLY, now + int(body.get("delta"))))
+            else:
+                now = tm.clean_priority(body.get("priority"))
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "priority must be 0-10"}), 400
+        if now != tm.default_priority(name):
+            chosen[name] = now
+        host.set_config("job_priorities", chosen)
+        return jsonify({"success": True, "source": name, "priority": now,
+                        "message": core.t("stats.ui.priority_set", None, name=name, n=now)})
+
+    def api_unload():
+        """! @brief Unload one model that is not in use (admin).
+        @param key  its registry key."""
+        key = str((request.get_json(silent=True) or {}).get("key") or "")
+        if not any(m["key"] == key for m in model_registry.details()):
+            return jsonify({"success": False, "error": core.t("stats.ui.not_loaded", None)}), 404
+        if model_registry.in_use(key):
+            return jsonify({"success": False, "error": core.t("stats.ui.model_busy", None)}), 409
+        model_registry.unload(key)
+        return jsonify({"success": True, "message": core.t("stats.ui.unloaded", None, name=key)})
 
     def api_pause():
         """! @brief Pause a worker source (admin)."""
@@ -417,13 +452,17 @@ def register(host):
         """! @brief Re-measure the library size now, in the background (admin)."""
         if measuring["on"]:
             return jsonify({"success": True, "measuring": True})
-        threading.Thread(target=_measure_quiet, name="stats-measure-now", daemon=True).start()
+        tm.start("stats_measure", _measure_quiet)
         return jsonify({"success": True, "measuring": True})
 
     host.add_route("/api/stats/jobs", api_jobs, feature=FEATURE)
     host.add_route("/api/stats/jobs/pause", api_pause, methods=["POST"], feature=FEATURE, level="write",
                    admin=True)
     host.add_route("/api/stats/jobs/resume", api_resume, methods=["POST"], feature=FEATURE, level="write",
+                   admin=True)
+    host.add_route("/api/stats/jobs/priority", api_priority, methods=["POST"], feature=FEATURE, level="write",
+                   admin=True)
+    host.add_route("/api/stats/models/unload", api_unload, methods=["POST"], feature=FEATURE, level="write",
                    admin=True)
     host.add_route("/api/stats/server", api_server, feature=FEATURE)
     host.add_route("/api/stats/slow", api_slow, feature=FEATURE)
@@ -483,8 +522,8 @@ def R(x):
 def _declare_ui(host, jobs_route, server_route):
     """! @brief Settings > Stats & jobs, declared (no script), as the tab was: two panels side
     by side - Jobs (memory / VRAM / pool bars, a one-line summary, then a box of fixed
-    height with three tabs - Sources with Pause / Resume, Running, Recent - scrolling
-    inside it; re-read every 3 s) and Server (counts, storage bars, DB, users, models)."""
+    height with four tabs - Sources with Pause / Resume and the priority, Running, Recent,
+    Models with Unload - scrolling inside it; re-read every 3 s) and Server (counts, storage bars, DB, users, models)."""
     def T(key, **p):
         """! @brief A translated UI string."""
         return host.core.t("stats.ui." + key, None, **p)
@@ -519,19 +558,42 @@ def _declare_ui(host, jobs_route, server_route):
                          T("pool_text", busy=p.get("busy") or 0, spare=p.get("spare") or 0,
                            total=st.get("max_slots") or 0, reserved=st.get("reserved") or 0)
                          + (T("saturated") if p.get("saturated") else "")))
+        db = d.get("db") or {}
+        items.append(bar(T("db_conns"), db.get("open") or 0, db.get("limit") or 0,
+                         T("db_conns_text", open=db.get("open") or 0, limit=db.get("limit") or 0,
+                           peak=db.get("peak") or 0, waiting=db.get("waiting") or 0)))
+        w = db.get("write") or {}
+        items.append(bar(T("db_writes"), w.get("waited") or 0, w.get("writes") or 0,
+                         T("db_writes_text", writes=w.get("writes") or 0, waited=w.get("waited") or 0,
+                           now=w.get("waiting") or 0, wait=_fmt_secs(w.get("longest_wait") or 0),
+                           hold=_fmt_secs(w.get("longest_hold") or 0))
+                         + (T("db_slowest", what=w["slowest"]) if w.get("slow") else "")))
         sources = d.get("sources") or {}
-        names = sorted(sources)            # a stable order: Pause never moves under the pointer
+        names = sorted(sources)
         rows = []
         for n in names:
             s = sources[n]
-            state = T("paused") if s.get("paused") else (T("error") if s.get("last_error") else "")
-            rows.append({"cells": [n, s.get("running") or "", s["done"], s["failed"], _fmt_secs(s.get("avg_seconds")),
+            yielding = any(j.get("yielding") for j in s.get("running_jobs") or [])
+            state = T("paused") if s.get("paused") else T("yielding") if yielding else \
+                T("waiting") if s.get("waiting") else T("error") if s.get("last_error") else ""
+            p = s["priority"]
+            acts = [ui.row_action(T("resume" if s.get("paused") else "pause"),
+                                  url="/api/stats/jobs/" + ("resume" if s.get("paused") else "pause"),
+                                  body={"source": n}, variant="ok" if s.get("paused") else "warn")]
+            if p > 0:
+                acts.append(ui.row_action(T("raise"), url="/api/stats/jobs/priority",
+                                          body={"source": n, "delta": -1}, title=T("raise_help")))
+            if p < 10:
+                acts.append(ui.row_action(T("lower"), url="/api/stats/jobs/priority",
+                                          body={"source": n, "delta": 1}, title=T("lower_help")))
+            if s.get("overridden"):
+                acts.append(ui.row_action(T("reset"), url="/api/stats/jobs/priority",
+                                          body={"source": n, "reset": True},
+                                          title=T("reset_help", n=s["default_priority"])))
+            rows.append({"cells": [n, p, s.get("running") or "", s["done"], s["failed"], _fmt_secs(s.get("avg_seconds")),
                                    _fmt_secs(s.get("last_seconds")), _fmt_secs(s.get("max_seconds")), state],
-                         # paused amber, idle dimmed, as the tab drew them
-                         "tone": "warn" if s.get("paused") else (None if s.get("running") else "muted"),
-                         "actions": [ui.row_action(T("resume" if s.get("paused") else "pause"),
-                                                   url="/api/stats/jobs/" + ("resume" if s.get("paused") else "pause"),
-                                                   body={"source": n}, variant="ok" if s.get("paused") else "warn")]})
+                         "tone": "warn" if s.get("paused") or yielding else (None if s.get("running") else "muted"),
+                         "actions": acts})
         running = [(n, j) for n in names for j in sources[n].get("running_jobs") or []]
         running.sort(key=lambda x: -(x[1].get("seconds") or 0))
         by_source = {}
@@ -545,15 +607,16 @@ def _declare_ui(host, jobs_route, server_route):
             (", " + T("n_paused", n=paused_n) if paused_n else "") + \
             " \u00b7 " + T("sum_queue") + " " + (", ".join("{} {}".format(k, v) for k, v in q.items()) or T("empty"))
         hist = d.get("history") or []
-        # the three lists share one box of fixed height, a tab each, as the tab had them
+        models = d.get("models") or []
         tabs = [
             {"id": "sources", "label": "{} ({})".format(T("tab_sources"), len(names)), "view": {
-                "table": {"head": [C("source"), C("running"), C("done"), C("failed"), C("avg"), C("last"), C("max"),
+                "table": {"head": [C("source"), C("priority"), C("running"), C("done"), C("failed"), C("avg"), C("last"), C("max"),
                                    C("state")], "rows": rows} if rows else None,
-                "note": None if names else T("no_sources")}},
+                "note": T("priority_note") if names else T("no_sources")}},
             {"id": "running", "label": "{} ({})".format(T("tab_running"), len(running)), "view": {
                 "table": {"head": [C("source"), C("key"), C("elapsed")], "rows": [
-                    [n, j.get("key") or "", _fmt_secs(j.get("seconds"))] for n, j in running]} if running else None,
+                    [n + (" ({})".format(T("yielding")) if j.get("yielding") else ""), j.get("key") or "",
+                     _fmt_secs(j.get("seconds"))] for n, j in running]} if running else None,
                 "note": None if running else T("nothing_running")}},
             {"id": "history", "label": "{} ({})".format(T("tab_recent"), len(hist)), "view": {
                 "table": {"head": [C("started"), C("source"), C("key"), C("time"), C("result")], "rows": [
@@ -561,6 +624,14 @@ def _declare_ui(host, jobs_route, server_route):
                                T("ok") if j.get("ok") else (j.get("error") or "")[:60]],
                      "tone": None if j.get("ok") else "danger"} for j in hist]} if hist else None,
                 "note": None if hist else T("nothing_finished")}},
+            {"id": "models", "label": "{} ({})".format(T("tab_models"), len(models)), "view": {
+                "table": {"head": [C("model"), C("size"), C("device"), C("idle"), C("state")], "rows": [
+                    {"cells": [m["key"], "{} MB".format(R(m["cost_mb"])), "GPU" if m["gpu"] else "CPU",
+                               _fmt_uptime(m["idle_seconds"]), T("in_use") if m["in_use"] else ""],
+                     "actions": [] if m["in_use"] else [
+                         ui.row_action(T("unload"), url="/api/stats/models/unload", body={"key": m["key"]})]}
+                    for m in models]} if models else None,
+                "note": None if models else T("no_models")}},
         ]
         return {"live": True, "items": items,
                 "lines": [T("gpu_line", gpu=st.get("gpu_kind") or T("none"), state=T("idle" if st.get("idle") else "active"),

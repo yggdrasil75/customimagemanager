@@ -10,7 +10,7 @@ All endpoints registered via the host; no core manager.py edits needed.
 MANIFEST = {
     "id":          "embedding",
     "name":        "Image Embeddings",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Whole-image embeddings, clustering, concept maps, and semantic search. Adds the Review tab.",
     "core":        False,
     "requires":    [],
@@ -26,7 +26,6 @@ import threading
 import time
 from collections import Counter, OrderedDict
 
-from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from flask import request, jsonify
 
@@ -410,8 +409,8 @@ def register(host):
         if img_bgr is None:
             return None
         try:
-            if og._load_cnn(cnn_model):
-                emb = og._cnn_embed([img_bgr])
+            emb = og._cnn_embed([img_bgr], cnn_model)
+            if emb is not None:
                 return _normalise(emb[0].astype(np.float32))
         except Exception:
             pass
@@ -573,7 +572,7 @@ def register(host):
     def _decoder():
         with _decode_pool_lock:
             if _decode_pool["ex"] is None:
-                _decode_pool["ex"] = ThreadPoolExecutor(max_workers=8, thread_name_prefix="embed-decode")
+                _decode_pool["ex"] = host.thread_manager.executor(8, "embed-decode")
             return _decode_pool["ex"]
 
     def _bg_run_batch(rels, handle):
@@ -817,12 +816,12 @@ def register(host):
             for d, m in zip(dists, members):
                 host.update_file(table="image_clusters", where=("rel_path=?", (m["rel_path"],)),
                                  set={"dist": float(d)}, dont_write=True, commit=False)
+            db.commit()
             summaries.append({"cluster": int(lab), "size": len(members),
                               "radius": round(radius, 4), "spread": round(spread, 4),
                               "suggested": suggested})
             if progress:
                 progress("heuristics", idx + 1, len(labels), "fitting")
-        db.commit()
         summaries.sort(key=lambda r: -r["size"])
         return summaries
 

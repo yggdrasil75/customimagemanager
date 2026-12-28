@@ -24,7 +24,7 @@ _net, _ = optional_import("modules.personal_iqa.net", quiet=True)
 MANIFEST = {
     "id":          "iqa_train",
     "name":        "IQA train (pretrain Personal IQA)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Pretrain the Personal IQA scorer sizes from labelled datasets on disk "
                    "(AVA etc.). Project tooling; off by default.",
     "core":        False,

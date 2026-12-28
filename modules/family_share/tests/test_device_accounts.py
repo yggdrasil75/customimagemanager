@@ -137,8 +137,9 @@ def test_phone_lists_only_what_its_owner_sees(app, client, upload, accounts):
     assert _ping(app, everything).get_json()["account"]["scope"] == "all"
 
 
-def test_upload_lands_in_owner_folder_with_owner_permissions(app, host, accounts, tmp_path):
+def test_upload_lands_in_owner_folder_with_owner_permissions(app, host, accounts, tmp_path, monkeypatch):
     accounts.on()
+    monkeypatch.setattr(app, "_upload_would_wait", lambda: False)
     phone = _pair(app, USER, "fsa-cam")
     cam = _pair(app, USER, "fsa-cam2", scope="all", folder="fsa_public_cam")
     jailed = _pair(app, USER, "fsa-cam3", folder="fsa_public_cam")         # personal: may not write there

@@ -84,7 +84,9 @@ object Scanner {
  * app didn't create, so the UI offers "Free up space" instead.
  */
 class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = quietly { backUp() }
+
+    private fun backUp(): Result {
         val ctx = applicationContext
         val prefs = Prefs.get(ctx)
         val db = Db(ctx)
@@ -95,7 +97,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 prefs.lastError = ctx.getString(R.string.backup_needs_location)
                 return Result.success()
             }
-            val api = Api(prefs)
+            val api = Api(prefs, use = Use.BACKGROUND)
             reverify(ctx, db, api, prefs)
             val policies = db.policies().filterValues { it != "off" }
             if (policies.isEmpty()) return Result.success()
@@ -114,6 +116,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             }
             val have = HashSet<String>()
             for (chunk in hashed.map { it.second }.chunked(1000)) have.addAll(api.have(chunk))
+            api.batch = hashed.count { it.second !in have }
             var sent = 0
             for ((item, sha) in hashed) {
                 if (isStopped) return Result.retry()

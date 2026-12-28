@@ -28,7 +28,6 @@ The pure Plex layout helpers live in movie_import.py; .nfo reading, subtitle nam
 and SRT to VTT come from the video_metadata service.
 """
 import os
-import threading
 import time
 
 from flask import request, jsonify, Response
@@ -38,7 +37,7 @@ from . import movie_import, tv_edit, tv_identify
 MANIFEST = {
     "id":          "tv",
     "name":        "TV",
-    "version":     "1.0.3",
+    "version":     "1.0.4",
     "description": "TV library with posters, fanart, .nfo metadata and subtitles; TV tab.",
     "core":        False,
     "requires":    ["video_metadata"],
@@ -233,6 +232,7 @@ def register(host):
                               "actors": movie_import.dumps(nfo.get("actors") or []),
                               "ids": movie_import.dumps(nfo.get("ids") or {}),
                               "locked": 1 if nfo.get("lockdata") else 0})
+        db().commit()
         _show_sig[show_rel] = sig
         return names
 
@@ -295,8 +295,10 @@ def register(host):
 
     def _drop_empty_shows():
         """! @brief A show without episodes has no row."""
-        db().execute("DELETE FROM tv_shows WHERE rel_path NOT IN (SELECT DISTINCT show_rel FROM tv_episodes)")
-        db().commit()
+        empty = "FROM tv_shows WHERE NOT EXISTS (SELECT 1 FROM tv_episodes e WHERE e.show_rel=tv_shows.rel_path)"
+        if db().execute(f"SELECT 1 {empty} LIMIT 1").fetchone():
+            db().execute(f"DELETE {empty}")
+            db().commit()
 
     def _walk():
         """! @brief [(rel, abs)] of every video in the tv sections (dot folders skipped)."""
@@ -310,7 +312,7 @@ def register(host):
                         out.append((host.core.rel(ap), ap))
         return out
 
-    _scan_lock = threading.Lock()
+    _scan_lock = host.thread_manager.lock()
 
     def index_all(force=False):
         """! @brief Walk the tv sections; rows of files that are gone are dropped.
@@ -333,7 +335,7 @@ def register(host):
                 if force:
                     _show_sig.clear()
                 state.update(total=len(paths), indexed=0)
-                for rp, ap in paths:
+                for rp, ap in host.thread_manager.paced(paths):
                     try:
                         upsert(rp, ap, force=force)
                     except Exception as e:
@@ -552,8 +554,7 @@ def register(host):
     def reindex():
         if state["indexing"]:
             return jsonify({"success": True, "message": tr("msg.already_scanning")})
-        threading.Thread(target=index_all, args=(bool((request.json or {}).get("force")),),
-                         daemon=True).start()
+        host.thread_manager.start("tv_index", index_all, bool((request.json or {}).get("force")))
         return jsonify({"success": True, "message": tr("msg.scanning")})
 
     def subtitle(filename):

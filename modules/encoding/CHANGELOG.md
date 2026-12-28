@@ -36,3 +36,8 @@
 
 - Settings > Media keeps every change until it is saved: a quality slider the server had not answered yet, a value it refused, and changes made after a Save that another tab stopped were dropped without a word.
 - The Tracks button is declared for videos with `kinds`; the extra `is_video` field on every file's row is gone.
+
+## 2.2.3
+
+- Media jobs run at priority 5 and pause between two files for more urgent work.
+- Browser copies of videos are the job `video_copies` and split video streams the job `video_streams`, with a priority in Settings -> Stats & jobs. A copy someone waits for goes first; ffmpeg is stopped while its job is paused and goes on where it was.

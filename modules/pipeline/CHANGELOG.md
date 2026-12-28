@@ -23,3 +23,8 @@
 ## 1.2.1
 
 - Auto-tag logs boxes that could not be written.
+
+## 1.2.2
+
+- Background auto-tag runs at priority 7.
+- Its worker threads come from the thread manager.

@@ -22,7 +22,6 @@ read_metadata (core read_metadata is it). Published as `metadata.sidecar`.
 
 import os
 import re
-import threading
 from types import SimpleNamespace
 
 from flask import g, request, jsonify
@@ -292,7 +291,7 @@ def register(host):
                 "SELECT rel_path FROM files WHERE COALESCE(media_kind,'image')='image'").fetchall()]
             _reidx["total"] = len(rels)
             adopt = host.get_service("metadata_adopt")
-            for rel in rels:
+            for rel in host.thread_manager.paced(rels):
                 try:
                     if adopt is not None:   # older files: their legacy metadata into the sidecar
                         adopt(rel)
@@ -306,7 +305,7 @@ def register(host):
     def api_meta_reindex():
         """! @brief Start the metadata re-index unless it runs already. @return {success, running, done, total}."""
         if not _reidx["running"]:
-            threading.Thread(target=_reindex_all, daemon=True).start()
+            host.thread_manager.start("metadata_reindex", _reindex_all)
         return jsonify({"success": True, **_reidx})
     host.add_route("/api/metadata/reindex", api_meta_reindex, methods=["POST"],
                    feature="metadata_tabs", level="write")

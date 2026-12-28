@@ -17,7 +17,6 @@ AI action target "tags".
 """
 
 import os
-import threading
 
 from flask import g, has_request_context, jsonify, request
 
@@ -29,7 +28,7 @@ from . import tags as T
 MANIFEST = {
     "id":          "tagging",
     "name":        "Tags",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Tags with namespaces and hierarchies, kept in each file's mwg-kw keyword tree: "
                    "the tag box, bulk tagging, suggestions, tag search, the tag browser and Settings -> Tags.",
     "core":        False,
@@ -140,7 +139,7 @@ def register(host):
         if db.execute("SELECT 1 FROM file_tags LIMIT 1").fetchone():
             return
         if db.execute("SELECT 1 FROM files LIMIT 1").fetchone():
-            threading.Thread(target=svc.rebuild, daemon=True, name="tagging_backfill").start()
+            host.thread_manager.start("tagging_backfill", svc.rebuild, priority=7)
     host.on_startup(backfill)
 
     # -- search ---------------------------------------------------------------------------

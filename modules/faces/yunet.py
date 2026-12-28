@@ -17,6 +17,7 @@ import urllib.request
 
 import numpy as np
 
+import model_registry
 from optional_deps import optional_import
 from . import registry as facemodels
 
@@ -31,7 +32,9 @@ MIN_BYTES = 100_000
 MAX_SIDE = 960          # YuNet is trained at small sizes; huge inputs only cost time
 
 _lock = threading.Lock()
-_state = {"det": None, "error": ""}
+_state = {"error": ""}
+## @brief The registry key of the detector.
+KEY = "faces:yunet"
 
 
 def available():
@@ -68,14 +71,24 @@ def weights_path():
         return ""
 
 
-def _detector(score=0.6):
-    """! @brief The cv2 FaceDetectorYN instance, created on first use."""
-    if _state["det"] is None:
-        path = weights_path()
-        if not path:
-            raise RuntimeError(_state["error"] or "YuNet weights unavailable")
-        _state["det"] = cv2.FaceDetectorYN.create(path, "", (320, 320), float(score), 0.3, 5000)
-    return _state["det"]
+def _build():
+    path = weights_path()
+    if not path:
+        raise RuntimeError(_state["error"] or "YuNet weights unavailable")
+    return cv2.FaceDetectorYN.create(path, "", (320, 320), 0.6, 0.3, 5000)
+
+
+model_registry.register(KEY, _build, cost_mb=5)
+
+
+def _detector():
+    """! @brief The cv2 FaceDetectorYN instance, from the model registry."""
+    det = model_registry.acquire(KEY)
+    if det is None:
+        why = model_registry.error(KEY)
+        model_registry.unload(KEY)
+        raise RuntimeError(why or "YuNet weights unavailable")
+    return det
 
 
 def detect(img_bgr, conf=0.6):
@@ -86,8 +99,8 @@ def detect(img_bgr, conf=0.6):
     s = min(1.0, MAX_SIDE / float(max(H, W)))
     im = cv2.resize(img_bgr, (max(1, int(W * s)), max(1, int(H * s)))) if s < 1.0 else img_bgr
     h, w = im.shape[:2]
-    with _lock:
-        det = _detector(conf)
+    with _lock, model_registry.lease(KEY):
+        det = _detector()
         det.setScoreThreshold(float(conf))
         det.setInputSize((w, h))
         _, faces = det.detect(im)

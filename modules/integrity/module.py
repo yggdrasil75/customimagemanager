@@ -29,7 +29,7 @@ from . import checks, health
 MANIFEST = {
     "id":          "integrity",
     "name":        "Integrity checks",
-    "version":     "1.3.0",
+    "version":     "1.3.1",
     "description": "Background checks for missing, changed and corrupted files, wrong size metadata"
                    " and broken sidecars. Findings show in Review.",
     "core":        False,
@@ -1030,16 +1030,8 @@ def register(host):
                 "deep_enabled": cfg("integrity_deep_enabled"), "deep_days": cfg("integrity_deep_days")}
 
     def yield_wanted():
-        """! @brief The thread manager (or a manual scan) wants this pass to stop early."""
-        if run["yield"].is_set():
-            return True
-        try:
-            if SOURCE in tm.paused_sources():
-                return True
-            fg = tm.foreground()
-            return fg is not None and fg != SOURCE
-        except Exception:
-            return False
+        """! @brief A more urgent job (or a manual scan) wants this pass to stop early."""
+        return run["yield"].is_set() or tm.yield_wanted()
 
     def _claim():
         """! @brief Thread-manager claim: one pass tick per plan_tick. At most one pass at a
@@ -1086,7 +1078,7 @@ def register(host):
         except Exception as e:
             log.warning(f"integrity: resolving old decode issues: {e}")
         health_api["startup"]()
-        host.add_worker_source(SOURCE, _claim, _handle, key_of=lambda job: job["key"])
+        host.add_worker_source(SOURCE, _claim, _handle, key_of=lambda job: job["key"], priority=8)
 
     host.on_startup(_startup)
 

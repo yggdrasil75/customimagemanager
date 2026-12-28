@@ -32,7 +32,7 @@ from . import spec
 MANIFEST = {
     "id":          "api_docs",
     "name":        "API documentation (OpenAPI)",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "An OpenAPI document of every API route on this server, browsable with Swagger UI at /docs.",
     "core":        False,
     "requires":    ["auth"],
@@ -95,7 +95,7 @@ def register(host):
     def warm():
         """! @brief Build the document in the background once the server is up, so the
         first visit to /docs does not wait for it (a few seconds on a full install)."""
-        threading.Thread(target=structure, name="api_docs_warm", daemon=True).start()
+        host.thread_manager.start("api_docs", structure, priority=9)
 
     host.on_startup(warm)
 

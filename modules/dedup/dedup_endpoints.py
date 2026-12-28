@@ -1192,15 +1192,7 @@ def dedup():
     if not background:
         return jsonify(_dedup_finish(_dedup_run(force)))
 
-    def _bg():
-        try:
-            _dedup_finish(_dedup_run(force))
-        finally:
-            try:
-                _HOST.core.db_close()
-            except Exception:
-                pass
-    threading.Thread(target=_bg, daemon=True, name="dedup-scan").start()
+    _HOST.thread_manager.start("dedup_scan", lambda: _dedup_finish(_dedup_run(force)))
     return jsonify({"success": True, "running": True, "started": True})
 
 
@@ -1261,6 +1253,7 @@ def _dedup_run(force):
             cnt, lk = [0], threading.Lock()
 
             def _idx(f):
+                thread_manager.checkpoint()
                 try:
                     return _index_file(f)
                 finally:

@@ -33,7 +33,7 @@ import common
 MANIFEST = {
     "id":          "storage_alerts",
     "name":        "Storage alerts (email)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Email notifications when a disk runs low, the library passes a size cap, "
                    "or a storage tier is over its budget.",
     "core":        False,
@@ -461,7 +461,7 @@ def register(host):
         migrate_smtp()
         migrate_cap()
         tick["next"] = time.time() + 120.0      # first check two minutes after boot
-        host.add_worker_source("storage_alerts", _claim, _handle)
+        host.add_worker_source("storage_alerts", _claim, _handle, priority=8)
     host.on_startup(_start)
     host.on_setting_change("storage_alerts_interval_min", lambda new, old: tick.update(next=0.0))
 

@@ -823,7 +823,7 @@ def _count(it):
 def _work(rels, batch=8, pid=PID):
     """! @brief Background job: run a pipeline over `rels` in batches, keeping the status view current."""
     try:
-        for i in range(0, len(rels), batch):
+        for i in _host().thread_manager.paced(range(0, len(rels), batch)):
             items = [{"rel": r} for r in rels[i:i + batch]]
             try:
                 run(items, pid, {"final": i + batch >= len(rels)})
@@ -848,8 +848,7 @@ def start_job(rels, pid=PID):
         _JOB.update(running=True, total=len(rels), done=0, started=time.time(), finished=None,
                     counts={}, errors=[], log=[])
     _JOB["pipeline"] = pid
-    threading.Thread(target=_work, args=(list(rels),), kwargs={"pid": pid}, name="music-identify",
-                     daemon=True).start()
+    _host().thread_manager.start("music_identify", _work, list(rels), pid=pid)
     return True
 
 

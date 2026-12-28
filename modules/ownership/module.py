@@ -81,7 +81,7 @@ from . import acl_api
 MANIFEST = {
     "id":          "ownership",
     "name":        "Ownership & sharing",
-    "version":     "2.1.0",
+    "version":     "2.1.1",
     "description": "Personal folders, sharing, album privacy, file owners, folder and file ACLs, "
                    "and a permission audit log.",
     "core":        False,
@@ -901,6 +901,7 @@ def register(host):
             level    TEXT NOT NULL DEFAULT 'read',
             PRIMARY KEY (owner_id, user_id)
         );
+        CREATE INDEX IF NOT EXISTS idx_library_shares_user ON library_shares(user_id);
         CREATE TABLE IF NOT EXISTS album_shares (
             album    TEXT NOT NULL,
             user_id  INTEGER NOT NULL,

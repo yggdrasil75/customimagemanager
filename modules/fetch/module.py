@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS fetch_watch (
 MANIFEST = {
     "id":          "fetch",
     "name":        "Fetch (download queue)",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Download queue and worker that fetchers (gallery-dl, yt-dlp, ...) plug into.",
     "core":        False,
     "requires":    [],
@@ -564,8 +564,9 @@ def register(host):
             def _enq(sp=spool, on=orig, mj=meta_json):
                 db = host.db()
                 cur = db.execute("INSERT INTO upload_queue"
-                                 "(spool_path, orig_name, folder, metadata, status, created, updated) "
-                                 "VALUES(?,?,?,?,'pending',?,?)", (sp, on, dest, mj, now, now))
+                                 "(spool_path, orig_name, folder, metadata, status, created, updated, bulk) "
+                                 "VALUES(?,?,?,?,'pending',?,?,?)",
+                                 (sp, on, dest, mj, now, now, int(host.thread_manager.foreground() != "fetch")))
                 db.commit()
                 return cur.lastrowid
             try:
@@ -597,11 +598,12 @@ def register(host):
                     for _mp, _meta in gen:
                         if _is_canceled(qid):
                             canceled = True; break
+                        host.thread_manager.checkpoint()
                         # mid-job: wait while the drive is low or the max total size is reached
                         while _pause_reason():
                             if _is_canceled(qid):
                                 break
-                            time.sleep(30)
+                            host.thread_manager.rest(30)
                         if _is_canceled(qid):
                             canceled = True; break
                 finally:
@@ -629,7 +631,7 @@ def register(host):
             _update(qid, status="canceled", error=""); _clear_cancel(qid); return
         if not ok and job["attempts"] < 3:
             _update(qid, status="pending", error=err[:500])
-            time.sleep(min(10.0, 1.0 * job["attempts"])); return
+            host.thread_manager.rest(min(10.0, 1.0 * job["attempts"])); return
         _update(qid, status="done" if ok else "error", error=err[:500])
 
     _paused = {"why": ""}
@@ -831,7 +833,7 @@ def register(host):
                     shutil.rmtree(e.path, ignore_errors=True)
         except OSError:
             pass
-        host.thread_manager.register_source("fetch", _claim, _worker, key_of=_key)
+        host.thread_manager.register_source("fetch", _claim, _worker, key_of=_key, priority=5)
     host.on_startup(_start)
 
     # -- endpoints ---------------------------------------------------------

@@ -40,7 +40,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "archive",
     "name":        "Archive",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Archive files out of the library (Immich-style), auto-archive by "
                    "age / rating / tags, and an optional compressed cold store.",
     "core":        False,
@@ -651,29 +651,25 @@ def register(host):
                     "unarchived": n + len(back)}
 
     # -- the timer -------------------------------------------------------------
-    def _timer():
-        """! @brief Daemon loop: policy and packing on the configured interval."""
-        due = time.time() + _FIRST_RUN_DELAY
-        while True:
-            time.sleep(_TICK)
-            hours = int(_cfg("archive_policy_interval_hours") or 0)
-            if hours <= 0 or time.time() < due:
-                continue
-            due = time.time() + hours * 3600
-            try:
-                if _cfg("archive_policy_enabled"):
-                    run_policy(user="timer")
-                if _cfg("archive_pack_enabled"):
-                    run_pack()
-            except Exception as e:
-                host.logger.error(f"archive timer: {e}")
-            finally:
-                core.db_close()
+    timer = {"due": 0.0}
 
-    def _start():
-        """! @brief Start the timer thread once the server is up."""
-        threading.Thread(target=_timer, name="archive-timer", daemon=True).start()
-    host.on_startup(_start)
+    def _timer_due():
+        """! @brief True when the configured interval has passed and there is something to run."""
+        hours = int(_cfg("archive_policy_interval_hours") or 0)
+        if hours <= 0 or time.time() < timer["due"]:
+            return False
+        timer["due"] = time.time() + hours * 3600
+        return bool(_cfg("archive_policy_enabled") or _cfg("archive_pack_enabled"))
+
+    def _timer():
+        """! @brief The scheduled run: the policy, then packing."""
+        if _cfg("archive_policy_enabled"):
+            run_policy(user="timer")
+        if _cfg("archive_pack_enabled"):
+            run_pack()
+
+    host.on_startup(lambda: host.thread_manager.every("archive", _TICK, _timer, priority=8, due=_timer_due,
+                                                      first=_FIRST_RUN_DELAY))
 
     # -- routes ----------------------------------------------------------------
     def _names(body):

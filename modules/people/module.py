@@ -34,7 +34,6 @@ Single-valued facts about a person live in the .person record: `hidden`
 `favorites` (usernames); other users' favourites are DB state
 (person_favorites).
 """
-import threading
 
 from . import people_core as pc
 from . import person_pipeline
@@ -43,7 +42,7 @@ from . import personlib
 MANIFEST = {
     "id":          "people",
     "name":        "People (faces tab, person records, meshes)",
-    "version":     "1.1.2",
+    "version":     "1.1.3",
     "description": "Scans the library for faces/bodies, clusters them into people, "
                    "and provides the People tab, person editor and 3D views.",
     "core":        False,
@@ -206,7 +205,7 @@ def register(host):
                             kind="number", pane="module",
                             help="...and at least this many of their faces were read confidently.")
     def _detach_later(new=None, old=None):
-        threading.Thread(target=pc.detach_excluded_faces, daemon=True, name="people-exclude").start()
+        host.thread_manager.start("people_exclude", pc.detach_excluded_faces, priority=7)
     host.add_config_key("face_skip_artwork", default=True, validate=bool, on_change=_detach_later)
     host.on_startup(_detach_later)      # covers clustered before the switch existed
     host.add_settings_field(key="face_skip_artwork", label="Keep covers and posters out of People",

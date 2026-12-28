@@ -20,10 +20,10 @@ import socket
 import ssl
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler
 
+from modules.threading import thread_manager
 from optional_deps import optional_import
 
 x509, HAVE_CRYPTO = optional_import("cryptography.x509")
@@ -215,7 +215,7 @@ class Server(ThreadedWSGIServer):
         super().__init__(host, port, app, _Handler, fd=sock.fileno())
         self.certificate = certificate
         self.ssl_context = certificate.context()        # makes werkzeug say https in the environ
-        self.pool = ThreadPoolExecutor(THREADS, thread_name_prefix="https")
+        self.pool = thread_manager.executor(THREADS, "https")
 
     def process_request(self, request, client_address):
         """! @brief Hand an accepted connection to the pool."""
@@ -255,8 +255,7 @@ class Runner:
         with socket.create_server((host, port), backlog=128) as sock:
             self.server = Server(sock, self.app, certificate)
         self.certificate = certificate
-        self.thread = threading.Thread(target=self.server.serve_forever, name="https-server", daemon=True)
-        self.thread.start()
+        self.thread = thread_manager.service("https", self.server.serve_forever)
 
     def stop(self):
         """! @brief Stop serving (nothing when it does not run)."""

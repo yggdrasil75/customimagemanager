@@ -28,3 +28,7 @@
 ## 1.2.1
 
 - The desktop panel no longer says it is desktop-only; being named with `desktop=` says so.
+
+## 1.2.2
+
+- Bulk edits are the job `meta_editor` (live, priority 3).

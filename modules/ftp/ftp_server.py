@@ -36,6 +36,7 @@ from pyftpdlib.filesystems import AbstractedFS, FilesystemError
 from pyftpdlib import handlers as _ftp_handlers
 from pyftpdlib.servers import ThreadedFTPServer
 
+from modules.threading import thread_manager
 from optional_deps import optional_import
 
 # pyftpdlib only exposes the TLS handler when pyOpenSSL imports
@@ -600,8 +601,7 @@ class Runner:
                 with contextlib.suppress(Exception):
                     server.close_all()
 
-        self.thread = threading.Thread(target=_loop, name="ftp-server", daemon=True)
-        self.thread.start()
+        self.thread = thread_manager.service("ftp", _loop)
 
     def stop(self):
         if self.thread is not None:

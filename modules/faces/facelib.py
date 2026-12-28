@@ -37,6 +37,7 @@ import numpy as np
 import common
 import object_grouping as og
 import model_registry
+from modules.threading import thread_manager
 from . import registry as facemodels
 import urllib.request
 from optional_deps import optional_import
@@ -57,8 +58,7 @@ try:
     INSIGHT_INFER_TIMEOUT_S = 120
 except (TypeError, ValueError):
     INSIGHT_INFER_TIMEOUT_S = 120.0
-_INSIGHT_INFER_POOL = _futures.ThreadPoolExecutor(
-    max_workers=1, thread_name_prefix="insight-infer")
+_INSIGHT_INFER_POOL = thread_manager.executor(1, "insight-infer")
 FACE_MODEL_REPO = facemodels.FACE_MODEL_REPO
 
 MIN_MODEL_BYTES = 1_000_000   # a real .pt is megabytes; smaller == error page

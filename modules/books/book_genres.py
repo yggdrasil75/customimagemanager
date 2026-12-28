@@ -129,7 +129,7 @@ def regroup_one(rel):
 def _work(rels):
     """! @brief Background job: regroup `rels`, keeping the status view current."""
     try:
-        for rel in rels:
+        for rel in CTX["host"].thread_manager.paced(rels):
             try:
                 added = regroup_one(rel)
                 if added:
@@ -151,7 +151,7 @@ def start_job(rels):
             return False
         JOB.update(running=True, total=len(rels), done=0, changed=0, started=time.time(),
                    finished=None, errors=[], log=[])
-    threading.Thread(target=_work, args=(list(rels),), name="book-genres", daemon=True).start()
+    CTX["host"].thread_manager.start("book_genres", _work, list(rels))
     return True
 
 

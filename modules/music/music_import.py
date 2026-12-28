@@ -26,11 +26,9 @@ the library, /api/music/lyrics reads the lyrics the player shows.
 """
 import json
 import os
-import queue
 import re
 import shutil
 import subprocess
-import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -454,32 +452,16 @@ def run(items):
 
 
 # -- the upload queue -------------------------------------------------------------------
-_q = queue.Queue()
-_worker = {"thread": None}
-
-
-def _work():
-    while True:
-        batch = [_q.get()]
-        while len(batch) < 16:
-            try:
-                batch.append(_q.get_nowait())
-            except queue.Empty:
-                break
-        try:
-            run(batch)
-            for it in batch:
-                CTX["host"].logger.info(f"music import {it['rel']}: " + "; ".join(it.get("log") or []))
-        except Exception as e:
-            CTX["host"].logger.error(f"music import: {e}")
+def _work(batch):
+    """! @brief Run the import pipeline over some queued songs."""
+    run(batch)
+    for it in batch:
+        CTX["host"].logger.info(f"music import {it['rel']}: " + "; ".join(it.get("log") or []))
 
 
 def enqueue(rel, organize=None):
     """! @brief Queue one uploaded song."""
-    if _worker["thread"] is None or not _worker["thread"].is_alive():
-        _worker["thread"] = threading.Thread(target=_work, name="music-import", daemon=True)
-        _worker["thread"].start()
-    _q.put({"rel": rel, "organize": organize})
+    CTX["queue"].put({"rel": rel, "organize": organize})
 
 
 def upload_hint():
@@ -499,7 +481,8 @@ def register(host, *, file_index, embed_one, is_video, tr, provider_choices, emb
     @param provider_choices  fn() -> the embed step's model choices (music_identify's).
     @param embed_provider    fn(option value) -> provider id, None for the Models tab pick."""
     CTX.update(host=host, file_index=file_index, embed_one=embed_one, is_video=is_video,
-               provider_choices=provider_choices, embed_provider=embed_provider)
+               provider_choices=provider_choices, embed_provider=embed_provider,
+               queue=host.thread_manager.queue("music_import", _work, batch=16))
     truthy = lambda v: str(v).strip().lower() not in ("0", "false", "no", "off", "")
     host.add_config_key("music_import_on_upload", default=True, validate=truthy)
     host.add_config_key("music_organize_on_upload", default=False, validate=truthy)

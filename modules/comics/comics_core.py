@@ -134,7 +134,9 @@ def _set_comic_membership(folder: str) -> None:
     """! @brief Flag a folder's page files as comic members so they leave the flat gallery."""
     if not folder:
         return
-    update_file(where=("rel_path LIKE ? AND rel_path NOT LIKE ?", (folder + '/%', folder + '/%/%')),
+    update_file(where=("rel_path > ? AND rel_path < ? AND instr(substr(rel_path, ?), '/') = 0 "
+                       "AND COALESCE(comic_folder, '') <> ?",
+                       (folder + "/", folder + "0", len(folder) + 2, folder)),
                 db={"comic_folder": folder}, dont_write=True)
 
 def _write_comic_page_count(folder: str, data: dict) -> None:

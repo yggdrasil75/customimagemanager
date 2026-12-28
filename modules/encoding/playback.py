@@ -31,6 +31,8 @@ import threading
 import time
 from collections import OrderedDict
 
+from modules.threading import thread_manager
+
 WEB_VIDEO = {"h264", "vp8", "vp9", "av1"}
 WEB_AUDIO = {"aac", "mp3", "opus", "vorbis", "flac"}
 WEB_PIX = {"yuv420p", "yuvj420p"}
@@ -96,8 +98,7 @@ class Playback:
         self.lock = threading.Lock()
         self.cache = OrderedDict()      # (abs, mtime, size) -> (verdict, reason, info)
         self.jobs = OrderedDict()       # copy path -> {"rel", "abs", "progress", "error", "state"}
-        self.wake = threading.Event()
-        self.worker = None
+        self.queue = thread_manager.queue("video_copies", self._work, priority=5)
         self.source = lambda abs_path: abs_path   # what to read for a video (demux: its rebuild)
 
     # -- the check -------------------------------------------------------------------
@@ -185,11 +186,12 @@ class Playback:
             cp = self.copy_path(rel, abs_path, v)
             if os.path.exists(cp):
                 return cp, "video/webm" if cp.endswith(".webm") else "video/mp4"
-        self.enqueue(rel, abs_path)
+        self.enqueue(rel, abs_path, urgent=True)
         return None, self.status(rel, abs_path)
 
-    def enqueue(self, rel, abs_path):
-        """! @brief Queue a transcode (no-op when the copy exists or is queued)."""
+    def enqueue(self, rel, abs_path, urgent=False):
+        """! @brief Queue a transcode (no-op when the copy exists or is queued).
+        @param urgent  someone is waiting to watch it."""
         v, _r, _i = self.check(abs_path)
         if v == "ok":
             return False
@@ -202,10 +204,7 @@ class Playback:
             self.jobs[cp] = {"rel": rel, "abs": abs_path, "kind": v, "state": "queued", "progress": 0}
             while len(self.jobs) > 1000:
                 self.jobs.popitem(last=False)
-            if self.worker is None or not self.worker.is_alive():
-                self.worker = threading.Thread(target=self._work, daemon=True, name="video-browser-copies")
-                self.worker.start()
-        self.wake.set()
+        self.queue.put(cp, urgent=urgent)
         return True
 
     def queue_status(self):
@@ -213,26 +212,21 @@ class Playback:
             states = [j["state"] for j in self.jobs.values()]
         return {s: states.count(s) for s in ("queued", "preparing", "failed", "ready")}
 
-    def _work(self):
-        while True:
-            with self.lock:
-                cp = next((k for k, j in self.jobs.items() if j["state"] == "queued"), None)
-            if cp is None:
-                self.wake.clear()
-                if not self.wake.wait(300):
-                    return
-                continue
-            job = self.jobs[cp]
-            job["state"] = "preparing"
-            err = self._make(job["rel"], job["abs"], cp, job["kind"], job)
-            if err and job["kind"] == "remux":
-                cp2 = self.copy_path(job["rel"], job["abs"], "transcode")
-                job["kind"] = "transcode"
-                err = self._make(job["rel"], job["abs"], cp2, "transcode", job)
-            job["state"] = "failed" if err else "ready"
-            job["error"] = err
-            if err and self.log:
-                self.log.warning("browser copy of %s failed: %s" % (job["rel"], err))
+    def _work(self, cp):
+        """! @brief Make one queued copy."""
+        job = self.jobs.get(cp)
+        if job is None or job["state"] != "queued":
+            return
+        job["state"] = "preparing"
+        err = self._make(job["rel"], job["abs"], cp, job["kind"], job)
+        if err and job["kind"] == "remux":
+            cp2 = self.copy_path(job["rel"], job["abs"], "transcode")
+            job["kind"] = "transcode"
+            err = self._make(job["rel"], job["abs"], cp2, "transcode", job)
+        job["state"] = "failed" if err else "ready"
+        job["error"] = err
+        if err and self.log:
+            self.log.warning("browser copy of %s failed: %s" % (job["rel"], err))
 
     def _args(self, kind, info):
         if kind == "remux":
@@ -262,6 +256,7 @@ class Playback:
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             t0 = time.time()
             for line in p.stdout:
+                t0 += thread_manager.checkpoint(process=p)
                 if job is not None and line.startswith("out_time_us=") and dur:
                     try:
                         job["progress"] = min(99, int(int(line.split("=", 1)[1]) / 1e6 / dur * 100))

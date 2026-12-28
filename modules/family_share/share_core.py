@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS fs_outbox (
     PRIMARY KEY (rel_path, peer_id)
 );
 CREATE INDEX IF NOT EXISTS idx_fs_outbox_status ON fs_outbox(status, updated);
+CREATE INDEX IF NOT EXISTS idx_fs_outbox_peer ON fs_outbox(peer_id);
 CREATE TABLE IF NOT EXISTS fs_received (
     origin_sha  TEXT NOT NULL,                   -- sha the SENDER reported for the bytes
     peer_id     INTEGER NOT NULL,                -- who sent it to us

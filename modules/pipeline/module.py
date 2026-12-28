@@ -30,7 +30,7 @@ import model_registry
 MANIFEST = {
     "id":          "pipeline",
     "name":        "Smart Tag pipeline",
-    "version":     "1.2.1",
+    "version":     "1.2.2",
     "description": "The AI decision tree: tags, description, boxes and flags per image, "
                    "in the editor, in bulk, and as the auto-tag background worker.",
     "core":        False,

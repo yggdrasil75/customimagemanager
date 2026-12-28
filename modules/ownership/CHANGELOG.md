@@ -7,3 +7,8 @@
 - Load order: loads after albums, ldap and trash when enabled (none of them is required).
 - Library sharing (`/api/share/library`, `/api/share/users`) is gated on the Account & sharing tab's permission, `settings.sharing` (write to change a share), as its pane is.
 - The Owner tab's editing, ownership and disk buttons also need write on `acl.manage` (the routes check it), Create link write on `shared_links`, the profile picture buttons write on `account.profile`.
+
+## 2.1.1
+
+- Pushing permissions to the disks is the job `host_acl_push`, the watch on them `host_acl`.
+- Whom a user shares a library with is found through an index.

@@ -26,7 +26,7 @@ from . import gdl, panels
 MANIFEST = {
     "id":          "gallerydl",
     "name":        "gallery-dl fetcher",
-    "version":     "1.0.3",
+    "version":     "1.0.4",
     "description": "Fetch images/galleries from boorus and many sites via "
                    "gallery-dl. Registers as a fetcher in the download queue.",
     "core":        False,

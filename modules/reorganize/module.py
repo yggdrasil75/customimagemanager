@@ -36,7 +36,7 @@ from . import template as tpl
 MANIFEST = {
     "id":          "reorganize",
     "name":        "Reorganize (storage template)",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Move files to a unified path built from a template (date, album, "
                    "people, camera, artist...) with preview, batches and undo.",
     "core":        False,
@@ -652,7 +652,7 @@ def register(host):
                 if job["cancel"]:
                     break
                 db = host.db()
-                for entry in entries[i:i + BATCH]:
+                for entry in host.thread_manager.paced(entries[i:i + BATCH]):
                     if job["cancel"]:
                         break
                     with lock:
@@ -710,7 +710,7 @@ def register(host):
         finally:
             host.thread_manager.wake()
 
-    host.on_startup(lambda: host.add_worker_source("reorganize", _claim, _handle))
+    host.on_startup(lambda: host.add_worker_source("reorganize", _claim, _handle, priority=4))
 
     def _status():
         with lock:

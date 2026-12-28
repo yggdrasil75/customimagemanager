@@ -14,3 +14,8 @@
 
 - Image tools keep the metadata of files without a color profile, with an odd one, and of WebP and TIFF files (metadata module).
 - A selection's run counts a file whose boxes could not be written as failed.
+
+## 1.0.2
+
+- A selection's run is the job `actions` (live, priority 3) in Settings -> Stats & jobs, apart from other bulk edits, so it can be raised or lowered by itself.
+- The models a selection's run uses stay loaded between its files; anything else is unloaded first.

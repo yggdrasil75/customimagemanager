@@ -299,13 +299,12 @@ def _run_build(ctx, limit, min_sitelinks):
         JOB.update(running=False, finished=time.time(), phase="")
 
 
-def start_build(ctx, limit, min_sitelinks):
-    """! @brief Start a build on a background thread. @return False when one is running."""
+def start_build(jobs, ctx, limit, min_sitelinks):
+    """! @brief Start a build as a job of the thread manager `jobs`. @return False when one is running."""
     with _lock:
         if JOB["running"]:
             return False
         JOB.update(running=True, phase="starting", done=0, added=0, skipped=0, total=int(limit),
                    started=time.time(), finished=None, error="", log=[], stop=False)
-    threading.Thread(target=_run_build, args=(ctx, limit, min_sitelinks), name="public-figures",
-                     daemon=True).start()
+    jobs.start("public_figures", _run_build, ctx, limit, min_sitelinks, priority=5)
     return True

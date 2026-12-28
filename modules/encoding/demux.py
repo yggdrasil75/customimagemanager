@@ -62,6 +62,8 @@ import subprocess
 import threading
 import uuid
 
+from modules.threading import thread_manager
+
 ## @brief Matroska codec id -> the raw file mkvextract writes for it.
 VIDEO_CODECS = {"V_MPEG4/ISO/AVC": ".avc", "V_MPEGH/ISO/HEVC": ".hevc", "V_VP8": ".ivf",
                 "V_VP9": ".ivf", "V_AV1": ".obu", "V_MPEG1": ".m2v", "V_MPEG2": ".m2v"}
@@ -693,9 +695,8 @@ class Demuxer:
         self.work = os.path.join(cim, "demux_tmp")
         self.play = os.path.join(cim, "play")
         self.lock = threading.Lock()
-        self.queue = []
-        self.wake = threading.Event()
-        self.worker = None
+        self.queued = set()
+        self.queue = thread_manager.queue("video_streams", self._work, priority=5)
         self.last_error = {}
 
     # -- helpers -----------------------------------------------------------------------
@@ -983,32 +984,26 @@ class Demuxer:
         return self.in_scope(rel) and available() and os.path.splitext(rel)[1].lower() not in ES_EXTS
 
     def enqueue(self, rel):
+        """! @brief Queue a video for splitting (no-op when it is queued)."""
         with self.lock:
-            if rel not in self.queue:
-                self.queue.append(rel)
-            if self.worker is None or not self.worker.is_alive():
-                self.worker = threading.Thread(target=self._work, daemon=True, name="video-demux")
-                self.worker.start()
-        self.wake.set()
+            if rel in self.queued:
+                return
+            self.queued.add(rel)
+        self.queue.put(rel)
 
-    def _work(self):
-        while True:
-            with self.lock:
-                rel = self.queue.pop(0) if self.queue else None
-            if rel is None:
-                self.wake.clear()
-                if not self.wake.wait(300):
-                    return
-                continue
-            try:
-                new_rel = self.demux_rel(rel)
-                self.host.logger.info(f"separate streams: {rel} -> {new_rel} + tracks")
-                self.after(new_rel, self.host.safe_path(self.host.media_dir, new_rel))
-            except DemuxError as e:
-                self.last_error[rel] = str(e)
-                self.host.logger.info(f"separate streams: {rel} stays one file: {e}")
-                ap = self.host.safe_path(self.host.media_dir, rel)
-                if ap and os.path.exists(ap):
-                    self.after(rel, ap)
-            except Exception as e:
-                self.host.logger.error(f"separate streams: {rel}: {e}")
+    def _work(self, rel):
+        """! @brief Split one queued video."""
+        with self.lock:
+            self.queued.discard(rel)
+        try:
+            new_rel = self.demux_rel(rel)
+            self.host.logger.info(f"separate streams: {rel} -> {new_rel} + tracks")
+            self.after(new_rel, self.host.safe_path(self.host.media_dir, new_rel))
+        except DemuxError as e:
+            self.last_error[rel] = str(e)
+            self.host.logger.info(f"separate streams: {rel} stays one file: {e}")
+            ap = self.host.safe_path(self.host.media_dir, rel)
+            if ap and os.path.exists(ap):
+                self.after(rel, ap)
+        except Exception as e:
+            self.host.logger.error(f"separate streams: {rel}: {e}")

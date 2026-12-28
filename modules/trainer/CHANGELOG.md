@@ -23,3 +23,9 @@
 
 - Renaming, confirming or deleting a set's boxes reports the pictures whose boxes could not be written.
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.
+
+## 1.0.5
+
+- Training is the background job `training` (priority 5), auto-label the live job `autolabel` (3).
+- Starting a training unloads the models nobody is using, so it gets the GPU memory.
+- A file's training sets are found through an index.

@@ -13,7 +13,6 @@ import sys
 import threading
 import time
 
-from concurrent.futures import ThreadPoolExecutor
 import re
 import cv2
 import requests
@@ -657,6 +656,7 @@ def _autolabel_worker(job_id):
     def one(rel):
         if job["cancel"]:
             return
+        HOST.thread_manager.checkpoint()
         try:
             res, nb = _autolabel_one(job, rel)
             with _JOBS_LOCK:
@@ -674,7 +674,7 @@ def _autolabel_worker(job_id):
 
     try:
         workers = max(1, int(state.get("oai_concurrency") or 1))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+        with HOST.thread_manager.pool(workers, "autolabel", io=True) as ex:
             list(ex.map(one, job["paths"]))
     finally:
         job["running"] = False
@@ -730,7 +730,7 @@ def trainer_autolabel_start():
             HOST.core.save_classes()
         except Exception as e:
             training_logger.warning(f"autolabel save_classes: {e}")
-    threading.Thread(target=_autolabel_worker, args=(job_id,), daemon=True).start()
+    HOST.thread_manager.start("autolabel", _autolabel_worker, job_id, key=label)
     return jsonify({"success": True, "job": _job_view(_JOBS[job_id])})
 
 
@@ -1320,10 +1320,10 @@ def train():
                                run_name, "best.pt")
         ts.set_meta(_db(), set_name, weights=weights)
         HOST.set_status(f"Training (Mayaku)... ({len(tr_pairs)} train | {len(va_pairs)} val)")
-        threading.Thread(
-            target=_mayaku_training().mayaku_train_worker, daemon=True,
-            args=(dset_dir, base_model, cfg, run_name, MODELS_DIR,
-                  state, training_logger, populate_model_selector)).start()
+        model_registry.unload_idle(gpu=True)
+        HOST.thread_manager.start("training", _mayaku_training().mayaku_train_worker, dset_dir, base_model, cfg,
+                                  run_name, MODELS_DIR, state, training_logger, populate_model_selector,
+                                  priority=5, key=run_name)
         return jsonify({"success": True, "set": set_name, "backend": "mayaku",
                         "weights": weights, "run": run_name,
                         "train": len(tr_pairs), "val": len(va_pairs)})
@@ -1386,8 +1386,9 @@ def train():
     _write_run_info(run_dir, set_name, run_name, "yolo", base_model, len(tr_b), len(val_b),
                     names, cfg, n_dup_skipped, aug_made=aug_made)
     ts.set_meta(_db(), set_name, weights=weights)
-    threading.Thread(target=yolo_train_worker_cfg, daemon=True,
-                     args=(dset_dir, yaml_p, base_model, cfg)).start()
+    model_registry.unload_idle(gpu=True)
+    HOST.thread_manager.start("training", yolo_train_worker_cfg, dset_dir, yaml_p, base_model, cfg,
+                              priority=5, key=run_name)
     return jsonify({"success": True, "set": set_name, "backend": "yolo",
                     "weights": weights, "run": run_name, "dup_skipped": n_dup_skipped,
                     "train": len(tr_b), "val": len(val_b)})

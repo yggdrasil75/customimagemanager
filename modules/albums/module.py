@@ -16,7 +16,6 @@ of a sidecar rebuild. With the module off the core has no album code at all and 
 sidecars is carried over untouched.
 """
 
-import threading
 
 from flask import jsonify, request
 
@@ -26,7 +25,7 @@ from . import service as S
 MANIFEST = {
     "id":          "albums",
     "name":        "Albums",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Albums: named sets of files, kept in each file's sidecar (mwg-coll:Collections), "
                    "with the Albums tab, album search and per-album order.",
     "core":        False,
@@ -164,7 +163,7 @@ def register(host):
         def run():
             svc.rebuild(rels)
             host.set_config("albums_backfill_rowid", top)
-        threading.Thread(target=run, daemon=True, name="albums_backfill").start()
+        host.thread_manager.start("albums_backfill", run, priority=7)
     host.on_startup(_backfill)
 
     host.register_listing_scope("album", svc.files_in, order=svc.order)

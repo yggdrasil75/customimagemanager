@@ -22,3 +22,7 @@
 - Save sends only the edited fields, so it no longer writes old values over the Book tab's. Each tab shows what the other saved.
 - A folder comic says it shows images (`kinds`), so the tabs for images stay, instead of naming the metadata module's.
 - The controls tab no longer passes `mode_tab`, which follows from its `kinds` or its left tab.
+
+## 1.1.3
+
+- Marking a folder's pages as a comic finds them by index instead of reading the whole file table, matches the folder's exact name, and writes only pages that change.

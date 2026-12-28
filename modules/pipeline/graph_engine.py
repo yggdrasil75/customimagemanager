@@ -40,8 +40,8 @@ const) is dataflow.Dataflow, shared with the task pipelines
 
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
+from modules.threading import thread_manager
 from .dataflow import FLOW_CATALOG, Dataflow, flow_node
 
 from .engine import (SCHEMA, attach_subject_masks, crop_box, match_pose_boxes, _clamp, _crop_rect,
@@ -434,7 +434,7 @@ def run_graph(graph, image_bgr, llm, *, known=None, metadata=None, progress=None
             return it
 
         if len(endpoints) > 1 and len(items) > 1:
-            with ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
+            with thread_manager.pool(len(endpoints), "pipeline", io=True) as pool:
                 done = list(pool.map(lambda p: one(*p), enumerate(items)))
         else:
             done = [one(i, it) for i, it in enumerate(items)]

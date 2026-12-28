@@ -44,7 +44,7 @@ from flask import request
 MANIFEST = {
     "id":          "kobold",
     "name":        "KoboldCpp",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Run a local koboldcpp server (GGUF, HuggingFace auto-download) and "
                    "feed it to the vision-LLM module as its endpoint.",
     "core":        False,
@@ -288,7 +288,7 @@ def register(host):
                 msg = f"koboldcpp not found: {cmd[0]}"
                 _LOG.append("[start] " + msg)
                 raise RuntimeError(msg)
-            threading.Thread(target=_pump, args=(_PROC,), daemon=True).start()
+            host.thread_manager.service("koboldcpp_log", _pump, _PROC)
 
         def _wait():   # downloads can take a while; apply the endpoint once it answers
             for _ in range(3600):
@@ -300,7 +300,7 @@ def register(host):
                     _LOG.append("[ready]")
                     return
                 time.sleep(1)
-        threading.Thread(target=_wait, daemon=True).start()
+        host.thread_manager.service("koboldcpp_start", _wait)
         return "starting"
 
     def _status():
@@ -341,8 +341,8 @@ def register(host):
             return jsonify({"success": False, "error": host.core.t("kobold.msg.unknown_build", None)})
         if _DL["busy"]:
             return jsonify({"success": False, "error": host.core.t("kobold.msg.download_running", None)})
-        threading.Thread(target=download, args=(variant, lambda p: host.set_config("kobold_exe", p)),
-                         daemon=True).start()
+        host.thread_manager.start("koboldcpp_download", download, variant,
+                                  lambda p: host.set_config("kobold_exe", p), priority=5, key=variant)
         return jsonify({"success": True, **_status()})
 
     host.add_route("/api/kobold/download", api_download, methods=["POST"], feature="settings.kobold",

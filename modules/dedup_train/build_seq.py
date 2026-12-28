@@ -26,10 +26,10 @@ import os
 import random
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+from modules.threading import thread_manager
 from . import build as bd
 from . import video_dataset, audio_dataset
 from modules.dedup import seq_models
@@ -182,7 +182,7 @@ def build(host, kind, paths, sizes=None, active=None, max_items=20_000, per_item
             progress.update(items_total=len(paths))
             cache = video_dataset.cache_clip if kind == "video" else audio_dataset.cache_track
             items, n = [], 0
-            with ThreadPoolExecutor(max(1, int(workers))) as ex:
+            with thread_manager.pool(max(1, int(workers)), "train-cache", io=True) as ex:
                 for cp in ex.map(lambda p: cache(host, p), paths):
                     if _stop.is_set():
                         raise RuntimeError("stopped")
@@ -246,7 +246,7 @@ def build(host, kind, paths, sizes=None, active=None, max_items=20_000, per_item
 
         progress.update(phase="training", items_total=len(train) * int(epochs), items_done=0)
         done = 0
-        with ThreadPoolExecutor(1) as pre:
+        with thread_manager.pool(1, "train-prepare", io=True) as pre:
             for ep in range(int(epochs)):
                 progress["epoch"] = ep + 1
                 order = list(train); rnd.shuffle(order)
@@ -309,7 +309,7 @@ def build(host, kind, paths, sizes=None, active=None, max_items=20_000, per_item
 def start(host, **kw):
     if progress["running"] or bd.progress["running"]:
         return False
-    threading.Thread(target=build, args=(host,), kwargs=kw, daemon=True, name="dedup-train-seq").start()
+    host.thread_manager.start("dedup_train_seq", lambda: build(host, **kw), priority=5)
     return True
 
 

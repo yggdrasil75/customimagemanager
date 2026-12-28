@@ -55,6 +55,17 @@ Music, video and books (servers with the v2 phone API)
 - **Books**: list / search with covers; *Open* downloads the file (decrypted, to
   the app cache) and hands it to a reader app. There is no in-app reader.
 
+Who goes first (`screenfirst.kt`)
+- One connection, four uses: a screen, a video, music, then backup, downloads and
+  read-ahead. Each lets the more urgent ones go first and a second after them; a running
+  upload slows down to a trickle. A player waits 2 seconds at most, anything else 30, so a
+  backup always gets on.
+- Every request says its use in `X-CIM-Use`, for the server's own jobs. A screen nobody
+  touched for a minute says `idle` and holds up nothing there.
+- A backup run says how many files it sends (`X-Upload-Count`).
+- A new worker makes its `Api` / `ApiV2` with `use = Use.BACKGROUND` and runs its work in
+  `quietly { }`.
+
 How streaming works
 - Media is read through `inbound/frames` a few 1 MiB frames at a time; every
   slice is authenticated (`Crypto.Opener.openFrames`: exact frame count, final

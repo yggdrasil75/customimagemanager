@@ -54,10 +54,10 @@ substituted before the call.
 """
 
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 import common
 import object_grouping as og
+from modules.threading import thread_manager
 from optional_deps import optional_import
 cv2, _HAVE_CV2 = optional_import("cv2")
 
@@ -613,7 +613,7 @@ def run_pipeline(tree, image_bgr, llm, progress=None, crop_pad=0.04,
             if source == "subjects":
                 # describe subjects already in context; no cropping / remap
                 if parallel:
-                    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                    with thread_manager.pool(n_workers, "pipeline", io=True) as pool:
                         describe_subjects_in(image_bgr, ctx.get("subjects", []),
                                              steps, pool=pool)
                 else:
@@ -627,7 +627,7 @@ def run_pipeline(tree, image_bgr, llm, progress=None, crop_pad=0.04,
                 H, W = image_bgr.shape[:2]
                 regions = ctx.get(source) or []
                 all_subjects = []
-                pool = ThreadPoolExecutor(max_workers=n_workers) if parallel else None
+                pool = thread_manager.executor(n_workers, "pipeline") if parallel else None
                 try:
                     for ri, region in enumerate(regions):
                         rx1, ry1, rx2, ry2 = _crop_rect(H, W, region, 0.0)

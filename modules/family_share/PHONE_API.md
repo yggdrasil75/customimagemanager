@@ -21,6 +21,18 @@ a plaintext POST -> 400, `frames` range errors -> 400 / 416) are **plain JSON**
 without `X-Family-Env`, like the v1 endpoints' refusals. Everything else is
 sealed. A client tells them apart by the presence of `X-Family-Env`.
 
+## Priority
+
+`X-CIM-Use` says what a request is for, so the server's jobs below it pause: `active` (a
+screen somebody touched within the last minute, priority 0), `video` (1), `music` (2),
+`idle` (a screen nobody touches) or `background` (backup, downloads, read-ahead). Without
+it `caps`, `timeline`, `thumb`, `media`, `frames` and `api/...` count as `active`, the rest
+as `background`; so do `music/radio/played`, `music/radio/position` and `books/progress`.
+
+`X-Upload-Count` on `push` and `upload` is how many files this backup run sends: under 100
+they are converted with the other uploads (priority 2), else, or without it, after them (4).
+A push made while something more urgent runs answers `"queued": true`.
+
 ## 1. `GET inbound/caps`
 
 Sealed JSON:

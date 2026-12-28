@@ -39,6 +39,7 @@ import threading
 
 from optional_deps import optional_import
 from common import wait_for_space
+from modules.threading import thread_manager
 # gallery-dl is optional; without it the Fetch feature is hidden (capabilities.py)
 # and these stay None. Every entry point below guards on _HAVE_GDL.
 _gconfig, _HAVE_GDL = optional_import("gallery_dl.config")
@@ -290,6 +291,7 @@ def download(url, dest, opts=None, on_file=None):
         # pauses the download (not the job) until the disk has room again.
         def handle_url(self, url, kwdict):
             wait_for_space(dest)
+            thread_manager.checkpoint()
             return super().handle_url(url, kwdict)
 
     def _run_job():
@@ -311,8 +313,7 @@ def download(url, dest, opts=None, on_file=None):
             for path, key, value in kvlist:
                 _gconfig.set(path, key, value)
 
-        worker = threading.Thread(target=_run_job, name="gdl-job", daemon=True)
-        worker.start()
+        worker = thread_manager.helper("gallery-dl", _run_job)
 
         seen = set()
         # Poll while the job runs, yielding each file once its sidecar lands.

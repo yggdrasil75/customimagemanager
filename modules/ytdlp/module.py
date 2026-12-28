@@ -40,7 +40,7 @@ _ytdl, _HAVE = optional_import("yt_dlp")
 MANIFEST = {
     "id":          "ytdlp",
     "name":        "yt-dlp fetcher",
-    "version":     "2.0.0",
+    "version":     "2.0.1",
     "description": "Fetch videos, songs, playlists and whole channels from YouTube "
                    "and the other sites yt-dlp supports into the download queue.",
     "core":        False,
@@ -482,6 +482,7 @@ def register(host):
                 return [], info
 
         def _progress(d):
+            host.thread_manager.checkpoint()
             if stop.is_set():
                 raise _ytdl.utils.DownloadCancelled()
 
@@ -507,8 +508,7 @@ def register(host):
             except Exception as e:
                 err_box["err"] = e
 
-        worker = threading.Thread(target=_run, name="ytdlp-job", daemon=True)
-        worker.start()
+        worker = host.thread_manager.helper("ytdlp", _run)
         n = 0
         try:
             while worker.is_alive() or not out.empty():

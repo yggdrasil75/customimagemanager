@@ -26,6 +26,7 @@ import time
 from concurrent import futures as _futures
 
 import model_registry
+from modules.threading import thread_manager
 
 # "fg" (button / pipeline) or "bg" (background sweep), set while request() binds,
 # so a loader reading variant() gets the pick of the run it serves.
@@ -42,7 +43,7 @@ _LEASE = None
 # waits at most PROBE_BUDGET_S for them. A probe still running then is shown with
 # its last answer (or as available, "checking") - one slow probe (a model load,
 # a download, a network check) must not hold the settings menu hostage.
-_PROBE_POOL = _futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="probe")
+_PROBE_POOL = thread_manager.executor(8, "probe")
 PROBE_BUDGET_S = 1.5
 PROBE_WARN_S = 2.0
 _log = logging.getLogger("cim.models")
@@ -56,15 +57,25 @@ def set_lease_hook(fn):
     _LEASE = fn
 
 
-def _leased(model):
-    """! @brief A context holding `model`'s registry entry resident, or a no-op."""
+def _leased(model, keys=()):
+    """! @brief A context holding a model's registry entries resident, or a no-op.
+    @param keys  what its loader acquired, for a handle without a registry_key."""
     key = getattr(model, "registry_key", None)
-    if _LEASE is None or not key:
+    keys = set(keys) | ({key} if key else set())
+    if _LEASE is None or not keys:
         return contextlib.nullcontext()
     try:
-        return _LEASE(key)
+        return _LEASE(*keys)
     except Exception:
         return contextlib.nullcontext()
+
+
+def _interactive(role, resource):
+    """! @brief A context marking a call a request waits for: background work yields to it."""
+    tm = getattr(broker, "thread_manager", None)
+    if role != "fg" or tm is None or not tm.interactive():
+        return contextlib.nullcontext()
+    return tm.foreground_use(resource)
 
 
 class BrokerError(Exception):
@@ -85,17 +96,18 @@ class Guarded:
     """! @brief A model handle whose calls (and .batch) hold `lock`; every other
     attribute is the model's own."""
 
-    def __init__(self, model, lock):
+    def __init__(self, model, lock, keys=()):
         object.__setattr__(self, "_model", model)
         object.__setattr__(self, "_lock", lock)
+        object.__setattr__(self, "_keys", keys)
         if hasattr(model, "batch"):
             def batch(*args, **kwargs):
-                with lock, _leased(model):
+                with lock, _leased(model, keys):
                     return model.batch(*args, **kwargs)
             object.__setattr__(self, "batch", batch)
 
     def __call__(self, *args, **kwargs):
-        with self._lock, _leased(self._model):
+        with self._lock, _leased(self._model, self._keys):
             return self._model(*args, **kwargs)
 
     def __getattr__(self, name):
@@ -302,18 +314,27 @@ class Provider:
         """! @brief A callable that runs the model and returns the canonical shape.
         Cheap to call per request: loaders cache in model_registry.
         """
-        model = self._loader()
+        with model_registry.track() as keys:
+            model = self._loader()
         if model is None:
-            # A missing model must not look like an empty result.
             raise RuntimeError(f"{self.capability}:{self.id} has no model to run "
                                f"(its loader returned None)")
         transform = self._transform
         lock = None if self.resource is not None else self._call_lock
+        role = getattr(_ROLE, "value", None) or "fg"
+        resource = self.resource or ("gpu" if self.gpu else "cpu")
+
+        @contextlib.contextmanager
+        def use():
+            """! @brief The provider's own model, held for the block as for one call."""
+            with _interactive(role, resource), (lock or contextlib.nullcontext()), _leased(model, keys):
+                yield model
 
         def run(*args, **kwargs):
-            with (lock or contextlib.nullcontext()), _leased(model):
+            with use():
                 raw = model(*args, **kwargs) if callable(model) else model
             return transform(raw, *args, **kwargs) if transform else raw
+        run.use = use
         run.model = model  # raw handle, for callers that need it
         run.provider = self
         # keep a provider's extra entry points (batch, model_path, registry_key)
@@ -321,15 +342,16 @@ class Provider:
             if hasattr(model, k):
                 setattr(run, k, getattr(model, k))
         if hasattr(model, "batch"):
-            run.batch = model.batch if lock is None else Guarded(model, lock).batch
+            run.batch = model.batch if lock is None else Guarded(model, lock, keys).batch
         return run
 
-    def guard(self, model):
+    def guard(self, model, keys=()):
         """! @brief `model` with its calls serialized (see the module note), or as is for a
-        remote backend or no model."""
+        remote backend or no model.
+        @param keys  the registry keys it runs on."""
         if model is None or self.resource is not None:
             return model
-        return Guarded(model, self._call_lock)
+        return Guarded(model, self._call_lock, keys)
 
 
 class ModelBroker:
@@ -596,6 +618,13 @@ class ModelBroker:
             _ROLE.value = prev
             _ROLE.binding = prev_bind
 
+    def using(self, cap_id, provider=None, role="fg"):
+        """! @brief A context that yields a provider's own model, for work beyond the plain call
+        (encode once and compare many, another head of the same network): one user at a time,
+        kept loaded, counted like a call.
+        @throws NoProviderError as request()."""
+        return self.request(cap_id, role, provider).use()
+
     def detector_for(self, cap_id, model_path):
         """! @brief A detect handle for `model_path` from the provider that handles it (the
         picked provider preferred).
@@ -614,7 +643,9 @@ class ModelBroker:
                     # like every other handle: the box consumers (faces, persons,
                     # panels, video) run from several worker threads at once.
                     try:
-                        return p.guard(p._loader())
+                        with model_registry.track() as keys:
+                            model = p._loader()
+                        return p.guard(model, keys)
                     except Exception:
                         return None
         return None

@@ -251,6 +251,20 @@
 - Docker doesnt break app_config.json anymore.
 - install full installs calibre.
 
+### Jobs
+
+- background jobs priority queue from 0 to 10. 
+  - 0 is ui.
+  - 1-4 is active jobs 
+  - 5-9 is background jobs
+  - 10 is laziest possible.
+- improvements to model memory management
+- models automatically unload.
+- database connection limits to pause the job instead of dropping an update.
+- database priority based on job priority.
+- frontends (phone, desktop, web ui) wait less and get priority access.
+
+
 ### Security
 
 - All secrets should properly be encrypted in transit and at rest.

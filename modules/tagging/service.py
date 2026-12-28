@@ -306,7 +306,7 @@ class Tagging:
         if rel_paths is None:
             rel_paths = [r[0] for r in db.execute("SELECT rel_path FROM files").fetchall()]
             self.host.update_file(table="file_tags", where=("1=1", ()), remove=True, dont_write=True)
-        for rel in rel_paths:
+        for rel in self.host.thread_manager.paced(rel_paths):
             self.refresh(rel)
 
     def drop(self, rel):
@@ -414,7 +414,7 @@ class Tagging:
                    **{"from": T.node_text(src), "to": T.node_text(dst)})
         big = len(rels) > INLINE_MAX
         try:
-            for rel in rels:
+            for rel in self.host.thread_manager.paced(rels):
                 try:
                     if self.move_in_file(rel, src, dst):
                         job["changed"] += 1
@@ -448,8 +448,7 @@ class Tagging:
                 return None
             self.rename_job["running"] = True
         if len(rels) > INLINE_MAX:
-            threading.Thread(target=self.run_rename, args=(rels, src, dst), daemon=True,
-                             name="tag_rename").start()
+            self.host.thread_manager.start("tag_rename", self.run_rename, rels, src, dst)
             return {"job": True, "total": len(rels)}
         self.run_rename(rels, src, dst)
         return {"changed": self.rename_job["changed"], "total": len(rels), "error": self.rename_job["error"]}
@@ -475,7 +474,7 @@ class Tagging:
         job.update(running=True, done=0, total=len(rels), changed=0, errors=0, error=None,
                    started=time.time(), finished=None)
         try:
-            for rel in rels:
+            for rel in self.host.thread_manager.paced(rels):
                 try:
                     records = self.read(rel)
                     if records:
@@ -504,8 +503,7 @@ class Tagging:
             self.rewrite_job["running"] = True
         rels = [r[0] for r in self.host.db().execute("SELECT rel_path FROM files ORDER BY rel_path").fetchall()]
         if background:
-            threading.Thread(target=self.run_rewrite, args=(rels,), daemon=True,
-                             name="tag_rewrite").start()
+            self.host.thread_manager.start("tag_rewrite", self.run_rewrite, rels)
         else:
             self.run_rewrite(rels)
         return True

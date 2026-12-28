@@ -17,10 +17,10 @@ class FramesResult(val size: Long, val totalFrames: Long, val first: Long, val c
 /**
  * @brief The v2 phone API (modules/family_share/PHONE_API.md): capabilities, the
  * sealed proxy to the server's web API, and ranged sealed media. Same auth
- * headers, sealing and base URL (direct or the remote link) as [Api].
+ * headers, sealing and base URL (direct or the remote link) as [Api]; use as there.
  */
-class ApiV2(private val prefs: Prefs) {
-    private val v1 = Api(prefs)
+class ApiV2(private val prefs: Prefs, use: Use = Use.SCREEN) {
+    private val v1 = Api(prefs, use = use)
 
     // -- caps ---------------------------------------------------------------
     /** @brief GET inbound/caps. A 404 without an envelope is a v1 server: gallery only. */

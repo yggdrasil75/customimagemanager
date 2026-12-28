@@ -34,3 +34,7 @@
 - A JPEG or WebP with a broken color profile shows its EXIF, IPTC and XMP; exiv2 refused the whole file.
 - A CMYK profile is not put onto a result that is no longer CMYK.
 - The EXIF, IPTC and XMP tabs declare that they are for images and videos (`kinds`); the web page and the desktop app no longer know them by name.
+
+## 0.9.6
+
+- The metadata reindex is the job `metadata_reindex` (live, priority 3).

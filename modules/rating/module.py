@@ -1,6 +1,5 @@
 import os
 import re
-import threading
 
 from flask import request, jsonify
 
@@ -12,7 +11,7 @@ from . import stars as S
 MANIFEST = {
     "id":          "rating",
     "name":        "Rating & quality",
-    "version":     "1.4.0",
+    "version":     "1.4.1",
     "description": "Star ratings and image-quality scoring, per file, in bulk, or over the whole "
                    "library.",
     "core":        False,
@@ -226,7 +225,7 @@ def register(host):
         def run():
             svc.rebuild()
             host.set_config("rating_backfilled", True)
-        threading.Thread(target=run, daemon=True, name="rating_backfill").start()
+        host.thread_manager.start("rating_backfill", run, priority=7)
     host.on_startup(_backfill)
 
     # -- storage tiers: rated 3+ go ahead of unrated files, 2- behind them ---

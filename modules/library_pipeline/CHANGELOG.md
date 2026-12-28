@@ -8,3 +8,8 @@
 ## 1.1.0
 
 - The Review and bulk-bar buttons are declared (every front end runs the plan); the page runs `runLibrary()` / `runSelection()` through them and the script no longer registers buttons.
+
+## 1.1.1
+
+- A run is the job `library_pipeline` (live, priority 3) and pauses between two steps for more urgent work.
+- The schedule is planned by the thread manager.

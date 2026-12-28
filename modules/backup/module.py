@@ -40,7 +40,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "backup",
     "name":        "Database backups",
-    "version":     "1.0.0",
+    "version":     "1.0.1",
     "description": "Verified periodic copies of the library database while the server is idle, "
                    "with list / verify / restore / delete in Settings.",
     "core":        False,
@@ -536,31 +536,20 @@ def register(host):
 
     # -- scheduler --------------------------------------------------------------------
     def tick():
-        """! @brief One scheduler check: run a backup when one is due and the server is idle."""
+        """! @brief One look: start a backup when one is due and the server is idle, or overdue.
+        Looking every few seconds is what tells that the DB is idle."""
         now, last = time.time(), last_ok_epoch()
         if is_due(now, last, cfg("backup_interval_hours"), idle_for(),
                   cfg("backup_idle_seconds"), enabled=cfg("backup_enabled"), running=lock.locked()):
-            run_backup()
+            host.thread_manager.start("db_backup", run_backup, priority=8)
         elif is_overdue(now, last, cfg("backup_interval_hours"), cfg("backup_max_wait_hours"),
                         started_at, enabled=cfg("backup_enabled"), running=lock.locked()):
             log.info("backup: overdue and the server has not been idle; backing up while it works")
-            run_backup(one_step=True)
+            host.thread_manager.start("db_backup", run_backup, one_step=True, priority=8)
+        return False
 
-    def loop():
-        """! @brief First check 10 minutes after start, then every few seconds: the sampling
-        is what tells the DB idle, and a due backup starts as soon as the library is quiet."""
-        time.sleep(FIRST_CHECK_DELAY)
-        while True:
-            try:
-                tick()
-            except Exception as e:
-                log.error("backup scheduler: %s" % e)
-            time.sleep(POLL_EVERY)
-
-    def start():
-        """! @brief Start the daemon scheduler thread once the server is up."""
-        threading.Thread(target=loop, name="db-backup", daemon=True).start()
-    host.on_startup(start)
+    host.on_startup(lambda: host.thread_manager.every("db_backup_schedule", POLL_EVERY, tick, due=tick,
+                                                      first=FIRST_CHECK_DELAY))
 
     # -- routes -----------------------------------------------------------------------
     def body_name():

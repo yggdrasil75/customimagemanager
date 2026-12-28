@@ -296,6 +296,8 @@ def _fake_host(tmp_path, size):
     broker = Broker()
 
     def provide_model(cap, pid, **kw):
+        if cap != "dedup.pair":
+            return
         st["provided"] = kw
         broker._providers = {cap: {pid: types.SimpleNamespace(sizes=list(kw["sizes"]))}}
 

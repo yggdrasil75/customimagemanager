@@ -39,7 +39,6 @@ import json
 import os
 import secrets
 import shutil
-import threading
 import time
 
 from flask import request, jsonify, g, Response, has_request_context
@@ -52,7 +51,7 @@ send2trash, _HAVE_SEND2TRASH = optional_import("send2trash", "send2trash", quiet
 MANIFEST = {
     "id":          "trash",
     "name":        "Trash bin",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Deleted files go to a recycle bin (the app's own, or the "
                    "OS one) and can be restored or purged from the Trash view.",
     "core":        False,
@@ -83,6 +82,7 @@ CREATE TABLE IF NOT EXISTS trash_items (
     backend     TEXT DEFAULT 'internal'
 );
 CREATE INDEX IF NOT EXISTS idx_trash_deleted_at ON trash_items(deleted_at);
+CREATE INDEX IF NOT EXISTS idx_trash_file ON trash_items(rel_path);
 """
 
 _LIST_COLS = ("id", "rel_path", "members", "size", "deleted_at", "deleted_by",
@@ -351,24 +351,15 @@ def register(host):
         # folders in the bin no row knows about are leftovers of a lost DB: keep them
         return removed
 
-    def _sweep_loop():
-        """! @brief Daemon loop: sweep every hour (cheap; the retention is in days)."""
-        while True:
-            time.sleep(SWEEP_INTERVAL)
-            try:
-                sweep()
-            except Exception as e:
-                host.logger.error(f"trash sweep failed: {e}")
-
     def _start():
-        """! @brief Startup: sweep once and start the hourly sweep thread."""
+        """! @brief Startup: sweep once, then every hour (the retention is in days)."""
         try:
             n = sweep()
             if n:
                 host.logger.info(f"trash: startup sweep removed {n} item(s)")
         except Exception as e:
             host.logger.error(f"trash startup sweep failed: {e}")
-        threading.Thread(target=_sweep_loop, name="trash-sweep", daemon=True).start()
+        host.thread_manager.every("trash_sweep", SWEEP_INTERVAL, sweep, priority=8)
 
     host.on_startup(_start)
 
