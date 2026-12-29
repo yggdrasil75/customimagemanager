@@ -367,7 +367,7 @@ async function reviewDeleteAllFlagged(){
   const flagged=reviewItems.filter(x=>x.flagged);
   if(!flagged.length){ showToast(_t('review.no_flagged')); return; }
   if(!confirm(_tn('review.confirm_delete_flagged', flagged.length))) return;
-  await fetch('/api/bulk_delete',{method:'POST',headers:{'Content-Type':'application/json'},
+  await postChunked('/api/bulk_delete',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({filenames:flagged.map(x=>x.filename)})});
   showToast(_tn('review.deleted_flagged', flagged.length));
   openReview();

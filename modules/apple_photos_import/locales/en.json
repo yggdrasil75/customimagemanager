@@ -22,8 +22,7 @@
     "code_sent": "Apple sent a 6-digit code to your trusted devices.",
     "timed_out": "the sign-in timed out (or the server restarted): save again with your password",
     "bad_code": "Apple didn't accept that code",
-    "signed_in": "Signed in to iCloud. The session lasts about two months.",
-    "choose_export": "choose the export zip or the folder it's in"
+    "signed_in": "Signed in to iCloud. The session lasts about two months."
   },
   "panels": {
     "icloud_import": {
@@ -82,7 +81,7 @@
           "text": "Import Apple's data export"
         },
         "intro": {
-          "text": "Imports Apple's data export: privacy.apple.com → Request a copy of your data → iCloud Photos. Put all the zips (no need to unzip) in the import folder. Favourites, hidden, albums, shared albums, live photos and creation dates come along; Recently Deleted is skipped. A plain folder of originals (for example from icloudpd) works too. For ongoing sync, use the iCloud Photos tab instead."
+          "text": "Imports Apple's data export: privacy.apple.com → Request a copy of your data → iCloud Photos. Put all the zips (no need to unzip) in icloud in the import folder. Favourites, hidden, albums, shared albums, live photos and creation dates come along; Recently Deleted is skipped. A plain folder of originals (for example from icloudpd) works too. For ongoing sync, use the iCloud Photos tab instead."
         },
         "sources": {
           "text": "Exports"

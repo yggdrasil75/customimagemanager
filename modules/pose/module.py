@@ -34,7 +34,7 @@ from . import skeleton as _pose_core   # COCO topology + wholebody/tpose
 MANIFEST = {
     "id":          "pose",
     "name":        "Pose (skeleton)",
-    "version":     "1.2.1",
+    "version":     "1.2.2",
     "description": "Body and whole-body pose estimation, drawn on the canvas and runnable in bulk.",
     "core":        False,          # ultralight ships without it
     "requires":    [],             # soft-needs a 'pose' provider; degrades if none
@@ -75,6 +75,15 @@ def _estimate(host, img_bgr, detect=None):
         host.logger.error(f"pose estimate: {e}")
         base["note"] = f"Pose failed: {e}"
     return base
+
+
+def _found(pose_data):
+    """! @brief `pose_data` of a run that worked, people in the picture or not.
+    @throws RuntimeError when there was no model or it failed: the file is then neither
+            written nor marked as done."""
+    if pose_data.get("note") and not pose_data.get("people"):
+        raise RuntimeError(pose_data["note"])
+    return pose_data
 
 
 def register(host):
@@ -180,6 +189,8 @@ def register(host):
             new["regions"] = regions
         core.update_file(fp, set=new, meta=meta)
 
+    host.on("file.deleted", lambda rel_path: host.update_file(rel_path, table="pose_runs", remove=True, dont_write=True))
+
     def _mark(rel, pose_data, model=None):
         model = model or host.broker.selected_id("pose") or ""
         host.update_file(rel, table="pose_runs", dont_write=True,
@@ -190,9 +201,7 @@ def register(host):
     # pose step): estimate with the picked provider, store it linked to the body regions,
     # and mark the file so the background sweep below does not estimate it again.
     def _run_image(rel, fp, img_bgr):
-        pose_data = _estimate(host, img_bgr)
-        if pose_data.get("note") and not pose_data.get("people"):
-            raise RuntimeError(pose_data["note"])
+        pose_data = _found(_estimate(host, img_bgr))
         _store(fp, pose_data)
         _mark(rel, pose_data)
         return len(pose_data.get("people") or [])
@@ -211,9 +220,7 @@ def register(host):
         img = core.read_image(fp)
         if img is None:
             raise RuntimeError("decode failed")
-        pose_data = _estimate(host, core.to_bgr(img), detect=handle)
-        if pose_data.get("note") and not pose_data.get("people"):
-            raise RuntimeError(pose_data["note"])
+        pose_data = _found(_estimate(host, core.to_bgr(img), detect=handle))
         _store(fp, pose_data)
         _mark(rel, pose_data, host.broker.selected_id("pose", "bg"))
     def _bg_progress(db):
@@ -236,14 +243,16 @@ def register(host):
         if img is None:
             return jsonify({"success": False, "error": core.t("errors.decode_failed", None)})
         host.set_status("Estimating pose...")
-        pose_data = _estimate(host, core.to_bgr(img))
+        try:
+            pose_data = _found(_estimate(host, core.to_bgr(img)))
+        except RuntimeError as e:
+            return jsonify({"success": False, "error": str(e)})
+        finally:
+            host.set_status("Ready.")
         _store(fp, pose_data)
         _mark(fn, pose_data)
-        host.set_status("Ready.")
         if not pose_data.get("people"):
-            return jsonify({"success": True, "pose": pose_data,
-                            "note": pose_data.get("note",
-                                    tr("msg.no_people"))})
+            return jsonify({"success": True, "pose": pose_data, "note": tr("msg.no_people")})
         return jsonify({"success": True, "pose": pose_data, "show_layer": "pose",
                         "message": core.t("pose.ui.detected", None, n=len(pose_data["people"]))})
 
@@ -252,6 +261,10 @@ def register(host):
         filenames = (request.json or {}).get("filenames", [])
         done, posed, errors = 0, 0, []
         total = len(filenames)
+        try:
+            detect = host.request_model("pose")
+        except NoProviderError as e:
+            return jsonify({"success": False, "error": tr("msg.no_model", reason=e.reason)})
         for fn in filenames:
             fp = host.safe_path(host.media_dir, fn)
             if not fp or not os.path.exists(fp):
@@ -260,10 +273,10 @@ def register(host):
                 img = core.read_image(fp)
                 if img is None:
                     errors.append(fn); continue
-                pose_data = _estimate(host, core.to_bgr(img))
+                pose_data = _found(_estimate(host, core.to_bgr(img), detect=detect))
                 _store(fp, pose_data)
                 _mark(fn, pose_data)
-                if (pose_data or {}).get("people"):
+                if pose_data.get("people"):
                     posed += 1
                 done += 1
                 host.set_status(f"Pose: {done}/{total} ({posed} with people)...")

@@ -188,3 +188,16 @@ def test_purge_needs_keep_days(client, imports, icloud):
     r = client.post("/api/import/icloud/save", json={"config": {"apple_id": "a@b.c", "purge": True, "keep_days": 0},
                                                      "secrets": {"password": "right"}})
     assert r.status_code == 400 and "keep at least 1 day" in r.get_json()["error"]
+
+
+def test_the_export_is_looked_for_in_a_folder_of_its_own(client, app, imports):
+    view = client.get("/api/import/apple_export/view").get_json()
+    assert view["options"]["paths"][0][0] == "icloud"
+    r = client.post("/api/import/apple_export/save", json={"config": {}}).get_json()
+    assert r["ok"] and (imports / "icloud").is_dir(), r
+    with zipfile.ZipFile(str(imports / "icloud" / "iCloud Photos Part 1 of 1.zip"), "w") as z:
+        z.writestr("iCloud Photos/Photos/IMG_0950.png", png_bytes(seed=950))
+    app._db().execute("UPDATE import_sources SET config=json_set(config, '$.settle_min', 0) WHERE id=?", (r["id"],))
+    app._db().commit()
+    assert run_source(client, app, "apple_export", r["id"])["status"] == "done"
+    assert ledger(app, "apple_export", "IMG_0950.png")["status"] == "done"

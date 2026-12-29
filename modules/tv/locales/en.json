@@ -28,6 +28,7 @@
     "edit_target_exists": "{name} exists already: nothing was renamed.",
     "edit_left_behind": "{n} files could not be moved and stay in the old folder.",
     "edit_saved": "Saved the changes.",
+    "edit_saved_no_art": "Saved the changes, but no picture could be downloaded for: {what}.",
     "edit_bad_season": "The season number must be 0 or more.",
     "edit_season_taken": "Season {n} has episodes already.",
     "edit_numbers_required": "An episode needs a season and an episode number."
@@ -113,6 +114,9 @@
       "f_directors": "Directors",
       "f_writers": "Writers",
       "f_thumb_url": "New thumb (image URL)",
+      "art_poster": "poster",
+      "art_fanart": "fanart",
+      "art_thumb": "thumb",
       "rename_folder": "Rename the folder to {name}",
       "rename_file": "Rename the file to {name}",
       "no_season_folder": "the episodes are not in a season folder, so the name and plot are not kept",

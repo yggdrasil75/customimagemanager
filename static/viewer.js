@@ -1011,6 +1011,8 @@ function drawCanvas() { return mainViewer.drawCanvas(); }
 
 const VIDEO_RE = /\.(mp4|webm|mkv|mov|avi|m4v|mpg|mpeg|wmv|flv|ts|ogv)$/i;
 function isVideoFile(fn) { return VIDEO_RE.test(fn || ''); }
+/** @brief A sound file: the viewer plays it like a video (the music module has its own player). */
+function isSoundFile(fn) { return /\.(mp3|flac|aac|ogg|oga|opus|wav|wma|aiff?|m4[ap])$/i.test(fn || ''); }
 
 /** @brief Touch swipe on the viewers: left / right = next / previous file
  *  (window.CIMNav; gallery.js calls this once it is defined).

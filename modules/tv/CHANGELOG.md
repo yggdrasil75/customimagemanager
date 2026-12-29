@@ -18,3 +18,8 @@
 
 - Rescan and Identify are the jobs `tv_index` and `tv_identify` (live, priority 3).
 - Saves a show before it reads its episodes, and removes empty shows only when there are any, so other writers wait less.
+
+## 1.0.5
+
+- Opening an episode keeps the TV tab with its editor open.
+- Saving says which poster, fanart or thumb could not be downloaded; an address that is no web address was ignored without a word.

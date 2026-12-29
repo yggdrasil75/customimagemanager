@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from modules.music import audio_id
+import audio_id
 
 AUDIO = {".mp3", ".flac", ".m4a", ".m4p", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma", ".aiff", ".aif"}
 ENC = {  # name -> ffmpeg output options (MP4 / ASF containers are the core's, not here)

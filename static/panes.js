@@ -397,6 +397,13 @@ function modeTabOf(m) {
   return document.querySelector(`.controls-tab[data-tab="${m.id}"][data-mode-tab]`) ? m.id : null;
 }
 
+/** @brief The controls tab the open left tab has put up (registerLeftTab controlsTab), as long
+ *  as the centre shows a file of the viewer's; null: none. */
+function claimedTab() {
+  if (_controlsModePrev == null || !showsViewerFile(window._mediaModes[mediaMode])) return null;
+  return (window._leftTabs[currentPane] || {}).controlsTab || null;
+}
+
 /** @brief Which controls tabs the current media mode shows. Modules call this after
  *  changing the state their `tabs` function reads (a different comic kind, a
  *  book that turned out to carry embedded metadata).
@@ -404,13 +411,13 @@ function modeTabOf(m) {
 function applyMediaModeTabs() {
   const cur = window._mediaModes[mediaMode];
   const extra = cur ? ((typeof cur.tabs === 'function' ? cur.tabs() : cur.tabs) || []) : [];
-  const kinds = shownKinds();
+  const kinds = shownKinds(), claimed = claimedTab();
   const allModeTabs = Object.values(window._mediaModes).map(modeTabOf).filter(Boolean);
   document.querySelectorAll('.controls-tab').forEach(btn => {
     const t = btn.dataset.tab;
-    if (isKindTab(btn)) { btn.classList.toggle('hidden', !fitsKinds(btn, kinds)); return; }
+    if (isKindTab(btn)) { btn.classList.toggle('hidden', !!claimed || !fitsKinds(btn, kinds)); return; }
     if (t !== 'main' && !allModeTabs.includes(t) && !btn.hasAttribute('data-mode-tab')) return;
-    const show = (t === 'main' && kinds.some(k => VIEWER_KINDS.includes(k))) ||
+    const show = t === claimed || (t === 'main' && kinds.some(k => VIEWER_KINDS.includes(k))) ||
                  (cur && (t === modeTabOf(cur) || extra.includes(t)));
     btn.classList.toggle('hidden', !show);
   });
@@ -434,7 +441,7 @@ function setMediaMode(mode) {
     el.classList.toggle('hidden', el.dataset.media !== mode));
   const cur = window._mediaModes[mode];
   if (typeof setControlsTab === 'function')
-    setControlsTab(modeTabOf(cur) || 'main');
+    setControlsTab(modeTabOf(cur) || claimedTab() || 'main');
   if (typeof syncEditorTop === 'function') syncEditorTop();
 }
 window.setMediaMode = setMediaMode;

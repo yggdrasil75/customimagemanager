@@ -461,15 +461,14 @@ class Host:
         """! @brief The permission check every module uses: may the requester use
         `feature_key` at `level`? False when the feature can't run on this machine (for
         admins too, as the route gate answers 503); otherwise True for an admin, outside
-        a request (a worker acts for the server) and while auth is off.
+        a request (a worker acts for the server) and while auth is off. A bulk job
+        (run_bulk) is checked as the user who started it.
         """
         if self.core.capability_denials().get(feature_key) is False:
             return False
-        if not has_request_context():
-            return True
-        u = g.get("user")
+        u = self.core.requester()
         if not u:
-            return False
+            return not has_request_context()
         if u.get("is_admin"):
             return True
         return self.core.features.has_level(u.get("features") or {}, feature_key, level)

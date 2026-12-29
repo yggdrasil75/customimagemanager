@@ -30,7 +30,7 @@ from . import icloud, icloud_sync
 MANIFEST = {
     "id":          "apple_photos_import",
     "name":        "Apple Photos import",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Import from iCloud Photos (live, periodic, optional purge) or from Apple's data"
                    " export.",
     "core":        False,
@@ -39,6 +39,9 @@ MANIFEST = {
     "default_enabled": False,
 }
 
+
+## @brief Where in the import folder Apple's export is looked for unless another place is picked.
+EXPORT_PATH = "icloud"
 
 PyiCloudService, _HAVE_PYICLOUD = optional_import("pyicloud", attr="PyiCloudService")
 _pyicloud_exc, _ = optional_import("pyicloud.exceptions")
@@ -83,12 +86,12 @@ def register(host):
         "apple_export_import", "Apple export import", fetcher="apple_export", title="Import Apple's data export",
         sources_label="Exports", add_label="Add an export (or a folder exports arrive in)",
         intro="Imports Apple's data export: privacy.apple.com → <i>Request a copy of your data</i> → <b>iCloud "
-              "Photos</b>. Put all the zips (no need to unzip) in the import folder. Favourites, hidden, albums, "
+              "Photos</b>. Put all the zips (no need to unzip) in <i>icloud</i> in the import folder. Favourites, hidden, albums, "
               "shared albums, live photos and creation dates come along; Recently Deleted is skipped. A plain "
               "folder of originals (for example from icloudpd) works too. For ongoing sync, use the iCloud Photos "
               "tab instead.",
         fields=[
-            {"key": "path", "label": "Export zip or folder", "kind": "path"},
+            {"key": "path", "label": "Export zip or folder", "kind": "path", "default": EXPORT_PATH},
             {"key": "folder", "label": "Put files in", "kind": "text", "default": "apple-photos/{year}", "help": "keys: {year} {month} {folder}"},
         ])
     host.add_config_key("icloud_session_dir", default="data/icloud",
@@ -195,13 +198,11 @@ def register(host):
 
     # -- Apple data export --------------------------------------------------
     def _validate_export(cfg, secrets, sid):
-        if not cfg.get("path"):
-            raise ValueError(tr("msg.choose_export"))
         resolve_in_root(host, cfg["path"])
         return cfg, secrets, f"Apple export: {cfg['path']}", None
 
     export_imp = Importer(host, "apple_export", validate=_validate_export, default_folder="apple-photos/{year}",
-                          file_source=True)
+                          file_source=True, default_path=EXPORT_PATH)
 
     def _fetch_export(target, tmpdir, on_file, ctx=None):
         src = export_imp.source(target)

@@ -240,6 +240,7 @@ const tvEditor = (function () {
     if (!r || !r.success) { say((r && r.error) || _t('errors.save_failed')); return; }
     say(r.message || _t('common.saved'));
     await load(cur.kind, cur.ctx);
+    if (r.art_failed) $('tv_edit_state').textContent = r.message;
     if (window.tvRefresh) window.tvRefresh(cur && cur.kind === 'show' ? cur.ctx.rel_path : null);
   }
 

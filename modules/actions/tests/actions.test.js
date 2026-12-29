@@ -106,7 +106,7 @@ test("the star saves the user's own list through the user settings", { skip }, a
   assert.deepEqual(b.api.last("/api/user/settings", "POST").body, { actions_favorites: null });
 });
 
-test("the bulk bar runs on the selection; the comic reader on its pages", { skip }, async () => {
+test("the bulk bar runs on the selection; the comic reader on its page or all of them", { skip }, async () => {
   const b = boot();
   b.api.on("POST /api/actions/run", { success: true, done: 2, errors: [] });
   b.run(`cimActionsReload()`);
@@ -117,9 +117,31 @@ test("the bulk bar runs on the selection; the comic reader on its pages", { skip
   click(b, byText(bulk, "Detect"));
   await b.tick(30);
   assert.deepEqual(b.api.last("/api/actions/run", "POST").body.filenames.sort(), ["x.jxl", "y.jxl"]);
-  b.run(`window.comicState = {pages: ["c/1.jxl", "c/2.jxl"]}; cimActionPick("comic", "image", null);
-         cimActionRun("preset.sepia", "comic", null)`);
-  await b.tick(30);
-  const c = b.api.last("/api/actions/run", "POST").body;
-  assert.deepEqual([c.action, c.filenames], ["preset.sepia", ["c/1.jxl", "c/2.jxl"]]);
+  b.run(`window.showComicPage = () => {}; selectedFiles.clear();
+         window.comicState = {target: "c", kind: "folder", idx: 1, pages: ["/api/file/c/1.jxl", "/api/file/c/2.jxl"],
+                              pageFiles: ["c/1.jxl", "c/2.jxl"]};
+         cimActionPick("comic", "image", null)`);
+  const sent = async scope => { b.run(`cimActionRun("preset.sepia", "${scope}", null)`); await b.tick(30);
+    const { action, ...rest } = b.api.last("/api/actions/run", "POST").body; return [action, rest]; };
+  assert.deepEqual(await sent("pages"), ["preset.sepia", { filenames: ["c/1.jxl", "c/2.jxl"] }]);
+  assert.deepEqual(await sent("page"), ["preset.sepia", { filename: "c/2.jxl" }]);
+  assert.equal($(b, "actions_comic").querySelectorAll("button").length, 2);
+});
+
+test("an archive's pages are named by number, for the actions that can run on them", { skip }, async () => {
+  const b = boot();
+  const read = { id: "ocr.read", label: "Read text", group: "ocr", pages: true, starred: false,
+    file: { label: "Read text", url: "/api/actions/run", body: { action: "ocr.read" }, needs: "file", on_done: "apply" },
+    selection: { label: "Read text", url: "/api/actions/run", body: { action: "ocr.read" }, needs: "selection" } };
+  b.api.on("/api/actions", { ...LIST, groups: [...LIST.groups, { id: "ocr", label: "Text" }], actions: [...LIST.actions, read] });
+  b.api.on("POST /api/actions/run", { success: true, done: 1, errors: [] });
+  b.run(`cimActionsReload()`);
+  await b.tick(20);
+  b.run(`window.comicState = {target: "a.cbz", kind: "archive", idx: 3, pages: ["p0", "p1", "p2", "p3"], pageFiles: []};
+         window.dispatchEvent(new CustomEvent("cim:comic-open"))`);
+  assert.deepEqual([...$(b, "actions_comic").querySelectorAll("select")[0].options].map(o => o.value), ["ocr"]);
+  b.run(`cimActionRun("ocr.read", "page", null)`); await b.tick(30);
+  assert.deepEqual(b.api.last("/api/actions/run", "POST").body, { action: "ocr.read", comic: "a.cbz", pages: [3] });
+  b.run(`cimActionRun("ocr.read", "pages", null)`); await b.tick(30);
+  assert.deepEqual(b.api.last("/api/actions/run", "POST").body, { action: "ocr.read", comic: "a.cbz" });
 });

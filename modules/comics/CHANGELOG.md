@@ -26,3 +26,9 @@
 ## 1.1.3
 
 - Marking a folder's pages as a comic finds them by index instead of reading the whole file table, matches the folder's exact name, and writes only pages that change.
+
+## 1.1.4
+
+- The reader stays open on its page after an action changed that page.
+- Smart Tag on a comic reports a failure when no page worked, and keeps the comic's description and characters then.
+- The `comic_pages` service has `archive(rel)`: how many pages an archive has and a reader for them.

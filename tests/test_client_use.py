@@ -136,3 +136,11 @@ def test_the_desktop_app_says_whether_it_is_used(monkeypatch):
     assert Use.headers() == {client_use.HEADER: "idle"}
     Use.touch()
     assert Use.headers() == {client_use.HEADER: "active"}
+
+
+def test_the_kobold_tab_left_open_holds_up_nothing(visitor, held, host):
+    if not host.core.module_loaded("kobold"):
+        pytest.skip("kobold module off")
+    visitor.set_cookie("cim_active", "1")
+    visitor.get("/api/kobold/status")
+    assert held() == []

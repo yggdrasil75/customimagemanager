@@ -19,3 +19,11 @@
 
 - A selection's run is the job `actions` (live, priority 3) in Settings -> Stats & jobs, apart from other bulk edits, so it can be raised or lowered by itself.
 - The models a selection's run uses stay loaded between its files; anything else is unloaded first.
+
+## 1.0.3
+
+- Image tools work on more than 3 files: the background job that takes over from there failed on every file. It runs as the user who started it, with that user's permissions and name on the new versions.
+- The comic reader runs an action on the page shown or on all pages. Both work on the page files; it used to send page addresses.
+- Comic archives (cbz...): actions that answer in words (description, tags, read text, barcodes) run on their pages. The answers go into the archive's description, page by page, and its tags as suggestions.
+- `/api/actions/run` takes `{action, comic, pages}`; an action in `/api/actions` says with `pages` whether it can run on an archive.
+- A selection of 3 or fewer files reports its errors.

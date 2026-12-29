@@ -17,7 +17,7 @@ from . import comic_pages as cp
 MANIFEST = {
     "id":          "comics",
     "name":        "Comics",
-    "version":     "1.1.3",
+    "version":     "1.1.4",
     "description": "Folder comics (comic.json, reader modal, page pipeline) and comic "
                    "archive (cbz/cbr/cb7) page rendering for the books shelf.",
     "core":        False,
@@ -133,7 +133,7 @@ def register(host):
     host.on("folder.renamed", _folder_renamed)
 
     host.provide_service("comic_pages", {
-        "page_bgr": cp.page_bgr, "analyze_page": cp.analyze_page,
+        "archive": cc.archive_pages, "page_bgr": cp.page_bgr, "analyze_page": cp.analyze_page,
         "order_panels": cp.order_panels, "assign_panel": cp._assign_panel,
         "build_text": cp.build_text})
     host.provide_service("comics", {"folders": cc._comic_folder_set,

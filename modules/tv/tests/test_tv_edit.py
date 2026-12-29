@@ -206,3 +206,15 @@ def test_identify_routes(app, client, host, tree, monkeypatch):
                                                           "id": "1"}).status_code == 400
     finally:
         reg._sources.pop("faketv2", None)
+
+
+def test_a_picture_that_cannot_be_downloaded_is_reported(app, client, host, tree, monkeypatch):
+    monkeypatch.setattr(host.get_service("video_metadata"), "download_image", lambda url, path: False)
+    j = client.post("/api/tv/edit/show/save", json={"show": SHOW, "fields": {
+        "title": "Dark Matter", "year": 2015, "poster": "http://x.org/p.jpg", "fanart": "not an address"}}).get_json()
+    assert j["success"] and j["art_failed"] == ["poster", "fanart"] and "poster, fanart" in j["message"], j
+    j = client.post("/api/tv/edit/episode/save", json={"rel_path": tree[0], "fields": {
+        "season": 1, "episode": 1, "thumb": "http://x.org/t.jpg"}}).get_json()
+    assert j["success"] and j["art_failed"] == ["thumb"], j
+    j = client.post("/api/tv/edit/episode/save", json={"rel_path": tree[0], "fields": {"season": 1, "episode": 1}}).get_json()
+    assert j["success"] and "art_failed" not in j, j

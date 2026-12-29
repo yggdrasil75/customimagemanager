@@ -135,6 +135,7 @@
       "overwrite_dates": "Replace dates already in the file",
       "overwrite_dates_help": "Off: a camera's own EXIF date wins; the service's date is used only when the file has none.",
       "choose": "- choose -",
+      "default_path": "{path} (default)",
       "stored": "•••• stored (leave blank to keep)",
       "never_run": "never run",
       "st": {

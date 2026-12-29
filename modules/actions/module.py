@@ -25,10 +25,12 @@ Actions); a user who stars or unstars one gets their own list (the per-user sett
 actions_favorites, saved through /api/user/settings like any user setting; null goes
 back to the admin's).
 
-Running (/api/actions/run, {action, filename} or {action, filenames}): on the open file
+Running (/api/actions/run, {action, filename}, {action, filenames} or, for a comic archive,
+{action, comic, pages}): on the open file
 an action's result goes back to the editor (regions, description, tags as suggestions,
 flag), or the module's handler answers; on a selection each file's result is written in a
-background job (or the module's bulk handler runs).
+background job (or the module's bulk handler runs); an archive's pages are no files, so what
+an action says about them goes into the archive's description and tags.
 
 Older routes kept for API clients: GET /api/ai/actions, POST /api/ai/run (the core
 picker's), GET /api/ai_actions, POST /api/bulk_llm, POST /api/run_llm (the vision LLM's
@@ -47,7 +49,7 @@ from . import tools
 MANIFEST = {
     "id":          "actions",
     "name":        "Actions",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "One list and one run process for every action on a file or a selection: "
                    "the AI tools, the vision LLM's prompts and image tools (posterize, filters), "
                    "with per-user favorites.",
@@ -347,8 +349,15 @@ def button(a, scope):
     if web_call:
         b.update(web_call=web_call, opens=a.get("desktop"), url=None)
     else:
-        b.update(url="/api/actions/run", body={"action": a["id"]})
+        b.update(url="/api/actions/run", body={"action": a["id"]}, chunk=not single and bool(a["bulk"]))
     return b
+
+
+def on_pages(a):
+    """! @brief Can action `a` run on the pages of a comic archive? They are no library files:
+    only an answer in words (a description, tags, text) has a place to go."""
+    groups = ("describe", "tags") if a.get("preset") else ("describe", "tags", "ocr", "analysis")
+    return bool(a["file_fn"]) and a["group"] in groups
 
 
 def _group_label(gid):
@@ -374,7 +383,8 @@ def listing():
             "actions": [{"id": a["id"], "label": a["label"], "group": a["group"], "title": a.get("title"),
                          "starred": a["id"] in fav,
                          "file": button(a, "file") if a["id"] in runnable else None,
-                         "selection": button(a, "selection") if a["id"] in runnable else None} for a in acts],
+                         "selection": button(a, "selection") if a["id"] in runnable else None,
+                         "pages": a["id"] in runnable and on_pages(a)} for a in acts],
             "starred": [i for i in fav if i in known],
             # the requester keeps a list of their own (else the admin's applies)
             "own": isinstance(HOST.user_setting("actions_favorites"), list),
@@ -475,13 +485,68 @@ def _guarded(a, fn, body):
         return jsonify({"success": False, "error": _err_text(e)})
 
 
+def run_pages(a, rel, wanted):
+    """! @brief Run an action on pages of a comic archive; what it says goes, page by page, into
+    the archive's description and its tags (as suggestions), written once at the end.
+    @param rel     the archive.
+    @param wanted  page numbers from 0 (None: every page)."""
+    core = HOST.core
+    items, _missing = core.resolve_bulk([rel])
+    comics = HOST.get_service("comic_pages")
+    book = comics["archive"](rel) if items and comics else None
+    if not on_pages(a) or book is None:
+        return jsonify({"success": False, "error": tr("msg.no_pages")})
+    fp, (count, read) = items[0][1], book
+    pages = [n for n in range(count) if wanted is None or n in wanted]
+    if not pages:
+        return jsonify({"success": False, "error": tr("msg.no_pages")})
+    names = {n: tr("msg.page", n=n + 1) for n in pages}
+    tagging, meta, found, left = _tagging(), core.read_metadata(fp), {}, set(pages)
+
+    def store():
+        """! @brief Write what every page gave into the archive."""
+        said = [(n, str(found[n].get("description") or "").strip()) for n in sorted(found)]
+        tags = [t for n in sorted(found) for t in found[n].get("tags") or []]
+        write_result(fp, {"description": "\n\n".join(f"{names[n]}: {t}" for n, t in said if t),
+                          "tags": list(dict.fromkeys(tags))}, tagging)
+
+    def work(item, job):
+        """! @brief One page; the last one stores them all."""
+        n = item[1]
+        try:
+            bgr = read(n)
+            if bgr is None:
+                raise RuntimeError(core.t("errors.decode_failed", "Decode failed"))
+            res = a["file_fn"](fp, bgr, meta, {}) or {}
+            if res.get("success") is False:
+                raise RuntimeError(res.get("error") or "failed")
+            found[n] = res
+        except Exception as e:
+            raise RuntimeError(_err_text(e)) from e
+        finally:
+            left.discard(n)
+            if not left and found:
+                store()
+        return True
+    res = core.bulk_reply(core.run_bulk(a["label"], [(names[n], n) for n in pages], work,
+                                        audit_action="action_run", source="actions"))
+    if not res.get("background"):
+        notes = [str(r.get("description") or r.get("note") or ", ".join(r.get("tags") or []))
+                 for r in found.values()]
+        res["message"] = "\n".join(x for x in notes if x) or (None if res["errors"] else tr("msg.nothing"))
+    return jsonify(res)
+
+
 def run(body):
-    """! @brief POST /api/actions/run: {action, filename} (the open file) or {action,
-    filenames} (a selection)."""
+    """! @brief POST /api/actions/run: {action, filename} (the open file), {action,
+    filenames} (a selection) or {action, comic, pages} (a comic archive: these pages,
+    counted from 0, or all)."""
     core = HOST.core
     a = resolve(body.get("action"), "write")
     if a is None:
         return jsonify({"success": False, "error": tr("msg.unknown")})
+    if body.get("comic"):
+        return run_pages(a, str(body["comic"]), body.get("pages"))
     bulk = "filenames" in body
     files = body.get("filenames") or ([body["filename"]] if body.get("filename") else [])
     if not files:

@@ -26,6 +26,7 @@ import unicodedata
 import zlib
 
 import numpy as np
+import audio_id
 
 from optional_deps import optional_import
 
@@ -162,6 +163,12 @@ _STREAM_URI = re.compile(r'(?<![A-Z0-9-])(?:URI|X-URI|X-TIMESTAMPS|CIM-TIMESTAMP
 # {kind: {exts, unambiguous_exts, uploadable_exts, mime_map, classify}}
 _MEDIA_TYPES = {}
 
+## @brief Sound files and their types while no module owns them (the music module registers
+## "audio" itself): plain recordings, listed and played like a video without a picture.
+AUDIO_MIME = {'.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.aac': 'audio/aac', '.ogg': 'audio/ogg',
+              '.oga': 'audio/ogg', '.opus': 'audio/opus', '.wav': 'audio/wav', '.wma': 'audio/x-ms-wma',
+              '.aiff': 'audio/aiff', '.aif': 'audio/aiff', '.m4a': 'audio/mp4', '.m4p': 'audio/mp4'}
+
 
 def register_media_type(kind, *, exts=(), unambiguous_exts=None,
                         uploadable_exts=None, mime_map=None, classify=None, identify=None,
@@ -183,6 +190,10 @@ def register_media_type(kind, *, exts=(), unambiguous_exts=None,
         "tier_hint": [tier_hint] if tier_hint else [],
     }
     return kind
+
+
+register_media_type("audio", exts=AUDIO_MIME, mime_map=AUDIO_MIME, identify=audio_id.identify)
+_MEDIA_TYPES["audio"]["core"] = True
 
 
 def tier_hints(kind, rels):
@@ -531,8 +542,12 @@ def is_video(path: str) -> bool:
     return _ext(path) in VIDEO_EXTS
 
 def is_audio(path: str) -> bool:
-    """! @brief True for an audio extension (False without the music module)."""
+    """! @brief True for an audio extension."""
     return _ext(path) in _MEDIA_TYPES.get("audio", {}).get("exts", set())
+
+def audio_owned() -> bool:
+    """! @brief Does a module index sound files (music)? Else they are the core's recordings."""
+    return not _MEDIA_TYPES.get("audio", {}).get("core")
 
 IMAGE_EXTS = STILL_INPUT_EXTS | ANIMATED_INPUT_EXTS | HEIF_INPUT_EXTS | SVG_EXTS | {'.jxl', '.avif'}
 

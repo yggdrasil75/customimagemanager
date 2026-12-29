@@ -10,7 +10,7 @@ All endpoints registered via the host; no core manager.py edits needed.
 MANIFEST = {
     "id":          "embedding",
     "name":        "Image Embeddings",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Whole-image embeddings, clustering, concept maps, and semantic search. Adds the Review tab.",
     "core":        False,
     "requires":    [],

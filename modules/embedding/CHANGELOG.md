@@ -13,3 +13,7 @@
 
 - Its worker threads come from the thread manager.
 - Cluster summaries are saved one cluster at a time.
+
+## 1.1.2
+
+- Desktop app: Search by image, a button in the gallery's toolbar, finds the pictures like one on this computer.

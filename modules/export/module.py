@@ -39,7 +39,7 @@ PILImage, _HAVE_PIL = optional_import("PIL.Image")
 MANIFEST = {
     "id":          "export",
     "name":        "Export / Save As",
-    "version":     "1.1.0",
+    "version":     "1.1.1",
     "description": "Export files (and albums) in the formats their type has: jpg / png / jxl+xmp, mp4 / webm, "
                    "mp3 / flac, epub / pdf, or the original.",
     "core":        False,
@@ -130,12 +130,12 @@ def _export_one(host, fp, fmt, tmp):
         with open(fp, "rb") as f:
             head = f.read(1 << 20)
         if b"jbrd" in head and shutil.which("djxl"):
-            out = os.path.join(tmp, base + ".jpg")
+            out = os.path.join(tempfile.mkdtemp(dir=tmp), base + ".jpg")
             r = subprocess.run(["djxl", fp, out], capture_output=True, text=True)
             if r.returncode == 0 and os.path.exists(out):
                 return [(base + ".jpg", out)]
         fmt = "png"
-    out = os.path.join(tmp, base + "." + fmt)
+    out = os.path.join(tempfile.mkdtemp(dir=tmp), base + "." + fmt)
     if kind != "image":
         err = enc.convert_book(fp, out) if kind == "book" else enc.convert_av(fp, out)
         if err:
@@ -147,6 +147,17 @@ def _export_one(host, fp, fmt, tmp):
             raise RuntimeError(f"{os.path.basename(fp)}: {err}")
     _embed_xmp(host, fp, out)
     return [(base + "." + fmt, out)]
+
+
+def _free_name(name, used):
+    """! @brief `name`, numbered when the zip has a file of that name from another folder."""
+    base, ext = os.path.splitext(name)
+    n = 1
+    while name.lower() in used:
+        n += 1
+        name = f"{base} ({n}){ext}"
+    used.add(name.lower())
+    return name
 
 
 def register(host):
@@ -187,10 +198,10 @@ def register(host):
                 with open(path, "rb") as f:
                     buf = io.BytesIO(f.read())
                 return send_file(buf, as_attachment=True, download_name=name)
-            buf = io.BytesIO()
+            buf, used = tempfile.TemporaryFile(prefix="cim-export-"), set()
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
                 for name, path in items:
-                    z.write(path, name)
+                    z.write(path, _free_name(name, used))
             buf.seek(0)
             zname = (album or (os.path.splitext(os.path.basename(files[0]))[0]
                                if len(files) == 1 else "export")) + ".zip"

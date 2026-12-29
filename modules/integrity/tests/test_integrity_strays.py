@@ -623,7 +623,7 @@ def test_a_web_page_saved_as_a_song(host, client, stray_dir):
     """An HTML error page saved as .mp3 (the books module knows HTML) is mislabeled; put
     right, no module keeps a song row for it."""
     media = host.media
-    if not media.is_audio("x.mp3") or ".html" not in media.registered_exts("exts"):
+    if not media.audio_owned() or ".html" not in media.registered_exts("exts"):
         pytest.skip("music or books module off")
     page = _put(stray_dir, "download.mp3", b"<!DOCTYPE html><html><body>Rate limited</body></html>")
     _svc(host)["scan"](stray_dir)

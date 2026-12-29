@@ -85,6 +85,7 @@ async function openComic(target) {
   if (d.kind === 'archive' && window.booksShowFor) booksShowFor(target, false);
   renderComicStrip();
   showComicPage(0);
+  window.dispatchEvent(new CustomEvent('cim:comic-open'));
   await comicRenderEditor();
 }
 window.openComic = openComic;

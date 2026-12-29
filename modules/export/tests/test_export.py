@@ -6,10 +6,11 @@ import io
 import os
 import shutil
 import wave
+import zipfile
 
 import pytest
 
-from cimtest import media_path
+from cimtest import media_path, png_bytes
 
 pyexiv2 = pytest.importorskip("pyexiv2")
 
@@ -89,3 +90,21 @@ def test_songs_convert_and_other_kinds_go_out_as_stored(client):
         assert ex("exe").status_code == 400
     finally:
         shutil.rmtree(os.path.dirname(fp), ignore_errors=True)
+
+
+def test_a_zip_holds_every_file_of_a_long_selection(client, app, host):
+    rels = []
+    try:
+        for i in range(210):
+            rel = f"export_many/{i // 105}/{i % 105:03d}.png"
+            path = os.path.join(app.MEDIA_DIR, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(png_bytes(8, 8, seed=i))
+            rels.append(rel)
+        for fmt in ("stored", "jpg"):
+            r = client.post("/api/export", json={"files": rels, "format": fmt})
+            names = zipfile.ZipFile(io.BytesIO(r.data)).namelist()
+            assert len(names) == len(set(names)) == 210, fmt
+    finally:
+        shutil.rmtree(os.path.join(app.MEDIA_DIR, "export_many"), ignore_errors=True)

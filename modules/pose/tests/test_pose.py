@@ -1,6 +1,7 @@
 """! @file
 @brief Pose module: /api/pose, /api/bulk_pose, /api/pose_remove, stored skeletons."""
 import pytest
+from modules.model_broker import NoProviderError
 from modules.pose import skeleton as sk
 from cimtest import post_json, picked_model, picked_name, read_meta, write_meta, box
 
@@ -57,13 +58,27 @@ def test_bulk_pose(client, upload, one_person):
     assert j["done"] == 2 and j["posed"] == 2 and j["errors"] == ["missing.jxl"]
 
 
-def test_provider_failure_is_reported_not_raised(client, upload, fake_model):
+def test_provider_failure_is_reported_not_raised(client, upload, app, fake_model):
     def boom(img, *a, **k):
         raise RuntimeError("weights exploded")
     fake_model("pose", boom)
     fn = upload(seed=207)
     j = client.post("/api/pose", json={"filename": fn}).get_json()
-    assert j["success"] and "weights exploded" in j.get("note", "") + j["pose"].get("note", "")
+    assert not j["success"] and "weights exploded" in j["error"]
+    j = client.post("/api/bulk_pose", json={"filenames": [fn]}).get_json()
+    assert j["done"] == 0 and j["errors"] == [fn]
+    assert not app._db().execute("SELECT 1 FROM pose_runs WHERE rel_path=?", (fn,)).fetchone()
+
+
+def test_without_a_model_nothing_runs_or_is_marked(client, upload, app, host, monkeypatch):
+    def none(cap, *a, **k):
+        raise NoProviderError(cap, "none_available", "no model")
+    monkeypatch.setattr(host, "request_model", none)
+    fn = upload(seed=208)
+    for url, body in (("/api/pose", {"filename": fn}), ("/api/bulk_pose", {"filenames": [fn]})):
+        j = client.post(url, json=body).get_json()
+        assert not j["success"] and "none_available" in j["error"], j
+    assert not app._db().execute("SELECT 1 FROM pose_runs WHERE rel_path=?", (fn,)).fetchone()
 
 
 def test_real_pose_single_person(client, upload, app):

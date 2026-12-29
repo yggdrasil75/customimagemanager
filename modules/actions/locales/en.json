@@ -66,7 +66,10 @@
     "new_version": "{tool}: saved as version {rev}.",
     "copied": "{tool}: saved as {name}.",
     "copy_failed": "Storing the copy failed.",
-    "unreachable": "A service this action needs can't be reached ({where}). Is it running?"
+    "unreachable": "A service this action needs can't be reached ({where}). Is it running?",
+    "page": "Page {n}",
+    "no_pages": "This action can't run on these pages.",
+    "nothing": "Nothing found."
   },
   "ui": {
     "title": "Actions",
@@ -74,6 +77,8 @@
     "action": "Action",
     "run_file": "Run on this file",
     "run_selection": "Run on the selection",
+    "run_page": "Run on this page",
+    "run_pages": "Run on all pages",
     "star": "Add to favorites",
     "unstar": "Remove from favorites",
     "star_failed": "Couldn't save the favorite: {error}",

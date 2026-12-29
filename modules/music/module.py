@@ -43,7 +43,7 @@ from flask import g, request, jsonify, send_file, has_request_context, redirect
 
 import common
 from modules.model_broker import NoProviderError
-from . import audio_id
+import audio_id
 from . import music_lib as ml
 from . import music_import
 from . import music_editors
@@ -54,7 +54,7 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.6",
+    "version":     "2.1.7",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,

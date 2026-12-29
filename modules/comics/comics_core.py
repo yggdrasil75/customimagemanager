@@ -20,6 +20,7 @@ import time
 
 from flask import request, jsonify
 
+from . import comic_pages as cp
 
 COMIC_SCHEMA = "mm.comic/1"
 HOST = None
@@ -348,7 +349,7 @@ def comic_pipeline_route():
         return jsonify({"success": False, "error": tr("msg.no_pages")})
     tree = state.get("comic_pipeline_tree") or state.get("pipeline_tree") or DEFAULT_PIPELINE
     total = len(pages)
-    page_analyses, errors = [], []
+    page_analyses, errors, why = [], [], ""
     for i, page in enumerate(pages):
         rel = f"{folder}/{page}"
         fp = get_safe_path(MEDIA_DIR, rel)
@@ -364,7 +365,11 @@ def comic_pipeline_route():
             page_analyses.append((page, analysis))
         except Exception as e:
             errors.append(page)
+            why = str(e)
             access_logger.error(f"comic_pipeline {rel}: {e}")
+    if not page_analyses:
+        HOST.set_status("Ready.")
+        return jsonify({"success": False, "errors": errors, "error": why or tr("msg.no_pages")})
     HOST.set_status("Merging comic...")
     merged = _merge_comic_analyses(folder, page_analyses,
                                    summarize=request.json.get("summarize", True))
@@ -423,6 +428,18 @@ def _folder_values(data):
 def _archive_row(rel):
     return _db().execute("SELECT fmt, reader, title, page_count FROM books WHERE rel_path=?",
                          (rel,)).fetchone()
+
+
+def archive_pages(rel):
+    """! @brief The pages of a comic archive, numbered as the reader shows them.
+    @return (how many, fn(n) -> BGR picture or None), or None when `rel` is no such archive."""
+    row, ap = _archive_row(rel), get_safe_path(MEDIA_DIR, rel)
+    if row is None or not ap or not os.path.exists(ap):
+        return None
+    fmt = row["fmt"]
+    names = None if fmt == "pdf" else cp.BOOKS["comic_page_names"](ap, fmt)
+    return (int(row["page_count"] or 0) if names is None else len(names),
+            lambda n: cp.page_bgr(ap, fmt, n, page_names=names))
 
 
 def _mirror_archive(rel, fmt):

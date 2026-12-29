@@ -355,7 +355,7 @@ def import_fields(fields, common=True, tagging=True):
             kind = "password"
         if kind == "path":
             out.append(ui.field(f["key"], f.get("label") or f["key"], "select", options_from="paths",
-                                help=f.get("help")))
+                                default=f.get("default"), help=f.get("help")))
             continue
         kind = kind if kind in ui.FIELD_KINDS else "text"
         out.append(ui.field(f["key"], f.get("label") or f["key"], kind, default=f.get("default"),

@@ -28,3 +28,8 @@
 
 - Background auto-tag runs at priority 7.
 - Its worker threads come from the thread manager.
+
+## 1.2.3
+
+- Smart tag fails with the reason when the vision model can't be reached or answers nothing; it said complete and wrote an empty result. The first failed connection ends the run, and the agent learns nothing from it.
+- A selection where every file failed reports a failure.

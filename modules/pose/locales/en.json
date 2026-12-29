@@ -25,7 +25,8 @@
     "bulk_tip": "Estimate a skeleton/pose on every selected image and store it - this is what T-pose aggregation reads, so run it over a person's images before Estimate T-pose"
   },
   "msg": {
-    "no_people": "No people detected (or pose model unavailable)."
+    "no_people": "No people detected.",
+    "no_model": "No pose model available ({reason}). Pick one in Settings > Models."
   },
   "models": {
     "pose": {

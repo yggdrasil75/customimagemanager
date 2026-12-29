@@ -4,16 +4,20 @@ register_ai_actions), the button specs the front ends run, favorites (the admin'
 user's own, reset), the run route on a file and on a selection, `requires`, the image
 tools (a new version, a copy, orientation kept), the takeover of the vision LLM's old
 list and the routes kept for API clients."""
+import contextlib
 import os
 import shutil
+import time
+import zipfile
 
 import numpy as np
 import pyexiv2
 import pytest
 from PIL import Image
 
-from cimtest import post_json
+from cimtest import png_bytes, post_json, signed_in_as
 from modules.actions import module as am, tools
+from modules.books import book_routes as br
 
 FOLDER = "actions_test"
 
@@ -363,3 +367,82 @@ def test_a_tool_keeps_the_files_metadata_whatever_its_color_profile(app, host, c
     after = host.core.read_image(out)
     assert after.shape == before.shape
     assert np.abs(255 - after.astype(int) - before.astype(int)).mean() < 12
+
+
+@pytest.fixture
+def five(app, host, png):
+    """! @brief Five indexed PNGs (more than a request handles itself)."""
+    rels = []
+    for i in range(5):
+        rel = f"{FOLDER}/five{i}.png"
+        Image.fromarray(np.random.default_rng(i).integers(0, 255, (24, 32, 3), np.uint8)).save(
+            os.path.join(app.MEDIA_DIR, rel), "PNG")
+        host.core.index_file(rel, force=True)
+        rels.append(rel)
+    return rels
+
+
+def _finished(app, reply):
+    """! @brief A background reply's job once it has ended."""
+    assert reply["background"], reply
+    for _ in range(400):
+        job = app.job_status(reply["job"]["id"])
+        if not job["running"]:
+            return job
+        time.sleep(.02)
+    raise AssertionError("the job did not end")
+
+
+def test_an_image_tool_on_more_files_than_a_request_takes(app, host, client, five):
+    if host.get_service("revisions") is None:
+        pytest.skip("revisions module off")
+    for user, done in ((None, 5), ({"username": "ann", "id": 7, "is_admin": False, "features": {
+            "ai_tooling": 2, "image_tools": 2, "revisions": 1}}, 0)):
+        with (signed_in_as(app, user) if user else contextlib.nullcontext()):
+            j = post_json(client, "/api/actions/run", {"action": "preset.invert", "filenames": five})
+        job = _finished(app, j)
+        assert (job["done"], len(job["errors"])) == (done, 5 - done), job
+
+
+def test_a_job_runs_as_the_user_who_started_it(app, host, client, five, action):
+    seen = set()
+    aid = action("who", file_fn=lambda *a: seen.add(host.current_user()) or {})
+    with signed_in_as(app, {"username": "ann", "id": 7, "is_admin": True, "features": {}}):
+        j = post_json(client, "/api/actions/run", {"action": aid, "filenames": five})
+    _finished(app, j)
+    assert seen == {"ann"} and host.current_user() == ""
+
+
+def test_an_action_on_the_pages_of_a_comic_archive(app, host, client, action):
+    if host.get_service("comic_pages") is None or host.get_service("tagging") is None:
+        pytest.skip("comics or tagging module off")
+    rel = "actions_comic.cbz"
+    path = os.path.join(app.MEDIA_DIR, rel)
+    with zipfile.ZipFile(path, "w") as z:
+        for n in range(5):
+            z.writestr(f"{n}.png", png_bytes(seed=700 + n))
+    seen = []
+
+    def fn(f, bgr, meta, params):
+        seen.append(bgr.shape)
+        return {"description": f"seen {len(seen)}", "tags": ["ink"]}
+    aid = action("page_test", file_fn=fn, group="ocr")
+    boxes = action("page_boxes", file_fn=fn, group="boxes")
+    try:
+        br.index_one(rel)
+        acts = _listing(client)[1]
+        assert acts[aid]["pages"] and not acts[boxes]["pages"] and not acts["preset.sepia"]["pages"]
+        j = post_json(client, "/api/actions/run", {"action": aid, "comic": rel, "pages": [2]})
+        assert j["success"] and j["done"] == 1 and j["message"] == "seen 1" and seen == [(32, 48, 3)], j
+        job = _finished(app, post_json(client, "/api/actions/run", {"action": aid, "comic": rel}))
+        assert job["done"] == 5 and not job["errors"], job
+        text = host.get_service("metadata").description.read(path)
+        assert "Page 3: seen 1" in text and "Page 5: seen 6" in text
+        assert [t["tag"] for t in host.get_service("tagging").get(rel)] == ["general:ink"]
+        for bad in ({"action": boxes, "comic": rel}, {"action": aid, "comic": rel, "pages": [99]},
+                    {"action": aid, "comic": "none.cbz"}):
+            assert not post_json(client, "/api/actions/run", bad)["success"]
+    finally:
+        app._purge_file_everywhere(rel)
+        host.db().execute("DELETE FROM books WHERE rel_path=?", (rel,))
+        host.db().commit()

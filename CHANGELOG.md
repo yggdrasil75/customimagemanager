@@ -171,6 +171,17 @@
 - reclustering prefers the files over the database.
 - Right pane sometimes saved to the next file. fixed.
 - background actions have alerts.
+- Sometimes image tools didnt work on 3+ files.
+- Actions work on cbz per page.
+- batch export as a zip for 200+.
+- Dataset download failure fix.
+- VLM actions fail when it cant reach the model.
+- Kobo running doesnt prevent other jobs.
+- 360 files actually work
+- tv episode fix
+- tv saving fix
+- lack of music module works properly.
+- icloud change import folder
 
 ### UI Changes
 
@@ -229,6 +240,7 @@
 - A bunch of features for modules to display with that doesnt use arbitrary desktop support.
 - Settings panel actually works properly now.
 - Saved servers
+- Search by a picture not on server
 - Folder view and drag/drop, and folder settings.
 - Fixed some issues with encryption and DHT linking. should now apply encryption if encrypted across http links, https links, and dht links (not just dht).
 - Allows using local links directly more efficiently. 

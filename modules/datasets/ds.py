@@ -249,7 +249,8 @@ def _json(url, creds=None):
 
 
 def download(url, path, creds=None, size=None):
-    """! @brief Stream url -> path (via .part). Skips when path exists with the expected size."""
+    """! @brief Stream url -> path (via .part). Skips when path exists with the expected size.
+    A download that ends short of `size` (else of what the server announced) fails."""
     if os.path.exists(path) and (size is None or os.path.getsize(path) == size):
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -261,6 +262,11 @@ def download(url, path, creds=None, size=None):
                 break
             f.write(b)
             yield
+        size = size if size is not None else r.headers.get("Content-Length")
+    got = os.path.getsize(tmp)
+    if size is not None and got != int(size):
+        os.remove(tmp)
+        raise DatasetError(f"{os.path.basename(path)}: the download ended at {got} of {int(size)} bytes")
     os.replace(tmp, path)
 
 
@@ -560,9 +566,28 @@ def _once(root, key, gen):
     open(mark, "w").close()
 
 
+## @brief In a dataset's folder from the start of a fetch until it has succeeded.
+INCOMPLETE = ".incomplete"
+
+
+def complete(root):
+    """! @brief Is a whole dataset at root (its last fetch ran to the end)?"""
+    return os.path.isdir(root) and not os.path.exists(os.path.join(root, INCOMPLETE))
+
+
 def fetch(spec, root, creds=None):
-    """! @brief Download spec into root, then normalise. Generator; returns labels path|None."""
+    """! @brief Download spec into root, then normalise; root is marked INCOMPLETE until that
+    is done. Generator; returns labels path|None."""
     os.makedirs(root, exist_ok=True)
+    mark = os.path.join(root, INCOMPLETE)
+    open(mark, "w").close()
+    labels = yield from _fetch(spec, root, creds)
+    os.remove(mark)
+    return labels
+
+
+def _fetch(spec, root, creds):
+    """! @brief fetch() without the mark."""
     kind, src = spec["kind"], spec["src"]
     if kind == "pyiqa":
         _l, arc, meta, *_ = PYIQA[src]

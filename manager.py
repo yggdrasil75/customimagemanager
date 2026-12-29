@@ -5524,8 +5524,8 @@ def _run_upload():
 
             # books: index this one file now, not a whole-tree walk per upload
             module_host.emit("upload.stored", rel_path=rel_path, filename=fname)
-            module_kind = (mt.is_uploadable_book(fname) or in_ext in mt.media_group('book', 'sidecar')
-                           or mt.is_audio(fname))
+            song = mt.is_audio(fname) and mt.audio_owned()
+            module_kind = mt.is_uploadable_book(fname) or in_ext in mt.media_group('book', 'sidecar') or song
             tagging = module_host.get_service("tagging") if module_kind else None
             if tagging is not None and req_meta.get("tags"):
                 # a book's / song's upload tags: their keyword home is the kind's own module
@@ -5546,7 +5546,7 @@ def _run_upload():
 
             # audio: indexed by the music module on upload.stored (emitted above; a
             # second emit here queued every song twice)
-            if mt.is_audio(fname):
+            if song:
                 resp = {"success": True, "filename": rel_path}
                 if corrected_from is not None:
                     resp["corrected_extension"] = {"from": corrected_from,
@@ -7634,6 +7634,9 @@ def job_status(job_id: str) -> dict | None:
         j = _jobs.get(job_id)
         return dict(j, errors=list(j["errors"])) if j else None
 
+## @brief The user whose bulk job a thread runs (_requester).
+_job_user = threading.local()
+
 def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
              audit_action: str | None = None, errors: list | None = None,
              source: str = "bulk") -> dict:
@@ -7676,9 +7679,7 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
                 "errors": list(job["errors"]), "counts": dict(job["counts"]),
                 "total": job["total"]}
 
-    actor = None
-    if audit_action:
-        actor = cimlogger_actor()  # captured now: the worker thread has no request
+    user = _requester()
 
     with _jobs_lock:
         _jobs[job["id"]] = job
@@ -7687,6 +7688,7 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
             _jobs.pop(old["id"], None)
 
     def _run():
+        _job_user.user = user
         try:
             with model_registry.track(keep=True):
                 for i, it in enumerate(thread_manager.paced(items)):
@@ -7694,19 +7696,21 @@ def run_bulk(label: str, items: list, work, *, inline_max: int | None = None,
                     if i % 10 == 9 or i == len(items) - 1:
                         module_host.set_status(f"{label}: {i + 1}/{len(items)}")
         finally:
+            _job_user.user = None
             job["running"] = False
             job["finished"] = time.time()
             bad = len(job["errors"])
             module_host.set_status(f"{label}: done ({job['done']} ok" + (f", {bad} failed)" if bad else ")"))
             if audit_action:
-                audit(audit_action, f"user={actor!r} files={len(items)} ok={job['done']} failed={bad}")
+                audit(audit_action, f"user={(user or {}).get('username', '')!r} files={len(items)} ok={job['done']} failed={bad}")
 
     thread_manager.start(source, _run, key=label)
     return {"success": True, "background": True, "job": job_status(job["id"])}
 
-def cimlogger_actor() -> str:
-    """! @brief The requesting username for an audit line written off the request thread."""
-    return (getattr(g, "user", None) or {}).get("username", "") if has_request_context() else "system"
+def _requester() -> dict | None:
+    """! @brief The user a request is from, or whose bulk job (run_bulk) this thread runs.
+    @return the user, or None (the server's own work, auth off)."""
+    return g.get("user") if has_request_context() else getattr(_job_user, "user", None)
 
 @app.route("/api/job/<job_id>")
 @_auth.require_feature("tab.gallery")
@@ -8236,7 +8240,7 @@ _core_api = SimpleNamespace(
     detect_boxes_batch=_detect_obb_or_box_batch, detect_objects=_detect_objects,
     read_pose_from_xmp=lambda path: metadata_sidecar.read_field(path, "pose"),
     last_activity=_activity,
-    current_user=lambda: (getattr(g, "user", None) or {}).get("username", ""),
+    current_user=lambda: (_requester() or {}).get("username", ""), requester=_requester,
     object_grouping=og,
     ingest_inline=_process_spooled_inline, upload_would_wait=lambda: _upload_would_wait(),
     enqueue_spooled_upload=_enqueue_spooled_upload,

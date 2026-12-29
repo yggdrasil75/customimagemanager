@@ -10,8 +10,10 @@
   const TONE = { ok: "text-green-400", warn: "text-amber-300", danger: "text-red-400", muted: "text-gray-500" };
   const when = t => t ? new Date(t * 1000).toLocaleString() : "";
 
-  async function post(url, body) {
-    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+  /** @param chunk  send a long selection part by part (gallery.js postChunked): a route that
+   *                works through its files before it answers. */
+  async function post(url, body, chunk) {
+    const r = await (chunk ? postChunked : fetch)(url, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}) });
     const ct = (r.headers.get("Content-Type") || "");
     if (r.ok && !ct.includes("json")) {       // a file: the browser saves it
@@ -86,10 +88,10 @@
     if (el) { el.disabled = true; el.textContent = b.busy || (b.label + "..."); }
     try {
       if (window.flushAutosave) await flushAutosave();
-      const d = await post(b.url, body);
+      const d = await post(b.url, body, b.chunk);
       if (!d.success) { alert(_t("module_ui.action_failed", { action: b.label || _t("module_ui.action"), error: d.error || "" })); return; }
       if (b.on_done === "apply" && window.applyAiResult) applyAiResult(d, body.filename);
-      if (d.background && d.errors && d.errors.length)
+      if (d.errors && d.errors.length && (d.background || !d.message))
         showToast(_t("module_ui.some_failed", { action: b.label || _t("module_ui.action"), n: d.errors.length, error: d.errors[0] }));
       else if (d.message || d.note) showToast(d.message || d.note);
       if (d.tiles && window.refreshTiles) refreshTiles(d.tiles);   // changed rows: those tiles only
@@ -100,10 +102,13 @@
         if (window.currentFile && cimOverlay.forget) cimOverlay.forget(window.currentFile);
         if (typeof drawCanvas === "function") drawCanvas();
       }
-      if (b.on_done === "refile" && window.currentFile && window.selectFile) selectFile(window.currentFile);
+      /** @brief Read the open file again; a reader showing it as a page (a comic) stays open. */
+      const reopen = () => selectFile(window.currentFile, { keepCentre: typeof showsViewerFile === "function"
+        && !showsViewerFile(window._mediaModes[mediaMode]) });
+      if (b.on_done === "refile" && window.currentFile && window.selectFile) reopen();
       if (b.on_done === "reload") {
         if (window.loadGallery) loadGallery();
-        if (window.currentFile && window.selectFile && body.filenames && body.filenames.includes(window.currentFile)) selectFile(window.currentFile);
+        if (window.currentFile && window.selectFile && body.filenames && body.filenames.includes(window.currentFile)) reopen();
         if (window.refreshReviewCount) refreshReviewCount();
       }
       if (b.on_done === "show_files") showFiles(b, body, d);

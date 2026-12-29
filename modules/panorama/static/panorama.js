@@ -72,8 +72,7 @@
 
   /** @brief Map a (possibly cropped) equirectangular texture onto the full sphere. */
   function placeTexture(tex, pano) {
-    const T = S.three.T;
-    tex.wrapS = T.ClampToEdgeWrapping; tex.wrapT = T.ClampToEdgeWrapping;
+    tex.wrapS = tex.wrapT = S.three.T.ClampToEdgeWrapping;
     if (pano && pano.crop_w && pano.full_w && pano.crop_h && pano.full_h) {
       const rx = pano.full_w / pano.crop_w, ry = pano.full_h / pano.crop_h;
       tex.repeat.set(rx, ry);
@@ -98,22 +97,24 @@
     const t = initThree();
     if (!t) { message(T("no_three")); return; }
     message(_t("common.loading"));
-    const vid = $("pano_video");
+    const vid = $("pano_video"), player = window.CIMVideo;
     S.isVideo = !!isVideo;
     $("pano_videobar").classList.toggle("hidden", !isVideo);
     if (isVideo) {
-      vid.src = fileUrl(file);
       vid.classList.add("hidden");
+      message(null);
+      vid.oncanplay = () => vid.play().then(() => message(null)).catch(() => message(T("press_play")));
+      vid.onerror = () => { if (vid.getAttribute("src")) message(T("load_failed")); };
+      if (player) player.load(vid, file); else vid.src = fileUrl(file);
       const tex = new t.T.VideoTexture(vid);
       tex.minFilter = t.T.LinearFilter; tex.magFilter = t.T.LinearFilter;
       placeTexture(tex, pano);
-      vid.play().then(() => message(null)).catch(() => message(T("press_play")));
       $("pano_vplay").textContent = T("pause");
       $("pano_vmute").textContent = T(vid.muted ? "unmute" : "mute");
     } else {
-      vid.pause(); vid.removeAttribute("src"); vid.load();
+      stopVideo();
       new t.T.TextureLoader().load(fileUrl(file), tex => {
-        if (S.file !== file) { tex.dispose(); return; }
+        if (S.file !== file || !S.open) { tex.dispose(); return; }
         tex.minFilter = t.T.LinearFilter;
         placeTexture(tex, pano);
         message(null);
@@ -124,6 +125,13 @@
     S.fov = (pano && pano.fov && pano.fov >= 30 && pano.fov <= 120) ? pano.fov : 75;
     t.camera.fov = S.fov; t.camera.updateProjectionMatrix();
     startLoop();
+  }
+
+  /** @brief Take the video off the sphere, one still being prepared too. */
+  function stopVideo() {
+    const v = $("pano_video"); if (!v) return;
+    if (window.CIMVideo) CIMVideo.clear(v);
+    v.pause(); v.oncanplay = v.onerror = null; v.removeAttribute("src"); v.load();
   }
 
   function message(t) {
@@ -257,15 +265,21 @@
   }
   function close() {
     if (!S.open) return;
+    if (typeof setMediaMode === "function") setMediaMode("image");
+    leave();
+    if (S.file && S.file !== window.currentFile && typeof selectFile === "function") selectFile(S.file);
+  }
+  /** @brief The sphere is off the screen, closed or because something else opened: let go of
+   *  the keys, the video and the picture. */
+  function leave() {
+    if (!S.open) return;
     S.open = false; stopLoop();
     document.removeEventListener("keydown", onKey, true);
     if (S.gyro) { S.gyro = false; window.removeEventListener("deviceorientation", onOrient); }
-    const v = $("pano_video"); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
+    stopVideo();
     disposeTexture();
     if (S.three) { S.three.mat.map = null; S.three.mat.color.set(0x111111); S.three.mat.needsUpdate = true; }
     if (document.fullscreenElement === $("pano_viewer")) { try { document.exitFullscreen(); } catch (e) { /* ignore */ } }
-    if (typeof setMediaMode === "function") setMediaMode("image");
-    if (S.file && S.file !== window.currentFile && typeof selectFile === "function") selectFile(S.file);
   }
   /** @brief Previous / next over what the gallery shows, staying on the sphere. */
   function step(dir) {
@@ -307,7 +321,7 @@
     if (S.built) return;
     S.built = true;
     if (typeof registerMediaMode === "function")
-      registerMediaMode({ id: MODE, centreId: "pano_viewer", keepsFile: true });
+      registerMediaMode({ id: MODE, centreId: "pano_viewer", keepsFile: true, onLeave: leave });
     if (typeof registerControlButton === "function")
       registerControlButton("viewer_toggles", { label: "360", id: "pano_btn", variant: "tertiary", feature: FEATURE,
         onclick: "CIMPanorama.open()", cls: "pano-btn", title: T("btn_title") });

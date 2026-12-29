@@ -294,13 +294,15 @@ class Importer:
       actions        {name: fn(source_row, body) -> dict} for such prompts
       default_folder the folder template, e.g. 'immich/{year}'
       file_source    True for importers that read the import folder
+      default_path   the folder in the import folder that is read when none is chosen
+                     (made when it isn't there); "" when one has to be chosen
     """
 
     def __init__(self, host, fetcher_id, *, validate, actions=None, default_folder="", file_source=False,
-                 state_extra=None):
+                 state_extra=None, default_path=""):
         self.host, self.fid, self.validate = host, fetcher_id, validate
         self.actions, self.default_folder = actions or {}, default_folder
-        self.file_source, self.state_extra = file_source, state_extra
+        self.file_source, self.state_extra, self.default_path = file_source, state_extra, default_path
         self._json, self._time, self._jsonify, self._request = _json, _time, jsonify, request
         host.add_table(SOURCES_DDL, kind="state")  # import accounts and their secrets
         host.on_startup(self._seal_old)
@@ -412,6 +414,9 @@ class Importer:
         sid = int(d.get("id") or 0)
         prev = self.source(sid) if sid else None
         cfg = {k: v for k, v in (d.get("config") or {}).items()}
+        if self.default_path and cfg.get("path") in (None, "", self.default_path):
+            cfg["path"] = self.default_path
+            os.makedirs(os.path.join(import_root(self.host), self.default_path), exist_ok=True)
         secrets = dict(prev["secrets"]) if prev else {}
         for k, v in (d.get("secrets") or {}).items():
             if v not in (None, ""):
@@ -572,8 +577,13 @@ class Importer:
                 for n in sorted(os.listdir(root)):
                     if not n.startswith(".") and (os.path.isdir(os.path.join(root, n)) or n.lower().endswith(".zip")):
                         entries.append([n, n + ("" if os.path.isdir(os.path.join(root, n)) else " (zip)")])
-            view["options"] = {"paths": [["", T("choose", "choose...") if os.path.isdir(root)
-                                          else T("folder_missing", "{root} does not exist", root=root)]] + entries}
+            if self.default_path:
+                first = [self.default_path, T("default_path", "{path} (default)", path=self.default_path)]
+                entries = [e for e in entries if e[0] != self.default_path]
+            else:
+                first = ["", T("choose", "choose...") if os.path.isdir(root)
+                         else T("folder_missing", "{root} does not exist", root=root)]
+            view["options"] = {"paths": [first] + entries}
         if self.state_extra:
             extra = self.state_extra() or {}
             if extra.get("note"):

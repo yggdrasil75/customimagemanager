@@ -9,6 +9,7 @@ import re
 import threading
 import time
 
+import requests
 from flask import request, jsonify
 
 from .engine import DEFAULT_PIPELINE, run_pipeline
@@ -140,6 +141,33 @@ def _select_pipeline(fp=None, pipeline_id=None):
     return pls.listing(state)[-1]
 
 
+class _Model:
+    """! @brief The vision model as one run asks it. The runners take a failed question as "no
+    answer" and go on; check() then says whether the run was worth anything."""
+
+    def __init__(self):
+        self.answered, self.error, self.gone = 0, None, False
+
+    def __call__(self, *a, **k):
+        if self.gone:
+            raise self.error
+        try:
+            out = _llm_call(*a, **k)
+        except Exception as e:
+            self.error = e
+            self.gone = isinstance(e, (requests.ConnectionError, requests.Timeout))
+            raise
+        self.answered += 1
+        return out
+
+    def check(self):
+        """! @brief @throws RuntimeError when the model could not be reached, or answered nothing."""
+        if self.gone:
+            raise RuntimeError(tr("msg.llm_unreachable", where=state.get("oai_endpoint") or "?")) from self.error
+        if self.error is not None and not self.answered:
+            raise RuntimeError(tr("msg.llm_failed", error=self.error)) from self.error
+
+
 def _run_pipeline_on(bgr, fp=None, tree=None, progress=None, known_extra=None, pipeline_id=None):
     """! @brief Run a Smart Tag pipeline on one image with every registered hook
     wired in (pose / ocr / segment stages from modules, person + panel
@@ -151,6 +179,7 @@ def _run_pipeline_on(bgr, fp=None, tree=None, progress=None, known_extra=None, p
     @param known_extra  merged into the known context: `people` and `context` from
                         the library pipeline (the trip / event / album the file is in).
     @param pipeline_id  force a pipeline instead of selecting one by scope.
+    @throws RuntimeError when the vision model can't be reached or fails every question.
     @return the analysis; analysis["pipeline"] = {id, name, mode} when one was selected."""
     known = _known_context(fp) if fp else None
     if known_extra:
@@ -158,18 +187,19 @@ def _run_pipeline_on(bgr, fp=None, tree=None, progress=None, known_extra=None, p
     hooks = dict(pose_fn=_pose_stage_fn(), ocr_fn=_ocr_fn(), stage_fns=_module_stage_fns(),
                  person_fn=_person_fn, panel_fn=_panel_fn, seg_fn=_seg_fn(),
                  endpoints=_pipeline_endpoints(), progress=progress, known=known)
-    pipe = None
+    pipe, model = None, _Model()
     if tree is None:
         pipe = _select_pipeline(fp, pipeline_id)
         if pipe["mode"] in ("semi", "full"):
-            out = _run_agent(bgr, fp, pipe, hooks, progress)
+            out = _run_agent(bgr, fp, pipe, hooks, progress, model)
             out["pipeline"] = {"id": pipe["id"], "name": pipe["name"], "mode": pipe["mode"]}
             return out
         tree = pls.graph_of(state, pipe) or DEFAULT_PIPELINE
     if graph_engine.is_graph(tree):
-        out = graph_engine.run_graph(tree, bgr, _llm_call, metadata=_metadata_context(fp) if fp else {}, **hooks)
+        out = graph_engine.run_graph(tree, bgr, model, metadata=_metadata_context(fp) if fp else {}, **hooks)
     else:
-        out = run_pipeline(tree, bgr, _llm_call, **hooks)
+        out = run_pipeline(tree, bgr, model, **hooks)
+    model.check()
     if pipe is not None:
         out["pipeline"] = {"id": pipe["id"], "name": pipe["name"], "mode": pipe["mode"]}
     return out
@@ -267,16 +297,17 @@ def _person_available():
     return HOST is not None and HOST.get_service("people") is not None
 
 
-def _run_agent(bgr, fp, pipe, hooks, progress):
+def _run_agent(bgr, fp, pipe, hooks, progress, model):
     """! @brief Let the agent analyse the photo, store the run, and in mode "full" make the
-    learned graph the pipeline's graph."""
+    learned graph the pipeline's graph. A run the `model` failed is not learned from."""
     hooks = _agent_hooks(hooks, fp)
     if not _person_available():
         hooks["person_fn"] = None
 
     def llm(prompt, img, want, choices=None):
-        return _llm_call(prompt, img, want, choices)
+        return model(prompt, img, want, choices)
     analysis, record = agent.run(bgr, pipe, hooks, llm, _agent_memory(pipe["id"]), progress=progress)
+    model.check()
     db = _db()
     db.execute("INSERT INTO pipeline_agent_runs(pipeline_id, rel_path, at, tools, steps, history) "
                "VALUES (?,?,?,?,?,?)",
@@ -665,13 +696,13 @@ def bulk_pipeline():
     pid = str(request.json.get("pipeline") or "") or None
     tagger = _requester_tagger()          # resolved here: the workers run outside the request
     total = len(filenames)
-    done, errors, by_pipeline = 0, [], {}
+    done, errors, by_pipeline, why = 0, [], {}, ""
     lock = threading.Lock()
 
     # Photos run side by side (one per request the endpoints take), so a server
     # with parallel slots batches them instead of idling between requests.
     def one(job):
-        nonlocal done
+        nonlocal done, why
         i, fn = job
         fp = get_safe_path(MEDIA_DIR, fn)
         if not fp or not os.path.exists(fp):
@@ -690,11 +721,15 @@ def bulk_pipeline():
                 done += 1
                 by_pipeline[name] = by_pipeline.get(name, 0) + 1
         except Exception as e:
-            with lock: errors.append(fn)
+            with lock:
+                errors.append(fn)
+                why = str(e)
             access_logger.error(f"bulk_pipeline {fn}: {e}")
 
     fan_out(one, enumerate(filenames))
     HOST.set_status("Ready.")
+    if why and not done:
+        return jsonify({"success": False, "done": 0, "errors": errors, "error": why})
     per = ", ".join(f"{n} {c}" for n, c in by_pipeline.items())
     return jsonify({"success": True, "done": done, "errors": errors, "by_pipeline": by_pipeline,
                     "message": tr("ui.bulk_done", done=done, total=len(filenames), per=f" ({per})" if per else "",

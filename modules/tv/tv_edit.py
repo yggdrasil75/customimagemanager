@@ -196,12 +196,13 @@ def register(host, *, vm, upsert, tr):
 
     def _fetch_art(url, folder_abs, stem, old_name):
         """! @brief Download an image to <folder>/<stem><ext>, replacing the old one.
-        @return the new file's name, or None."""
-        if not url or not callable(getattr(vm, "download_image", None)):
-            return None
+        @return False when there is an address but no picture came of it."""
+        if not url:
+            return True
         name = stem + tid.image_ext(url)
-        if not vm.download_image(url, os.path.join(folder_abs, name)):
-            return None
+        if not callable(getattr(vm, "download_image", None)) \
+                or not vm.download_image(url, os.path.join(folder_abs, name)):
+            return False
         if old_name and old_name != name:
             old_rel = host.core.rel(os.path.join(folder_abs, old_name))
             try:
@@ -210,7 +211,15 @@ def register(host, *, vm, upsert, tr):
             except OSError:
                 pass
         host.core.index_file(host.core.rel(os.path.join(folder_abs, name)), force=True)
-        return name
+        return True
+
+    def _saved(missing):
+        """! @brief The end of a save's reply: the message, and the pictures it could not get.
+        @param missing  the art fields whose address gave no picture."""
+        if not missing:
+            return {"message": tr("msg.edit_saved")}
+        return {"message": tr("msg.edit_saved_no_art", what=", ".join(tr("ui.edit.art_" + k) for k in missing)),
+                "art_failed": missing}
 
     def _image_exts():
         """! @brief The image extensions a poster / fanart may have."""
@@ -273,14 +282,14 @@ def register(host, *, vm, upsert, tr):
             fields["poster"] = poster_url
         if fanart_url:
             fields["fanart"] = fanart_url
+        missing = []
         try:
             _write_nfo(os.path.join(ap, "tvshow.nfo"), "tvshow", fields, lock)
             if sc["nfo"] and sc["nfo"] != "tvshow.nfo":
                 os.remove(os.path.join(ap, sc["nfo"]))
-            if poster_url and poster_url.startswith(("http://", "https://")):
-                _fetch_art(poster_url, ap, "poster", sc["poster"])
-            if fanart_url and fanart_url.startswith(("http://", "https://")):
-                _fetch_art(fanart_url, ap, "fanart", sc["fanart"])
+            for kind, url in (("poster", poster_url), ("fanart", fanart_url)):
+                if not _fetch_art(url, ap, kind, sc[kind]):
+                    missing.append(kind)
         except Exception as e:
             return err("edit_save_failed", 500, error=str(e))
         log, new_rel = [], show_rel
@@ -296,7 +305,7 @@ def register(host, *, vm, upsert, tr):
         host.update_file(show_rel, table="tv_shows", remove=True, dont_write=True)   # re-read below
         _reindex(_show_rels(new_rel))
         host.core.audit("tv_edit_show", f"show={new_rel!r} rename={bool(d.get('rename'))} lock={bool(lock)}")
-        return jsonify({"success": True, "show": new_rel, "log": log, "message": tr("msg.edit_saved")})
+        return jsonify({"success": True, "show": new_rel, "log": log, **_saved(missing)})
 
     # -- season ----------------------------------------------------------------------
     def _season_eps(show_rel, season):
@@ -356,7 +365,7 @@ def register(host, *, vm, upsert, tr):
             if old_poster:
                 tid._move(f"{show_rel}/{old_poster}", f"{show_rel}/"
                           + tid.season_poster_name(new_season, os.path.splitext(old_poster)[1]), log)
-        sdir = _season_dir(show_rel, new_season)
+        sdir, missing = _season_dir(show_rel, new_season), []
         try:
             if sdir:
                 os.makedirs(_abs(sdir), exist_ok=True)
@@ -364,16 +373,17 @@ def register(host, *, vm, upsert, tr):
                                 build_season_nfo(new_season, str(f.get("name") or "").strip(),
                                                  str(f.get("plot") or "").strip(), bool(d.get("lock"))))
             url = str(f.get("poster") or "").strip()
-            if url.startswith(("http://", "https://")):
+            if url:
                 names = os.listdir(show_abs)
                 old = movie_import.season_poster(names, new_season, _image_exts())
                 stem = os.path.splitext(tid.season_poster_name(new_season, ".jpg"))[0]
-                _fetch_art(url, show_abs, stem, old)
+                if not _fetch_art(url, show_abs, stem, old):
+                    missing.append("poster")
         except Exception as e:
             return err("edit_save_failed", 500, error=str(e))
         _reindex(_show_rels(show_rel))
         return jsonify({"success": True, "show": show_rel, "season": new_season, "log": log,
-                        "message": tr("msg.edit_saved")})
+                        **_saved(missing)})
 
     # -- episode ---------------------------------------------------------------------
     def _show_title(show_rel):
@@ -473,13 +483,14 @@ def register(host, *, vm, upsert, tr):
         fields = {k: v for k, v in ef.items() if v not in (None, "", [], {}) and k != "episode_end"}
         if nfo.get("ids"):
             fields["ids"] = nfo["ids"]
-        log = []
+        log, missing = [], []
         try:
             _write_nfo(path, "episodedetails", fields, lock)
-            if thumb_url.startswith(("http://", "https://")):
+            if thumb_url:
                 stem = os.path.splitext(os.path.basename(ap))[0]
                 own = movie_import.episode_sidecars(os.listdir(os.path.dirname(ap)), stem, _image_exts())
-                _fetch_art(thumb_url, os.path.dirname(ap), stem + "-thumb", own["thumb"])
+                if not _fetch_art(thumb_url, os.path.dirname(ap), stem + "-thumb", own["thumb"]):
+                    missing.append("thumb")
         except Exception as e:
             return err("edit_save_failed", 500, error=str(e))
         new_rel = rel
@@ -494,7 +505,7 @@ def register(host, *, vm, upsert, tr):
                     new_rel = target
         _reindex([new_rel])
         host.core.audit("tv_edit_episode", f"file={new_rel!r} rename={truthy(d.get('rename'))} lock={lock}")
-        return jsonify({"success": True, "rel_path": new_rel, "log": log, "message": tr("msg.edit_saved")})
+        return jsonify({"success": True, "rel_path": new_rel, "log": log, **_saved(missing)})
 
     # -- re-identify -----------------------------------------------------------------
     def _target_rels(d):

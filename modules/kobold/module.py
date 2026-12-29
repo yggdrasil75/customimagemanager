@@ -44,7 +44,7 @@ from flask import request
 MANIFEST = {
     "id":          "kobold",
     "name":        "KoboldCpp",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Run a local koboldcpp server (GGUF, HuggingFace auto-download) and "
                    "feed it to the vision-LLM module as its endpoint.",
     "core":        False,
@@ -347,7 +347,7 @@ def register(host):
 
     host.add_route("/api/kobold/download", api_download, methods=["POST"], feature="settings.kobold",
                    level="write", action="kobold_download", fields=("variant",))
-    host.add_route("/api/kobold/status", api_status, feature="settings.kobold")
+    host.add_route("/api/kobold/status", api_status, feature="settings.kobold", poll=True)
     host.add_route("/api/kobold/start", api_start, methods=["POST"], feature="settings.kobold",
                    level="write", action="kobold_start")
     host.add_route("/api/kobold/stop", api_stop, methods=["POST"], feature="settings.kobold",

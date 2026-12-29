@@ -183,7 +183,8 @@ upload can't run scripts on this site. Attachments (`as_attachment=True`) don't 
 `host.media` - the media-type registry (`kind(path)`, `is_video`, ...) plus
 `host.register_media_type(kind, exts=, mime_map=, ...)` so a module can teach
 the core a new file kind (books do this; QOI / CAD / 3D would too) without
-touching `media_types.py`.
+touching `media_types.py`. Sound files are the core's (`audio`: listed, played in the
+viewer) until a module registers that kind (music does).
 
 | helper | effect |
 |---|---|
@@ -762,6 +763,8 @@ host.add_worker_source("my_queue", claim, handle, priority=6)    # a durable que
   priority, so work it finds goes to `start()` or a queue. `tm.executor(n, name)`: a pool
   its owner keeps.
 - A model call from a request counts as priority 0 by itself.
+- `host.core.run_bulk(label, items, work)` (a selection's job) has no request in `work`, but
+  `host.current_user()` and `host.can()` still answer for the user who started it.
 - Requests of a client in use pause the jobs by themselves (`modules/threading/client_use.py`): input within the
   last minute, reported by the web page (cookie `cim_active`), the desktop and the phone app
   (header `X-CIM-Use`). A repeated GET counts as polling, `poll=True` says so at once. A
@@ -1075,6 +1078,9 @@ host.register_action_kind("tint", "Tint", group="image", file_fn=tint_fn,
   `actions.groups.<group>`). Labels translate as `<module>.actions.<uid>`.
 - `requires=("llm",)`: offered only while those services are there. Only an action that
   needs the vision LLM names it; every other action runs without it.
+- A comic archive's pages are no files: only a `file_fn` action of the groups `describe`,
+  `tags`, `ocr` or `analysis` is offered on them, with the archive as `fp`. Its description
+  and tags are kept with the archive, anything else is dropped.
 - `favorite=True`: starred for everyone until the admin changes the list (Settings ->
   Actions); each user may star their own (the per-user setting `actions_favorites`).
 - A result that the action stored itself says `"written": True`, so a selection's run
@@ -1110,6 +1116,9 @@ Assets are served at `/modules/<id>/static/<file>` and injected on page load.
 - **Controls-pane tab**: `host.register_controls_pane(id, "pane.html", label=...)`
   declares pane and tab; `registerControlsTab({id, onShow})` in your JS adds
   behaviour to it if there is any.
+- **Long selections**: `fetch()` sends every file of a selection in one request. For a route
+  that goes through its files one by one before it answers, `postChunked(url, init)` sends
+  200 at a time and merges the replies.
 - **Buttons**: `registerControlButton("ai_tools", {label, onclick, variant, id, feature, title})`
   (areas: `ai_tools`, `viewer_toggles`, `gallery_bulk`, ...). The object is a
   `cimButton()` spec: the core builds the button (`cim-btn cim-btn-<variant>

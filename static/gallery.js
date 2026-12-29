@@ -614,7 +614,7 @@ function renderGallery(files){
     }
     const div=_imageTile(item);
     grid.appendChild(div);
-    io.observe(div);
+    if(div.dataset.src) io.observe(div);
   });
   refreshSelectionUI();
 }
@@ -632,7 +632,7 @@ function _imageTile(item){
   // a module's entry may bring its own thumbnail route; a kind declared opens "select"
   // (host.add_entry_kind: nothing to open, a packed archive entry) only selects
   const ek=item.kind && ((window.CIM_MODULE_UI||{}).entry_kinds||[]).find(k=>k.kind===item.kind);
-  div.dataset.src=(typeof item.thumb_url==='string' && item.thumb_url.startsWith('/api/')) ? item.thumb_url
+  if(!isSoundFile(f) || item.thumb_url) div.dataset.src=(typeof item.thumb_url==='string' && item.thumb_url.startsWith('/api/')) ? item.thumb_url
     : `/api/thumb/${encodeURIComponent(f)}${window.CIM_THUMB_V?'?v='+window.CIM_THUMB_V:''}`;
   if(ek && ek.opens==='select') div.addEventListener('click', e => {
     if(e.target.closest('[data-tile-act]')) return;
@@ -645,9 +645,9 @@ function _imageTile(item){
   else div.addEventListener('click', e => { if(!e.target.closest('[data-tile-act]')) handleGalleryClick(e, f); });
   div.style.aspectRatio=(item.width&&item.height)?`${item.width}/${item.height}`:'1/1';
   if(item.hint) div.title=item.hint;      // a module entry's tooltip (a trash item's path)
-  div.innerHTML=`<div class="skeleton"></div>
+  div.innerHTML=`${div.dataset.src?'<div class="skeleton"></div>':''}
     <img alt="">
-    ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':''}
+    ${isVideoFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">▶</span>':isSoundFile(f)?'<span class="absolute inset-0 flex items-center justify-center text-4xl text-white/80 pointer-events-none drop-shadow-lg">♪</span>':''}
     <span class="label">${_esc(item.title||f.split('/').pop())}</span>
     ${_tileCaption(item)}
     <span class="sel-check hidden absolute top-1 left-1 w-4 h-4 rounded-full bg-blue-500 border-2 border-white flex items-center justify-center text-[8px] font-bold text-white">✓</span>`;
@@ -669,7 +669,7 @@ function refreshTiles(changes){
     const div=_imageTile(item);
     io.unobserve(old);
     old.replaceWith(div);
-    io.observe(div);
+    if(div.dataset.src) io.observe(div);
   }
   refreshSelectionUI();
 }
@@ -1129,7 +1129,7 @@ async function selectFile(fn, opts){
   // Fill the region-name datalist (vt_labels) with existing box labels so the
   // still-image box editor has a searchable dropdown, like the video path does.
   if(typeof fillBoxLabels==='function') fillBoxLabels();
-  if(isVideoFile(fn)){
+  if(isVideoFile(fn) || isSoundFile(fn)){
     // Native video: use the <video> element, hide the image canvas. Image
     // region boxes stay hidden; time-indexed video boxes render via vtOverlay.
     canvas.classList.add('hidden');
@@ -1139,7 +1139,7 @@ async function selectFile(fn, opts){
     mediaVideo.classList.remove('hidden');
     CIMVideo.load(mediaVideo, fn);
     imgObj.removeAttribute('src');
-    vtOverlay.enable(fn);
+    if(isVideoFile(fn)) vtOverlay.enable(fn); else vtOverlay.disable();
   }else{
     vtOverlay.disable();
     if(typeof mainViewer!=='undefined'&&mainViewer.strip) mainViewer.strip.disable();
@@ -1273,52 +1273,42 @@ async function deleteCurrentFile(){
 }
 
 // -- Bulk operations --------------------------------------------------------
-// Transparent chunking for every bulk endpoint (core and modules): a POST whose
-// JSON body has more than BULK_CHUNK filenames goes out as sequential chunk
-// requests and the replies are merged (numbers summed, arrays concatenated,
-// success ANDed). Modules keep calling fetch() with the full selection.
 const BULK_CHUNK=200;
-(function(){
-  const realFetch=window.fetch.bind(window);
-  function merge(acc,d){
-    if(!acc) return d;
-    for(const k in d){
-      const v=d[k], a=acc[k];
-      if(k==='success') acc[k]=!!a && !!v;
-      else if(Array.isArray(v)) acc[k]=(Array.isArray(a)?a:[]).concat(v);
-      // ponytail: "total*" fields are library-wide, not per-chunk - keep the last one.
-      else if(typeof v==='number' && typeof a==='number' && !k.startsWith('total')) acc[k]=a+v;
-      else acc[k]=v;
-    }
-    return acc;
+/** @brief POST a body with many `filenames` BULK_CHUNK at a time and merge the replies.
+ *  @note Only for a route that answers after going through its files one by one, never for
+ *        one that makes one thing of the selection (a zip, a stack, a link).
+ *  @return a response as fetch() gives. */
+async function postChunked(url,init){
+  const body=JSON.parse(init.body), names=body.filenames||[];
+  if(names.length<=BULK_CHUNK) return fetch(url,init);
+  let acc=null;
+  for(let i=0;i<names.length;i+=BULK_CHUNK){
+    const part=names.slice(i,i+BULK_CHUNK);
+    const r=await fetch(url,{...init, body:JSON.stringify({...body, filenames:part})});
+    let d; try{ d=await awaitBulk(await r.json()); }catch(_){ d={success:false,error:'HTTP '+r.status}; }
+    acc=acc ? mergeReplies(acc,d) : d;
+    showToast(`${String(url).replace(/^.*\//,'')}: ${i+part.length}/${names.length}...`);
+    if(d.success===false && d.error) break;
   }
-  window.fetch=async function(url,init){
-    let body;
-    if(init && init.method==='POST' && typeof init.body==='string'){
-      try{ body=JSON.parse(init.body); }catch(_){}
-    }
-    const names=body && Array.isArray(body.filenames) ? body.filenames : null;
-    if(!names || names.length<=BULK_CHUNK) return realFetch(url,init);
-    let acc=null, done=0;
-    for(let i=0;i<names.length;i+=BULK_CHUNK){
-      const part=names.slice(i,i+BULK_CHUNK);
-      const r=await realFetch(url,{...init, body:JSON.stringify({...body, filenames:part})});
-      let d; try{ d=await r.json(); }catch(_){ d={success:false,error:'HTTP '+r.status}; }
-      acc=merge(acc,d);
-      done+=part.length;
-      showToast(`${String(url).replace(/^.*\//,'')}: ${done}/${names.length}...`);
-      if(d.success===false && d.error) break;   // config/model errors repeat per chunk; stop
-    }
-    const text=JSON.stringify(acc);
-    return {ok:true,status:200,headers:{get:()=>'application/json'},
-            json:async()=>JSON.parse(text),text:async()=>text};
-  };
-})();
+  return {ok:true,status:200,headers:{get:()=>'application/json'},json:async()=>acc};
+}
+/** @brief Add reply `d` to `acc`. Fields named total* count the library, not the request: the
+ *  last one stands. */
+function mergeReplies(acc,d){
+  for(const [k,v] of Object.entries(d)){
+    const a=acc[k];
+    if(k==='success') acc[k]=!!a && !!v;
+    else if(Array.isArray(v)) acc[k]=(Array.isArray(a)?a:[]).concat(v);
+    else if(typeof v==='number' && typeof a==='number' && !k.startsWith('total')) acc[k]=a+v;
+    else acc[k]=v;
+  }
+  return acc;
+}
 async function bulkDelete(){
   const files=[...selectedFiles];
   if(!files.length) return;
   if(files.length>PAGE && !confirm(_t('gallery.confirm_delete',{n:files.length}))) return;
-  const d=await fetch('/api/bulk_delete',{method:'POST',
+  const d=await postChunked('/api/bulk_delete',{method:'POST',
     headers:{'Content-Type':'application/json'},
     body:JSON.stringify({filenames:files})}).then(r=>r.json());
   if(d.success){

@@ -227,3 +227,27 @@ def test_zoos_are_collapsible_groups(client, host):
     assert v["sections"] and all("title" in s and "view" in s for s in v["sections"])
     rows = [r for s in v["sections"] for r in ((s["view"].get("table") or {}).get("rows") or [])]
     assert rows and rows[0]["actions"][0]["url"] == "/api/datasets/queue"
+
+
+class _Reply(io.BytesIO):
+    """! @brief A download of `data` whose server announced `length` bytes."""
+
+    def __init__(self, data, length):
+        super().__init__(data)
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+
+
+def test_a_download_cut_short_fails_and_is_not_on_disk(tmp_path, monkeypatch):
+    spec, root = {"kind": "url", "src": "http://x.org/a.jpg", "name": "d"}, tmp_path / "d"
+    for data, length, size in ((JPG[:10], len(JPG), None), (JPG[:10], None, len(JPG))):
+        monkeypatch.setattr(ds, "_open", lambda url, creds=None: _Reply(data, length))
+        with pytest.raises(ds.DatasetError, match="10 of"):
+            _drain(ds.download("http://x.org/a.jpg", str(tmp_path / "a.jpg"), size=size))
+    assert os.listdir(tmp_path) == []
+    monkeypatch.setattr(ds, "_open", lambda url, creds=None: _Reply(JPG[:10], len(JPG)))
+    with pytest.raises(ds.DatasetError):
+        _drain(ds.fetch(spec, str(root)))
+    assert dsm._have(str(tmp_path)) == []
+    monkeypatch.setattr(ds, "_open", lambda url, creds=None: _Reply(JPG, len(JPG)))
+    _drain(ds.fetch(spec, str(root)))
+    assert dsm._have(str(tmp_path)) == ["d"] and (root / "a.jpg").read_bytes() == JPG

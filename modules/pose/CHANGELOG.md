@@ -18,3 +18,8 @@
 ## 1.2.1
 
 - Remove skeleton reports a write that failed.
+
+## 1.2.2
+
+- Without a pose model, or when it fails, Pose says so and leaves the file alone; it was stored and marked as done. A selection stops at once without a model.
+- Deleting a file removes its mark, so a new file of the same name is not skipped.

@@ -5,6 +5,7 @@ import os
 import shutil
 
 import pytest
+import requests
 from PIL import Image
 from cimtest import read_meta, write_meta, box, media_path
 
@@ -194,3 +195,25 @@ def test_autotag_adds_through_boxes(client, upload, host, monkeypatch):
     monkeypatch.setitem(host.config, "autotag_enabled", True)
     monkeypatch.setattr(host, "get_service", lambda n, d=None: None if n == "boxes" else real(n, d))
     assert pc._claim_autotag_job() is None
+
+
+def test_a_run_that_cannot_reach_the_model_fails(app, host, client, ungated, jpeg, monkeypatch):
+    monkeypatch.setitem(app.state, "oai_endpoint", "http://127.0.0.1:9")
+    monkeypatch.setitem(app.state, "oai_model", "m")
+    rel = jpeg("unreached.jpg")
+    asked = []
+
+    def gone(*a, **k):
+        asked.append(a)
+        raise requests.ConnectionError("refused")
+    monkeypatch.setattr(pc, "_llm_call", gone)
+    j = client.post("/api/run_pipeline", json={"filename": rel}).get_json()
+    assert not j["success"] and "127.0.0.1:9" in j["error"] and len(asked) == 1, j
+    j = client.post("/api/bulk_pipeline", json={"filenames": [rel]}).get_json()
+    assert not j["success"] and "127.0.0.1:9" in j["error"], j
+
+    def refused(*a, **k):
+        raise RuntimeError("no such model")
+    monkeypatch.setattr(pc, "_llm_call", refused)
+    j = client.post("/api/run_pipeline", json={"filename": rel}).get_json()
+    assert not j["success"] and "no such model" in j["error"], j

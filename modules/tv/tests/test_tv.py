@@ -236,13 +236,12 @@ def test_enricher_and_subtitles(app, host, tree, client):
 def test_upload_of_a_non_video_kind_is_accepted(app, client, tree):
     """! @brief Nothing is refused inside the section: an mp3 in a season folder is
     stored as audio and is no episode."""
-    r = client.post("/api/upload", data={"file": (io.BytesIO(b"\x00" * 16), "song.mp3"),
+    r = client.post("/api/upload", data={"file": (io.BytesIO(b"\x00" * 17), "song.mp3"),
                                          "mode": "sync", "folder": f"{SHOW}/Season 01"},
                     content_type="multipart/form-data")
     assert r.status_code == 200, r.get_data(as_text=True)
     j = r.get_json()
     assert j["success"] and j["filename"].startswith(f"{SHOW}/Season 01/song.")
     assert os.path.isfile(os.path.join(app.MEDIA_DIR, j["filename"]))
-    if app.mt.is_audio("x.mp3"):  # audio is a kind only with the music module (mutagen) on
-        assert app.mt.kind(j["filename"]) == "audio"
+    assert app.mt.kind(j["filename"]) == "audio"
     assert _ep(app, j["filename"]) is None

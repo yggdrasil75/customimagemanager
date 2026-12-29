@@ -146,6 +146,8 @@
   },
   "msg": {
     "llm_not_configured": "LLM not configured.",
+    "llm_unreachable": "The vision model can't be reached ({where}). Is its server running?",
+    "llm_failed": "The vision model answered nothing: {error}",
     "id_exists": "a pipeline with that id exists",
     "default_undeletable": "the default pipeline can't be deleted",
     "no_such": "no such pipeline",

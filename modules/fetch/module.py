@@ -119,7 +119,7 @@ CREATE TABLE IF NOT EXISTS fetch_watch (
 MANIFEST = {
     "id":          "fetch",
     "name":        "Fetch (download queue)",
-    "version":     "1.0.2",
+    "version":     "1.0.3",
     "description": "Download queue and worker that fetchers (gallery-dl, yt-dlp, ...) plug into.",
     "core":        False,
     "requires":    [],

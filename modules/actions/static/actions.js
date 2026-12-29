@@ -1,7 +1,7 @@
 /* Actions (actions module): the user's favorite actions as one-click buttons and a picker
  * (group -> action -> Run, with a star to keep the picked one as a favorite), in three
  * places: the editor's Edit tab (the open file), the bulk bar (the selection) and the comic
- * reader (its pages). Every action arrives from /api/actions as a declared button's spec
+ * reader (the page shown, or all of them). Every action arrives from /api/actions as a declared button's spec
  * (url /api/actions/run, its id in the body), so module_ui.js runs it: the same confirm,
  * busy label, reply handling (apply / refile / reload, toasts, background jobs) as any
  * declared button. Favorites are the per-user setting actions_favorites, saved through
@@ -17,7 +17,19 @@
   const picked = {};
 
   const byId = id => data.actions.find(a => a.id === id);
-  const specOf = (a, scope) => a && (scope === "file" ? a.file : a.selection);
+  /** @brief The open comic (comics module): comicState, or null. */
+  const openComic = () => (typeof comicState !== "undefined" && comicState.target ? comicState : null);
+  /** @brief Action `a` as a button for a place. In the comic reader "page" is the page shown and
+   *  "pages" all of them ("comic": either). A folder comic's pages are library files; an
+   *  archive's are not, so only the actions the server runs on them are offered. */
+  function specOf(a, scope) {
+    if (!a) return null;
+    if (scope === "comic") return specOf(a, "page") || specOf(a, "pages");
+    if (scope !== "page" && scope !== "pages") return scope === "file" ? a.file : a.selection;
+    const comic = openComic(), s = scope === "page" ? a.file : a.selection;
+    if (!comic || !s || (comic.kind === "folder" ? scope === "pages" && s.web_call : !a.pages)) return null;
+    return s;
+  }
 
   async function load() {
     try {
@@ -72,11 +84,13 @@
           onchange="cimActionPick(${_jsArg(scope)}, null, this.value)">
           ${acts.map(a => `<option value="${esc(a.id)}"${a.id === p.action ? " selected" : ""}>${esc(a.label)}</option>`).join("")}
         </select>${star}
-      </div>` +
+      </div>` + (scope === "comic" ? ["page", "pages"].filter(s => specOf(cur, s)).map(s =>
+      cimButton({ label: T("run_" + s), variant: "primary", size: "xs", title: (cur && cur.title) || "",
+        onclick: `cimActionRun(${JSON.stringify(p.action)}, ${JSON.stringify(s)}, this)` })).join("") :
       cimButton({ label: acts.length === 1 && cur ? cur.label : T(scope === "file" ? "run_file" : "run_selection"),
         variant: "primary", size: scope === "file" ? "sm" : "xs", cls: scope === "file" ? "w-full" : "",
         title: cur ? (cur.title || "") : "",
-        onclick: `cimActionRun(${JSON.stringify(p.action || "")}, ${JSON.stringify(scope)}, this)` });
+        onclick: `cimActionRun(${JSON.stringify(p.action || "")}, ${JSON.stringify(scope)}, this)` }));
   }
 
   function draw() {
@@ -111,9 +125,6 @@
     if (window.CIMFeatures && CIMFeatures.apply) CIMFeatures.apply();
   }
 
-  // -- the comic reader uses the selection's specs on its pages ----------------------
-  const scopeSpec = (a, scope) => specOf(a, scope === "comic" ? "selection" : scope);
-
   window.cimActionPick = function (scope, group, action) {
     const p = picked[scope] || (picked[scope] = {});
     if (group !== null) { p.group = group; p.action = null; }
@@ -121,23 +132,33 @@
     draw();
   };
 
+  /** @brief Run an action on the comic reader's page ("page") or on all its pages ("pages"),
+   *  then show the page and what the comic says again. */
+  async function runOnComic(spec, scope, el) {
+    const comic = openComic(), one = scope === "page";
+    if (comic.kind === "folder") {
+      await cimRunButton({ ...spec, needs: null }, el,
+        one ? { filename: comic.pageFiles[comic.idx] } : { filenames: comic.pageFiles.slice() });
+      if (openComic() === comic) showComicPage(comic.idx);
+      return;
+    }
+    await cimRunButton({ ...spec, needs: null, on_done: null }, el,
+      { comic: comic.target, ...(one && { pages: [comic.idx] }) });
+    window.dispatchEvent(new CustomEvent("cim:book-saved", { detail: { rel_path: comic.target, fields: [] } }));
+  }
+
   /** @brief Run action `id` on the open file ("file"), the selection ("selection") or the
-   *  comic reader's pages ("comic"). */
+   *  comic reader's page or pages ("page", "pages"). */
   window.cimActionRun = async function (id, scope, el) {
     const a = byId(id);
-    const spec = scopeSpec(a, scope);
+    const spec = specOf(a, scope);
     if (!spec) { alert(T("none")); return; }
     if (spec.web_call) {                       // an action with a dialog of its own (Upscale)
       try { new Function(spec.web_call)(); } catch (e) { console.error(e); }
       return;
     }
-    if (scope === "comic") {
-      const pages = (typeof comicState !== "undefined" && comicState.pages) || [];
-      if (!pages.length) return;
-      await cimRunButton({ ...spec, needs: null }, el, { filenames: pages.slice() });
-      return;
-    }
-    await cimRunButton(spec, el);
+    if (scope === "page" || scope === "pages") await runOnComic(spec, scope, el);
+    else await cimRunButton(spec, el);
   };
 
   /** @brief Star (on) or unstar an action for the requester: their own favorites list. */
@@ -172,6 +193,7 @@
     if (window.registerFileMetaHook) registerFileMetaHook(meta => { lastMeta = meta; });
     // presets or favorites may have changed in Settings
     window.addEventListener("cim:settings-closed", load);
+    window.addEventListener("cim:comic-open", draw);
     load();
   }
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", init);

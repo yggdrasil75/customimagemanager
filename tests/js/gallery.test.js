@@ -61,15 +61,19 @@ test("selectAllMatching pulls the whole result set into the selection", async ()
   assert.equal($("btn_select_all").classList.contains("hidden"), false);
 });
 
-test("bulk POSTs with many filenames are chunked and the replies merged", async () => {
+test("a button that asks for it sends a long selection in parts; any other sends it whole", async () => {
   b.api.on("POST /api/actions/run", c => ({ success: true, done: c.body.filenames.length, errors: [] }));
   b.run(`selectedFiles.clear(); for(let i=0;i<450;i++) selectedFiles.add("f"+i+".jxl");
-         cimRunButton({label: "Detect", url: "/api/actions/run", needs: "selection", body: {action: "core.detect"}})`);
+         cimRunButton({label: "Detect", url: "/api/actions/run", needs: "selection", body: {action: "core.detect"}, chunk: true})`);
   await b.tick(30);
   const calls = b.api.find("/api/actions/run", "POST");
   assert.equal(calls.length, 3);
   assert.deepEqual(calls.map(c => c.body.filenames.length), [200, 200, 50]);
   assert.ok(calls.every(c => c.body.action === "core.detect"), "every chunk keeps the action");
+  b.api.on("POST /api/stacks/create", { success: true });
+  b.run(`cimRunButton({label: "Stack", url: "/api/stacks/create", needs: "selection"})`);
+  await b.tick(30);
+  assert.deepEqual(b.api.find("/api/stacks/create", "POST").map(c => c.body.filenames.length), [450]);
   b.run(`selectedFiles.clear()`);
 });
 

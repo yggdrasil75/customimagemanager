@@ -39,18 +39,3 @@ async function storeAiResult(fn,d){
   }catch(e){ ok=false; }
   showToast(ok ? _t('editor.result_stored',{file:fn}) : _t('editor.result_not_applied',{file:fn}));
 }
-// -- AI box (bulk): the picked Detection model (Models tab) ------------------
-function _boxMethod(){
-  return {method:'detect', model:''};
-}
-async function comicBoxAll(){
-  if(!comicState.pages.length) return;
-  const bm=_boxMethod();
-  showToast(_tn('ai.boxing_pages',comicState.pages.length));
-  let d=await fetch('/api/bulk_box',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({filenames:comicState.pages, method:bm.method, model:bm.model})}).then(r=>r.json());
-  d=await awaitBulk(d, j=>showToast(_t('ai.boxing_progress',{done:j.done,total:j.total})));
-  if(d.background) d.boxed=(d.counts||{}).boxed||0;
-  if(d.success) showToast(_t('ai.boxed_pages',{boxed:d.boxed,done:d.done}));
-  else alert(_t('ai.box_failed',{error:d.error||''}));
-}

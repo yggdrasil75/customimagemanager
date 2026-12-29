@@ -58,3 +58,20 @@ test("shows > seasons > episodes, and an episode plays in the viewer", { skip },
   await b.tick(30);
   assert.equal(b.document.querySelectorAll("#tv_list .tv-show").length, 1);
 });
+
+test("opening an episode leaves its editor on the TV tab", { skip }, async () => {
+  const b = await boot();
+  b.api.on("/api/tv/edit/episode", { success: true, rel_path: EP.rel_path, show: SHOW.rel_path, fields: { season: 1, episode: 1 } });
+  b.api.on("POST /api/metadata", { success: true, metadata: { description: "", regions: [], media_kind: "video" } });
+  b.run(`setPane("tv")`);
+  await b.tick(30);
+  b.run(`tvPlay(${JSON.stringify(EP)})`);
+  await b.tick(60);
+  assert.equal(b.run("window.currentFile"), EP.rel_path);
+  const tab = b.document.querySelector('.controls-tab[data-tab="tv"]');
+  assert.ok(!tab.classList.contains("hidden"));
+  assert.equal(b.run("activeControlsTab()"), "tv");
+  assert.ok(!b.document.getElementById("tv_edit_form").classList.contains("hidden"));
+  b.run(`setPane("gallery")`);
+  assert.ok(tab.classList.contains("hidden"), "the tab goes with its left tab");
+});

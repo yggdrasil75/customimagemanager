@@ -26,7 +26,7 @@ from . import ds
 MANIFEST = {
     "id":          "datasets",
     "name":        "Datasets fetcher",
-    "version":     "1.1.1",
+    "version":     "1.1.2",
     "description": "Download training datasets (pyiqa, ultralytics, Hugging Face, Kaggle, Zenodo, "
                    "URLs) for the dedup and IQA trainers.",
     "core":        False,
@@ -46,6 +46,11 @@ def _add_line(text, line, folder):
     else:
         lines.append(line)
     return "\n".join(lines)
+
+
+def _have(root):
+    """! @brief The datasets on disk whose last fetch succeeded, by folder name."""
+    return sorted(d for d in os.listdir(root) if ds.complete(os.path.join(root, d))) if os.path.isdir(root) else []
 
 
 def register(host):
@@ -111,8 +116,7 @@ def register(host):
     })
 
     def api_zoo():
-        have = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) \
-            if os.path.isdir(root) else []
+        have = _have(root)
         return jsonify({"success": True, "zoos": ds.zoo(), "have": have, "root": root})
 
     host.add_route("/api/datasets/zoo", api_zoo, endpoint="datasets_zoo", feature="fetch")
@@ -147,8 +151,7 @@ def _declare_ui(host, fetch, root):
     def zoos():
         """! @brief A collapsible group per zoo (the first open), as the tab drew them:
         each dataset with Download / Re-fetch and a mark when it is on disk."""
-        have = set(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) \
-            if os.path.isdir(root) else set()
+        have = _have(root)
         sections = []
         for z in ds.zoo():
             rows = [{"cells": [it["label"], T("downloaded") if it["name"] in have else ""],
