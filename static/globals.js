@@ -278,8 +278,11 @@ const io={ observe: el=>CIMLazy.observe(el), unobserve: el=>CIMLazy.forget(el) }
  *  the top (#editor_panel: description, tags, albums, quality; with no file it shows
  *  a "No file selected" line instead of its fields) and the Edit tab's tools
  *  (#editor_tools: rotate, crop, boxes...).
- *  @param on  true while a file is open. */
-function setEditorEnabled(on){
+ *  @param on   true while a file is open.
+ *  @param why  what the line says in place of "No file selected" (the open file could not be read). */
+function setEditorEnabled(on, why){
+  const note=document.querySelector('#editor_panel > .editor-idle-note');
+  if(note) note.textContent=why||_t('viewer.no_file_selected');
   ['editor_panel','editor_tools'].forEach(id=>{
     const el=document.getElementById(id); if(!el) return;
     el.classList.toggle('opacity-50',!on);

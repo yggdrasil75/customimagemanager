@@ -260,6 +260,7 @@
   },
   "viewer": {
     "no_file_selected": "No file selected",
+    "details_failed": "Could not read the details of {name}: {error}",
     "auto_detect": "Auto-detect",
     "play": "Play",
     "frame_1": "frame 1",

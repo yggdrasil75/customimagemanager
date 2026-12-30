@@ -8,7 +8,6 @@ import pytest
 from werkzeug.serving import make_server
 
 from cimtest import png_bytes
-from desktop import extensions
 from desktop.client import Client
 
 QUERIES = ("srch", "-tag:none", "date:>=2000", "modified:>=2000", "ext:jxl", "ext:gif", "kind:photo", "kind:video",
@@ -64,24 +63,41 @@ def test_every_search_lists_what_the_page_lists(window, client, upload):
             assert g.keys() == [f.get("filename") or f.get("rel_path") for f in want["files"]], (folder, q)
 
 
-def test_a_picture_from_this_computer_is_sent_and_its_likes_shown(window, served, tmp_path, monkeypatch):
+def _button(window, uid):
+    return next(b for b in window.module_ui["buttons"] if b["id"] == uid)
+
+
+def test_a_picture_from_this_computer_is_sent_and_its_likes_shown(window, tmp_path, monkeypatch):
     import dearpygui.dearpygui as dpg
-    assert _until(window, lambda: window.client is not None and window.gallery.entries is not None
-                  and window.ext.areas.get("gallery_tools"))
-    mod = next(m for (name, *_), m in window.ext._mods.items() if name.endswith("embedding.image_search"))
+    assert _until(window, lambda: window.client is not None and window.module_ui.get("buttons"))
     path = tmp_path / "ask.png"
     path.write_bytes(png_bytes(seed=9))
     got = {}
 
     def request(self, method, url, body=None, headers=None, timeout=60):
-        got.update(url=url, body=body, type=headers["Content-Type"])
+        got.update(url=url, body=body().read(), type=headers["Content-Type"])
         return 200, {"success": True, "files": [{"filename": "like.jxl", "kind": "image", "width": 4, "height": 4}]}
     monkeypatch.setattr(Client, "request", request)
-    mod.pick(window)
-    dpg.get_item_callback(mod.DIALOG)(None, {"selections": {"ask.png": str(path)}})
+    sender = dpg.add_button(parent="gallery_tools")
+    window.run_button(_button(window, "search_image"), None, sender)
+    dpg.get_item_callback("dlg_pick")(None, {"selections": {"ask.png": str(path)}})
     assert _until(window, lambda: window.gallery.keys() == ["like.jxl"])
-    assert got["url"] == mod.URL and path.read_bytes() in got["body"] and "multipart/form-data" in got["type"]
+    assert got["url"] == "/api/embedding/search_image"
+    assert path.read_bytes() in got["body"] and "multipart/form-data" in got["type"]
 
 
-def test_the_module_ships_the_button():
-    assert [f.rsplit("/", 1)[-1] for f in extensions.Registry().files("embedding")] == ["image_search.py"]
+@pytest.mark.parametrize("q, other", [("sem:red car", "about:red_car"), ("~red car", "about:red_car"),
+                                      ("kind:photo about:red_car", "sem:red car"), ("beach", None)])
+def test_rank_and_filter_switch(client, q, other):
+    url = next(b["url"] for b in client.get("/api/module_ui").get_json()["buttons"] if b["id"] == "semantic_switch")
+    got = client.post(url, json={"q": q}).get_json()
+    assert got.get("query") == other and got["success"] is (other is not None)
+
+
+def test_a_reply_puts_its_search_into_the_box(window):
+    import dearpygui.dearpygui as dpg
+    assert _until(window, lambda: window.client is not None and window.module_ui.get("buttons"))
+    window.gallery.query = "sem:red car"
+    window.run_button(_button(window, "semantic_switch"), None, dpg.add_button(parent="gallery_tools"))
+    assert _until(window, lambda: window.gallery.query == "about:red_car")
+    assert dpg.get_value("search_input") == "about:red_car"

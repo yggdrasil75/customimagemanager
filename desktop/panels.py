@@ -525,6 +525,8 @@ class PanelView:
             self.app.play(d["play"], d.get("name"))
         if not self.compact:           # what the action changed may show in the strips too
             refresh_strips(self)
+        if d.get("query") is not None:
+            self.app.search(d["query"])
         p = d.get("prompt")
         if isinstance(p, dict) and p.get("url") and p.get("field"):
             def answered(v):

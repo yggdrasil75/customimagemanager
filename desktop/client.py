@@ -226,6 +226,19 @@ class Client(upload.Session):
             body.setdefault("error", "HTTP {}".format(status))
         return body, None
 
+    def send_file(self, path, file, fields=None, timeout=600):
+        """! @brief POST a file of this computer as multipart `file`, `fields` beside it.
+        @return the reply as a dict (errors included)."""
+        first = upload.StreamingMultipart(fields or {}, "file", file, os.path.basename(file))
+        make = lambda: upload.StreamingMultipart(fields or {}, "file", file, os.path.basename(file), boundary=first.boundary)
+        status, body = self.request("POST", path, make, {"Content-Type": first.content_type,
+                                                         "Content-Length": str(first.len)}, timeout=timeout)
+        self._check(status, body, path)
+        if status >= 400:
+            body.setdefault("success", False)
+            body.setdefault("error", "HTTP {}".format(status))
+        return body
+
     def get_bytes(self, path, timeout=120):
         """! @brief GET raw bytes (a thumbnail, a file).
         @return (status, bytes).

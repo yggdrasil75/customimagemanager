@@ -998,6 +998,11 @@ host.add_button("editor_actions", "similar", "Similar", url="/api/embedding/simi
 # web_call= runs the module's own web script instead (a dialog it draws itself); give
 # desktop=<dialog panel id> so the desktop app has one too. Prefer url= / run= / opens=.
 host.add_button("header_tools", "fetch", "Fetch", opens="fetch", needs=None)
+# needs="upload" (desktop app only: web=False) asks for a file of this computer and posts it as
+# multipart `file`. A reply's "query" is put into the desktop app's search box and listed; a
+# gallery_tools button gets the box's text as "q".
+host.add_button("gallery_tools", "search_image", "Search by image", url="/api/embedding/search_image",
+                needs="upload", on_done="show_files", web=False)
 # Texts come from your locales under buttons.<id>.label / title / busy / confirm.
 
 # A block in a settings pane (your tab's id, or a core pane such as "storage", optionally

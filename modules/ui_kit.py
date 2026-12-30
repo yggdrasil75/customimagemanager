@@ -36,6 +36,7 @@ Actions: action(id, label, url= | run=fn(body), confirm=, ask={label, field}) po
 form's values (and `filename` in a controls panel) as JSON. The reply:
   success false + error     a failure message
   message / note            a toast
+  query str                 the desktop app puts it into the search box and lists it
   prompt {message?, label, field, url, body?, button?}
                             ask one more value, post {**body, field: value} to url
                             (a 2FA code); its reply is handled the same way

@@ -762,9 +762,12 @@ class Host:
         too when the open file is one of them), `folder` (the
         folder the gallery shows: "folder"), the
         listing scope's value under its argument (needs = that argument, see
-        register_listing_scope) or nothing (None), plus `option` when
+        register_listing_scope), a file picked on this computer as multipart `file`
+        ("upload": the desktop app only, so with web=False) or nothing (None), plus `option` when
         `options` is set. The reply:
-        `message` (or `note`) is shown as a toast, `error` as a failure; with on_done
+        `message` (or `note`) is shown as a toast, `error` as a failure; `query` is put into
+        the desktop app's search box and listed (a `gallery_tools` button gets the box's text
+        there as `q`); with on_done
         "apply", `regions`, `description` and `flag` go into the open editor (other
         fields, e.g. `tags`, to the modules listening to `cim:ai-result`); a
         `job` (from run_bulk) is followed to its end; a send_file() response is

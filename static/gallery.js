@@ -952,7 +952,7 @@ async function loadEditorFields(fn){
   setEditorLoading(false);
   if(window.currentFile!==fn) return false;
   const ok=!!(d && d.success);
-  setEditorEnabled(ok);
+  setEditorEnabled(ok, _t('viewer.details_failed', {name: fn.split('/').pop(), error: (d && d.error) || _t('errors.network_error')}));
   const m=ok ? d.metadata : {};
   if(ok) currentRegionsFile=fn;
   document.getElementById('meta_desc').value=m.description||'';

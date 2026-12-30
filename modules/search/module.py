@@ -17,8 +17,8 @@ Tags are the tagging module's (tag:, -tag:, tagpath:, sort:tagcount) and star ra
 the rating module's (rating:, -rating:, sort:rating); the filter builder offers its tag
 and rating fields only while those tokens are registered.
 
-The filter builder (search_filter.js, a funnel icon in the search box) writes
-these tokens from a form; GET /api/search_sort/values lists indexed metadata
+The filter builder (search_filter.js, a funnel icon in the search box; filter_form.py, a
+dialog of the desktop app) writes these tokens from a form; GET /api/search_sort/values lists indexed metadata
 values (camera models) for its suggestions.
 
 Numbers take < <= > >= = != or a range a..b.
@@ -30,10 +30,12 @@ from flask import jsonify, request
 
 from common import table_exists
 
+from . import filter_form
+
 MANIFEST = {
     "id":          "search_sort",
     "name":        "Search & Sort",
-    "version":     "1.0.0",
+    "version":     "1.1.0",
     "description": "Gallery filters (ratio, person name, counts, "
                    "ext, text fields) and sort: keys.",
     "core":        False,
@@ -300,6 +302,7 @@ def register(host):
         return jsonify({"success": True, "values": [{"value": r[0], "count": r[1]} for r in rows]})
     host.add_route("/api/search_sort/values", api_values, feature="tab.gallery")
 
+    filter_form.register(host, tr=tr)
     host.add_asset("search_sort.js")
     host.add_asset("search_sort.css", kind="css")
     host.add_asset("search_filter.js")

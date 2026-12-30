@@ -111,3 +111,13 @@ test("a video's waiting track edit goes to that video; the next one keeps its tr
   assert.deepEqual(sent.map(c => [c.path, c.body.tracks.map(t => [t.id, t.confirmed]).join()]),
     [["/api/video_tracks/a.mp4", "ann,true"]]);
 });
+
+test("an open file whose details can't be read is named, not called no file", async () => {
+  const b = open(0);
+  const note = () => b.document.querySelector("#editor_panel > .editor-idle-note").textContent;
+  b.run(`selectFile("gone.jxl")`); await b.tick(40);
+  assert.ok(b.document.getElementById("editor_panel").classList.contains("editor-idle"));
+  assert.match(note(), /gone\.jxl/);
+  b.run(`setEditorEnabled(false)`);
+  assert.equal(note(), "No file selected");
+});

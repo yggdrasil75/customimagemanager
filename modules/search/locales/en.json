@@ -78,7 +78,11 @@
       "favorites": "Favorites",
       "archived_tip": "Show the Archive view",
       "archived": "Archived",
-      "clear": "Clear"
+      "clear": "Clear",
+      "filters_sort": "Filter and sort",
+      "tags_without": "Without tags",
+      "search": "Search",
+      "bad_date": "\"{value}\" is not a date (year-month-day, like 2024-01-31)."
     }
   },
   "msg": {

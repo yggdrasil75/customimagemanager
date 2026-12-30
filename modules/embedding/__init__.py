@@ -10,7 +10,7 @@ All endpoints registered via the host; no core manager.py edits needed.
 MANIFEST = {
     "id":          "embedding",
     "name":        "Image Embeddings",
-    "version":     "1.1.2",
+    "version":     "1.1.3",
     "description": "Whole-image embeddings, clustering, concept maps, and semantic search. Adds the Review tab.",
     "core":        False,
     "requires":    [],
@@ -21,6 +21,7 @@ MANIFEST = {
 
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -1344,7 +1345,10 @@ def register(host):
             hits = _visible_hits(db, _search_by_image(db, img, top_k=top_k))
         except RuntimeError as e:
             return jsonify({"success": False, "error": str(e)})
-        return jsonify({"success": True, "results": [
+        if not hits and _embedding_count(db) == 0:
+            return jsonify({"success": False, "error": tr("msg.no_embeddings_generate_first")})
+        note = tr("ui.is.matches", n=len(hits)) if hits else tr("ui.is.no_matches")
+        return jsonify({"success": True, "message": note, "results": [
             {"filename": n, "score": round(s, 4)} for n, s in hits
         ], "files": _entries_for(db, hits)})
 
@@ -1401,6 +1405,21 @@ def register(host):
                          single=False, feature="tab.review", bulk_on_done="reload", busy="Embedding...",
                          title="Generate/regenerate embeddings for every selected image "
                                "(OAI endpoint if configured, else local)")
+    host.add_button("gallery_tools", "search_image", tr("ui.is.btn"), url="/api/embedding/search_image",
+                    needs="upload", on_done="show_files", feature="tab.review", level="read", web=False,
+                    variant="neutral", busy=tr("ui.is.searching"))
+
+    def switch(body):
+        """! @brief The semantic search of the box in its other form: sem: ranks, about: filters."""
+        q = str(body.get("q") or "").strip()
+        ranked = re.match(r"(?:sem:|~)\s*(.+)$", q, re.I)
+        kept = re.search(r"(?:^|\s)about:(\S+)", q, re.I)
+        if not ranked and not kept:
+            return {"success": False, "error": tr("ui.sem.type_first")}
+        return {"success": True, "query": "about:" + "_".join(ranked[1].split()) if ranked
+                else "sem:" + re.sub(r"[_+]", " ", kept[1]).strip()}
+    host.add_button("gallery_tools", "semantic_switch", tr("ui.sem.switch"), run=switch, needs=None, feature="tab.gallery",
+                    level="read", web=False, variant="neutral", title=tr("ui.sem.switch_tip"))
     # images rank the image space, other kinds go to the module that owns them
     host.add_button("editor_actions", "similar", "Similar", url="/api/embedding/similar",
                     needs="file", on_done="show_files", feature="tab.review", level="read",

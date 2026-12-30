@@ -433,7 +433,7 @@ def button_body(button, current=None, selection=(), scopes=None, option=None, mo
         if not folder or folder == "/":
             return None, t("module_ui.open_folder_first", "Open a folder first.")
         body["folder"] = folder
-    elif needs:
+    elif needs and needs != "upload":
         value = (scopes or {}).get(needs)
         if not value:
             return None, t("module_ui.open_scope_first", "Open one first ({scope}).",

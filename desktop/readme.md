@@ -61,8 +61,10 @@ The same three columns as the web page, resized by dragging the bars between the
     or a folder onto a folder tile or a breadcrumb moves it there (a file opens when the
     button is let go, not on the press). A search looks through the open folder and below.
     Folders come from the library's files, so an empty one is not listed.
-  - Search, with the quick filters. Every search of the page works here; "Search by image"
-    (the embedding module's desktop code) takes a picture from this computer.
+  - Search, with the quick filters. Every search of the page works here, and what its search
+    box offers besides typing is in the toolbar: "Search by image" (a picture from this
+    computer), "Rank / filter" (a semantic search as sem: or about:) and "Filter and sort"
+    (a form that writes the search).
   - The bulk bar for the selection (delete, the modules' bulk buttons),
     upload, and select all.
   - A masonry grid that keeps each picture's shape. It loads page after page as

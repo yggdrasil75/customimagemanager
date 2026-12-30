@@ -1769,7 +1769,23 @@ class Desktop:
         if err:
             self.notify(err, WARN)
             return None
+        if b.get("area") == "gallery_tools":
+            body["q"] = self.gallery.query
         return self.open_panel(b["opens"], body)
+
+    def pick_file(self, title, then):
+        """! @brief Ask for a file of this computer: then(path), nothing when none is picked."""
+        tag = "dlg_pick"
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
+
+        def chosen(_sender, data):
+            path = next(iter((data.get("selections") or {}).values()), None) or data.get("file_path_name")
+            if path and os.path.isfile(path):
+                then(path)
+        with dpg.file_dialog(tag=tag, label=title, width=760, height=480, modal=True, callback=chosen,
+                             default_path=os.path.expanduser("~")):
+            dpg.add_file_extension(".*")
 
     def declared_button(self, b, parent, block=False):
         """! @brief A host.add_button() button in its variant's colour (cimButton): an optional
@@ -1830,8 +1846,13 @@ class Desktop:
         if err:
             self.notify("{}: {}".format(b.get("label"), err), WARN)
             return
+        if b.get("area") == "gallery_tools":
+            body["q"] = self.gallery.query
 
-        def go():
+        def go(path=None):
+            if b.get("needs") == "upload" and path is None:
+                self.pick_file(schema.plain(b.get("label") or ""), go)
+                return
             label = b.get("label") or "action"
             dpg.configure_item(sender, label=b.get("busy") or label + "...", enabled=False)
             c, edit = self.client, self.controls.flush()
@@ -1839,7 +1860,7 @@ class Desktop:
             def work():
                 if edit:
                     edit.result()
-                reply, file = c.post_any(b["url"], body)
+                reply, file = (c.send_file(b["url"], path, body), None) if path else c.post_any(b["url"], body)
                 reply = c.await_job(reply, lambda j: self.ui(lambda: self.notify(
                     "{}: {}/{}".format(label, j.get("done", 0), j.get("total", 0)))))
                 return reply, file
@@ -1853,7 +1874,8 @@ class Desktop:
                 if not schema.reply_ok(reply):
                     self.notify("{} failed: {}".format(label, reply.get("error", "")), ERR)
                     return
-                self.report(reply, label, ": done")
+                if reply.get("query") is None:
+                    self.report(reply, label, ": done")
                 if isinstance(reply.get("tiles"), dict):  # changed rows: those tiles only
                     for key, fields in reply["tiles"].items():
                         self.gallery.update_entry(key, **(fields or {}))
@@ -1872,6 +1894,8 @@ class Desktop:
                     self.gallery.load()
                 elif on_done == "show_files":
                     self.gallery.show_files(reply.get("files"))
+                if reply.get("query") is not None:
+                    self.search(reply["query"])
                 if reply.get("reconnect"):
                     self.await_restart()
 

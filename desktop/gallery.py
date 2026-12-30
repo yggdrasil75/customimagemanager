@@ -136,7 +136,7 @@ class GalleryPane:
                                   ("bulk_clear", "gallery.clear", "Clear"), ("bulk_more_btn", "gallery.more", "More"),
                                   ("bulk_delete_btn", "desktop.delete_selected", "Delete selected")):
                 a.label(item, key, en)
-            dpg.add_group(tag="gallery_tools", horizontal=True)   # module buttons on the folder / listing
+        dpg.add_group(tag="gallery_tools")
         with dpg.group(horizontal=True):
             # the gallery's view switcher: the plain listing and the modules' views
             dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=110,
@@ -208,9 +208,11 @@ class GalleryPane:
         for b in schema.buttons_for(ui, ("bulk_primary",), needs="selection", view=view):
             self.app.declared_button(b, "bulk_primary")
         dpg.delete_item("gallery_tools", children_only=True)
-        for b in schema.buttons_for(ui, ("gallery_tools",), view=view):
-            if b.get("needs") != "selection":                 # those are in the bulk bar's More
-                self.app.declared_button(b, "gallery_tools")
+        tools = [b for b in schema.buttons_for(ui, ("gallery_tools",), view=view) if b.get("needs") != "selection"]
+        for i in range(0, len(tools), 3):
+            row = dpg.add_group(horizontal=True, parent="gallery_tools")
+            for b in tools[i:i + 3]:
+                self.app.declared_button(b, row)
         dpg.delete_item("gallery_bulk", children_only=True)
         for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
             with dpg.group(horizontal=True, parent="gallery_bulk"):

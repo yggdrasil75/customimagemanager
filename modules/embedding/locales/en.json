@@ -47,7 +47,10 @@
       "rank": "Rank",
       "rank_title": "Ranked by similarity. Switch to a filter (about:): keeps the matches in the normal sort order; works with the timeline, select-all and other tokens",
       "filter_title": "Filtered by similarity (about:). Switch to ranking (sem:): best match first; other tokens are dropped",
-      "btn_title": "Semantic search: rank / filter"
+      "btn_title": "Semantic search: rank / filter",
+      "switch": "Rank / filter",
+      "switch_tip": "Semantic search: switch between ranking (sem:, best match first) and filtering (about:, keeps the sort order and works with other searches).",
+      "type_first": "Type a semantic search first, like sem:red car."
     }
   },
   "msg": {
