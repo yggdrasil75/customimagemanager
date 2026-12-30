@@ -27,6 +27,10 @@ MUTED, ERR, OK = (140, 146, 158), (248, 113, 113), (74, 222, 128)
 FOLDER = (234, 179, 8)    # the folder tiles' drawn folder
 
 
+## @brief The view switcher's width, and the least the search box keeps.
+VIEW_W, SEARCH_MIN = 92, 110
+
+
 class GalleryPane:
     """! @brief The left column; `app` is the Desktop (session, state, selection, current file)."""
 
@@ -63,6 +67,7 @@ class GalleryPane:
         self.width = 0
         self.dirty = True
         self._search_timer = 0
+        self.crumbs, self.folder_tools, self.tools_w = [], [], 0
 
     # -- building ---------------------------------------------------------------------
     def build(self, parent):
@@ -75,6 +80,8 @@ class GalleryPane:
                 dpg.add_group(tag="header_tools", horizontal=True)   # module buttons (area header_tools)
                 dpg.add_button(label="Settings", tag="btn_settings", small=True, callback=a.open_settings)
                 dpg.add_text("-", tag="file_count", color=MUTED)
+                with dpg.tooltip("file_count"):
+                    dpg.add_text("", tag="showing_info")
             # the tab bar holds the tabs only; their contents stack beside it in left_content, so
             # a layout can draw tabs of its own (a vertical list in left_side) and hide the bar
             with dpg.group(horizontal=True, tag="left_body"):
@@ -92,8 +99,8 @@ class GalleryPane:
         a = self.app
         with dpg.group(horizontal=True):
             dpg.add_group(tag="folder_crumbs", horizontal=True)
-            dpg.add_button(label="v", tag="folder_tree_btn", small=True)
-            with dpg.popup("folder_tree_btn", mousebutton=dpg.mvMouseButton_Left, tag="folder_tree_pop",
+            dpg.add_button(label="v", tag="folder_tree_btn")
+            with self.menu("folder_tree_btn", "folder_tree_pop",
                            min_size=(280, 120), max_size=(420, 520)):
                 dpg.add_input_text(tag="folder_tree_filter", hint="filter folders", width=-1,
                                    callback=lambda: self.render_tree())
@@ -106,14 +113,25 @@ class GalleryPane:
                     dpg.add_text("Show the folders before the files", tag="folder_view_tip")
                 a.label("folder_view_tip", "desktop.folder_view_tip", "Show the folders before the files", attr="value")
                 dpg.add_group(tag="folder_tree")
-        with dpg.group(horizontal=True):
-            dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=-76,
-                         callback=lambda s, v: self.search_typed(v))
-            dpg.add_button(label="Filters", tag="quick_btn", small=True)
-            a.label("quick_btn", "desktop.filters", "Filters")
+            dpg.add_input_text(tag="search_input", hint="search: words, date:2024, is:..., sem:...", width=120,
+                               callback=lambda s, v: self.search_typed(v))
             a.label("search_input", "gallery.search", "Search...", attr="hint")
-            with dpg.popup("quick_btn", mousebutton=dpg.mvMouseButton_Left, tag="quick_filters_pop"):
-                dpg.add_group(tag="quick_filters_list")
+            dpg.add_group(tag="search_tools", horizontal=True)
+            dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=VIEW_W,
+                          show=False, callback=lambda s, a: self.set_view(self.view_ids.get(a, "grid")))
+            dpg.add_button(label="...", tag="gallery_more_btn")
+            with self.menu("gallery_more_btn", "gallery_more_pop"):
+                for tag, key, en, fn in (
+                        ("btn_upload_files", "desktop.upload_files", "Upload files", lambda: a.pick("dlg_files")),
+                        ("btn_upload_folder", "desktop.upload_folder", "Upload folder", lambda: a.pick("dlg_folder")),
+                        ("btn_select_all", "gallery.select_all", "Select all", self.select_all_matching)):
+                    dpg.add_button(label=en, tag=tag, callback=fn)
+                    self.closes_more(tag)
+                    a.label(tag, key, en)
+                dpg.add_group(tag="gallery_tools")
+        with dpg.item_handler_registry(tag="search_used"):
+            dpg.add_item_activated_handler(callback=lambda: self.show_quick())
+        dpg.bind_item_handler_registry("search_input", "search_used")
         dpg.add_group(tag="gallery_scope_bars")     # a banner per listing scope (build_scope_bars)
         with dpg.group(tag="bulk_bar", show=False):
             with dpg.group(horizontal=True):
@@ -121,27 +139,14 @@ class GalleryPane:
                 dpg.add_group(tag="bulk_primary", horizontal=True)   # module buttons (area bulk_primary)
                 dpg.add_button(label="More", tag="bulk_more_btn")
                 dpg.add_button(label="Clear", tag="bulk_clear", callback=lambda: a.set_selection(set()))
-            with dpg.popup("bulk_more_btn", mousebutton=dpg.mvMouseButton_Left, tag="bulk_more"):
+            with self.menu("bulk_more_btn", "bulk_more"):
                 dpg.add_button(label="Delete selected", tag="bulk_delete_btn", callback=self.bulk_delete)
                 a.button_theme("bulk_delete_btn", "danger")
                 dpg.add_separator()
                 dpg.add_group(tag="gallery_bulk")          # the modules' (area gallery_bulk)
-        with dpg.group(horizontal=True):
-            dpg.add_button(label="Upload files", tag="btn_upload_files", small=True, callback=lambda: a.pick("dlg_files"))
-            dpg.add_button(label="Upload folder", tag="btn_upload_folder", small=True, callback=lambda: a.pick("dlg_folder"))
-            dpg.add_button(label="Select all", tag="btn_select_all", small=True, callback=self.select_all_matching)
-            for item, key, en in (("btn_upload_files", "desktop.upload_files", "Upload files"),
-                                  ("btn_upload_folder", "desktop.upload_folder", "Upload folder"),
-                                  ("btn_select_all", "gallery.select_all", "Select all"),
-                                  ("bulk_clear", "gallery.clear", "Clear"), ("bulk_more_btn", "gallery.more", "More"),
-                                  ("bulk_delete_btn", "desktop.delete_selected", "Delete selected")):
-                a.label(item, key, en)
-        dpg.add_group(tag="gallery_tools")
-        with dpg.group(horizontal=True):
-            # the gallery's view switcher: the plain listing and the modules' views
-            dpg.add_combo(tag="gallery_view_combo", items=["Gallery"], default_value="Gallery", width=110,
-                          show=False, callback=lambda s, a: self.set_view(self.view_ids.get(a, "grid")))
-            dpg.add_text("", tag="showing_info", color=MUTED)
+        for item, key, en in (("bulk_clear", "gallery.clear", "Clear"), ("bulk_more_btn", "gallery.more", "More"),
+                              ("bulk_delete_btn", "desktop.delete_selected", "Delete selected")):
+            a.label(item, key, en)
         dpg.add_group(tag="gallery_view_strips")     # the shown gallery view's strips
         dpg.add_group(tag="gallery_top")             # a layout's strip above the grid (Simple's albums)
         with dpg.child_window(tag="gallery_scroll", border=False, height=-1):
@@ -158,10 +163,6 @@ class GalleryPane:
         dpg.set_value("brand_name", self.app.state.get("brand_name") or "CIM")
         self.render_crumbs()
         self.render_tree()
-        dpg.delete_item("quick_filters_list", children_only=True)
-        for f in self.app.state.get("search_quick_filters") or []:
-            panels.labelled(dpg.add_button, f, parent="quick_filters_list", width=-1,
-                           callback=lambda s, a, u=f.get("query", ""): self.apply_quick(u))
         views = self.app.module_ui.get("gallery_views", [])
         self.view_ids = {"Gallery": "grid", **{schema.plain(v["label"]): v["id"] for v in views}}
         dpg.configure_item("gallery_view_combo", items=list(self.view_ids), show=bool(views))
@@ -195,7 +196,7 @@ class GalleryPane:
                 self.app.declared_button(b, tools)
             self.scope_strips += panels.build_scope_strips(self.app, arg, strips) \
                 + panels.build_strips(self.app, area, tools)
-        dpg.configure_item("folder_crumbs", show=not any(self.scopes.values()))
+        self.sync_row()
 
     def build_view_buttons(self):
         """! @brief The header's and the bulk bar's module buttons for the view showing
@@ -207,18 +208,88 @@ class GalleryPane:
         dpg.delete_item("bulk_primary", children_only=True)
         for b in schema.buttons_for(ui, ("bulk_primary",), needs="selection", view=view):
             self.app.declared_button(b, "bulk_primary")
+        dpg.delete_item("search_tools", children_only=True)
+        tools = [self.app.declared_button(b, "search_tools")
+                 for b in schema.buttons_for(ui, ("search_tools",), view=view)]
+        self.tools_w = sum(24 + 8 * len(dpg.get_item_label(b) or "") for b in tools if b is not None)
         dpg.delete_item("gallery_tools", children_only=True)
-        tools = [b for b in schema.buttons_for(ui, ("gallery_tools",), view=view) if b.get("needs") != "selection"]
-        for i in range(0, len(tools), 3):
-            row = dpg.add_group(horizontal=True, parent="gallery_tools")
-            for b in tools[i:i + 3]:
-                self.app.declared_button(b, row)
+        self.folder_tools = []
+        for b in schema.buttons_for(ui, ("gallery_tools",), view=view):
+            if b.get("needs") == "selection":
+                continue
+            btn = self.app.declared_button(b, "gallery_tools")
+            if btn is not None:
+                self.closes_more(btn)
+                if b.get("needs") == "folder":
+                    self.folder_tools.append(btn)
+        self.sync_row()
         dpg.delete_item("gallery_bulk", children_only=True)
         for b in schema.buttons_for(ui, ("gallery_bulk", "gallery_tools"), needs="selection", view=view):
             with dpg.group(horizontal=True, parent="gallery_bulk"):
                 self.app.declared_button(b, dpg.last_container())
         for area in ("header_tools", "bulk_primary", "gallery_tools", "gallery_bulk"):
             panels.build_area(self.app, area, area)
+
+    def menu(self, btn, tag, **size):
+        """! @brief A menu that opens right under its button.
+        @param btn The button.
+        @param tag The menu's tag.
+        @return The menu's window, to fill in a `with`."""
+        def drop():
+            """! @brief Open it."""
+            x, y = dpg.get_item_rect_min(btn)
+            dpg.configure_item(tag, show=True, pos=(int(x), int(y) + 28))
+        dpg.set_item_callback(btn, drop)
+        return dpg.window(tag=tag, popup=True, show=False, autosize=True, **size)
+
+    def closes_more(self, btn):
+        """! @brief Close the "..." menu when `btn` in it is used."""
+        used = dpg.get_item_callback(btn)
+
+        def run(sender, value):
+            """! @brief The button's own work, the menu out of the way."""
+            dpg.configure_item("gallery_more_pop", show=False)
+            if used:
+                used(*(sender, value)[:used.__code__.co_argcount - (1 if hasattr(used, "__self__") else 0)])
+        dpg.set_item_callback(btn, run)
+
+    def sync_row(self):
+        """! @brief Fit the row over the grid: the search box takes what the rest leaves, the
+        folders above the open one go first when that is too little, and a tool that works on a folder
+        shows while one is open."""
+        for btn in self.folder_tools:
+            if dpg.does_item_exist(btn):
+                dpg.configure_item(btn, show=(self.picked or self.folder) not in (None, "", "/"))
+        right = self.tools_w + 48 + (VIEW_W + 8 if dpg.is_item_shown("gallery_view_combo") else 0)
+        names = [24 + 8 * len(dpg.get_item_label(b) or "") for b, _path in self.crumbs]
+        room = (self.width or 400) - right - 32 - SEARCH_MIN - (40 if self.listing()[1] else 0)
+        for b, _path in self.crumbs[:-1]:
+            if dpg.does_item_exist(b):
+                dpg.configure_item(b, show=sum(names) <= room)
+        dpg.configure_item("folder_crumbs", show=bool(names) and names[-1] <= room and not any(self.scopes.values())
+                           and not self.app.look.hidden("folder"))
+        dpg.configure_item("search_input", width=-right)
+
+    def show_quick(self):
+        """! @brief The saved searches, under the search box while it is in use."""
+        saved = self.app.state.get("search_quick_filters") or []
+        self.hide_quick()
+        if not saved:
+            return
+        x, y = dpg.get_item_rect_min("search_input")
+        with dpg.window(tag="quick_filters_pop", no_title_bar=True, no_resize=True, no_move=True, autosize=True,
+                        no_focus_on_appearing=True, no_saved_settings=True, min_size=(80, 20),
+                        pos=(int(x), int(y) + 26)):
+            for i in range(0, len(saved), 4):
+                with dpg.group(horizontal=True) as row:
+                    for f in saved[i:i + 4]:
+                        panels.labelled(dpg.add_button, f, parent=row, small=True,
+                                        callback=lambda s, a, u=f.get("query", ""): self.apply_quick(u))
+
+    def hide_quick(self):
+        """! @brief Put the saved searches away."""
+        if dpg.does_item_exist("quick_filters_pop"):
+            dpg.delete_item("quick_filters_pop")
 
     def set_view(self, vid):
         """! @brief Show the plain listing ("grid") or a module's gallery view: the grid
@@ -390,7 +461,7 @@ class GalleryPane:
             self.masonry = layout.Masonry(self.width or 400)
             self.dirty = True
             dpg.set_y_scroll("gallery_scroll", 0)
-            dpg.set_value("showing_info", schema.t("common.loading", "Loading..."))
+            dpg.set_value("file_count", schema.t("common.loading", "Loading..."))
         gen, page = self.gen, self.next_page
         self.loading = True
         foldered = self.foldered()
@@ -521,15 +592,17 @@ class GalleryPane:
     def render_crumbs(self):
         dpg.delete_item("folder_crumbs", children_only=True)
         self.crumbs = []
-        for i, (label, path) in enumerate(layout.crumbs(self.folder)):
-            if i:
-                dpg.add_text("/", parent="folder_crumbs", color=MUTED)
-            b = dpg.add_button(label=label, parent="folder_crumbs", small=True,
+        trail = layout.crumbs(self.folder)
+        if len(trail) > 3:
+            trail = [trail[0], ("..", trail[-2][1]), trail[-1]]
+        for i, (label, path) in enumerate(trail):
+            b = dpg.add_button(label=label if len(label) <= 18 else label[:16] + "..", parent="folder_crumbs",
                                callback=lambda s, a, u=path: self.set_folder(u))
             self.crumbs.append((b, path.strip("/")))
         if self.listing()[1]:
             dpg.add_text("+sub", parent="folder_crumbs", color=self.app.colors["accent_text"])
         dpg.set_value("folder_recursive", self.include_subfolders)
+        self.sync_row()
 
     def render_tree(self):
         dpg.delete_item("folder_tree", children_only=True)
@@ -569,7 +642,7 @@ class GalleryPane:
             self.load()
 
     def apply_quick(self, query):
-        dpg.configure_item("quick_filters_pop", show=False)
+        self.hide_quick()
         dpg.set_value("search_input", query)
         self.query = query
         self.load()
@@ -589,7 +662,7 @@ class GalleryPane:
             self.reorder = None
         if dpg.does_item_exist("scope_bar_" + arg):
             dpg.configure_item("scope_bar_" + arg, show=bool(value))
-        dpg.configure_item("folder_crumbs", show=not any(self.scopes.values()))
+        self.sync_row()
         for v in self.scope_strips + getattr(self.app.viewer, "strips", []) \
                 + getattr(self.app.controls, "strips", []):
             v.refresh()
@@ -659,12 +732,17 @@ class GalleryPane:
     def tick(self):
         """! @brief Once per frame: relayout on a width change, draw what scrolled into view,
         load the next page near the end, track the hovered tile."""
+        if dpg.does_item_exist("quick_filters_pop") and not (
+                dpg.is_item_focused("search_input") or dpg.is_item_hovered("quick_filters_pop")
+                or dpg.is_item_focused("quick_filters_pop")):
+            self.hide_quick()
         if not dpg.does_item_exist("gallery_scroll") or not dpg.is_item_shown("gallery_scroll"):
             return
         w, h = dpg.get_item_rect_size("gallery_scroll")
         w = int(w) - 14
         if w > 50 and abs(w - self.width) > 2:
             self.width = w
+            self.sync_row()
             self.masonry = layout.masonry_for(self.entries, w, kinds=self.kinds())
             self.dirty = True
         top = dpg.get_y_scroll("gallery_scroll")
@@ -887,6 +965,7 @@ class GalleryPane:
         was, self.picked, self.dirty = self.picked, path, True
         self.app.controls.show_folder(next((e for e in self.entries if e.get("kind") == layout.DIR
                                             and e["folder"] == path), None) if path else None)
+        self.sync_row()
         if bool(was) != bool(path):
             self.app.layout_columns()
 

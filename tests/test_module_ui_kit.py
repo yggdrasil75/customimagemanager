@@ -199,19 +199,24 @@ GENERIC_WORDS = {"actions", "action"}
 
 
 def test_desktop_code_names_no_non_core_module():
-    """The desktop app knows the functions modules add UI through, never a module."""
+    """The desktop app knows the functions modules add UI through, never a module. An area of
+    the core's own page (search_tools: any module's buttons in the search box) is no module."""
     mods = {os.path.basename(d) for d in glob.glob(os.path.join(ROOT, "modules", "*"))
             if os.path.isdir(d) and not os.path.basename(d).startswith("_")} - CORE_MODULES - DESKTOP_DEBT
     # a module's id, its singular ("albums" -> "album": a scope argument) and its tool area
     names = mods | {m[:-1] for m in mods if m.endswith("s") and not m.endswith("ss")}
     routes = set(names)
     names -= GENERIC_WORDS
+    areas = {a for p in glob.glob(os.path.join(ROOT, "templates", "**", "*.html"), recursive=True)
+             for a in re.findall(r'data-ext-area="(\w+)"', open(p, encoding="utf-8").read())}
     hits = []
     for path in glob.glob(os.path.join(ROOT, "desktop", "*.py")):
         tree = ast.parse(open(path, encoding="utf-8").read())
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 s = node.value
+                if s in areas:
+                    continue
                 for m in routes:
                     if (m in names and (s == m or s == m + "_tools")) or re.search(r"/api/%s(/|\b)" % re.escape(m), s):
                         hits.append(f"{os.path.basename(path)}:{node.lineno}: {s!r}")

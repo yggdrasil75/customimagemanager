@@ -422,3 +422,18 @@ test("a text field's offered values follow another field", async () => {
   assert.deepEqual(await offered("ext"), ["epub"]);
   assert.deepEqual(await offered("who"), ["Ann"]);
 });
+
+test("a form's side group is folded until its button opens it", async () => {
+  const b = page();
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [
+    { id: "sd", title: "S", place: "left", where: { kind: "left", arg: null, host: null }, feature: null, web: true,
+      module_id: "t", order: 1, blocks: [{ type: "form", id: "f", title: null, fields_url: null, depends: [], actions: [],
+        side: "More", fields: [F("a", "A", "text"), F("b", "B", "text", { group: "More" })] }] }] });
+  await b.tick(60);
+  b.window.setPane("sd");
+  await b.tick(40);
+  const hidden = key => b.document.querySelector(`[data-row="${key}"]`).classList.contains("hidden");
+  assert.ok(!hidden("a") && hidden("b"));
+  b.document.querySelector("[data-side]").click();
+  assert.ok(!hidden("b"));
+});

@@ -1733,3 +1733,63 @@ def test_the_search_modules_dialog_is_drawn_from_its_declaration(window):
     assert "mp4" in dpg.get_item_configuration(lst)["items"]
     dpg.get_item_callback(lst)(lst, "mp4")
     assert st.vals["file_type"] == "mp4"
+
+
+def test_the_row_over_the_grid(window):
+    """One row, as on the page: folder, search, its tools, the view, and a "..." menu for the
+    rest. A tool that needs a folder is not in the menu without one, nothing is there twice,
+    and the saved searches show only while the search box is in use."""
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui and dpg.get_item_children("search_tools", 1))
+    g = d.gallery
+    row = dpg.get_item_parent("search_input")
+    for item in ("folder_crumbs", "folder_tree_btn", "search_tools", "gallery_view_combo", "gallery_more_btn"):
+        assert dpg.get_item_parent(item) == row, item
+    menu = dpg.get_alias_id("gallery_more_pop")
+    for item in ("btn_upload_files", "btn_upload_folder", "btn_select_all", "gallery_tools"):
+        assert dpg.get_alias_id(dpg.get_item_parent(item) or "") == menu or dpg.get_item_parent(item) in (
+            menu, "gallery_more_pop"), item
+    names = [dpg.get_item_label(b) for b in dpg.get_item_children("gallery_tools", 1) if "Button" in dpg.get_item_type(b)]
+    assert len(names) == len(set(names))
+    needs = [b for b in schema.buttons_for(d.module_ui, ("gallery_tools",)) if b.get("needs") == "folder"]
+    assert len(g.folder_tools) == len(needs) > 0
+    visible = lambda: {dpg.get_item_configuration(b)["show"] for b in g.folder_tools}
+    assert visible() == {False}
+    g.folder = "some/where/very/deep"
+    g.render_crumbs()
+    assert visible() == {True} and [dpg.get_item_label(b) for b, _p in g.crumbs] == ["All", "..", "deep"]
+    g.folder = ""
+    g.render_crumbs()
+    assert visible() == {False}
+    used = []
+    b = dpg.add_button(parent="gallery_tools", callback=lambda s, a, u="x": used.append(u))
+    g.closes_more(b)
+    dpg.configure_item("gallery_more_pop", show=True)
+    dpg.get_item_callback(b)(b, None)
+    assert used == ["x"] and not dpg.get_item_configuration("gallery_more_pop")["show"]
+    d.state = dict(d.state, search_quick_filters=[])
+    g.show_quick()
+    assert not dpg.does_item_exist("quick_filters_pop")
+    d.state = dict(d.state, search_quick_filters=[{"label": "New", "query": "date:2024"}])
+    dpg.get_item_rect_min, real = (lambda i: (0, 0)), dpg.get_item_rect_min
+    try:
+        g.show_quick()
+    finally:
+        dpg.get_item_rect_min = real
+    assert dpg.does_item_exist("quick_filters_pop")
+    g.apply_quick("date:2024")
+    assert g.query == "date:2024" and not dpg.does_item_exist("quick_filters_pop")
+
+
+def test_a_compact_dialog_folds_its_side_group(window):
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui)
+    for q, wide in (("kind:video", False), ("ratio:tall", True)):
+        view = d.open_panel("search_filter", {"q": q})
+        assert _until(d, lambda: view.forms["filter"][0].fields())
+        assert (dpg.get_item_width(view.parent) > 600) is wide
+        view.fold("filter", not wide)
+        assert (dpg.get_item_width(view.parent) > 600) is not wide
+        view.close()

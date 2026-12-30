@@ -46,16 +46,27 @@ def test_file_types_are_read_as_people_type_them():
     assert ff.parse("kind:images")[0]["media"] == "photo" and ff.parse("kind:book")[0]["media"] == "book"
 
 
-def test_the_dialog_is_declared_for_the_desktop_only(client):
+def test_the_dialogs_are_declared_for_the_desktop_only(client):
     ui = client.get("/api/module_ui").get_json()
-    panel = next(p for p in ui["panels"] if p["id"] == "search_filter")
-    button = next(b for b in ui["buttons"] if b["id"] == "search_filter")
-    assert panel["web"] is False and button["web"] is False and button["opens"] == "search_filter"
-    view = client.get(panel["blocks"][0]["url"], query_string={"q": "kind:photo beach"}).get_json()
-    form = (view.get("view") or view)["forms"]["filter"]
-    assert form["values"]["media"] == "photo" and form["values"]["text"] == "beach"
-    assert {"sort", "media", "file_type", "date_from"} <= {f["key"] for f in form["fields"]}
+    panels, buttons = ({x["id"]: x for x in ui[k]} for k in ("panels", "buttons"))
+
+    def dialog(uid, q):
+        """! @brief A dialog's form as its view fills it for the search `q`, and fn(action, values) -> reply."""
+        panel = panels[uid]
+        assert panel["web"] is False and buttons[uid]["web"] is False
+        assert buttons[uid]["opens"] == uid and buttons[uid]["area"] == "search_tools"
+        view = client.get(panel["blocks"][0]["url"], query_string={"q": q}).get_json()
+        urls = {a["id"]: a["url"] for a in panel["blocks"][1]["actions"]}
+        return (view.get("view") or view)["forms"][panel["blocks"][1]["id"]], \
+            lambda act, **vals: client.post(urls[act], json=dict(vals, q=q)).get_json()
+    form, post = dialog("search_filter", "kind:photo beach sort:width path:x")
+    keys = {f["key"] for f in form["fields"]}
+    assert form["values"]["media"] == "photo" and {"media", "file_type", "date_from"} <= keys and not keys & {"text", "sort"}
     assert len({f["group"] for f in form["fields"]}) == 2
-    url = next(a["url"] for a in panel["blocks"][1]["actions"] if a["id"] == "apply")
-    assert client.post(url, json={"q": "path:x", "media": "video", "sort": "width"}).get_json()["query"] == "path:x kind:video sort:width"
-    assert client.post(url, json={"date_from": "soon"}).get_json()["success"] is False
+    assert post("apply", media="video")["query"] == "beach path:x kind:video sort:width"
+    assert post("clear")["query"] == "beach path:x sort:width"
+    assert post("apply", date_from="soon")["success"] is False
+    form, post = dialog("search_sort", "kind:photo beach sort:width")
+    assert form["values"] == {"sort": "width", "descending": False}
+    assert post("apply", sort="height", descending=True)["query"] == "beach kind:photo sort:-height"
+    assert post("apply", sort="", descending=False)["query"] == "beach kind:photo"

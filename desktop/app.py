@@ -342,7 +342,7 @@ class Desktop:
     def apply_layout(self):
         """! @brief What the layout leaves out, and its columns (theming desktop spec)."""
         look = self.look
-        for part, items in (("search_box", ("search_input", "quick_btn")), ("folder", ("folder_crumbs", "folder_tree_btn")),
+        for part, items in (("search_box", ("search_input", "search_tools")), ("folder", ("folder_crumbs", "folder_tree_btn")),
                             ("upload", ("btn_upload_files", "btn_upload_folder")),
                             ("view_switch", ("gallery_view_combo",)),
                             ("region_toggles", ("toggle_regions", "toggle_masks", "overlay_layers"))):
@@ -359,6 +359,8 @@ class Desktop:
         for b in ("btn_viewer_back", "btn_viewer_meta", "viewer_nav"):
             if dpg.does_item_exist(b):
                 dpg.configure_item(b, show=look.gallery_only)
+        if self.gallery.crumbs:
+            self.gallery.sync_row()
         self.layout_columns()
         self.run_layout_code()
 
@@ -1774,7 +1776,7 @@ class Desktop:
         if err:
             self.notify(err, WARN)
             return None
-        if b.get("area") == "gallery_tools":
+        if b.get("area") in ("gallery_tools", "search_tools"):
             body["q"] = self.gallery.query
         return self.open_panel(b["opens"], body)
 
@@ -1851,7 +1853,7 @@ class Desktop:
         if err:
             self.notify("{}: {}".format(b.get("label"), err), WARN)
             return
-        if b.get("area") == "gallery_tools":
+        if b.get("area") in ("gallery_tools", "search_tools"):
             body["q"] = self.gallery.query
 
         def go(path=None):

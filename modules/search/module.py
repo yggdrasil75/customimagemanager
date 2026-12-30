@@ -38,7 +38,7 @@ from . import filter_form
 MANIFEST = {
     "id":          "search_sort",
     "name":        "Search & Sort",
-    "version":     "1.2.0",
+    "version":     "1.2.1",
     "description": "Gallery filters (ratio, person name, counts, "
                    "ext, text fields) and sort: keys.",
     "core":        False,

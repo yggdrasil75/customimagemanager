@@ -761,7 +761,7 @@ class Host:
                    busy=None, options=None, web_call=None, opens=None, desktop=None, views=None, tab=None,
                    when=None, kinds=None, ask=None, web=True, body=None):
         """! @brief A button in a control area (`header_tools`, `editor_actions`, `ai_tools`,
-        `viewer_toggles`, `gallery_bulk`, `gallery_tools`, a listing scope's `<arg>_tools`, ...)
+        `viewer_toggles`, `gallery_bulk`, `gallery_tools`, `search_tools` (beside the search box), a listing scope's `<arg>_tools`, ...)
         that POSTs to
         `url` (one of the module's routes, usually) or to a route made here for `run`.
         Every front end draws it from this declaration: the web page and the desktop app.
@@ -773,7 +773,7 @@ class Host:
         ("upload": the desktop app only, so with web=False) or nothing (None), plus `option` when
         `options` is set. The reply:
         `message` (or `note`) is shown as a toast, `error` as a failure; `query` is put into
-        the desktop app's search box and listed (a `gallery_tools` button gets the box's text
+        the desktop app's search box and listed (a `gallery_tools` or `search_tools` button gets the box's text
         there as `q`); with on_done
         "apply", `regions`, `description` and `flag` go into the open editor (other
         fields, e.g. `tags`, to the modules listening to `cim:ai-result`); a

@@ -169,17 +169,16 @@ def register(host, *, tr):
         types = {k["id"]: k["exts"] for k in media_kinds(host)}
         types[""] = sorted({e for exts in types.values() for e in exts})
         advanced = ("camera", "place", "near", "orientation", "short_side")
-        rows = [(None, ui.field("text", t("text"), placeholder=t("text_ph"))),
-                (None, ui.field("date_field", t("date"), "select", default="date", options=[(k, t("date_field." + k)) for k in DATE_FIELDS])),
-                (None, ui.field("date_from", t("from"), "date")),
-                (None, ui.field("date_to", t("to"), "date")),
+        rows = [(None, ui.field("date_field", t("date"), "select", default="date", options=[(k, t("date_field." + k)) for k in DATE_FIELDS])),
+                (None, ui.field("date_from", t("from_to"), "date")),
+                (None, ui.field("date_to", t("to"), "date", beside=True)),
                 ("kind:", pick("media", t("media"), kinds)),
                 ("ext:", ui.field("file_type", t("file_type"), placeholder=t("file_type_ph"),
                                   suggest={"by": "media", "lists": types, "many": True})),
                 ("name:", ui.field("people", t("people"), placeholder=t("people_ph"), suggest=has("person:") and {
                     "url": "/api/persons/directory", "list": "people", "value": "name", "many": True})),
                 ("tag:", ui.field("tags_in", t("tags"), placeholder=t("tags_in_ph"))),
-                ("tag:", ui.field("tags_out", t("tags_without"), placeholder=t("tags_out_ph"))),
+                ("tag:", ui.field("tags_out", t("tags_without"), placeholder=t("tags_out_ph"), beside=True)),
                 ("rating:", pick("rating", t("rating"), [(str(n), t("stars_min", n=n)) for n in range(1, 5)] + [("5", t("stars_5"))])),
                 ("exif:", ui.field("camera", t("camera"), placeholder=t("camera_ph"), suggest={
                     "url": "/api/search_sort/values?ns=exif&tag=Model", "list": "values", "value": "value"})),
@@ -187,12 +186,14 @@ def register(host, *, tr):
                 ("near:", ui.field("near", t("near"), placeholder=t("near_ph"))),
                 ("ratio:", pick("orientation", t("orientation"), [(k, t("orient." + k)) for k in ORIENTS])),
                 (None, ui.field("short_side", t("short_side"), placeholder=t("short_side_ph"))),
-                ("fav:", ui.field("fav", t("favorites"), "toggle")),
-                (None, ui.field("sort", tr("ui.sort"), "select", default="", options=[("", tr("ui.sort_key.default"))] + [
-                    (k, tr("ui.sort_key." + k)) for k in SORT_KEYS if k in host.sort_keys])),
-                (None, ui.field("descending", tr("ui.descending"), "toggle"))]
-        return [dict(f, group=t("advanced") if f["key"] in advanced else t("filters"))
+                ("fav:", ui.field("fav", t("favorites"), "toggle"))]
+        return [dict(f, group=t("advanced") if f["key"] in advanced else None)
                 for need, f in rows if need is None or has(need)]
+
+    def merged(body, q):
+        """! @brief The search's own values with a dialog's in their place: what a dialog has no
+        field for (the words, the sort) stays."""
+        return {**parse(q)[0], **{k: v for k, v in body.items() if k in BLANK}}
 
     def view():
         """! @brief The form filled from the search box."""
@@ -208,15 +209,35 @@ def register(host, *, tr):
         bad = next((v for v in (body.get("date_from"), body.get("date_to")) if v and not re.fullmatch(DAY, str(v).strip())), None)
         if bad:
             return {"success": False, "error": t("bad_date", value=bad)}
-        return {"success": True, "query": compose(body, str(body.get("q") or ""))}
+        q = str(body.get("q") or "")
+        return {"success": True, "query": compose(merged(body, q), q)}
 
     def clear(body):
+        """! @brief The search without its filters: its words and its sort stay."""
         q = str(body.get("q") or "")
-        return {"success": True, "query": q if is_ranked(q) else " ".join(parse(q)[1])}
-    host.add_panel("search_filter", t("filters_sort"), place="dialog", feature="tab.gallery", web=False, blocks=[
+        had = parse(q)[0]
+        return {"success": True, "query": compose({k: had[k] for k in ("text", "sort", "descending")}, q)}
+
+    def sort_view():
+        """! @brief The sort the search box holds."""
+        values = parse(request.args.get("q") or "")[0]
+        return {"forms": {"sort": {"values": {k: values[k] for k in ("sort", "descending")}, "fields": [
+            ui.field("sort", tr("ui.sort"), "select", default="", options=[("", tr("ui.sort_key.default"))] + [
+                (k, tr("ui.sort_key." + k)) for k in SORT_KEYS if k in host.sort_keys]),
+            ui.field("descending", tr("ui.descending"), "toggle")]}}}
+
+    def sort(body):
+        q = str(body.get("q") or "")
+        return {"success": True, "query": compose(merged(body, q), q)}
+    host.add_panel("search_filter", t("filters"), place="dialog", feature="tab.gallery", web=False, blocks=[
         ui.status(view),
-        ui.form("filter", [], columns=2, actions=[
+        ui.form("filter", [], side=t("advanced"), actions=[
             ui.action("apply", t("search"), run=apply, level="read", variant="primary", on_done="close"),
             ui.action("clear", t("clear"), run=clear, level="read", variant="neutral", on_done="close")])])
-    host.add_button("gallery_tools", "search_filter", t("filters_sort"), opens="search_filter", needs=None,
-                    feature="tab.gallery", level="read", variant="neutral", web=False)
+    host.add_panel("search_sort", tr("ui.sort"), place="dialog", feature="tab.gallery", web=False, blocks=[
+        ui.status(sort_view),
+        ui.form("sort", [], compact=True, actions=[
+            ui.action("apply", tr("ui.sort"), run=sort, level="read", variant="primary", on_done="close")])])
+    for uid, icon, title in (("search_filter", "\u25bd", t("filters")), ("search_sort", "\u21c5", tr("ui.sort"))):
+        host.add_button("search_tools", uid, icon, title=title, opens=uid, needs=None, feature="tab.gallery", level="read",
+                        variant="neutral", web=False)

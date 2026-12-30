@@ -168,7 +168,7 @@ def status(url, *, id="status", poll=None):
 
 def field(key, label, kind="text", *, default=None, help=None, placeholder=None, options=None,
           options_from=None, show=None, group=None, min=None, max=None, step=None, rows=None,
-          context=False, editable=True, suggest=None):
+          context=False, editable=True, suggest=None, beside=False):
     """! @brief One input of a form (see the file comment for the kinds).
     @param context  a filter: its value goes into the panel's context (every status GET
                     gets it as an argument) and the views are read again when it changes
@@ -176,7 +176,9 @@ def field(key, label, kind="text", *, default=None, help=None, placeholder=None,
     @param suggest  values offered for a text field, which still takes anything:
                     {"url", "list", "value"} (a GET's list and the key of a row's value) or
                     {"lists": {value of `by`: [...]}, "by": another field}; "many": True when
-                    the field holds several, separated by commas."""
+                    the field holds several, separated by commas.
+    @param beside   in a compact form: on the line of the field before it, sharing its label
+                    (a date's end beside its start)."""
     if kind not in FIELD_KINDS:
         raise ValueError(f"field {key}: kind {kind!r} is not one of {FIELD_KINDS}")
     if kind in ("select", "checks") and options is None and options_from is None:
@@ -186,6 +188,8 @@ def field(key, label, kind="text", *, default=None, help=None, placeholder=None,
            "show": _conds(show), "group": group}
     if context:
         out["context"] = True
+    if beside:
+        out["beside"] = True
     if suggest:
         out["suggest"] = dict(suggest)
     if not editable:
@@ -212,7 +216,8 @@ def action(id, label, *, url=None, run=None, confirm=None, ask=None, variant="se
             "variant": variant, "title": title, "busy": busy, "on_done": on_done, "level": level}
 
 
-def form(id, fields=(), *, actions=(), fields_url=None, depends=(), title=None, columns=1):
+def form(id, fields=(), *, actions=(), fields_url=None, depends=(), title=None, columns=1,
+         compact=False, side=None):
     """! @brief Inputs and their buttons.
     @param fields_url  a route (or fn(values, changed) -> {fields, values?, note?}) for
                        fields worked out from the values (a fetcher's options).
@@ -222,6 +227,10 @@ def form(id, fields=(), *, actions=(), fields_url=None, depends=(), title=None, 
                        feature): its ungrouped fields sit in one wrapping row with the
                        buttons, then the groups flow in that many columns where there is
                        room, a group never split between two.
+    @param compact     each label beside its field; a dialog of compact forms is as small as
+                       they are.
+    @param side        the group of the less used fields: folded behind a button of its name
+                       until one of them is set, then drawn beside the others.
     """
     keys = [f["key"] for f in fields]
     if len(keys) != len(set(keys)):
@@ -229,7 +238,8 @@ def form(id, fields=(), *, actions=(), fields_url=None, depends=(), title=None, 
     if columns not in (1, 2, 3):
         raise ValueError(f"form {id}: columns is 1, 2 or 3")
     return {"type": "form", "id": id, "title": title, "fields": list(fields), "columns": columns,
-            "actions": list(actions), "fields_url": fields_url, "depends": list(depends)}
+            "actions": list(actions), "fields_url": fields_url, "depends": list(depends),
+            "compact": bool(compact or side), "side": side}
 
 
 def arg_list(args, key):

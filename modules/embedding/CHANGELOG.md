@@ -23,3 +23,7 @@
 - Desktop app: Search by image is a declared button, so it also works with a server on another machine.
 - Desktop app: Rank / filter switches a semantic search between `sem:` and `about:`.
 - Searching by image says so when no picture has an embedding yet.
+
+## 1.1.4
+
+- Desktop app: one Search by image button instead of two.

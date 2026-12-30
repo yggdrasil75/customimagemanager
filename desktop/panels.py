@@ -38,6 +38,8 @@ def tone(t):
 
 ## @brief The room the button beside a text box takes (suggestions, a calendar).
 SUGGEST_W = 34
+## @brief The width of a compact form, and of the group folded beside it.
+COMPACT_W, SIDE_W = 440, 330
 
 
 class PanelView:
@@ -64,6 +66,7 @@ class PanelView:
         self.root = _tag("panel_" + spec["id"])
         self.polling = False
         self._typing = {}
+        self.sides = {}
         self.vtab = {}          # a view's open tab, per status block
         self.waiting = set()
         blocks = spec.get("blocks") or []
@@ -217,6 +220,9 @@ class PanelView:
         spec = st.spec
         if spec.get("title"):
             add_fitted_text(spec["title"], parent=g, color=WARN)
+        if spec.get("compact"):
+            self.draw_compact(fid, st, g)
+            return
         if int(spec.get("columns") or 1) > 1:
             self.draw_columns(fid, st, g)
             return
@@ -254,6 +260,67 @@ class PanelView:
             if a.get("title"):
                 with dpg.tooltip(b):
                     dpg.add_text(a["title"], wrap=360)
+
+    def draw_compact(self, fid, st, g):
+        """! @brief A compact form (ui.form compact=): its fields, each label beside its
+        control, the buttons, and the folded group (side=) beside them while it is open: by
+        its button, or because one of its fields is set."""
+        side = st.spec.get("side")
+        shown = [f for f in st.fields() if st.shown(f) and f["kind"] != "hidden"]
+        main, more = [f for f in shown if f.get("group") != side or not side], \
+            [f for f in shown if side and f.get("group") == side]
+        opened = self.sides.get(fid)
+        if opened is None:
+            opened = any(st.vals.get(f["key"]) not in (None, "", False, f.get("default")) for f in more)
+        with dpg.group(horizontal=True, parent=g):
+            with dpg.group() as box:
+                self.draw_lines(fid, st, main, box, COMPACT_W)
+                self.draw_result(st, box)
+                with dpg.group(horizontal=True) as row:
+                    pass
+                self.draw_actions(fid, st.spec, row)
+                if more:
+                    dpg.add_button(label="{} {}".format(schema.plain(side), "<" if opened else ">"), parent=row,
+                                   callback=lambda: self.fold(fid, not opened))
+            if more and opened:
+                with dpg.group() as box:
+                    dpg.add_text(side, color=MUTED)
+                    self.draw_lines(fid, st, more, box, SIDE_W)
+        self.fit_dialog(COMPACT_W + (SIDE_W + 16 if more and opened else 0))
+
+    def draw_lines(self, fid, st, fields, box, width):
+        """! @brief A compact form's fields in lines `width` px wide; one marked beside=
+        shares the line and the label of the field before it."""
+        at = 16 + 8 * max((len(schema.plain(f.get("label") or f["key"])) for f in fields
+                           if f["kind"] != "toggle" and not f.get("beside")), default=0)
+        lines = []
+        for f in fields:
+            if f.get("beside") and lines:
+                lines[-1].append(f)
+            else:
+                lines.append([f])
+        for line in lines:
+            each = (width - at - 8 * (len(line) - 1)) // len(line)
+            with dpg.group(horizontal=True, parent=box) as row:
+                for i, f in enumerate(line):
+                    self.draw_field(fid, st, f, row, compact=True, cell=(0 if i else at, each), bare=i > 0)
+
+    def fold(self, fid, opened):
+        """! @brief Open or fold a compact form's side group."""
+        self.sides[fid] = opened
+        self.draw_form(fid)
+
+    def fit_dialog(self, width):
+        """! @brief Make the panel's dialog as large as its compact form, once that is drawn."""
+        if not self.close or not all(b["type"] != "form" or b.get("compact") for b in self.spec.get("blocks") or []):
+            return
+
+        def fit_height():
+            """! @brief The window's height from what was drawn in it."""
+            if self.alive() and dpg.get_item_rect_size(self.root)[1]:
+                dpg.configure_item(self.parent, height=int(dpg.get_item_rect_size(self.root)[1]) + 48)
+        dpg.configure_item(self.parent, width=width + 24)
+        self.app.after(0.1, fit_height)
 
     def draw_columns(self, fid, st, g):
         """! @brief A form in columns (ui.form columns=): the ungrouped fields and the
@@ -305,10 +372,11 @@ class PanelView:
                     if isinstance(aid, str) and dpg.get_item_type(b).endswith("mvButton"):
                         dpg.configure_item(b, enabled=aid not in off)
 
-    def draw_field(self, fid, st, f, g, compact=False, cell=None):
+    def draw_field(self, fid, st, f, g, compact=False, cell=None, bare=False):
         """! @brief One field: its label above the control, or (`compact`: a form in
         columns) beside a narrow one.
-        @param cell  (x of the controls, their width) in a column with room for both."""
+        @param cell  (x of the controls, their width) in a column with room for both.
+        @param bare  no label: the line has one already."""
         key, kind, val = f["key"], f["kind"], st.vals.get(f["key"])
 
         def changed(_s, a, _u=None, key=key):
@@ -333,7 +401,8 @@ class PanelView:
             elif kind == "toggle":
                 dpg.add_checkbox(label=label, default_value=bool(val), callback=changed)
             else:
-                dpg.add_text(label, color=MUTED)
+                if not bare:
+                    dpg.add_text(label, color=MUTED)
                 if kind == "textarea":
                     # tab_input: a pasted cookies.txt or TSV keeps its tabs (ImGui drops them otherwise)
                     dpg.add_input_text(default_value=schema.display_value(val), multiline=True, width=-20,
@@ -341,7 +410,7 @@ class PanelView:
                                        callback=changed, on_enter=False, tab_input=True)
                 elif kind in ("date", "time", "datetime"):
                     date_input(box, kind, val, lambda v: self.changed(fid, key, v),
-                               width=w(220 if kind == "datetime" else 140) - (SUGGEST_W if cell else 0))
+                               width=w(220 if kind == "datetime" else 140) - (SUGGEST_W + 14 if cell else 0))
                 elif kind == "number":
                     try:
                         num = float(val if val not in (None, "") else 0)
@@ -983,7 +1052,7 @@ def open_dialog(app, spec, context=None):
         _DRAWERS.pop(spec["id"], None)
         dpg.delete_item(win)
     with dpg.window(tag=win, label=schema.plain(spec.get("title") or spec["id"]), width=w, height=h,
-                    min_size=(360, 280), pos=pos, on_close=closed):
+                    min_size=(280, 100), pos=pos, on_close=closed):
         pass
     ctx = dict(context or {})
     with_file = drawer or "filename" in ctx

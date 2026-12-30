@@ -194,7 +194,8 @@
         if (f.kind === "hidden") continue;
         if ((f.group || "") !== group) {
           group = f.group || "";
-          if (group) h += `<div class="text-[10px] uppercase tracking-wide text-gray-500 pt-2" data-group="${esc(group)}">${esc(group)}</div>`;
+          if (group) h += `<div class="text-[10px] uppercase tracking-wide text-gray-500 pt-2" data-group="${esc(group)}">${group === this.spec.side
+            ? `<button type="button" data-side class="uppercase tracking-wide">${esc(group)} <span>&#9662;</span></button>` : esc(group)}</div>`;
         }
         const wide = f.kind === "textarea" || f.kind === "checks";
         h += `<div data-row="${esc(f.key)}" data-grp="${esc(f.group || "")}" class="${wide ? "" : "flex items-center gap-2 "}text-xs text-gray-300 my-1"${f.help ? ` title="${esc(f.help)}"` : ""}>`
@@ -227,6 +228,8 @@
           inp.addEventListener("change", () => this.set(key, read(), true));
         }
       });
+      const side = this.el.querySelector("[data-side]");
+      if (side) side.addEventListener("click", () => { this.sideOpen = !this.sideShown(); this.refreshShown(); });
       this.el.querySelectorAll("[data-act]").forEach(b => b.addEventListener("click", () =>
         this.inst.runAction(this.spec.actions.find(a => a.id === b.dataset.act), this, b)));
       this.refreshShown();
@@ -243,12 +246,18 @@
       const list = inp.parentElement && inp.parentElement.querySelector("datalist");
       if (list) list.innerHTML = found.filter(v => v != null && v !== "").map(v => `<option value="${esc(v)}">`).join("");
     }
+    /** @brief Is the folded group (ui_kit form side=) open: by its button, or a field of it is set. */
+    sideShown() {
+      return this.sideOpen ?? this.fields().some(f => f.group === this.spec.side
+        && ![null, undefined, "", false, f.default].includes(this.vals[f.key]));
+    }
     refreshShown() {
       const shown = new Set();
       for (const f of this.fields()) {
         const row = this.el.querySelector(`[data-row="${q(f.key)}"]`);
         const on = condOk(f.show, this.vals);
-        if (row) row.classList.toggle("hidden", !on);
+        const folded = !!f.group && f.group === this.spec.side && !this.sideShown();
+        if (row) row.classList.toggle("hidden", !on || folded);
         if (on) shown.add(f.group || "");
       }
       this.el.querySelectorAll("[data-group]").forEach(g => g.classList.toggle("hidden", !shown.has(g.dataset.group)));
