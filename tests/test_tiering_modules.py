@@ -174,3 +174,15 @@ def test_the_desktop_app_mixes_the_colors_as_the_page_does():
     disk = {"bytes": 50, "target": 25, "drive": {"total": 100}, "groups": [
         {"color": red, "parts": [{"bytes": 50, "shade": ("#000000", 0)}]}]}
     assert storage.segments(disk, look, 200) == ([(0.0, 100.0, (0xef, 0x44, 0x44))], 50.0)
+
+
+def test_link_targets_match_with_the_windows_prefix(lib, monkeypatch):
+    """os.readlink gives \\\\?\\-prefixed paths on Windows; the usage still tells what an object is."""
+    _move_all()
+    real = os.readlink
+    plain = lambda p: real(p).removeprefix("\\\\?\\")
+    monkeypatch.setattr(os, "readlink", lambda p: "\\\\?\\" + plain(p))
+    held = {p["id"] for t in tiering.usage()["tiers"] for p in t["parts"]}
+    assert "unlinked" not in held and {"video", "copies/video", "module/backup"} <= held
+    monkeypatch.setattr(os, "readlink", lambda p: "\\\\?\\UNC\\nas\\pool\\x")
+    assert tiering._link_target("l").endswith("\\\\nas\\pool\\x")

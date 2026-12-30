@@ -518,13 +518,24 @@ def _file_part(rel):
     return _file_kind(rel)
 
 
+def _link_target(link):
+    """! @brief The path a link points at, absolute. Windows gives it as \\\\?\\C:\\x or
+    \\\\?\\UNC\\server\\x: the prefix is taken off."""
+    target = os.readlink(link)
+    if target.startswith("\\\\?\\UNC\\"):
+        target = "\\\\" + target[8:]
+    elif target.startswith("\\\\?\\"):
+        target = target[4:]
+    return os.path.join(os.path.dirname(link), target)
+
+
 def _link_key(target, dirs):
     """! @brief A link target or object path in comparable form.
     @param dirs  {folder: its realpath}, filled as it goes: one lookup per folder."""
     d, n = os.path.split(target)
     if d not in dirs:
         dirs[d] = os.path.realpath(d)
-    return os.path.join(dirs[d], n)
+    return os.path.normcase(os.path.join(dirs[d], n))
 
 
 def _manifest_names(root):
@@ -560,7 +571,7 @@ def _object_parts(root, links, dirs):
         if rel:
             link = os.path.join(media_dir, rel)
             try:
-                if _link_key(os.path.join(os.path.dirname(link), os.readlink(link)), dirs) == key:
+                if _link_key(_link_target(link), dirs) == key:
                     return _file_part(rel)
             except OSError:
                 pass
@@ -764,7 +775,7 @@ def _media_usage(cfg, parts=None, prog=None, links=None, folders=None):
                 st = os.lstat(p)
                 if stat.S_ISLNK(st.st_mode):
                     if links is not None:
-                        links[_link_key(os.path.join(dirpath, os.readlink(p)), folders)] = \
+                        links[_link_key(_link_target(p), folders)] = \
                             _file_part(n if reldir == "." else reldir + "/" + n)
                 else:
                     total += st.st_size

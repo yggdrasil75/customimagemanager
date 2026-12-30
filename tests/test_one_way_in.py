@@ -19,9 +19,10 @@ LOADERS = {"InferenceSession", "YOLO", "from_pretrained", "SentenceTransformer",
 
 
 def _sources():
+    """! @brief (path, syntax tree) of the server's own sources: the top folder and modules/."""
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in
-                   ("tests", "node_modules", "__pycache__", "desktop", "packaging", "android", "venv")]
+        dirs[:] = [d for d in dirs if d == "modules"] if base == ROOT else \
+            [d for d in dirs if not d.startswith(".") and d not in ("tests", "node_modules", "__pycache__")]
         for f in files:
             rel = os.path.relpath(os.path.join(base, f), ROOT).replace(os.sep, "/")
             if f.endswith(".py") and f != "conftest.py" and rel not in STANDALONE:
