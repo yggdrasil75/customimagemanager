@@ -1843,3 +1843,56 @@ def test_ctrl_click_after_a_click_selects_both(window, monkeypatch):
     click(2)
     click(2, ctrl=True)
     assert d.selected == {"2.jpg"}
+
+
+def test_listing_again_keeps_the_place(window, monkeypatch):
+    """Whatever an action relists stays where it was scrolled to, the deleted file gone at
+    once; another search or folder starts at the top."""
+    d = window
+    g, scroll, asked = d.gallery, {"y": 0}, []
+    files = [{"filename": "{:04d}.jpg".format(i), "kind": "image", "width": 4, "height": 4} for i in range(1000)]
+
+    class Fake:
+        def get(self, url, page=0, **k):
+            asked.append(page)
+            return {"success": True, "files": files[page * 200:page * 200 + 200], "total": len(files), "page_size": 200}
+    monkeypatch.setattr(d, "client", Fake())
+    monkeypatch.setattr(d, "bg", lambda work, done, failed=None, pool=None: done(work()))
+    monkeypatch.setattr(dpg, "get_y_scroll", lambda item: scroll["y"])
+    monkeypatch.setattr(dpg, "set_y_scroll", lambda item, y: scroll.update(y=y))
+    monkeypatch.setattr(d, "open_file", lambda key: setattr(d, "current", key))
+    g.load()
+    g.load(reset=False)
+    g.load(reset=False)
+    y = int(g.masonry.rects[450][1])
+
+    def again(run):
+        scroll["y"] = y
+        del asked[:]
+        run()
+        return scroll["y"] == y
+    assert again(g.load) and asked == [0, 1, 2] and len(g.entries) == 600 and g.next_page == 3
+    d.current = "0450.jpg"
+    assert again(lambda: (files.pop(450), d.after_delete("0450.jpg")))
+    assert d.current == "0451.jpg" and "0450.jpg" not in g.keys() and g.total == 999
+    assert g.keys() == [f["filename"] for f in files[:600]], "the next page follows on without a gap"
+    d.current = "0002.jpg"
+    scroll["y"] = 0
+    del asked[:]
+    g.load()
+    assert asked == [0] and g.next_page == 1, "pages out of view are not read again"
+    g.query = "cat"
+    d.current = None
+    assert not again(g.load) and scroll["y"] == 0
+    monkeypatch.undo()
+
+
+def test_the_total_follows_a_delete_over_real_connections(app, upload, served):
+    """Each request may come on a new connection: none reads the count of a closed one."""
+    names = [upload("cnt{}.png".format(i), seed=700 + i, folder="counted") for i in range(6)]
+    c = Client(served)
+    total = lambda: {c.get("/api/list", folder="counted", page=0)["total"] for _ in range(4)}
+    assert total() == {6}
+    for left in range(5, -1, -1):
+        c.post("/api/bulk_delete", {"filenames": [names[left]]})
+        assert total() == {left}

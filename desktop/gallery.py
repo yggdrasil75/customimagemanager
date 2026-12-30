@@ -71,6 +71,7 @@ class GalleryPane:
         self.tex = OrderedDict()     # thumbnail rel -> (texture, w, h)
         self.wanted = set()          # thumbnail rels requested
         self.missing = {}
+        self.listed = None
         self.drawn = (None, None, None)
         self.hover = None
         self.width = 0
@@ -460,18 +461,23 @@ class GalleryPane:
         self.on_tab(tag)
 
     def load(self, reset=True):
-        """! @brief List from the first page (reset) or append the next one."""
+        """! @brief List from the first page (reset) or append the next one. What is listed
+        already is listed again in place: the grid keeps its scroll position."""
         a = self.app
         if not a.client or (self.loading and not reset):
             return
+        what = (self.list_url(), self.query, self.listing(), dict(self.scopes))
+        again = self.pages_in_use() if reset and what == self.listed else 0
         if reset:
             self.gen += 1
+        if reset and not again:
+            self.listed = None
             self.entries, self.total, self.next_page, self.ndirs = [], 0, 0, 0
             self.masonry = layout.Masonry(self.width or 400)
             self.dirty = True
             dpg.set_y_scroll("gallery_scroll", 0)
             dpg.set_value("file_count", schema.t("common.loading", "Loading..."))
-        gen, page = self.gen, self.next_page
+        gen, page = self.gen, 0 if again else self.next_page
         self.loading = True
         foldered = self.foldered()
         q, (folder, rec) = self.query, self.listing()
@@ -489,6 +495,8 @@ class GalleryPane:
             self.loading = False
             if d.get("success") is False:
                 a.notify(d.get("error") or schema.t("gallery.search_failed", "Search failed."), (248, 113, 113))
+                if again:
+                    return
             new = d.get("files", [])
             if page == 0 and foldered:
                 self.tree = d.get("tree") or self.tree
@@ -497,7 +505,11 @@ class GalleryPane:
                 self.ndirs, new = len(dirs), dirs + new
             self.total = int(d.get("total") or 0)
             self.page_size = int(d.get("page_size") or 200)
-            self.next_page = page + 1
+            self.next_page = page + max(1, again)
+            if again:
+                self.entries, self.masonry = [], layout.Masonry(self.width or 400)
+            if d.get("success") is not False:
+                self.listed = what
             for e in new:
                 self.entries.append(e)
                 self.masonry.add(*layout.tile_size(e, self.kinds()))
@@ -532,16 +544,36 @@ class GalleryPane:
 
         def work():
             d = c.get(url, **params)
+            for n in range(1, again):
+                if d.get("success") is False or n * int(d.get("page_size") or 200) >= int(d.get("total") or 0):
+                    break
+                more = c.get(url, **dict(params, page=n))
+                d["files"] = d.get("files", []) + more.get("files", [])
             if page == 0 and foldered:
                 d["tree"] = c.get("/api/folders", tree=1).get("tree")
             return d
         a.bg(work, done, failed)
 
+    def pages_in_use(self):
+        """! @brief How many of the loaded pages reach the end of what is in view and the open file."""
+        top, h = dpg.get_y_scroll("gallery_scroll"), max(100, dpg.get_item_rect_size("gallery_scroll")[1])
+        last = max(self.masonry.visible(top, top + 2 * h), default=0)
+        last = max(last, next((i for i, e in enumerate(self.entries) if schema.entry_key(e) == self.app.current), 0))
+        return max(1, min(self.next_page, (last - self.ndirs) // self.page_size + 1))
+
+    def drop(self, names):
+        """! @brief Take deleted or moved files off the grid, ahead of the new listing."""
+        left = [e for e in self.entries if e.get("kind") == layout.DIR or schema.entry_key(e) not in names]
+        self.total = max(0, self.total - len(self.entries) + len(left))
+        self.entries = left
+        self.masonry = layout.masonry_for(left, self.width or 400, kinds=self.kinds())
+        self.dirty = True
+
     def show_files(self, files):
         """! @brief A button's result list (on_done "show_files") in place of the listing,
         until the next search, folder or listing scope."""
         self.gen += 1                     # a listing still on its way is dropped
-        self.loading = False
+        self.loading, self.listed = False, None
         self.entries, self.masonry = [], layout.Masonry(self.width or 400)
         for e in files or []:
             self.entries.append(e)

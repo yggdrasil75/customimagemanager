@@ -1576,7 +1576,7 @@ class Desktop:
         self.reload_all()
 
     def reload_all(self, *_):
-        """! @brief Re-read what the page boots with, then list the gallery from the top."""
+        """! @brief Re-read what the page boots with, then list the gallery again."""
         if not self.client:
             return
         c = self.client
@@ -1717,10 +1717,11 @@ class Desktop:
         """! @brief A file was deleted or moved: open its neighbour when it is the open one, list
         again.
         @param gone  the files that went with it."""
+        keys = [k for k in self.gallery.keys() if k == key or k not in gone]
+        self.gallery.drop({key, *gone})
         if self.current != key:
             self.gallery.load()
             return
-        keys = [k for k in self.gallery.keys() if k == key or k not in gone]
         nxt = layout.step(keys, key, "right") or layout.step(keys, key, "left")
         self.current, self.meta, self.meta_for, self.regions = None, {}, None, []
         self.viewer.clear()

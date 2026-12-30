@@ -319,6 +319,7 @@ def _reap_conns() -> list:
     dead = [k for k, (_c, t) in _all_conns.items() if not t.is_alive()]
     for k in dead:
         _conn_trace.pop(k, None)
+        _count_cache_forget(k)
     return [_all_conns.pop(k)[0] for k in dead]
 
 def _close_quietly(conns) -> None:
