@@ -1557,6 +1557,18 @@ class Host:
         self._refresh_section_filter()
         return rec
 
+    def register_storage(self, path, group, files=None):
+        """! @brief Say what a folder this module keeps under the media folder is for. Settings ->
+        Storage works out the rest: names, colors and what is in it.
+        @param path   the folder, relative to the media folder (".bookcache").
+        @param group  "copies" (made for browsers), "originals" (kept from before a change) or
+                      "system".
+        @param files  for files the storage tiers may move: fn() -> [{"rel", "duration": seconds
+                      or None, "slowest": keep on the last tier}]. Delete them with
+                      host.core.tiering.safe_remove: a tiered one is a link."""
+        import tiering
+        tiering.register_storage(path, group, self._current_module, files)
+
     def _refresh_section_filter(self):
         """! @brief Rebuild the one gallery filter from the registered sections."""
         if self._section_filter in self.gallery_filters:

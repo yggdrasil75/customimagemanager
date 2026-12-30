@@ -58,3 +58,7 @@
 - Reindex, Extract text, Embed, the comic analysis and the cover backfill are jobs (`book_index`, `book_extract`, `book_embed`, `comic_analysis`, `book_covers`) with a priority in Settings -> Stats & jobs; they pause between two books or pages for more urgent work.
 - Regrouping genres is the job `book_genres`.
 - Hashing books for the duplicate check saves each hash at once instead of keeping the database locked until the last book.
+
+## 1.1.5
+
+- Its browser copies are listed as such in Settings -> Storage.

@@ -29,7 +29,7 @@ from . import checks, health
 MANIFEST = {
     "id":          "integrity",
     "name":        "Integrity checks",
-    "version":     "1.3.1",
+    "version":     "1.3.2",
     "description": "Background checks for missing, changed and corrupted files, wrong size metadata"
                    " and broken sidecars. Findings show in Review.",
     "core":        False,
@@ -148,6 +148,8 @@ MEDIA_PHASE = "\x01media:"
 
 def register(host):
     """! @brief Tables, settings tab, worker source, events, routes and the Info section."""
+    host.register_storage(".cim/repaired", "originals")
+    host.register_storage(".cim/quarantine", "system")
     core = host.core
     log = host.logger
     tm = host.thread_manager

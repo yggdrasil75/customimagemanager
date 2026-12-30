@@ -145,7 +145,9 @@
       "target": "target {size}",
       "no_tiers": "No tiers configured.",
       "unavailable": "Status unavailable.",
-      "drive": "{used} used of {total} total, {free} free",
+      "drive": "{free} free of {total}",
+      "over": "{size} over target",
+      "unlinked_help": "Tier files no library file points at. Lost and Found can recover them.",
       "limit": "Limit: {size}",
       "limit_reached": "reached",
       "counting": "Counting...",
@@ -168,19 +170,28 @@
       "confirm": "Relink {n} lost file(s)? {ambiguous} ambiguous and {unmatched} unmatched stay put.",
       "done": "Relinked {n} file(s)."
     },
+    "groups": {
+      "files": "General files",
+      "library": "Library",
+      "originals": "Originals",
+      "copies": "Browser copies",
+      "system": "System",
+      "unknown": "Uncategorized"
+    },
     "parts": {
       "library": "Library files",
-      "app_other": "Other app data",
+      "image": "Photos",
+      "raw": "Raw files",
+      "video": "Videos",
+      "audio": "Audio",
+      "book": "Books",
       "database": "Database",
       "thumbnails": "Thumbnails",
-      "video_copies": "Browser video copies",
-      "reencode_backups": "Re-encode backups",
-      "trash": "Trash",
       "upload_spool": "Upload spool",
-      "raw_originals": "Raw originals",
-      "db_backups": "Database backups",
-      "archive": "Archive",
-      "quarantine": "Quarantine"
+      "sidecars": "Sidecars",
+      "app_other": "Other app data",
+      "unlinked": "Not linked",
+      "other": "Other files"
     },
     "sync": {
       "title": "Library sync"

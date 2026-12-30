@@ -40,7 +40,7 @@ from modules import ui_kit as ui
 MANIFEST = {
     "id":          "archive",
     "name":        "Archive",
-    "version":     "1.0.3",
+    "version":     "1.0.4",
     "description": "Archive files out of the library (Immich-style), auto-archive by "
                    "age / rating / tags, and an optional compressed cold store.",
     "core":        False,
@@ -200,6 +200,7 @@ def _extract(tar, names, dest):
 
 def register(host):
     """! @brief Wire the archive into the app: tables, filter, settings, routes, timer."""
+    host.register_storage(".archive", "system")
     core = host.core
     db = host.db
     lock = threading.Lock()

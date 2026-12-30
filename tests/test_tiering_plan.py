@@ -210,3 +210,44 @@ def test_gc_keeps_orphans_when_media_disk_is_full(monkeypatch, tmp_path):
         assert tiering.gc_orphans() == 1 and not obj.exists()
     finally:
         tiering._state.update(saved)
+
+
+def test_a_share_a_disk_cannot_take_goes_to_the_tiers_with_room():
+    got = tiering._budgets(3797, [20, 10, 35, 35], [233, 347, 9000, 9000])
+    assert got == [233, 347, 1608.5, 1608.5]
+    assert tiering._budgets(100, [1, 1, 2], [None] * 3) == [25, 25, 50]
+    assert tiering._budgets(100, [1, 1, 2], [10, 30, 40]) == [10, 30, 40]
+    assert tiering._budgets(100, [1, 1, 2], [10, 35, None]) == [10, 30, 60]
+    assert tiering._budgets(100, [0, 1], [None, None]) == [0, 100]
+
+
+def test_full_fast_disks_do_not_make_the_slow_tiers_look_over(plan):
+    files, caps, run = plan
+    files += [_f("n%d" % i, 1, cur=0) for i in range(50)]
+    files += [_f("h%d" % i, 10, cur=2) for i in range(90)]
+    files += [_f("m%d" % i, 10) for i in range(5)]
+    caps.update({0: 50 * MB, 1: 100 * MB})
+    _, stats = run()
+    assert sum(s["budget_bytes"] for s in stats) == sum(f["size"] for f in files)
+    assert all(s["planned_bytes"] <= s["budget_bytes"] for s in stats)
+
+
+def test_a_move_waits_for_room_on_its_disk(monkeypatch):
+    cfg = {"tiers": [{"path": "/a"}, {"path": "/b"}]}
+    free, done = {0: 0, 1: 100}, []
+
+    def move(mv, cfg, mbps=None):
+        done.append(mv["rel"])
+        free[mv["to"]] -= mv["size"]
+        if mv["from"] is not None:
+            free[mv["from"]] += mv["size"]
+        return True
+    monkeypatch.setattr(tiering, "_execute_move", move)
+    monkeypatch.setattr(tiering, "_has_room", lambda mv, cfg: free[mv["to"]] > mv["size"])
+    monkeypatch.setattr(tiering, "_disk_full", lambda: False)
+    run = {"cancel": False, "done": 0, "errors": 0, "moved_bytes": 0, "planned": 3}
+    moves = [{"rel": "in", "from": None, "to": 0, "size": 10}, {"rel": "out", "from": 0, "to": 1, "size": 20},
+             {"rel": "huge", "from": None, "to": 0, "size": 500}]
+    assert tiering._run_moves(moves, cfg, run, True)
+    assert done == ["out", "in"]
+    assert (run["done"], run["errors"], run["planned"]) == (2, 0, 2)

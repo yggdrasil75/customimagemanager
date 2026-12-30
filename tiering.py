@@ -5,8 +5,9 @@ A tiered file is a symlink at its usual rel_path pointing at
 <tier>/cim-objects/<aa>/<DocumentID><ext>; everything that opens it follows
 the link. Each tier has a path, a share of the library (ratio) and a read
 speed; what a tier takes is capped by its share and by the free space on its
-disk. The tiers fill fastest first; files a module ranks higher go first (its
-priority hook, register_priority), then:
+disk, and the share a disk can't take goes to the tiers with room. The tiers
+fill fastest first; files a module ranks higher go first (its priority hook,
+register_priority), then:
   1. files that are looked at (pictures, books, the files beside them), fewest bytes
      per view first: a picture's size, a book's bytes per page (its module's
      media_types.tier_hints) - small pictures and text books on the fastest tier,
@@ -18,6 +19,8 @@ priority hook, register_priority), then:
 No file takes more than MAX_FILE_SHARE of a tier: one Blu-ray never fills the
 NVMe, it goes to a slower tier instead (even one slower than its bitrate wants).
 A hysteresis margin stops small imbalances from moving files.
+Modules put files of their own under media/ on the tiers too (register_storage): browser
+video copies are placed as videos, database backups on the slowest tier.
 
 Which library path an object belongs to is kept in two places: the sidecar's
 DocumentID (which names the object) and the tier's manifest, a small SQLite file on
@@ -32,7 +35,7 @@ tombstone in the manifest): an object nothing points at is otherwise a lost file
 kept until it is relinked.
 """
 
-import os, json, time, uuid, shutil, sqlite3, hashlib, threading, logging, tempfile, urllib.parse
+import os, json, stat, colorsys, time, uuid, shutil, sqlite3, hashlib, threading, logging, tempfile, urllib.parse
 
 try:
     import media_types as mt          # what kind each unindexed file is
@@ -259,6 +262,40 @@ def register_priority(fn):
         _priority_hooks.append(fn)
 
 
+## @brief Folders modules keep under media/: {path: {"group", "module", "files"}}.
+_STORAGE = {}
+
+
+def register_storage(path, group, module_id, files=None):
+    """! @brief Called through host.register_storage, which see."""
+    if group not in ("copies", "originals", "system"):
+        raise ValueError(f"unknown storage group {group!r}")
+    _STORAGE[path.strip("/")] = {"group": group, "module": module_id, "files": files}
+
+
+def _storage_of(rel):
+    """! @brief The registered folder a path relative to media/ is in, or None."""
+    return next((s for path, s in _STORAGE.items() if rel.startswith(path + "/")), None)
+
+
+def _module_files():
+    """! @brief {rel: record} of the files modules let the tiers move; a failing module is
+    logged and skipped."""
+    out = {}
+    for path, s in list(_STORAGE.items()):
+        try:
+            out.update({r["rel"]: r for r in (s["files"]() if s["files"] else ())})
+        except Exception as e:
+            log.warning(f"tiering: files of {path}: {e}")
+    return out
+
+
+def _is_module_file(rel):
+    """! @brief A tiered file that is no library item: it has no DocumentID and no sidecar."""
+    s = _storage_of(rel)
+    return bool(s and s["files"])
+
+
 def _priorities(rels):
     """! @brief {rel: summed priority} from every hook; a failing hook is logged and skipped."""
     out = {}
@@ -276,7 +313,8 @@ def _collect_files(db, media_dir, cfg):
     comics, and files on disk the index has no row for): size, bitrate, priority."""
     out = []
     rows = [dict(r) for r in db.execute("SELECT rel_path, media_kind, duration FROM files").fetchall()]
-    known = {r["rel_path"] for r in rows}
+    own = _module_files()
+    known = {r["rel_path"] for r in rows} | set(own)
     rows += [{"rel_path": rel, "media_kind": k, "duration": None, "unindexed": True}
              for rel, k in _unindexed_files(media_dir, cfg, known)]
     prio = _priorities([r["rel_path"] for r in rows]) if _priority_hooks else {}
@@ -316,6 +354,17 @@ def _collect_files(db, media_dir, cfg):
                 f["bitrate"], f["streamed"] = h["mbps"], True
             elif h.get("view_bytes"):
                 f["view"] = h["view_bytes"]
+    for rel, r in own.items():
+        ap = os.path.join(media_dir, rel)
+        try:
+            size = os.stat(ap).st_size
+        except OSError:
+            continue
+        dur, slowest = r.get("duration"), bool(r.get("slowest"))
+        out.append({"rel": rel, "abs": ap, "size": size, "kind": "module",
+                    "bitrate": size * 8 / dur / 1e6 if dur else None, "priority": 0,
+                    "cur": current_tier_of(ap, cfg), "indexed": False,
+                    "streamed": not slowest, "slowest": slowest, "view": size})
     return out
 
 ## @brief The largest share of a tier's room one file may take.
@@ -333,6 +382,26 @@ def _tier_capacity(i, cfg, files):
         return None
     here = sum(f["size"] for f in files if f["cur"] == i)
     return max(0.0, here + du.free - du.total * DISK_RESERVE)
+
+def _budgets(total, ratios, caps):
+    """! @brief Bytes each tier should hold: `total` split by ratio. The share a disk can't
+    take goes to the tiers that still have room, by their ratios.
+    @param caps  what each disk can hold; None when unknown.
+    @return one budget per tier; they sum to `total` unless every disk is at its cap."""
+    out = [0.0] * len(ratios)
+    left = float(total)
+    open_ = [i for i, r in enumerate(ratios) if r > 0]
+    while open_:
+        rsum = sum(ratios[i] for i in open_)
+        share = {i: left * ratios[i] / rsum for i in open_}
+        capped = [i for i in open_ if caps[i] is not None and share[i] > caps[i]]
+        for i in capped or open_:
+            out[i] = caps[i] if capped else share[i]
+        if not capped:
+            break
+        left -= sum(out[i] for i in capped)
+        open_ = [i for i in open_ if i not in capped]
+    return out
 
 def _video_floor_tier(bitrate_mbps, cfg):
     """! @brief The slowest tier fast enough to stream this video."""
@@ -361,12 +430,8 @@ def plan(db=None, aggressive=False, pin_tiered=False):
 
     files = _collect_files(db, media_dir, cfg)
     total = sum(f["size"] for f in files) or 1
-    rsum  = sum(t["ratio"] for t in tiers) or 1
-    budget = [total * t["ratio"] / rsum for t in tiers]
-    for i in range(len(tiers)):          # never more than the disk can take
-        cap = _tier_capacity(i, cfg, files)
-        if cap is not None:
-            budget[i] = min(budget[i], cap)
+    budget = _budgets(total, [t["ratio"] for t in tiers],
+                      [_tier_capacity(i, cfg, files) for i in range(len(tiers))])
     used   = [0.0] * len(tiers)  # bytes planned per tier
     slowest = len(tiers) - 1
 
@@ -385,6 +450,10 @@ def plan(db=None, aggressive=False, pin_tiered=False):
             if f["cur"] is not None:
                 assign[f["rel"]] = f["cur"]
                 used[f["cur"]] += f["size"]
+    for f in files:
+        if f.get("slowest") and f["rel"] not in assign:
+            assign[f["rel"]] = slowest
+            used[slowest] += f["size"]
     todo = [f for f in files if f["rel"] not in assign]
     # 1) files that are looked at (pictures, books, ...): higher priority first, then
     #    the fewest bytes per view (a picture's size, a book's bytes per page)
@@ -406,7 +475,7 @@ def plan(db=None, aggressive=False, pin_tiered=False):
             continue
         # An untiered file is always placed; a tiered one moves only when its tier is
         # meaningfully off budget or too slow for it.
-        if cur is not None and not aggressive:
+        if cur is not None and not aggressive and not f.get("slowest"):
             too_slow = (f["streamed"] and cur > _video_floor_tier(f["bitrate"], cfg))
             if cur not in tier_actual:
                 tier_actual[cur] = _tier_usage_bytes(cur, cfg)
@@ -435,54 +504,249 @@ def plan(db=None, aggressive=False, pin_tiered=False):
 def _tier_usage_bytes(idx, cfg):
     return _walk_usage(_object_root(cfg["tiers"][idx]["path"]))[1]
 
-def _walk_usage(root, prog=None):
+def _file_part(rel):
+    """! @brief What a file under media/ counts as in the usage: the part it lives in, else for a
+    library file its section ("section/<id>"), "sidecars", its media kind or "other"."""
+    part = _media_part(rel)
+    if part != "library" or mt is None:
+        return part
+    if rel.lower().endswith(".xmp"):
+        return "sidecars"
+    sid = mt.library_section(rel)[0]
+    if sid:
+        return "section/" + sid
+    return _file_kind(rel)
+
+
+def _link_key(target, dirs):
+    """! @brief A link target or object path in comparable form.
+    @param dirs  {folder: its realpath}, filled as it goes: one lookup per folder."""
+    d, n = os.path.split(target)
+    if d not in dirs:
+        dirs[d] = os.path.realpath(d)
+    return os.path.join(dirs[d], n)
+
+
+def _manifest_names(root):
+    """! @brief {object name: rel_path} of a tier's manifest; {} when it can't be read."""
+    try:
+        if not os.path.isfile(os.path.join(root, MANIFEST)):
+            return {}
+        c = _manifest_db(root)
+        try:
+            return dict(c.execute("SELECT name, rel_path FROM objects WHERE deleted IS NULL"))
+        finally:
+            c.close()
+    except Exception as e:
+        log.warning(f"storage usage: manifest of {root}: {e}")
+        return {}
+
+
+def _object_parts(root, links, dirs):
+    """! @brief fn(object path) -> its bucket in the usage, for the objects under `root`.
+    An object the media/ walk saw no link for may have been moved since: the manifest says
+    where its link should be. "unlinked" when that doesn't point at it either."""
+    names = _manifest_names(root)
+    media_dir = _state["media_dir"] or ""
+
+    def part_of(path):
+        n = os.path.basename(path)
+        if n.startswith(".") or n.endswith(".part"):
+            return "app_other"
+        key = _link_key(path, dirs)
+        if key in links:
+            return links[key]
+        rel = names.get(os.path.relpath(path, root).replace(os.sep, "/"))
+        if rel:
+            link = os.path.join(media_dir, rel)
+            try:
+                if _link_key(os.path.join(os.path.dirname(link), os.readlink(link)), dirs) == key:
+                    return _file_part(rel)
+            except OSError:
+                pass
+        return "unlinked"
+    return part_of
+
+
+def _walk_usage(root, prog=None, part_of=None, parts=None):
     """! @brief (file count, bytes) under root; (0, 0) when missing.
+    @param part_of  fn(path) -> bucket, whose totals go to `parts` ({bucket: [files, bytes]}).
     @param prog  a dict whose "files" / "bytes" are kept at the running totals (a
                  measurement in progress, shown while it walks)."""
     count = total = 0
     for dirpath, _, names in os.walk(root):
         for n in names:
             try:
-                total += os.stat(os.path.join(dirpath, n)).st_size
+                p = os.path.join(dirpath, n)
+                size = os.stat(p).st_size
+                total += size
                 count += 1
+                if part_of is not None:
+                    part = parts.setdefault(part_of(p), [0, 0])
+                    part[0] += 1
+                    part[1] += size
             except OSError:
                 pass
         if prog is not None:
             prog["files"], prog["bytes"] = count, total
     return count, total
 
-# What media/ holds besides the library itself, by where it lives (first match wins).
-# Shown in Settings -> Storage so a number that looks doubled can be traced.
-_MEDIA_PARTS = (
-    ("database", "Database", ("library.db",)),
-    ("thumbnails", "Thumbnails", ("thumbs.db", ".thumbs", ".persons", ".profiles")),
-    ("video_copies", "Browser video copies", (".cim/play",)),
-    ("reencode_backups", "Re-encode backups (originals kept)", (".cim/reencoded",)),
-    ("trash", "Trash", (".trash",)),
-    ("upload_spool", "Upload spool (waiting or failed uploads)", (".upload_spool",)),
-    ("raw_originals", "Raw originals", (".raws",)),
-    ("db_backups", "Database backups", (".backups",)),
-    ("archive", "Archive", (".archive",)),
-    ("quarantine", "Quarantine", (".cim/quarantine",)),
-)
-_PART_LABELS = dict([("library", "Library files"), ("app_other", "Other app data")]
-                    + [(k, label) for k, label, _ in _MEDIA_PARTS])
+## @brief The sections the usage is shown in, in order: {id: (English name, color)}. A color is
+# a shade of a theme ramp ("role", "shade") with its stock value ("base"), or only a base; a
+# palette sets any of them with --cim-storage-<id>.
+STORAGE_GROUPS = {
+    "files": ("General files", {"base": "#3b82f6"}),
+    "library": ("Library", {"role": "danger", "shade": 500, "base": "#ef4444"}),
+    "originals": ("Originals", {"role": "ok", "shade": 500, "base": "#22c55e"}),
+    "copies": ("Browser copies", {"role": "warn", "shade": 400, "base": "#fbbf24"}),
+    "system": ("System", {"role": "gray", "shade": 400, "base": "#9ca3af"}),
+    "unknown": ("Uncategorized", {"base": "#a855f7"}),
+}
+
+## @brief What the core itself keeps under media/: {id: (English name, group, paths)}.
+_CORE_PARTS = {
+    "database": ("Database", "system", ("library.db",)),
+    "thumbnails": ("Thumbnails", "system", ("thumbs.db", ".thumbs", ".persons", ".profiles")),
+    "upload_spool": ("Upload spool", "system", (".upload_spool",)),
+    "originals": ("Originals", "originals", (".raws",)),
+    "sidecars": ("Sidecars", "system", ()),
+    "app_other": ("Other app data", "system", ()),
+    "library": ("Library files", "files", ()),
+    "other": ("Other files", "unknown", ()),
+    "unlinked": ("Not linked", "unknown", ()),
+}
+_WHITE, _BLACK = "#ffffff", "#000000"
+## @brief (color, percent) mixed into a section's color for what is told by its kind.
+_KIND_SHADES = {"image": (_WHITE, 25), "video": (_BLACK, 25), "raw": (_BLACK, 50), "library": (_BLACK, 0),
+                "other": (_WHITE, 40), "unlinked": (_BLACK, 0), "upload_spool": (_WHITE, 60),
+                "sidecars": (_WHITE, 45)}
+## @brief The variants the other parts of a section take in turn, by id: ("dark" | "light", percent)
+# or ("hue", degrees, lightness, percent), a neighbor of the section's own color.
+_VARIANTS = (("dark", 65), ("dark", 35), ("hue", -30, 0.54, 80), ("hue", -25, 0.78, 50), ("light", 30),
+             ("hue", 25, 0.55, 60), ("dark", 50), ("light", 50), ("hue", -45, 0.4, 60), ("dark", 18))
+
+
+def _variant(group, n):
+    """! @brief The n-th shade of a section's color, as (color, percent) to mix into it."""
+    v = _VARIANTS[n % len(_VARIANTS)]
+    if v[0] != "hue":
+        return (_BLACK if v[0] == "dark" else _WHITE), v[1]
+    base = STORAGE_GROUPS[group][1]["base"]
+    h, _l, s = colorsys.rgb_to_hls(*(int(base[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+    rgb = colorsys.hls_to_rgb((h + v[1] / 360) % 1, v[2], 1.0 if s > 0.3 else s)
+    return "#" + "".join(f"{round(c * 255):02x}" for c in rgb), v[3]
+
+
+def _shade(pid, group):
+    """! @brief A part's shade: its kind's, else its turn among everything the section can hold,
+    whether or not a disk holds any, so every disk shows it alike."""
+    kind = pid.split("/")[-1]
+    if kind in _KIND_SHADES and not pid.startswith(("section/", "module/")):
+        return _KIND_SHADES[kind]
+    if group == "library":
+        peers = ["section/" + s for s in (mt.library_sections() if mt is not None else ())]
+    elif group == "system":
+        peers = [k for k, p in _CORE_PARTS.items() if p[1] == group] + \
+                ["module/" + str(s["module"]) for s in _STORAGE.values() if s["group"] == group]
+    else:
+        peers = [pid[:-len(kind)] + k for k in (mt._MEDIA_TYPES if mt is not None else ())]
+    peers = sorted({p for p in peers if p.split("/")[-1] not in _KIND_SHADES} | {pid})
+    return _variant(group, peers.index(pid))
+
+
+def _part_info(pid):
+    """! @brief A part's {group, label, key, shade}. Its id says what it is: "section/<library
+    section>", "module/<module>", "copies/<kind>", "originals/<kind>", one of _CORE_PARTS or a
+    media kind."""
+    head, _, name = pid.partition("/")
+    label = (name or head).replace("_", " ").capitalize()
+    if head == "section":
+        spec = (mt.library_sections() if mt is not None else {}).get(name) or {}
+        ns = f"{spec['module_id']}." if spec.get("module_id") else ""
+        group, label, key = "library", spec.get("label") or label, f"{ns}library_sections.{name}"
+    elif head == "module":
+        group, key = "system", f"{name}.module.name"
+    elif pid in _CORE_PARTS:
+        label, group, _paths = _CORE_PARTS[pid]
+        key = f"storage.parts.{pid}"
+    elif name:
+        group, key = head, f"storage.parts.{name}"
+    else:
+        known = head in ("image", "video", "raw") or (mt is not None and head in mt._MEDIA_TYPES)
+        group, key = "files" if known else "system", f"storage.parts.{head}"
+    return {"group": group, "label": label, "key": key, "shade": _shade(pid, group)}
+
+
+def storage_groups(parts):
+    """! @brief A disk's parts by section, as every front end draws them.
+    @param parts  [{id, files, bytes}].
+    @return [{id, label, key, color, files, bytes, parts: [{id, label, key, shade, files, bytes}]}]:
+            sections in STORAGE_GROUPS order, parts biggest first, nothing empty."""
+    got = {}
+    for p in parts or []:
+        if p["bytes"] > 0:
+            info = _part_info(p["id"])
+            got.setdefault(info["group"], []).append(
+                {"id": p["id"], "files": p["files"], "bytes": p["bytes"],
+                 **{k: info[k] for k in ("label", "key", "shade")}})
+    return [{"id": gid, "label": label, "key": f"storage.groups.{gid}", "color": color,
+             "files": sum(p["files"] for p in got[gid]), "bytes": sum(p["bytes"] for p in got[gid]),
+             "parts": sorted(got[gid], key=lambda p: -p["bytes"])}
+            for gid, (label, color) in STORAGE_GROUPS.items() if gid in got]
+
+
+def _file_kind(rel):
+    """! @brief What a file is by its name: "raw", its media kind, or "other"."""
+    if mt is None:
+        return "other"
+    if mt.is_raw(rel):
+        return "raw"
+    k = mt.kind(rel)
+    if k != "image" or mt.is_library_file(rel):
+        return k
+    ext = os.path.splitext(rel)[1].lower()
+    return next((kind for kind, spec in mt._MEDIA_TYPES.items() if ext in spec["exts"]), "other")
 
 
 def _media_part(rel):
-    """! @brief Which _MEDIA_PARTS bucket a path relative to media/ falls in."""
-    for key, _label, prefixes in _MEDIA_PARTS:
-        for pre in prefixes:
+    """! @brief The part (see _part_info) a path relative to media/ belongs to by where it lives,
+    else "library"."""
+    s = _storage_of(rel)
+    if s:
+        return f"module/{s['module']}" if s["group"] == "system" else f"{s['group']}/{_file_kind(rel)}"
+    for key, (_label, _group, paths) in _CORE_PARTS.items():
+        for pre in paths:
             if rel == pre or rel.startswith(pre + "/") or (not pre.startswith(".") and "/" not in rel
-                                                            and rel.startswith(pre)):   # library.db-wal
-                return key
+                                                            and rel.startswith(pre)):
+                return "originals/" + _file_kind(rel) if key == "originals" else key
     return "app_other" if rel.startswith(".") else "library"
 
 
-def _media_usage(cfg, parts=None, prog=None):
+def _is_library_part(pid):
+    """! @brief Whether a part is the library's own files (the "library" figure of usage())."""
+    return pid in ("sidecars", "other") or _part_info(pid)["group"] in ("files", "library")
+
+
+def _part_list(parts):
+    """! @brief {bucket: [files, bytes]} as [{id, label, files, bytes}], biggest first."""
+    return [{"id": k, "label": _part_info(k)["label"], "files": f, "bytes": b}
+            for k, (f, b) in sorted(parts.items(), key=lambda kv: -kv[1][1])]
+
+
+def _drive(path):
+    """! @brief {path, total, used, free} of the disk `path` is on (zeros when unknown)."""
+    try:
+        du = shutil.disk_usage(path)
+        return {"path": path, "total": du.total, "used": du.total - du.free, "free": du.free}
+    except OSError:
+        return {"path": path, "total": 0, "used": 0, "free": 0}
+
+
+def _media_usage(cfg, parts=None, prog=None, links=None, folders=None):
     """! @brief Files and bytes stored directly in media/ (tier roots inside it excluded).
-    @param parts  a dict filled with {bucket: [files, bytes]} (see _MEDIA_PARTS).
-    @param prog   a dict whose "files" / "bytes" follow the running totals."""
+    @param parts  a dict filled with {bucket: [files, bytes]} (see _file_part).
+    @param prog   a dict whose "files" / "bytes" follow the running totals.
+    @param links  a dict filled with {object: bucket} for every link met (`folders`: _link_key's cache)."""
     media_dir = _state["media_dir"]
     if not media_dir:
         return 0, 0
@@ -498,11 +762,15 @@ def _media_usage(cfg, parts=None, prog=None):
             try:
                 # symlinks into tiers cost nothing here
                 st = os.lstat(p)
-                if not os.path.islink(p):
+                if stat.S_ISLNK(st.st_mode):
+                    if links is not None:
+                        links[_link_key(os.path.join(dirpath, os.readlink(p)), folders)] = \
+                            _file_part(n if reldir == "." else reldir + "/" + n)
+                else:
                     total += st.st_size
                     count += 1
                     if parts is not None:
-                        part = parts.setdefault(_media_part(n if reldir == "." else reldir + "/" + n), [0, 0])
+                        part = parts.setdefault(_file_part(n if reldir == "." else reldir + "/" + n), [0, 0])
                         part[0] += 1
                         part[1] += st.st_size
             except OSError:
@@ -554,7 +822,8 @@ def _measure_usage():
 
 
 def _measure_usage_into(cfg, parts, prog):
-    m_files, m_bytes = _media_usage(cfg, parts, prog["media"])
+    links, dirs = {}, {}
+    m_files, m_bytes = _media_usage(cfg, parts, prog["media"], links, dirs)
     media_dir = _state["media_dir"] or "."
     try:
         media_dev = os.stat(media_dir).st_dev
@@ -565,24 +834,21 @@ def _measure_usage_into(cfg, parts, prog):
         root = _object_root(t["path"])
         tp = {"name": t["name"], "path": t["path"], "files": 0, "bytes": 0}
         prog["tiers"].append(tp)
-        n, b = _walk_usage(root, tp)
-        tiers.append({"name": t["name"], "path": t["path"], "files": n, "bytes": b})
+        tier_parts = {}
+        n, b = _walk_usage(root, tp, _object_parts(root, links, dirs), tier_parts)
+        tiers.append({"name": t["name"], "path": t["path"], "files": n, "bytes": b,
+                      "parts": _part_list(tier_parts), "drive": _drive(t["path"])})
         try:
             if os.path.exists(root) and os.stat(root).st_dev == media_dev:
                 on_media_drive += b
         except OSError:
             pass
-    try:
-        du = shutil.disk_usage(media_dir)
-        drive = {"path": media_dir, "total": du.total, "used": du.total - du.free, "free": du.free}
-    except OSError:
-        drive = {"path": media_dir, "total": 0, "used": 0, "free": 0}
+    drive = _drive(media_dir)
     tier_bytes = sum(t["bytes"] for t in tiers)
-    lib = parts.get("library", [0, 0])
+    held = [(k, b) for k, (_f, b) in parts.items()] + [(p["id"], p["bytes"]) for t in tiers for p in t["parts"]]
     v = {"at": time.time(), "total": m_bytes + tier_bytes, "files": m_files + sum(t["files"] for t in tiers),
-         "library": lib[1] + tier_bytes,
-         "parts": [{"id": k, "label": _PART_LABELS.get(k, k), "files": f, "bytes": b}
-                   for k, (f, b) in sorted(parts.items(), key=lambda kv: -kv[1][1])],
+         "library": sum(b for k, b in held if _is_library_part(k)),
+         "parts": _part_list(parts),
          "tiers": tiers, "drive": drive,
          "outside": max(0, drive["used"] - on_media_drive)}
     _usage_cache.update(at=v["at"], value=v)
@@ -622,17 +888,11 @@ def _partial_usage():
     parts = {k: list(v) for k, v in prog["parts"].copy().items()}
     tiers = [dict(t) for t in list(prog["tiers"])]
     media_dir = _state.get("media_dir") or "."
-    try:
-        du = shutil.disk_usage(media_dir)
-        drive = {"path": media_dir, "total": du.total, "used": du.total - du.free, "free": du.free}
-    except OSError:
-        drive = {"path": media_dir, "total": 0, "used": 0, "free": 0}
+    drive = _drive(media_dir)
     tier_bytes = sum(t["bytes"] for t in tiers)
-    lib = parts.get("library", [0, 0])
     return {"at": 0.0, "total": m["bytes"] + tier_bytes, "files": m["files"] + sum(t["files"] for t in tiers),
-            "library": lib[1] + tier_bytes,
-            "parts": [{"id": k, "label": _PART_LABELS.get(k, k), "files": f, "bytes": b}
-                      for k, (f, b) in sorted(parts.items(), key=lambda kv: -kv[1][1])],
+            "library": sum(b for k, (_f, b) in parts.items() if _is_library_part(k)) + tier_bytes,
+            "parts": _part_list(parts),
             "tiers": tiers, "drive": drive,
             "outside": max(0, drive["used"] - m["bytes"] - tier_bytes),
             "partial": True, "refreshing": True}
@@ -646,7 +906,7 @@ def usage(max_age=USAGE_MIN_INTERVAL, wait=True):
     kept in media/.cim/storage_usage.json): an older value is returned at once and a
     background walk brings it up to date (at most every USAGE_MIN_INTERVAL seconds).
     @return {"at", "total": bytes the app stores, "library": library files (media/ + tiers),
-             "parts": [{id, label, files, bytes}], "tiers": [{name, path, files, bytes}],
+             "parts": [{id, label, files, bytes}], "tiers": [{name, path, files, bytes, parts, drive}],
              "drive": {path, total, used, free}, "outside": bytes on media's drive that aren't
              this app's, "refreshing": a walk is under way}.
     @param wait  False: before the very first measurement has finished, return what the
@@ -691,7 +951,7 @@ def _dest_object_path(tier_path, rel, create_id=True):
     ext = os.path.splitext(rel)[1].lower()
     ensure = _state.get("ensure_document_id") if create_id else _state.get("read_document_id")
     name = ""
-    if ensure:
+    if ensure and not _is_module_file(rel):
         try:
             name = _key(ensure(os.path.join(_state["media_dir"], rel)))
         except Exception as e:
@@ -915,8 +1175,9 @@ def _manifest_do(obj, fn, cfg=None):
         return None
 
 def _is_library_rel(rel):
-    """! @brief A rel_path in the library proper (not a dot folder such as the trash)."""
-    return not any(part.startswith(".") for part in rel.split("/")[:-1])
+    """! @brief A rel_path in the library proper (not a dot folder such as the trash), or a
+    module's tiered file: what a manifest records and a lost object is relinked to."""
+    return _is_module_file(rel) or not any(part.startswith(".") for part in rel.split("/")[:-1])
 
 def remember(obj, rel, cfg=None):
     """! @brief Record that tier object `obj` is library file `rel` (clears a tombstone)."""
@@ -1199,6 +1460,8 @@ def adopt_ids(cfg=None):
         if not os.path.exists(obj):
             continue                          # a dangling link: repair_dangling's job
         rel = rels[0]
+        if rel.startswith("."):
+            continue
         stem, ext = os.path.splitext(os.path.basename(obj))
         link = os.path.join(media_dir, rel)
         have = _key(read_id(link))
@@ -1525,9 +1788,32 @@ def _leaving(moves, cfg):
     return sorted((m for m in moves if (here if m["from"] is None else tiers[m["from"]]) == here
                    and tiers[m["to"]] not in (here, None)), key=lambda m: -m["size"])
 
+def _has_room(mv, cfg):
+    """! @brief Whether the disk a move goes to can take the file now (True when unknown)."""
+    try:
+        return shutil.disk_usage(_object_root(cfg["tiers"][mv["to"]]["path"])).free > mv["size"]
+    except OSError:
+        return True
+
 def _run_moves(moves, cfg, run, aggressive, evacuating=False):
-    """! @brief Execute planned moves. Below the live priorities they wait until the server is
+    """! @brief Execute planned moves. One whose disk has no room is put off until others
+    have made some, and left for the next run when none do.
+    @return False when the run was cancelled."""
+    while moves:
+        later = []
+        if not _move_batch(moves, cfg, run, aggressive, evacuating, later):
+            return False
+        if len(later) == len(moves):
+            run["planned"] = max(0, run.get("planned", 0) - len(later))
+            log.warning(f"{len(later)} move(s) left for the next run: no room on their tier's disk")
+            break
+        moves = later
+    return True
+
+def _move_batch(moves, cfg, run, aggressive, evacuating, later):
+    """! @brief One pass over planned moves. Below the live priorities they wait until the server is
     idle; a full media/ disk also lifts the throttle, and ends a run not planned for it.
+    @param later  a list filled with the moves whose disk has no room now.
     @return False when the run was cancelled."""
     for mv in moves:
         thread_manager.checkpoint()
@@ -1545,7 +1831,11 @@ def _run_moves(moves, cfg, run, aggressive, evacuating=False):
             run["phase"] = "moving"
         full = _disk_full()
         if full and not evacuating:
+            later.clear()
             return True
+        if not _has_room(mv, cfg):
+            later.append(mv)
+            continue
         run["current"] = mv["rel"]
         try:
             moved = _execute_move(mv, cfg, mbps=0 if aggressive or full else None)
@@ -1735,6 +2025,26 @@ def _status_stats(max_age=30.0):
     return _status_cache["stats"]
 
 
+def _disks(cfg, stats, u, media):
+    """! @brief media/ and every tier as Settings -> Storage draws them, on every front end:
+    [{name, path, files, bytes, drive, target, over, groups}]. Sizes and contents are the
+    usage walk's, targets the plan's; `over` is how far past its target a tier is once it is
+    past the margin a rebalance tolerates, else None."""
+    out = [dict(name="media/", path=media["path"] or "", files=media["files"], bytes=media["bytes"],
+                drive=u["drive"], target=None, over=None, groups=storage_groups(media["parts"]))]
+    planned = {t["path"]: t for t in stats}
+    measured = {t["path"]: t for t in u["tiers"]}
+    for t in cfg["tiers"]:
+        p, m = planned.get(t["path"]) or {}, measured.get(t["path"]) or {}
+        size = m.get("bytes", p.get("actual_bytes", 0))
+        target = p.get("budget_bytes")
+        past = target is not None and size > target * (1 + cfg.get("hysteresis", 0))
+        out.append(dict(name=t["name"], path=t["path"], files=m.get("files", p.get("actual_files", 0)),
+                        bytes=size, drive=m.get("drive"), target=target, over=size - target if past else None,
+                        groups=storage_groups(m.get("parts"))))
+    return out
+
+
 def status():
     cfg = _state["cfg"] or load_cfg()
     stats = _status_stats(max_age=USAGE_MIN_INTERVAL)
@@ -1743,7 +2053,7 @@ def status():
     media_bytes = u["total"] - sum(t["bytes"] for t in u["tiers"])
     media = {"path": _state.get("media_dir"), "files": u["files"] - sum(t["files"] for t in u["tiers"]),
              "bytes": media_bytes, "parts": u["parts"]}
-    return {"config": cfg, "tiers": stats, "media": media, "run": dict(_state["run"]),
+    return {"config": cfg, "tiers": stats, "media": media, "disks": _disks(cfg, stats, u, media), "run": dict(_state["run"]),
             "usage": dict({k: u[k] for k in ("total", "library", "drive", "outside", "at", "refreshing")},
                           partial=bool(u.get("partial"))),
             # each tier's bytes from the usage walk: shown while the per-tier plan is still running

@@ -19,7 +19,8 @@ file rebuilt from its parts (`source`), never from its raw picture stream.
 
 The original is never touched: the copy lives in <media>/.cim/play/, keyed by
 the file's path and mtime, and /api/file serves it in place of the original
-(?original=1 still sends the original). Remuxes run on request; transcodes run
+(?original=1 still sends the original). With tiering on, a copy is placed on the tiers
+like any video (tier_files) and is a link here. Remuxes run on request; transcodes run
 in one background worker whose progress the viewer polls.
 """
 
@@ -31,6 +32,7 @@ import threading
 import time
 from collections import OrderedDict
 
+import tiering
 from modules.threading import thread_manager
 
 WEB_VIDEO = {"h264", "vp8", "vp9", "av1"}
@@ -146,9 +148,20 @@ class Playback:
         for name in os.listdir(self.dir):
             if name.startswith(stem) and name not in keep and not name.endswith(".part"):
                 try:
-                    os.remove(os.path.join(self.dir, name))
+                    tiering.safe_remove(os.path.join(self.dir, name))
                 except OSError:
                     pass
+
+    def tier_files(self, durations):
+        """! @brief The finished copies, for host.register_storage(files=).
+        @param durations  {rel: seconds} of the library's videos."""
+        by_stem = {self._stem(rel): d for rel, d in durations.items()}
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return []
+        return [{"rel": ".cim/play/" + n, "duration": by_stem.get(n.split("-")[0])}
+                for n in names if n.endswith((".mp4", ".webm"))]
 
     def status(self, rel, abs_path):
         """! @brief {verdict, reason, state: original|ready|preparing|failed|queued, progress, url_ok}."""

@@ -12,3 +12,7 @@
 ## 1.0.3
 
 - The archive sweep is the scheduled job `archive`.
+
+## 1.0.4
+
+- Says itself where it stores, for Settings -> Storage.

@@ -7459,7 +7459,12 @@ def api_tiers_set():
 @app.route("/api/tiers/status")
 @_auth.require_feature("settings.storage")
 def api_tiers_status():
-    return jsonify({"success": True, **tiering.status()})
+    st = tiering.status()
+    for disk in st["disks"]:
+        for grp in disk["groups"]:
+            for e in [grp, *grp["parts"]]:
+                e["label"] = _tr(e.pop("key"), e["label"])
+    return jsonify({"success": True, **st})
 
 @app.route("/api/tiers/rebalance", methods=["POST"])
 @_auth.require_feature("settings.storage", level="write", action="tiers_rebalance")

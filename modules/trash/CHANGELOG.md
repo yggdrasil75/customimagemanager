@@ -13,3 +13,7 @@
 
 - The cleanup is the scheduled job `trash_sweep`.
 - Items are found by file through an index.
+
+## 1.0.4
+
+- Says itself where it stores, for Settings -> Storage.

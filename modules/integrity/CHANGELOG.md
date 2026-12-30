@@ -23,3 +23,7 @@
 
 - Checks run at priority 8 and end early whenever a more urgent job wants to run; repairs a user asked for run live (4).
 - The helper threads of the damage check belong to its job.
+
+## 1.3.2
+
+- Originals kept by a repair and the quarantine are listed in Settings -> Storage.

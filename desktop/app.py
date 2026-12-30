@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import dearpygui.dearpygui as dpg
 
 import upload
-from . import extensions, imaging, layout, panels, route, saved, schema, theme
+from . import extensions, imaging, layout, panels, route, saved, schema, storage, theme
 from .client import AuthError, Client, SecondFactorRequired, Use
 from .controls import ControlsPane
 from .gallery import GalleryPane
@@ -2083,6 +2083,8 @@ class Desktop:
         sink = self.user_pending if pid == "__user" else self.pending
         if pid == "storage" and self.may("library.reconcile", "write"):
             self._sync_section(body)
+        if pid == "storage":
+            storage.Usage(self, body)
         for s in [s for s in page["sections"] if s.get("placement") == "top"]:
             self.render_section(s, body)
         for f in page["fields"]:

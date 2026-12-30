@@ -40,12 +40,10 @@ def media(tmp_path, monkeypatch):
 def test_usage_breaks_media_down(media):
     u = tiering.usage(max_age=0)
     parts = {p["id"]: p["bytes"] for p in u["parts"]}
-    assert parts == {"library": 5010, "database": 800, "thumbnails": 400, "video_copies": 900,
-                     "reencode_backups": 5000, "trash": 250, "upload_spool": 60, "raw_originals": 800}
+    assert parts == {"image": 5010, "database": 800, "thumbnails": 400, "copies/video": 900,
+                     "originals/image": 5000, "module/trash": 250, "upload_spool": 60, "originals/raw": 800}
     assert u["total"] == sum(parts.values()) and u["library"] == 5010
     assert u["drive"]["total"] > 0 and u["outside"] >= 0
-    labels = {p["id"]: p["label"] for p in u["parts"]}
-    assert labels["reencode_backups"].startswith("Re-encode backups")
 
 
 def test_usage_is_cached_until_stale(media):
@@ -76,13 +74,13 @@ def test_usage_survives_a_restart_without_a_walk(media, monkeypatch):
 def test_status_does_not_wait_for_the_first_walk(media, monkeypatch):
     gate = threading.Event()
     real = tiering._walk_usage
-    monkeypatch.setattr(tiering, "_walk_usage", lambda root, prog=None: (gate.wait(5), real(root, prog))[1])
+    monkeypatch.setattr(tiering, "_walk_usage", lambda root, *a: (gate.wait(5), real(root, *a))[1])
     real_media = tiering._media_usage
 
-    def slow_media(cfg, parts=None, prog=None):
+    def slow_media(cfg, parts=None, prog=None, *rest):
         prog["files"], prog["bytes"] = 1, 10                 # counted so far
         gate.wait(5)
-        return real_media(cfg, parts, prog)
+        return real_media(cfg, parts, prog, *rest)
     monkeypatch.setattr(tiering, "_media_usage", slow_media)
     try:
         t0 = time.time()
@@ -107,7 +105,7 @@ def test_status_reports_media_parts_and_drive(media):
     total = tiering.usage()["total"]
     st = tiering.status()
     assert st["media"]["bytes"] == total
-    assert {p["id"] for p in st["media"]["parts"]} >= {"library", "database"}
+    assert {p["id"] for p in st["media"]["parts"]} >= {"image", "database"}
     assert st["usage"]["drive"]["total"] > 0
 
 

@@ -35,7 +35,7 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.1.4",
+    "version":     "1.1.5",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,
@@ -105,6 +105,7 @@ def register(host):
     # the shelf pane and book controls are their own partials (server-rendered).
     host.register_library_section("books", label="Books", kinds={"book", "image"},
                                   sidecars={".opf", ".nfo"}, gallery="module", gallery_default=True)
+    host.register_storage(".bookcache", "copies")
     host.add_asset("books.js")
     host.add_asset("reader.js")
     host.add_asset("reader.css", kind="css")

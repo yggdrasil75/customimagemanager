@@ -203,6 +203,7 @@
 - Editor top shows the same common fields for all files.
 - Files with no picture no longer keep previous file on screen.
 - Upload less verbose when verbose not enabled.
+- storage tiering updated visuals
 
 
 ### New modules
@@ -262,6 +263,7 @@
 - Failed modules dont fail repeatedly anymore.
 - Docker doesnt break app_config.json anymore.
 - install full installs calibre.
+- Storage can tier more files now, including moving backups off disk, originals, and so on.
 
 ### Jobs
 

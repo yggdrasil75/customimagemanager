@@ -25,3 +25,7 @@
 
 - Upscales are the job `upscale` (live, priority 3) in Settings -> Stats & jobs.
 - Its queue is one of the thread manager's.
+
+## 1.2.4
+
+- Kept originals are listed as such in Settings -> Storage.

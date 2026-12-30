@@ -51,7 +51,7 @@ send2trash, _HAVE_SEND2TRASH = optional_import("send2trash", "send2trash", quiet
 MANIFEST = {
     "id":          "trash",
     "name":        "Trash bin",
-    "version":     "1.0.3",
+    "version":     "1.0.4",
     "description": "Deleted files go to a recycle bin (the app's own, or the "
                    "OS one) and can be restored or purged from the Trash view.",
     "core":        False,
@@ -142,6 +142,7 @@ def _row_dict(row):
 
 def register(host):
     """! @brief Wire the trash bin into the host: settings, table, event hook, routes, sweep."""
+    host.register_storage(".trash", "system")
     core = host.core
 
     def tr(key, **params):

@@ -1173,6 +1173,8 @@ def test_window_editor_parts_and_sync_in_settings(window, upload):
     assert _until(d, lambda: any(p["id"] == "storage" for p in getattr(d, "pages", [])))
     d.show_page("storage")
     assert dpg.does_item_exist("btn_reconcile") and dpg.does_item_exist("sync_status")
+    disks = lambda: d.client.get("/api/tiers/status")["disks"]
+    assert _until(d, lambda: len(dpg.get_item_children(dpg.get_item_children("storage_usage", 1)[0], 1)) >= 3 * len(disks()))
     d.sync_library("quick")
     assert _until(d, lambda: (dpg.get_value("sync_status") or "").startswith(
         schema.t("sync.done", "Synced", mode="", purged="", pushed="", indexed="")[:6]), 60), \

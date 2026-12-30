@@ -34,7 +34,7 @@ from .settings import _state, needs_av_work, thumb_params, values
 MANIFEST = {
     "id":          "encoding",
     "name":        "Encoding",
-    "version":     "2.2.3",
+    "version":     "2.2.4",
     "description": "Storage format, codecs, quality and thumbnails per media kind (Settings -> Media).",
     "core":        True,
     "requires":    [],
@@ -153,6 +153,13 @@ def register(host):
     kept = _state["originals"] = jobs.originals = dm.originals = originals.Originals(host, convert.develop_raw)
     originals.register(host, kept)
     pb.source = dm.source
+
+    def _tier_files():
+        """! @brief The browser copies, placed on the storage tiers by their bitrate."""
+        return pb.tier_files({r["rel_path"]: r["duration"] for r in host.db().execute(
+            "SELECT rel_path, duration FROM files WHERE media_kind='video'")})
+    host.register_storage(".cim/play", "copies", files=_tier_files)
+    host.register_storage(".cim/reencoded", "originals")
     convert.set_playability(lambda abs_path: pb.check(abs_path)[0] == "ok")
     host.provide_service("encoding", service())
     host.add_config_key("media_storage", default=convert.media_prefs(), validate=convert.clean_media_prefs,

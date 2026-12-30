@@ -457,21 +457,53 @@ function fmtCount(n) {
   return _t(n === 1 ? 'storage.file_count_one' : 'storage.file_count', { n: n.toLocaleString() });
 }
 
-function _statusRow(label, sub, files, bytes, barPct, barColor) {
-  const bar = barPct == null ? '' :
-    `<div class="h-1.5 bg-gray-700 rounded mt-1">
-       <div class="h-1.5 ${barColor} rounded" style="width:${Math.min(100, barPct)}%"></div></div>`;
-  return `<div class="py-1.5 border-b border-gray-800 last:border-0">
+/** @brief A storage section's color as CSS: --cim-storage-<id> when a palette sets it, else its
+ *  theme ramp, else the stock color; a part mixes its shade into it. */
+function _storageColor(group, shade) {
+  const c = group.color;
+  const base = `var(--cim-storage-${group.id}, ${c.role ? `var(--cim-${c.role}-${c.shade}, ${c.base})` : c.base})`;
+  return shade && shade[1] ? `color-mix(in srgb, ${base}, ${shade[0]} ${shade[1]}%)` : base;
+}
+
+/** @brief One disk: a bar as long as the disk, filled with what the app keeps on it, a line at
+ *  its target, and a list of the sections and their parts below.
+ *  @param d an entry of /api/tiers/status `disks`. */
+function _diskRow(d) {
+  const cap = d.drive?.total || Math.max(d.bytes || 0, d.target || 0) || 1;
+  const tip = e => escapeHtml(`${e.label}: ${fmtGB(e.bytes)}, ${fmtCount(e.files)}` +
+    (e.id === 'unlinked' ? '. ' + _t('storage.usage.unlinked_help') : ''));
+  const seg = (e, color) => `<div title="${tip(e)}" style="flex:0 1 ${100 * e.bytes / cap}%;background:${color}"></div>`;
+  const segs = d.groups.length ? d.groups.flatMap(g => g.parts.map(p => seg(p, _storageColor(g, p.shade)))).join('')
+    : seg({ label: d.name, bytes: d.bytes || 0, files: d.files }, 'var(--cim-gray-400, #9ca3af)');
+  const targetText = d.target == null ? '' : _t('storage.usage.target', { size: fmtGB(d.target) });
+  const tick = d.target == null ? '' : `<div class="disk-target" title="${escapeHtml(targetText)}"
+      style="position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--cim-gray-100, #f3f4f6);left:${Math.min(100, 100 * d.target / cap)}%"></div>`;
+  const facts = [
+    d.over ? `<span class="text-red-400">${_t('storage.usage.over', { size: fmtGB(d.over) })}</span>` : '',
+    targetText,
+    d.drive?.total ? _t('storage.usage.drive', { free: fmtGB(d.drive.free), total: fmtGB(d.drive.total) }) : '',
+  ].filter(Boolean).join(' &middot; ');
+  const line = (e, color, main) => `<div class="${main ? 'disk-group text-gray-300' : 'disk-part text-gray-400'} flex justify-between items-baseline gap-3"
+      style="padding-left:${main ? 0 : 14}px" title="${tip(e)}">
+      <span class="min-w-0 truncate"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${color}"></span>${escapeHtml(e.label)}</span>
+      <span class="whitespace-nowrap">${fmtGB(e.bytes)}
+        <span class="text-gray-500" style="display:inline-block;min-width:78px;text-align:right">${fmtCount(e.files)}</span></span></div>`;
+  const list = d.groups.map(g => line(g, _storageColor(g), true) +
+    g.parts.map(p => line(p, _storageColor(g, p.shade), false)).join('')).join('');
+  return `<div class="disk-row py-1.5 border-b border-gray-800 last:border-0">
       <div class="flex justify-between items-baseline gap-3">
-        <div class="min-w-0">
-          <span class="text-gray-200 font-medium">${label}</span>
-          ${sub ? `<span class="text-[10px] text-gray-600 ml-1 truncate">${sub}</span>` : ''}
+        <div class="min-w-0 truncate" title="${escapeHtml(d.path || '')}">
+          <span class="text-gray-200 font-medium">${escapeHtml(d.name)}</span>
+          <span class="text-[11px] text-gray-500 ml-1">${facts}</span>
         </div>
         <div class="text-right whitespace-nowrap">
-          <span class="text-gray-200">${fmtGB(bytes)}</span>
-          <span class="text-[11px] text-gray-500 ml-2">${fmtCount(files)}</span>
+          <span class="text-gray-200">${fmtGB(d.bytes)}</span>
+          <span class="text-[11px] text-gray-500 ml-2">${fmtCount(d.files)}</span>
         </div>
-      </div>${bar}</div>`;
+      </div>
+      <div class="mt-1" style="position:relative">
+        <div class="bg-gray-900 rounded" style="display:flex;gap:1px;height:8px;overflow:hidden">${segs}</div>${tick}</div>
+      <div class="disk-breakdown text-[11px] mt-1">${list}</div></div>`;
 }
 
 let _tiersStatusBusy = false;
@@ -506,30 +538,10 @@ async function refreshTiersStatus() {
     (run.planned ? ' - ' + _t('storage.worker.progress', { done: run.done, planned: run.planned, moved: fmtBytes(run.moved_bytes) }) : '') +
     (run.errors ? `, <span class="text-red-400">${_t('storage.worker.errors', { n: run.errors })}</span>` : '') + `</div>`;
 
-  // the per-tier plan hasn't finished yet: show the usage walk's running per-tier counts
-  const tiers = (r.tiers && r.tiers.length) ? r.tiers
-    : (r.usage_tiers || []).map(t => ({ name: t.name, actual_bytes: t.bytes, actual_files: t.files, budget_bytes: null }));
-  const media = r.media || null;
-  const grand = tiers.reduce((a, t) => a + (t.actual_bytes || 0), 0) + (media?.bytes || 0);
-  const gfiles = tiers.reduce((a, t) => a + (t.actual_files || 0), 0) + (media?.files || 0);
-
-  let rows = '';
-  if (media) {
-    rows += _statusRow('media/', media.path || '', media.files, media.bytes, null, null);
-    // where media/'s bytes are: a number that looks doubled is usually one of these
-    for (const p of (media.parts || []).filter(p => p.bytes > 0)) {
-      rows += `<div class="flex justify-between items-baseline gap-3 pl-3 text-[11px] text-gray-400">
-          <span>${escapeHtml(_t('storage.parts.' + p.id, null, p.label))}</span>
-          <span class="whitespace-nowrap">${fmtGB(p.bytes)} <span class="text-gray-600 ml-1">${fmtCount(p.files)}</span></span></div>`;
-    }
-  }
-  for (const t of tiers) {
-    const pct = t.budget_bytes ? 100 * t.actual_bytes / t.budget_bytes : null;
-    const over = pct != null && pct > 100;
-    const sub = t.budget_bytes == null ? '' : _t('storage.usage.target', { size: fmtGB(t.budget_bytes) });
-    rows += _statusRow(t.name, sub, t.actual_files, t.actual_bytes,
-      pct, over ? 'bg-red-500' : 'bg-amber-500');
-  }
+  const disks = r.disks || [];
+  const grand = disks.reduce((a, d) => a + (d.bytes || 0), 0);
+  const gfiles = disks.reduce((a, d) => a + (d.files || 0), 0);
+  let rows = disks.map(_diskRow).join('');
   if (!rows) rows = `<div class="text-gray-500 text-[11px] py-1">${_t('storage.usage.no_tiers')}</div>`;
 
   const total = `<div class="flex justify-between items-baseline pt-2 mt-1 border-t border-gray-700">
@@ -539,10 +551,8 @@ async function refreshTiersStatus() {
         <span class="text-[11px] text-gray-500 ml-2">${fmtCount(gfiles)}</span>
       </div></div>`;
 
-  // the drive line: this app's bytes, the drive's size, the drive's free space
   const cap = Number((document.querySelector('[data-settings-field="library_max_gb"] input') || {}).value || 0);
   const lines = [];
-  if (u.drive) lines.push(_t('storage.usage.drive', { used: fmtGB(u.total), total: fmtGB(u.drive.total), free: fmtGB(u.drive.free) }));
   if (cap > 0) lines.push(_t('storage.usage.limit', { size: cap + ' GB' }) +
     (u.total >= cap * 1073741824 ? ` <span class="text-red-400">${_t('storage.usage.limit_reached')}</span>` : ''));
   const when = u.partial ? _t('storage.usage.counting')

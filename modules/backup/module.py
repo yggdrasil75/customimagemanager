@@ -15,7 +15,8 @@ temp file, verifies the copy read-only (`PRAGMA integrity_check` plus a query
 on `files`), fsyncs it and renames it `library-YYYYmmdd-HHMMSS.db` in the
 backup folder (default `<media>/.backups`, a dot folder the library scan
 skips), keeping the newest `backup_keep`. thumbs.db is a cache and is never
-copied. Admins list, verify, delete and restore copies in Settings -> Database
+copied. With tiering on, copies under the media folder are kept on the slowest tier (the
+backup folder then holds links to them). Admins list, verify, delete and restore copies in Settings -> Database
 backups; a restore verifies the copy and writes it to `<DB_PATH>.restore`,
 which the core swaps in at the next start (followed by a full sync).
 Every run is recorded in the `backup_runs` table.
@@ -35,12 +36,13 @@ import urllib.parse
 
 from flask import jsonify, request
 
+import tiering
 from modules import ui_kit as ui
 
 MANIFEST = {
     "id":          "backup",
     "name":        "Database backups",
-    "version":     "1.0.1",
+    "version":     "1.0.2",
     "description": "Verified periodic copies of the library database while the server is idle, "
                    "with list / verify / restore / delete in Settings.",
     "core":        False,
@@ -138,11 +140,13 @@ def backup_path(folder, name):
 
 def verify_copy(path):
     """! @brief Open a DB copy read-only and check it.
+    Opened without file locks: nothing writes a finished copy, and its disk may be a share
+    whose locks don't work.
     @return (ok, error): ok when `PRAGMA integrity_check` says "ok" and `files` can be counted.
     """
     if not os.path.isfile(path):
         return False, "missing"
-    uri = "file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(path))
+    uri = "file:%s?mode=ro&immutable=1" % urllib.parse.quote(os.path.abspath(path))
     try:
         con = sqlite3.connect(uri, uri=True)
     except sqlite3.Error as e:
@@ -272,7 +276,7 @@ def prune(folder, keep):
     removed = []
     for b in list_backups(folder)[keep:]:
         try:
-            os.remove(b["path"])
+            tiering.safe_remove(b["path"])
             removed.append(b["name"])
         except OSError:
             pass
@@ -394,6 +398,18 @@ def register(host):
     def folder():
         """! @brief The resolved backup folder."""
         return resolve_dir(host.config.get("backup_dir"), host.media_dir)
+
+    def tier_files():
+        """! @brief The backups under the media folder, kept on the slowest storage tier."""
+        try:
+            rel = os.path.relpath(folder(), host.media_dir).replace(os.sep, "/")
+        except ValueError:
+            return []
+        if rel == ".." or rel.startswith("../"):
+            return []
+        return [{"rel": b["name"] if rel == "." else rel + "/" + b["name"], "slowest": True}
+                for b in list_backups(folder())]
+    host.register_storage(DEFAULT_SUBDIR, "system", files=tier_files)
 
     def user_idle_for():
         """! @brief Seconds since the last user request (core activity clock, else the thread manager's)."""
@@ -627,7 +643,7 @@ def register(host):
         if not p:
             return jsonify({"success": False, "error": tr("msg.unknown")}), 400
         try:
-            os.remove(p)
+            tiering.safe_remove(p)
         except OSError as e:
             return jsonify({"success": False, "error": str(e)}), 500
         return jsonify({"success": True, "name": name, "message": tr("ui.deleted", name=name)})

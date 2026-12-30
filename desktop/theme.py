@@ -80,6 +80,17 @@ class Look:
         col = self.ramps.get(role, self.ramps["gray"])[shade]
         return col if alpha is None else (*col, alpha)
 
+    def storage(self, color, shade=None):
+        """! @brief The color of a storage section, or of a part of it (tiering.STORAGE_GROUPS;
+        static/tiers.js _storageColor).
+        @param color  {"base": "#rrggbb", "role", "shade"}: a shade of a ramp, else the base.
+        @param shade  ("#rrggbb", percent) mixed into it."""
+        base = self.c(color["role"], color["shade"]) if color.get("role") else rgb(color["base"])
+        if not shade:
+            return base
+        mix, part = rgb(shade[0]), shade[1] / 100
+        return tuple(round(b + (m - b) * part) for b, m in zip(base, mix))
+
     def fill(self, role, shade):
         """! @brief A button fill: the dark-scheme ramp in either scheme, as theming.css keeps
         white text on a 700 fill when the page is light."""

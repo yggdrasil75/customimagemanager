@@ -41,3 +41,7 @@
 
 - Media jobs run at priority 5 and pause between two files for more urgent work.
 - Browser copies of videos are the job `video_copies` and split video streams the job `video_streams`, with a priority in Settings -> Stats & jobs. A copy someone waits for goes first; ffmpeg is stopped while its job is paused and goes on where it was.
+
+## 2.2.4
+
+- Browser video copies are placed on the storage tiers.

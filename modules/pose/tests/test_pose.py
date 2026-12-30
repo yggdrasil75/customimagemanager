@@ -70,7 +70,7 @@ def test_provider_failure_is_reported_not_raised(client, upload, app, fake_model
     assert not app._db().execute("SELECT 1 FROM pose_runs WHERE rel_path=?", (fn,)).fetchone()
 
 
-def test_without_a_model_nothing_runs_or_is_marked(client, upload, app, host, monkeypatch):
+def test_without_a_model_nothing_runs_or_is_marked(client, upload, app, host, monkeypatch, ungated):
     def none(cap, *a, **k):
         raise NoProviderError(cap, "none_available", "no model")
     monkeypatch.setattr(host, "request_model", none)

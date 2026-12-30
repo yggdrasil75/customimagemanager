@@ -47,7 +47,7 @@ if HAVE_TORCH:
 MANIFEST = {
     "id":          "upscale",
     "name":        "Upscale (ESRGAN)",
-    "version":     "1.2.3",
+    "version":     "1.2.4",
     "description": "AI upscaling with ESRGAN / Real-ESRGAN models, from the viewer and the bulk "
                    "bar.",
     "core":        False,
@@ -168,6 +168,7 @@ def stock_path(type_id, log=None):
 
 def register(host):
     """! @brief Capability + provider, settings tab, permissions, routes and the job runner."""
+    host.register_storage(".cim/upscale_originals", "originals")
     def tr(key, **params):
         """! @brief This module's text `key` ("esrgan.<key>" in locales/) in the request's language."""
         return host.core.t("esrgan." + key, None, **params)
