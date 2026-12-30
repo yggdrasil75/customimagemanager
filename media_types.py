@@ -455,6 +455,16 @@ def registered_exts(field="exts"):
     return out
 
 
+def registered_kinds():
+    """! @brief The media kinds modules registered (and the core's recordings), by name."""
+    return sorted(_MEDIA_TYPES)
+
+
+def registered_exts_of(kind):
+    """! @brief The extensions of one registered kind, the files kept beside its items left out."""
+    return _MEDIA_TYPES.get(kind, {}).get("exts", set()) - media_group(kind, "sidecar")
+
+
 def is_book_candidate(path: str) -> bool:
     """! @brief True when the extension makes the file a possible book."""
     return _ext(path) in _MEDIA_TYPES.get("book", {}).get("exts", set())

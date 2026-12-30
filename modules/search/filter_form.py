@@ -9,12 +9,12 @@ from flask import request
 from modules import ui_kit as ui
 
 DATE_FIELDS = ("date", "datetime", "dateoriginal", "capture_date", "datedigitized", "modified")
-KINDS = ("photo", "video", "raw")
+KIND_ALIASES = {"photos": "photo", "image": "photo", "images": "photo", "videos": "video", "raws": "raw"}
 ORIENTS = ("portrait", "landscape", "square", "wide", "ultrawide", "tall")
 SORT_KEYS = ("path", "filename", "date", "mtime", "width", "height", "pixels", "ratio", "minside", "maxside",
              "tagcount", "name", "people", "rating")
 BLANK = {"text": "", "date_field": "date", "date_from": "", "date_to": "", "people": "", "tags_in": "", "tags_out": "",
-         "rating": "", "media": "", "camera": "", "place": "", "near": "", "orientation": "", "short_side": "",
+         "rating": "", "media": "", "file_type": "", "camera": "", "place": "", "near": "", "orientation": "", "short_side": "",
          "fav": False, "sort": "", "descending": False}
 WORDS = re.compile(r'(?:[^\s"]+|"[^"]*"?)+')
 DAY = r"\d{4}-\d{2}-\d{2}"
@@ -30,6 +30,22 @@ def is_ranked(q):
 def terms(text):
     """! @brief The entries of a comma separated field."""
     return [x.strip() for x in str(text or "").split(",") if x.strip()]
+
+
+def media_kinds(host):
+    """! @brief The media types this install supports: pictures, videos, camera raws and every
+    kind a module registers with the media registry.
+    @return [{id, label, exts}]: `id` as kind: takes it; exts without their dots."""
+    mt, t = host.media, host.core.t
+    found = [("photo", "image", mt.library_image_exts()), ("video", "video", mt.VIDEO_EXTS), ("raw", "raw", ())]
+    found += [(k, k, mt.registered_exts_of(k)) for k in mt.registered_kinds()]
+    return [{"id": k, "label": t("storage.parts." + name, k.replace("_", " ").capitalize()),
+             "exts": sorted(e.lstrip(".") for e in exts)} for k, name, exts in found]
+
+
+def file_types(text):
+    """! @brief The extensions typed into the file type field: "epub, .PDF" -> ["epub", "pdf"]."""
+    return [x for x in (re.sub(r"\W", "", e).lower() for e in re.split(r"[\s,|]+", str(text or ""))) if x]
 
 
 def take(st, tok):
@@ -71,7 +87,8 @@ def take(st, tok):
     if key == "sort" and not st["sort"] and low.lstrip("-") in SORT_KEYS:
         st["sort"], st["descending"] = low.lstrip("-"), low.startswith("-")
         return True
-    for field, name, ok, value in (("rating", "rating", re.match(r"^>=\d+$", val), val[2:]), ("media", "kind", low in KINDS, low),
+    for field, name, ok, value in (("rating", "rating", re.match(r"^>=\d+$", val), val[2:]), ("media", "kind", re.fullmatch(r"\w+", low), KIND_ALIASES.get(low, low)),
+                                   ("file_type", "ext", re.fullmatch(r"[\w.|]+", low), ", ".join(file_types(low))),
                                    ("place", "location", val, val.strip('"').replace("*", " ")), ("near", "near", val, val),
                                    ("orientation", "ratio", low in ORIENTS, low)):
         if key == name and ok and not st[field]:
@@ -111,6 +128,8 @@ def tokens(st):
     for field, token in (("rating", "rating:>="), ("media", "kind:")):
         if text(field):
             out.append(token + text(field))
+    if file_types(st["file_type"]):
+        out.append("ext:" + "|".join(file_types(st["file_type"])))
     for field, token, by in (("camera", "exif:Model:", "%"), ("place", "location:", "*"), ("near", "near:", "")):
         if text(field):
             out.append(token + joined(text(field), by))
@@ -138,21 +157,32 @@ def register(host, *, tr):
     """! @brief Declare the dialog and its button. @param tr  the module's text lookup."""
     t = lambda key, **kw: tr("ui.f." + key, **kw)
 
-    def fields():
-        """! @brief The fields whose tokens are registered, for who may search by them."""
+    def fields(media=""):
+        """! @brief The fields whose tokens are registered, for who may search by them. The less
+        used ones are a group of their own, drawn beside the others.
+        @param media  the kind the search names now, offered even when nothing supports it."""
         has = lambda p: p in host.search_types and (
             not host.search_type_features.get(p) or host.can(host.search_type_features[p]))
         pick = lambda key, label, options: ui.field(key, label, "select", default="", options=[("", t("any"))] + options)
+        kinds = [(k["id"], k["label"]) for k in media_kinds(host)]
+        kinds += [(media, media)] if media and media not in dict(kinds) else []
+        types = {k["id"]: k["exts"] for k in media_kinds(host)}
+        types[""] = sorted({e for exts in types.values() for e in exts})
+        advanced = ("camera", "place", "near", "orientation", "short_side")
         rows = [(None, ui.field("text", t("text"), placeholder=t("text_ph"))),
                 (None, ui.field("date_field", t("date"), "select", default="date", options=[(k, t("date_field." + k)) for k in DATE_FIELDS])),
-                (None, ui.field("date_from", t("from"), placeholder="2024-01-31")),
-                (None, ui.field("date_to", t("to"), placeholder="2024-12-31")),
-                ("name:", ui.field("people", t("people"), placeholder=t("people_ph"))),
+                (None, ui.field("date_from", t("from"), "date")),
+                (None, ui.field("date_to", t("to"), "date")),
+                ("kind:", pick("media", t("media"), kinds)),
+                ("ext:", ui.field("file_type", t("file_type"), placeholder=t("file_type_ph"),
+                                  suggest={"by": "media", "lists": types, "many": True})),
+                ("name:", ui.field("people", t("people"), placeholder=t("people_ph"), suggest=has("person:") and {
+                    "url": "/api/persons/directory", "list": "people", "value": "name", "many": True})),
                 ("tag:", ui.field("tags_in", t("tags"), placeholder=t("tags_in_ph"))),
                 ("tag:", ui.field("tags_out", t("tags_without"), placeholder=t("tags_out_ph"))),
                 ("rating:", pick("rating", t("rating"), [(str(n), t("stars_min", n=n)) for n in range(1, 5)] + [("5", t("stars_5"))])),
-                ("kind:", pick("media", t("media"), [(k, t("kind." + k)) for k in KINDS])),
-                ("exif:", ui.field("camera", t("camera"), placeholder=t("camera_ph"))),
+                ("exif:", ui.field("camera", t("camera"), placeholder=t("camera_ph"), suggest={
+                    "url": "/api/search_sort/values?ns=exif&tag=Model", "list": "values", "value": "value"})),
                 ("location:", ui.field("place", t("place"), placeholder=t("place_ph"))),
                 ("near:", ui.field("near", t("near"), placeholder=t("near_ph"))),
                 ("ratio:", pick("orientation", t("orientation"), [(k, t("orient." + k)) for k in ORIENTS])),
@@ -161,12 +191,14 @@ def register(host, *, tr):
                 (None, ui.field("sort", tr("ui.sort"), "select", default="", options=[("", tr("ui.sort_key.default"))] + [
                     (k, tr("ui.sort_key." + k)) for k in SORT_KEYS if k in host.sort_keys])),
                 (None, ui.field("descending", tr("ui.descending"), "toggle"))]
-        return [f for need, f in rows if need is None or has(need)]
+        return [dict(f, group=t("advanced") if f["key"] in advanced else t("filters"))
+                for need, f in rows if need is None or has(need)]
 
     def view():
         """! @brief The form filled from the search box."""
         q = request.args.get("q") or ""
-        out = {"forms": {"filter": {"fields": fields(), "values": parse(q)[0]}}}
+        values = parse(q)[0]
+        out = {"forms": {"filter": {"fields": fields(values["media"]), "values": values}}}
         if is_ranked(q):
             out["lines"] = [{"text": t("sem_note"), "tone": "warn"}]
         return out

@@ -160,9 +160,9 @@ async function booksLoadShelf(q) {
 
   const list = _bq('books_list');
   list.innerHTML = `<div class="text-gray-500 text-sm p-4">${_esc(_t("common.loading"))}</div>`;
-  const r = await fetch('/api/books/list?' + p);
-  const d = await r.json();
-  if (!d.success) { list.innerHTML = `<div class="text-red-400 p-4">${_esc(_t("errors.failed"))}</div>`; return; }
+  const d = await latestJson('books_list', '/api/books/list?' + p);
+  if (d === undefined) return;
+  if (!d || !d.success) { list.innerHTML = `<div class="text-red-400 p-4">${_esc(_t("errors.failed"))}</div>`; return; }
 
   booksTotal = d.total;
   if (!d.books.length) {
@@ -224,9 +224,8 @@ function _spineColor(title) {
 
 async function booksLoadAuthors() {
   const list = _bq('books_list');
-  const r = await fetch('/api/books/authors');
-  const d = await r.json();
-  if (!d.success) return;
+  const d = await latestJson('books_list', '/api/books/authors');
+  if (!d || !d.success) return;
   list.innerHTML = d.authors.map(a => `
     <div onclick="booksFilterBy('author', ${_jsArg(a.name)})"
          class="px-3 py-2 rounded hover:bg-gray-800 cursor-pointer flex justify-between
@@ -240,9 +239,8 @@ async function booksLoadAuthors() {
 
 async function booksLoadSeries() {
   const list = _bq('books_list');
-  const r = await fetch('/api/books/series');
-  const d = await r.json();
-  if (!d.success) return;
+  const d = await latestJson('books_list', '/api/books/series');
+  if (!d || !d.success) return;
   list.innerHTML = d.series.map(s => `
     <div onclick="booksFilterBy('series', ${_jsArg(s.name)})"
          class="px-3 py-2 rounded hover:bg-gray-800 cursor-pointer flex justify-between
@@ -271,13 +269,13 @@ function booksFilterBy(key, value) {
 async function booksSemanticSearch(q) {
   const list = _bq('books_list');
   list.innerHTML = `<div class="text-gray-500 text-sm p-4">${_esc(_bkT("searching"))}</div>`;
-  const r = await fetch('/api/books/search', {
+  const d = await latestJson('books_list', '/api/books/search', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ q, limit: 40 })
   });
-  const d = await r.json();
-  if (!d.success) {
-    list.innerHTML = `<div class="text-amber-400 text-sm p-4">${_esc(d.error)}</div>`;
+  if (d === undefined) return;
+  if (!d || !d.success) {
+    list.innerHTML = `<div class="text-amber-400 text-sm p-4">${_esc((d && d.error) || _t("errors.failed"))}</div>`;
     return;
   }
   const matches = d.matches || [], results = d.results || [];

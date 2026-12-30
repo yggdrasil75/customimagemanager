@@ -33,3 +33,7 @@
 ## 2.1.7
 
 - The check of what a sound file's bytes are (`audio_id.py`) moved to the core, which uses it with this module off too.
+
+## 2.1.8
+
+- Search: a slow answer no longer replaces the results of a newer search.

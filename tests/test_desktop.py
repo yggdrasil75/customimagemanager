@@ -1679,3 +1679,57 @@ def test_window_panes_stack_move_and_are_remembered(window):
     assert names("left_tabs")[1:4] == [tabs[2], tabs[3], tabs[1]]
     d.reset_panes()
     assert names("left_tabs") == tabs and d.stacked and not d.flip and d.shown["bottom_h"] == was
+
+
+def test_a_text_field_offers_values():
+    by = {"suggest": {"by": "media", "lists": {"": ["epub", "mp4"], "book": ["epub"]}, "many": True}}
+    assert schema.suggested(by, {"media": "book"}) == ["epub"] and schema.suggested(by, {}) == ["epub", "mp4"]
+    url = {"suggest": {"url": "/x", "list": "people", "value": "name"}}
+    assert schema.suggested(url, {}, {"people": [{"name": "Ann"}, {"name": None}]}) == ["Ann"]
+    assert schema.suggested(url, {}) == [] and schema.suggested({}, {}) == []
+    assert schema.with_suggestion(by, "pdf, ep", "epub") == "pdf, epub"
+    assert schema.with_suggestion(by, "", "epub") == "epub"
+    assert schema.with_suggestion(url, "Canon", "Nikon") == "Nikon"
+
+
+def test_enter_searches_and_select_all_drops_an_old_answer(window, monkeypatch):
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and not d.gallery.loading)
+    dpg.set_value("search_input", "zz-nothing")
+    monkeypatch.setattr(dpg, "get_focused_item", lambda: dpg.get_alias_id("search_input"))
+    d.on_key(dpg.mvKey_Return)
+    assert d.gallery.query == "zz-nothing" and d.gallery.loading
+    picked = []
+    monkeypatch.setattr(d, "set_selection", picked.append)
+    monkeypatch.setattr(d, "bg", lambda work, done, failed=None: picked.append(done))
+    d.gallery.select_all_matching()
+    done = picked.pop()
+    d.gallery.gen += 1
+    done({"success": True, "filenames": ["old.jxl"]})
+    assert picked == []
+
+
+def test_the_search_modules_dialog_is_drawn_from_its_declaration(window):
+    """Dates have a calendar, a text field's list follows another field, and a picked value
+    reaches the form: all from what the module declares."""
+    d = window
+    d.start()
+    assert _until(d, lambda: d.client is not None and d.module_ui)
+    view = d.open_panel("search_filter", {"q": "kind:video"})
+    assert _until(d, lambda: view.forms["filter"][0].fields())
+    st = view.forms["filter"][0]
+    fields = {f["key"]: f for f in st.fields()}
+    assert fields["date_from"]["kind"] == "date" and st.vals["media"] == "video"
+    before = set(dpg.get_windows())
+    box = dpg.add_input_text(parent=view.parent, default_value="")
+    dpg.get_item_rect_min, real = (lambda i: (0, 0)), dpg.get_item_rect_min
+    try:
+        view.suggest("filter", fields["file_type"], box)
+    finally:
+        dpg.get_item_rect_min = real
+    win = (set(dpg.get_windows()) - before).pop()
+    lst = next(i for i in dpg.get_item_children(win, 1) if dpg.get_item_type(i).endswith("mvListbox"))
+    assert "mp4" in dpg.get_item_configuration(lst)["items"]
+    dpg.get_item_callback(lst)(lst, "mp4")
+    assert st.vals["file_type"] == "mp4"

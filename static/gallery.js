@@ -199,12 +199,18 @@ renderFolderCrumbs();
 // Multi-selection
 // -- Gallery ----------------------------------------------------------------
 let searchDebounce=null;
-document.getElementById('search_input').addEventListener('input',e=>{
+/** @brief List what the search box holds now. */
+function runSearch(){
   clearTimeout(searchDebounce);
-  searchDebounce=setTimeout(()=>{
-    currentSearch=e.target.value.trim(); currentPage=0;
-    loadGallery();
-  },300);
+  currentSearch=document.getElementById('search_input').value.trim(); currentPage=0;
+  loadGallery();
+}
+document.getElementById('search_input').addEventListener('input',()=>{
+  clearTimeout(searchDebounce);
+  searchDebounce=setTimeout(runSearch,300);
+});
+document.getElementById('search_input').addEventListener('keydown',e=>{
+  if(e.key==='Enter' && !e.isComposing) runSearch();
 });
 
 // -- Quick-filter dropdown ----------------------------------------------------
@@ -467,7 +473,10 @@ function syncUrl(){
   history.replaceState(history.state||null,'',qs?('?'+qs):location.pathname);
 }
 
+/** @brief List the current search, folder and page. The newest call wins: an earlier one
+ *  still on its way is cancelled. */
 async function loadGallery(){
+  latestDrop('gallery');
   syncUrl();
   renderFolderCrumbs();
   if(!_listingView(galleryView)){
@@ -484,11 +493,21 @@ async function loadGallery(){
   _setScopeParams(params);
   // A new search: remember the open file so we can tell whether it survived.
   const searchChanged=(currentSearch!==_lastListedSearch);
-  _lastListedSearch=currentSearch;
+  const search=currentSearch;
   const prevFile=window.currentFile||'';
   if(searchChanged && prevFile) params.set('contains', prevFile);
-  const data=await fetch(listUrl+'?'+params).then(r=>r.json());
+  const grid=document.getElementById('gallery_grid');
+  if(searchChanged) grid.setAttribute('aria-busy','true');
+  const req=latestJson('gallery', listUrl+'?'+params), seq=latestSeq('gallery');
+  const data=await req;
+  if(data===undefined || seq!==latestSeq('gallery')) return;
+  grid.removeAttribute('aria-busy');
   if(listUrl!==(galleryView==='grid' ? '/api/list' : (window._galleryViews[galleryView]||{}).source)) return;  // switched meanwhile
+  if(data===null){
+    if(typeof showToast==='function') showToast(_t('gallery.search_failed'));
+    return;
+  }
+  _lastListedSearch=search;
   if(data.success===false){
     // Semantic search (sem:/~ prefix) can fail with a helpful message; show it
     // and clear the grid rather than silently rendering nothing.
@@ -525,13 +544,15 @@ async function _libCatchUp(){
   _libLast=Date.now();
   if(typeof loadFolders==='function') loadFolders();
   if(!_listingView(galleryView) || !_gridIsListing) return;
+  if(latestBusy('gallery')){ _libTimer=setTimeout(_libCatchUp, 1000); return; }
+  const seq=latestSeq('gallery');
   const listUrl=galleryView==='grid' ? '/api/list' : window._galleryViews[galleryView].source;
   const params=new URLSearchParams({page:currentPage,q:currentSearch,folder:currentFolder});
   if(currentFolder && currentFolderRecursive) params.set('recursive','1');
   _setScopeParams(params);
   let data;
   try{ data=await fetch(listUrl+'?'+params).then(r=>r.json()); }catch(e){ return; }
-  if(!data || data.success===false || !_gridIsListing) return;
+  if(!data || data.success===false || !_gridIsListing || seq!==latestSeq('gallery')) return;
   const sig=_sigOf(data);
   if(sig===_listSig) return;                 // the change was elsewhere
   _listSig=sig;
@@ -557,6 +578,8 @@ function _autoSelectAfterSearch(prevFile, data){
 
 /** @brief Render a fixed result set (cluster members / similar / outliers) in the grid. */
 function renderGallery(files){
+  latestDrop('gallery');
+  document.getElementById('gallery_grid').removeAttribute('aria-busy');
   _gridIsListing=false;     // loadGallery sets it again after a regular listing
   window._tileActs=[];      // the tiles' own buttons (_tileCaption), redrawn below
   // Books and comics are not part of the image multi-select / bulk-op set:
@@ -1077,7 +1100,9 @@ async function selectAllMatching(){
   // a module's gallery view (archive, trash...) lists every file of its own with all=1
   const src=galleryView!=='grid' && (window._galleryViews[galleryView]||{}).source;
   if(src) params.set('all','1');
+  const seq=latestSeq('gallery');
   const d=await fetch((src||'/api/list_all')+'?'+params).then(r=>r.json());
+  if(seq!==latestSeq('gallery')) return;
   if(!d.success){ showToast(d.error||_t('gallery.select_all_failed')); return; }
   d.filenames.forEach(f=>selectedFiles.add(f));
   refreshSelectionUI();

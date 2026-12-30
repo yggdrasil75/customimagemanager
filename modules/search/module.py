@@ -11,7 +11,8 @@ Filters (prefix any with '-' to negate):
                          wildcard, ',' all-of, '|' any-of
   people:>=2             number of detected faces
   ext:png|jpg  path:holiday  desc:beach  artist:ann  event:wedding  lang:en
-  kind:photo|video|raw   media kind (raw = developed from a camera raw)
+  kind:photo|video|raw|<kind>  media kind (raw = developed from a camera raw; audio, book ...
+                         as modules register them)
 
 Tags are the tagging module's (tag:, -tag:, tagpath:, sort:tagcount) and star ratings
 the rating module's (rating:, -rating:, sort:rating); the filter builder offers its tag
@@ -19,7 +20,9 @@ and rating fields only while those tokens are registered.
 
 The filter builder (search_filter.js, a funnel icon in the search box; filter_form.py, a
 dialog of the desktop app) writes these tokens from a form; GET /api/search_sort/values lists indexed metadata
-values (camera models) for its suggestions.
+values (camera models) for its suggestions, GET /api/search_sort/kinds the media types this install supports.
+
+kind: and ext: also judge the tiles other modules list (books, comics, songs).
 
 Numbers take < <= > >= = != or a range a..b.
 Sort: sort:<key> / sort:-<key>, chainable - see SORT_KEYS.
@@ -35,7 +38,7 @@ from . import filter_form
 MANIFEST = {
     "id":          "search_sort",
     "name":        "Search & Sort",
-    "version":     "1.1.0",
+    "version":     "1.2.0",
     "description": "Gallery filters (ratio, person name, counts, "
                    "ext, text fields) and sort: keys.",
     "core":        False,
@@ -143,7 +146,6 @@ def _terms_clause(value, one):
     return "(" + " AND ".join(clauses) + ")", params
 
 
-_KIND_ALIASES = {"photos": "photo", "images": "image", "videos": "video", "raws": "raw"}
 
 
 def kind_clause(value):
@@ -152,8 +154,8 @@ def kind_clause(value):
     anything else matches files.media_kind (video, audio, book ...)."""
     parts, params = [], []
     for k in filter(None, value.lower().split("|")):
-        k = _KIND_ALIASES.get(k, k)
-        if k in ("photo", "image"):
+        k = filter_form.KIND_ALIASES.get(k, k)
+        if k == "photo":
             parts.append("COALESCE(files.media_kind,'image')='image'")
         elif k == "raw":
             parts.append("files.rel_path IN (SELECT derived_rel FROM raws WHERE derived_rel IS NOT NULL)")
@@ -163,6 +165,22 @@ def kind_clause(value):
     if not parts:
         return "", []
     return "(" + " OR ".join(parts) + ")", params
+
+
+def kind_entry(value, entry):
+    """! @brief kind: for a module's gallery entry, by the entry's own kind."""
+    return entry.get("kind") in {filter_form.KIND_ALIASES.get(k, k) for k in value.lower().split("|")}
+
+
+def _exts(value):
+    """! @brief The extensions of an ext: value, lower case, without their dots."""
+    return [e.lstrip(".").lower() for e in value.split("|") if e.strip(".")]
+
+
+def ext_entry(value, entry):
+    """! @brief ext: for a module's gallery entry, by the file it names."""
+    name = str(entry.get("rel_path") or entry.get("filename") or "").lower()
+    return name.endswith(tuple("." + e for e in _exts(value)))
 
 
 def _negatable(fn):
@@ -225,7 +243,7 @@ def register(host):
         return f
 
     def ext_clause(value):
-        exts = [e.lstrip(".").lower() for e in value.split("|") if e.strip(".")]
+        exts = _exts(value)
         if not exts:
             return "", []
         return ("(" + " OR ".join("lower(files.rel_path) LIKE ?" for _ in exts) + ")",
@@ -248,12 +266,15 @@ def register(host):
         "artist":   (text_col("artist"), "artist:ann - artist contains"),
         "event":    (text_col("event"), "event:wedding - event contains"),
         "lang":     (text_col("language"), "lang:en - language contains"),
-        "kind":     (kind_clause, "kind:photo|video|raw - media kind (raw = developed from a camera raw)"),
+        "kind":     (kind_clause, "kind:photo|video|raw|audio|book - media kind (raw = developed from a camera raw)"),
     }
+    entry_tests = {"kind": kind_entry, "ext": ext_entry}
     for prefix, (fn, help_) in filters.items():
         pos, neg = _negatable(fn)
-        host.register_search_type(prefix + ":", pos, help=help_ + f" (-{prefix}: negates)")
-        host.register_search_type("-" + prefix + ":", neg)
+        test = entry_tests.get(prefix)
+        host.register_search_type(prefix + ":", pos, help=help_ + f" (-{prefix}: negates)", entry=test)
+        host.register_search_type("-" + prefix + ":", neg,
+                                  entry=test and (lambda value, entry, test=test: not test(value, entry)))
         host.search_help.pop("-" + prefix + ":", None)
 
     sort_keys = {
@@ -301,6 +322,11 @@ def register(host):
                          params).fetchall()
         return jsonify({"success": True, "values": [{"value": r[0], "count": r[1]} for r in rows]})
     host.add_route("/api/search_sort/values", api_values, feature="tab.gallery")
+
+    def api_kinds():
+        """! @brief GET: the media types the filter offers, each with its file types."""
+        return jsonify({"success": True, "kinds": filter_form.media_kinds(host)})
+    host.add_route("/api/search_sort/kinds", api_kinds, feature="tab.gallery")
 
     filter_form.register(host, tr=tr)
     host.add_asset("search_sort.js")

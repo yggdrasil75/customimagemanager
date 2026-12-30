@@ -41,10 +41,8 @@ function _moviesQuery() {
 async function moviesReload() {
   const list = document.getElementById('movies_list');
   if (!list) return;
-  let d = null;
-  try {
-    d = await (await fetch('/api/movies?' + _moviesQuery())).json();
-  } catch (e) { d = null; }
+  const d = await latestJson('movies_list', '/api/movies?' + _moviesQuery());
+  if (d === undefined) return;
   if (!d || !d.success) {
     list.innerHTML = `<div class="text-red-400 text-xs">${_mvEsc((d && d.error) || _mvT('load_failed'))}</div>`;
     return;

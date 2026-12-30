@@ -36,11 +36,6 @@
         "modified": "Modified"
       },
       "any": "Any",
-      "kind": {
-        "photo": "Photos",
-        "video": "Videos",
-        "raw": "From camera raw"
-      },
       "orient": {
         "portrait": "Portrait",
         "landscape": "Landscape",
@@ -66,6 +61,9 @@
       "stars_min": "{n}+ stars",
       "stars_5": "5 stars",
       "media": "Media",
+      "file_type": "File type",
+      "file_type_ph": "epub, pdf (any of)",
+      "advanced": "Advanced",
       "camera": "Camera",
       "camera_ph": "model contains",
       "place": "Place",

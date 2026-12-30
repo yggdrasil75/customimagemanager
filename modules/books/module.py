@@ -35,7 +35,7 @@ import common
 MANIFEST = {
     "id":          "books",
     "name":        "Books",
-    "version":     "1.1.5",
+    "version":     "1.1.6",
     "description": "Ebook / comic library: reader, shelf, passage search, "
                    "triage. Adds the Books tab.",
     "core":        False,

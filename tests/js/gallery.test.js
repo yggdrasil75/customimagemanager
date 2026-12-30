@@ -184,3 +184,46 @@ test("a module entry's caption and own buttons on its tile; a select-only tile s
   assert.equal(b.run(`selectedFiles.size`), 0, "a tile's button does not select it");
   b.run(`selectedFiles.clear(); window.CIM_MODULE_UI.entry_kinds = [];`);
 });
+
+/** @brief A /api/list whose answers are let go by hand: {query: release()}. */
+function slowList() {
+  const wait = {}, real = b.window.fetch;
+  b.window.fetch = (url, init) => !String(url).startsWith("/api/list?") ? real(url, init) : new Promise((ok, no) => {
+    const q = new URL(url, "http://x").searchParams.get("q");
+    wait[q] = () => ok({ json: async () => ({ success: true, total: 1, files: [{ filename: q + ".jxl", kind: "image", width: 1, height: 1 }] }) });
+    init.signal.addEventListener("abort", () => { wait[q].aborted = true; });
+  });
+  return { wait, restore: () => { b.window.fetch = real; } };
+}
+const shown = () => [...$("gallery_grid").querySelectorAll(".gallery-item")].map(e => e.dataset.filename);
+
+test("a slow search never replaces a newer one's results", async () => {
+  const s = slowList();
+  b.run(`currentSearch="old"; loadGallery(); currentSearch="new"; loadGallery();`);
+  assert.equal($("gallery_grid").getAttribute("aria-busy"), "true");
+  assert.ok(s.wait.old.aborted, "the older request is cancelled");
+  s.wait.new(); await b.tick(10);
+  assert.deepEqual(shown(), ["new.jxl"]);
+  assert.equal($("gallery_grid").getAttribute("aria-busy"), null);
+  s.wait.old(); await b.tick(10);
+  assert.deepEqual(shown(), ["new.jxl"]);
+  s.restore();
+});
+
+test("a fixed result set is not replaced by a listing still on its way", async () => {
+  const s = slowList();
+  b.run(`currentSearch="late"; loadGallery(); renderGallery([{filename:"similar.jxl",kind:"image",width:1,height:1}]);`);
+  s.wait.late(); await b.tick(10);
+  assert.deepEqual(shown(), ["similar.jxl"]);
+  s.restore();
+});
+
+test("Enter searches at once", async () => {
+  const s = slowList();
+  $("search_input").value = "quick";
+  $("search_input").dispatchEvent(new b.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  assert.ok(s.wait.quick);
+  s.wait.quick(); await b.tick(10);
+  assert.deepEqual(shown(), ["quick.jxl"]);
+  s.restore();
+});

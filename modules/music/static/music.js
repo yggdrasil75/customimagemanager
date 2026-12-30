@@ -281,6 +281,7 @@ function musicPage(delta) {
 /** @param quiet  refresh without the "Loading..." flash (background job polling) */
 function musicReload(quiet) {
   _renderCrumbs();
+  latestDrop('music_list');
   if (musicListLabel) { _renderSongList(_mq('music_list'), musicListSongs, musicListSongs.length); return; }
   const v = musicCurrentView;
   if (v === 'albums') return loadAlbums(quiet);
@@ -393,7 +394,8 @@ function drillCluster(cluster) { musicFilterBy('cluster', String(cluster)); }
 // -- albums: cover grid ---------------------------------------------------------
 async function loadAlbums(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
-  const d = await fetch('/api/music/albums?' + _musicQs()).then(r => r.json()).catch(() => null);
+  const d = await latestJson('music_list', '/api/music/albums?' + _musicQs());
+  if (d === undefined) return;
   if (!d || !d.success) { el.innerHTML = `<div class="text-red-400 p-1">${escHtml(_t('errors.failed'))}</div>`; return; }
   _pager(false);
   if (!d.albums.length) { el.innerHTML = emptyMsg(); return; }
@@ -448,7 +450,8 @@ function _groupRows(items, kind) {
 }
 async function loadArtists(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
-  const d = await fetch('/api/music/artists?' + _musicQs()).then(r => r.json()).catch(() => null);
+  const d = await latestJson('music_list', '/api/music/artists?' + _musicQs());
+  if (d === undefined) return;
   if (!d || !d.success) { el.innerHTML = `<div class="text-red-400 p-1">${escHtml(_t('errors.failed'))}</div>`; return; }
   _pager(false);
   el.innerHTML = d.artists.length
@@ -460,7 +463,8 @@ async function loadArtists(quiet) {
 async function loadGenres(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
   const qs = _musicQs({ tree: 1, parent: musicGenreParent.join('|') });
-  const d = await fetch('/api/music/genres?' + qs).then(r => r.json()).catch(() => null);
+  const d = await latestJson('music_list', '/api/music/genres?' + qs);
+  if (d === undefined) return;
   if (!d || !d.success) { el.innerHTML = `<div class="text-red-400 p-1">${escHtml(_t('errors.failed'))}</div>`; return; }
   _pager(false);
   const crumbs = [`<button onclick="musicGenreUp(0)" class="hover:underline ${musicGenreParent.length ? 'text-blue-400' : 'text-gray-300'}">${escHtml(_musT('all_genres'))}</button>`]
@@ -543,7 +547,8 @@ async function musicPlayFiltered(kind, value, shuffle) {
 // -- clusters ------------------------------------------------------------------
 async function loadClusters(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
-  const c = await fetch('/api/music/clusterlist').then(r => r.json()).catch(() => null);
+  const c = await latestJson('music_list', '/api/music/clusterlist');
+  if (c === undefined) return;
   let clusters = (c && c.success) ? c.clusters : [];
   _pager(false);
   clusters.forEach(cl => { _clusterNames[cl.cluster] = cl.label || _musT('cluster_n', { n: cl.cluster }); });
@@ -577,7 +582,8 @@ async function loadPlaylists(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
   _pager(false);
   if (_musicPlaylist) return _openPlaylist(_musicPlaylist.id, quiet);
-  const d = await fetch('/api/music/playlists').then(r => r.json()).catch(() => null);
+  const d = await latestJson('music_list', '/api/music/playlists');
+  if (d === undefined) return;
   if (!d || !d.success) { el.innerHTML = `<div class="text-red-400 p-1">${escHtml(_t('errors.failed'))}</div>`; return; }
   const q = (_mq('music_search')?.value || '').trim().toLowerCase();
   const lists = d.playlists.filter(p => !q || p.name.toLowerCase().includes(q));
@@ -610,7 +616,10 @@ async function _fetchPlaylist(id) {
 async function _openPlaylist(id, quiet) {
   const el = _mq('music_list');
   if (!quiet) _loading(el);
+  latestDrop('music_list');
+  const seq = latestSeq('music_list');
   const pl = await _fetchPlaylist(id);
+  if (seq !== latestSeq('music_list')) return;
   if (!pl) { _musicPlaylist = null; showToastM(_musT('playlist_not_found')); return loadPlaylists(); }
   _musicPlaylist = pl;
   musicListSongs = pl.songs;
@@ -721,8 +730,8 @@ async function musicDeletePlaylist() {
 async function loadSongs(quiet) {
   const el = _mq('music_list'); _loading(el, quiet);
   const q = (_mq('music_search')?.value || '').trim();
-  const d = await fetch('/api/music/songs?' + _musicQs({ page: musicPageNum, per: MUSIC_PER_PAGE }))
-    .then(r => r.json()).catch(() => null);
+  const d = await latestJson('music_list', '/api/music/songs?' + _musicQs({ page: musicPageNum, per: MUSIC_PER_PAGE }));
+  if (d === undefined) return;
   if (!d) { el.innerHTML = `<div class="text-red-400 p-1">${escHtml(_t('errors.failed'))}</div>`; return; }
   if (!d.success) {
     el.innerHTML = `<div class="text-amber-400 text-sm p-1">${escHtml(d.error || _t('errors.failed'))}</div>`;
@@ -807,6 +816,7 @@ function _renderSongList(el, songs, total, secs, semLabel) {
 /** @brief Show a list that isn't a browse result (similar / shuffled / radio). */
 function _showSpecial(songs, label) {
   if (typeof setPane === 'function' && !musicActive()) setPane('music');
+  latestDrop('music_list');
   musicListLabel = label;
   musicListSongs = songs;
   musicCurrentView = 'songs'; _setTab('songs'); _syncSortUi();

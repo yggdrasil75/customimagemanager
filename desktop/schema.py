@@ -599,6 +599,32 @@ def controls_tab_shown(tab_id, modes, left_claim=None, entry_kind=None):
     return True
 
 
+def suggested(field, values, reply=None):
+    """! @brief The values a text field offers (ui_kit field suggest=).
+    @param values  the form's values: a list can depend on another field's.
+    @param reply   the answer of the field's suggest url, when it has one."""
+    sg = field.get("suggest") or {}
+    if sg.get("url"):
+        rows = (reply or {}).get(sg.get("list") or "") or []
+        found = [r.get(sg.get("value")) if isinstance(r, dict) else r for r in rows]
+    else:
+        lists = sg.get("lists") or {}
+        found = lists.get(str(values.get(sg.get("by")) or "")) or []
+    return [str(v) for v in found if v not in (None, "")]
+
+
+def with_suggestion(field, text, value):
+    """! @brief A text field's value once `value` was picked: added to a comma separated list
+    (what is typed after the last comma is replaced when `value` starts with it), else in
+    place of the text."""
+    if not (field.get("suggest") or {}).get("many"):
+        return value
+    parts = [p.strip() for p in str(text or "").split(",") if p.strip()]
+    if parts and value.lower().startswith(parts[-1].lower()):
+        parts.pop()
+    return ", ".join(parts + ([value] if value not in parts else []))
+
+
 def cond_ok(conds, vals):
     """! @brief A field's `show` conditions (module_panels.js condOk): every [key, allowed]
     holds; "!key" means the value is none of them."""

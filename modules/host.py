@@ -116,6 +116,7 @@ class Host:
         self.search_provider_features = {}   # id(fn) -> feature key the results need
         # token prefix -> fn(token, value) -> (sql, params)
         self.search_types = {}
+        self.search_entry_tests = {}
         self.search_type_features = {}   # token prefix -> feature key it needs (or None)
         # sort name -> ORDER BY expression (or a callable returning one)
         self.sort_keys = {}
@@ -596,7 +597,7 @@ class Host:
         if feature:
             self.search_provider_features[id(fn)] = feature
 
-    def register_search_type(self, prefix, handler, *, help=None, feature=None):
+    def register_search_type(self, prefix, handler, *, help=None, feature=None, entry=None):
         """! @brief Handle a custom search token.
         @param prefix   token prefix with colon, e.g. "exif:".
         @param handler  fn(token, value) -> (sql_clause, params); ("", []) to ignore.
@@ -605,6 +606,9 @@ class Host:
                         own feature). For a requester without it the token goes to the
                         handler registered for the prefix before this one, else matches
                         nothing; its help is left out of the catalog.
+        @param entry    fn(value, entry) -> bool: whether a search provider's entry (a book, a
+                        song) passes the token. Without it the providers are given the token
+                        and leave out what they can't judge by it.
         """
         feature = self._own_feature(feature)
         self._ref_feature(feature, f"search type {prefix}")
@@ -616,6 +620,9 @@ class Host:
                     return inner(tok, value)
                 return prev(tok, value) if prev else ("0", [])
         self.search_types[prefix] = handler
+        self.search_entry_tests.pop(prefix, None)
+        if entry:
+            self.search_entry_tests[prefix] = entry
         self.search_type_features[prefix] = feature
         self.search_help[prefix] = {"help": help or "", "module_id": self._current_module}
 

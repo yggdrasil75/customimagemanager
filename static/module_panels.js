@@ -148,7 +148,8 @@
                          datetime: "datetime-local" }[f.kind] || "text";
           let extra = ["min", "max", "step"].filter(a => f[a] != null).map(a => ` ${a}="${esc(f[a])}"`).join("");
           if ((f.kind === "time" || f.kind === "datetime") && f.step == null) extra += ` step="1"`;   // seconds too
-          return `<input type="${type}" data-k="${k}" value="${f.kind === "password" ? "" : esc(v)}" class="${INPUT} flex-1"${ph}${extra}>`;
+          return `<input type="${type}" data-k="${k}" value="${f.kind === "password" ? "" : esc(v)}" class="${INPUT} flex-1"${ph}${extra}${f.suggest ? ` list="sg_${this.spec.id}_${k}" autocomplete="off"` : ""}>`
+            + (f.suggest ? `<datalist id="sg_${this.spec.id}_${k}"></datalist>` : "");
         }
       }
     }
@@ -217,6 +218,7 @@
           if (f.kind === "number") return inp.value === "" ? "" : Number(inp.value);
           return inp.value;
         };
+        if (f.suggest) inp.addEventListener("focus", () => this.offer(f, inp));
         if (inp.tagName === "SELECT" || inp.type === "checkbox") {
           inp.addEventListener("change", () => this.set(key, read(), true));
         } else {
@@ -228,6 +230,18 @@
       this.el.querySelectorAll("[data-act]").forEach(b => b.addEventListener("click", () =>
         this.inst.runAction(this.spec.actions.find(a => a.id === b.dataset.act), this, b)));
       this.refreshShown();
+    }
+    /** @brief Fill a text field's datalist (ui_kit field suggest=): its url's list, or the one
+     *  for another field's value. */
+    async offer(f, inp) {
+      const s = f.suggest;
+      let found = (s.lists || {})[this.vals[s.by] || ""] || [];
+      if (s.url) {
+        const d = await call(s.url, undefined, "GET");
+        found = ((d && d[s.list]) || []).map(r => r && typeof r === "object" ? r[s.value] : r);
+      }
+      const list = inp.parentElement && inp.parentElement.querySelector("datalist");
+      if (list) list.innerHTML = found.filter(v => v != null && v !== "").map(v => `<option value="${esc(v)}">`).join("");
     }
     refreshShown() {
       const shown = new Set();
@@ -406,6 +420,7 @@
     }
     async refresh() {
       clearTimeout(this.timer);
+      const run = this.run = (this.run || 0) + 1;
       let again = null;
       // a panel that follows the open file: edits not saved belong to the file they were
       // made on, so another file's view fills every field again
@@ -421,6 +436,7 @@
           .map(([k, v]) => encodeURIComponent(k) + "=" + encodeURIComponent(typeof v === "object" ? JSON.stringify(v) : v)).join("&");
         const url = s.spec.url + (qs ? (s.spec.url.includes("?") ? "&" : "?") + qs : "");
         const d = await call(url, undefined, "GET");
+        if (run !== this.run) return;
         if (this.withFile && file !== this.lastFile) return;
         this.showView(s.el, d);
         if (d && d.success !== false) this.waiting.delete(s.spec.id);

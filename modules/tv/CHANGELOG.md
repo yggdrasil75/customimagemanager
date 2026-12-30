@@ -23,3 +23,7 @@
 
 - Opening an episode keeps the TV tab with its editor open.
 - Saving says which poster, fanart or thumb could not be downloaded; an address that is no web address was ignored without a word.
+
+## 1.0.6
+
+- Search: a slow answer no longer replaces the results of a newer search.

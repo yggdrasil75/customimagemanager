@@ -5,13 +5,15 @@ const { page, test, assert, skipUnless } = require("cim");
 const skip = skipUnless("search_sort");
 
 const INFO = { success: true, sections: [{ id: "search", title: "Search filters", rows: [
-  { token: "date:<YYYY[-MM[-DD]]>" }, { token: "tag:..." }, { token: "-tag:..." }, { token: "name:..." }, { token: "kind:..." },
+  { token: "date:<YYYY[-MM[-DD]]>" }, { token: "tag:..." }, { token: "-tag:..." }, { token: "name:..." }, { token: "kind:..." }, { token: "ext:..." },
   { token: "fav:..." }, { token: "exif:..." }, { token: "ratio:..." }, { token: "near:..." },
   { token: "rating:..." }, { token: "sort:...", help: "sort:<key> or sort:-<key> (descending); keys: path, tagcount, width - tagcount: the number of tags" }] }] };
 
 function boot(info) {
   const b = page({ modules: ["search_sort"] });
   b.api.on("/api/info", info || INFO);
+  b.api.on("/api/search_sort/kinds", { success: true, kinds: [{ id: "photo", label: "Photos", exts: ["jxl", "png"] },
+    { id: "video", label: "Videos", exts: ["mp4"] }, { id: "book", label: "Books", exts: ["epub", "pdf"] }] });
   b.api.on("/api/search_sort/values", { success: true, values: [{ value: "Canon EOS R5", count: 2 }] });
   return b;
 }
@@ -88,6 +90,41 @@ test("apply round-trips the query and keeps unknown tokens", { skip }, async () 
   $("sf_clear").click();
   assert.equal($("search_input").value, "sort:-date tagpath:cat path:x width>100");
   assert.ok(!$("sf_btn").classList.contains("sf-on"));
+});
+
+test("media lists what the server supports; file types follow it", { skip }, async () => {
+  const b = boot();
+  const $ = id => b.document.getElementById(id);
+  $("search_input").value = "kind:book ext:epub|pdf";
+  $("sf_btn").click();
+  assert.equal($("sf_kind").value, "book", "kept before the list has arrived");
+  await b.tick(20);
+  const values = id => [...$(id).querySelectorAll("option")].map(o => o.value);
+  assert.deepEqual(values("sf_kind"), ["", "photo", "video", "book"]);
+  assert.equal($("sf_kind").value, "book");
+  assert.equal($("sf_ext").value, "epub, pdf");
+  assert.deepEqual(values("sf_ext_list"), ["epub", "pdf"]);
+  $("sf_kind").value = "";
+  $("sf_kind").dispatchEvent(new b.window.Event("change", { bubbles: true }));
+  assert.equal(values("sf_ext_list").length, 5);
+  $("sf_ext").value = ".CBZ mobi";
+  $("sf_apply").click();
+  assert.equal($("search_input").value, "ext:cbz|mobi");
+});
+
+test("advanced filters open beside the form, by themselves when one is set", { skip }, async () => {
+  const b = boot();
+  const $ = id => b.document.getElementById(id);
+  $("sf_btn").click();
+  assert.ok($("sf_adv").classList.contains("hidden"));
+  $("sf_more").click();
+  assert.ok(!$("sf_adv").classList.contains("hidden") && !$("sf_pop").classList.contains("hidden"));
+  assert.ok($("sf_adv").contains($("sf_orient")) && $("sf_main").contains($("sf_ext")));
+  $("sf_more").click();
+  $("sf_btn").click();
+  $("search_input").value = "ratio:tall";
+  $("sf_btn").click();
+  assert.ok(!$("sf_adv").classList.contains("hidden"));
 });
 
 test("a semantic query is kept whole until the form is filled", { skip }, async () => {

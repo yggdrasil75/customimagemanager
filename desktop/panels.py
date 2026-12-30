@@ -36,6 +36,10 @@ def tone(t):
     return schema.TONES.get(t, schema.TONES[None])
 
 
+## @brief The room the button beside a text box takes (suggestions, a calendar).
+SUGGEST_W = 34
+
+
 class PanelView:
     """! @brief One panel drawn into `parent`: its blocks, its status views re-read after
     every action (and polled while busy / live), its forms and their actions.
@@ -120,9 +124,13 @@ class PanelView:
         self.last_file = file
         c, qs = self.app.client, schema.context_query(self.context())
         about = (file, self.extra.get("filenames"))
+        self.run = run = getattr(self, "run", 0) + 1
 
         def show(b, g, v):
-            """! @brief Draw the reply, unless another file was opened while it was on its way."""
+            """! @brief Draw the reply, unless the view was read again or another file was opened
+            while it was on its way."""
+            if run != self.run:
+                return
             if not self.with_file or about == (self.context().get("filename") or "", self.extra.get("filenames")):
                 self.show_view(b, g, v)
                 if b is not None and schema.reply_ok(v):
@@ -270,16 +278,20 @@ class PanelView:
             i = size.index(min(size))
             cols[i].append((name, fs))
             size[i] += len(fs) + 1
+        room = self.width // n - 16
         with dpg.table(parent=g, header_row=False, borders_innerV=False, policy=dpg.mvTable_SizingStretchSame):
             for _ in range(n):
                 dpg.add_table_column()
             with dpg.table_row():
                 for col in cols:
-                    with dpg.group() as cell:
+                    at = 16 + 8 * max((len(schema.plain(f.get("label") or f["key"])) for _n, fs in col for f in fs
+                                       if f["kind"] not in ("toggle", "textarea", "checks")), default=0)
+                    cell = (at, room - at) if room - at >= 140 else None
+                    with dpg.group() as box:
                         for name, fs in col:
                             dpg.add_text(name, color=WARN)
                             for f in fs:
-                                self.draw_field(fid, st, f, cell, compact=True)
+                                self.draw_field(fid, st, f, box, compact=True, cell=cell)
 
     def disable(self, fid, off):
         """! @brief Enable or disable a form's inputs while an action runs."""
@@ -293,9 +305,10 @@ class PanelView:
                     if isinstance(aid, str) and dpg.get_item_type(b).endswith("mvButton"):
                         dpg.configure_item(b, enabled=aid not in off)
 
-    def draw_field(self, fid, st, f, g, compact=False):
+    def draw_field(self, fid, st, f, g, compact=False, cell=None):
         """! @brief One field: its label above the control, or (`compact`: a form in
-        columns) beside a narrow one."""
+        columns) beside a narrow one.
+        @param cell  (x of the controls, their width) in a column with room for both."""
         key, kind, val = f["key"], f["kind"], st.vals.get(f["key"])
 
         def changed(_s, a, _u=None, key=key):
@@ -304,8 +317,9 @@ class PanelView:
 
         def w(width):
             """! @brief An input width, narrowed for compact forms."""
-            return 110 if compact else min(width, self.width)
-        with dpg.group(parent=g, horizontal=compact and kind not in ("textarea", "checks")) as box:
+            return cell[1] if cell else 110 if compact else min(width, self.width)
+        with dpg.group(parent=g, horizontal=compact and kind not in ("textarea", "checks"),
+                       xoffset=cell[0] if cell else 0) as box:
             label = schema.plain(f.get("label") or key)
             if compact and f.get("help"):
                 with dpg.tooltip(box):
@@ -327,7 +341,7 @@ class PanelView:
                                        callback=changed, on_enter=False, tab_input=True)
                 elif kind in ("date", "time", "datetime"):
                     date_input(box, kind, val, lambda v: self.changed(fid, key, v),
-                               width=w(220 if kind == "datetime" else 140))
+                               width=w(220 if kind == "datetime" else 140) - (SUGGEST_W if cell else 0))
                 elif kind == "number":
                     try:
                         num = float(val if val not in (None, "") else 0)
@@ -354,9 +368,14 @@ class PanelView:
                             dpg.add_checkbox(label=lab, default_value=str(v) in picked, user_data=v,
                                              callback=toggled)
                 else:
-                    dpg.add_input_text(default_value="" if kind == "password" else schema.display_value(val),
-                                       password=kind == "password", width=w(480), hint=f.get("placeholder") or "",
-                                       callback=changed)
+                    text = dict(default_value="" if kind == "password" else schema.display_value(val),
+                                password=kind == "password", hint=f.get("placeholder") or "", callback=changed)
+                    if not f.get("suggest"):
+                        dpg.add_input_text(width=w(480), **text)
+                    else:
+                        with dpg.group(horizontal=True):
+                            inp = dpg.add_input_text(width=w(480) - SUGGEST_W, **text)
+                            dpg.add_button(label="v", small=True, callback=lambda: self.suggest(fid, f, inp))
             # as on the page: a wide field's help under it, the others' on hover
             if f.get("help") and not compact:
                 if kind in ("textarea", "checks"):
@@ -364,6 +383,38 @@ class PanelView:
                 else:
                     with dpg.tooltip(box):
                         dpg.add_text(f["help"], wrap=360)
+
+    def suggest(self, fid, f, inp):
+        """! @brief The list of values a text field offers, by its box: a click puts one in."""
+        st, _g = self.forms[fid]
+
+        def show(reply=None):
+            """! @brief Open the list, narrowed by what is typed over it."""
+            if not dpg.does_item_exist(inp):
+                return
+            found = schema.suggested(f, st.vals, reply)
+            if not found:
+                self.app.notify(schema.t("module_ui.no_suggestions", "Nothing to suggest."), WARN)
+                return
+            x, y = dpg.get_item_rect_min(inp)
+            with dpg.window(popup=True, pos=(int(x), int(y) + 24), min_size=(220, 40), no_move=True) as win:
+                narrow = dpg.add_input_text(width=-1, hint=schema.t("module_ui.narrow", "Filter"))
+                box = dpg.add_listbox(found, num_items=min(10, len(found)), width=-1, default_value="")
+
+            def pick(_s, value):
+                """! @brief Put the picked value into the field."""
+                text = schema.with_suggestion(f, dpg.get_value(inp), value)
+                dpg.set_value(inp, text)
+                self.changed(fid, f["key"], text)
+                dpg.delete_item(win)
+            dpg.configure_item(box, callback=pick)
+            dpg.configure_item(narrow, callback=lambda _s, t: dpg.configure_item(
+                box, items=[v for v in found if t.lower() in v.lower()]))
+        url = f["suggest"].get("url")
+        if url:
+            self.app.bg(lambda: self.app.client.get(url), show, lambda e: show())
+        else:
+            show()
 
     def changed(self, fid, key, value):
         """! @brief A field changed: store the value, then refresh dependent fields."""

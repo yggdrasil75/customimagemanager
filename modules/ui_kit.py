@@ -30,6 +30,7 @@ camera-recorded tag); a date is
 "YYYY-MM-DD", a time "HH:MM:SS", a datetime "YYYY-MM-DDTHH:MM:SS" (each front end draws
 its own picker: the page the browser's, the desktop app a calendar / clock); `options` [(value, label)], or
 `options_from` (a key of the view's "options" map, filled by the status route);
+`suggest` offers values for a text field (a list to pick from, on both front ends);
 `show` [[key, [values]]] hides it unless every condition holds ("!key": none of them).
 
 Actions: action(id, label, url= | run=fn(body), confirm=, ask={label, field}) post the
@@ -167,11 +168,15 @@ def status(url, *, id="status", poll=None):
 
 def field(key, label, kind="text", *, default=None, help=None, placeholder=None, options=None,
           options_from=None, show=None, group=None, min=None, max=None, step=None, rows=None,
-          context=False, editable=True):
+          context=False, editable=True, suggest=None):
     """! @brief One input of a form (see the file comment for the kinds).
     @param context  a filter: its value goes into the panel's context (every status GET
                     gets it as an argument) and the views are read again when it changes
-                    (sessions' account picker narrowing the list to that account)."""
+                    (sessions' account picker narrowing the list to that account).
+    @param suggest  values offered for a text field, which still takes anything:
+                    {"url", "list", "value"} (a GET's list and the key of a row's value) or
+                    {"lists": {value of `by`: [...]}, "by": another field}; "many": True when
+                    the field holds several, separated by commas."""
     if kind not in FIELD_KINDS:
         raise ValueError(f"field {key}: kind {kind!r} is not one of {FIELD_KINDS}")
     if kind in ("select", "checks") and options is None and options_from is None:
@@ -181,6 +186,8 @@ def field(key, label, kind="text", *, default=None, help=None, placeholder=None,
            "show": _conds(show), "group": group}
     if context:
         out["context"] = True
+    if suggest:
+        out["suggest"] = dict(suggest)
     if not editable:
         out["editable"] = False       # shown, never posted (the settings fields' flag)
     for k, v in (("min", min), ("max", max), ("step", step), ("rows", rows)):

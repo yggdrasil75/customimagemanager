@@ -390,6 +390,7 @@ class GalleryPane:
             self.masonry = layout.Masonry(self.width or 400)
             self.dirty = True
             dpg.set_y_scroll("gallery_scroll", 0)
+            dpg.set_value("showing_info", schema.t("common.loading", "Loading..."))
         gen, page = self.gen, self.next_page
         self.loading = True
         foldered = self.foldered()
@@ -443,7 +444,10 @@ class GalleryPane:
                     a.open_file(keys[0])
 
         def failed(e):
+            if gen != self.gen:
+                return
             self.loading = False
+            self.update_info()
             a.fail(e)
         url, c = self.list_url(), a.client
 
@@ -556,6 +560,14 @@ class GalleryPane:
                 self.load()
         self.app.after(0.3, fire)
 
+    def search_now(self):
+        """! @brief Enter in the search box: list what it holds without the wait."""
+        text = (dpg.get_value("search_input") or "").strip()
+        if text != self.query:
+            self._search_timer += 1
+            self.query = text
+            self.load()
+
     def apply_quick(self, query):
         dpg.configure_item("quick_filters_pop", show=False)
         dpg.set_value("search_input", query)
@@ -622,7 +634,11 @@ class GalleryPane:
         if rec:
             params["recursive"] = 1
 
+        gen = self.gen
+
         def done(d):
+            if gen != self.gen:
+                return
             if d.get("success") is False:
                 a.notify(d.get("error") or schema.t("gallery.select_all_failed", "Select all failed."), (248, 113, 113))
                 return

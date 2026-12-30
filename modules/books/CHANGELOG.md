@@ -62,3 +62,7 @@
 ## 1.1.5
 
 - Its browser copies are listed as such in Settings -> Storage.
+
+## 1.1.6
+
+- Search: a slow answer no longer replaces the results of a newer search.

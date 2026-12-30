@@ -62,7 +62,8 @@ async function _tvShows() {
   if (s && s.value.trim()) q.set('q', s.value.trim());
   q.set('sort', _tvSort.key);
   if (_tvSort.desc) q.set('dir', 'desc');
-  const d = await _tvGet('/api/tv/shows?' + q.toString());
+  const d = await latestJson('tv_list', '/api/tv/shows?' + q.toString());
+  if (d === undefined) return;
   _tvCrumbs([]);
   document.getElementById('tv_detail')?.classList.add('hidden');
   if (!d || !d.success) {
@@ -125,7 +126,8 @@ async function _tvSeasons() {
   const list = document.getElementById('tv_list');
   const show = tvCtx.show;
   if (!list || !show) return;
-  const d = await _tvGet('/api/tv/seasons?show=' + encodeURIComponent(show.rel_path));
+  const d = await latestJson('tv_list', '/api/tv/seasons?show=' + encodeURIComponent(show.rel_path));
+  if (d === undefined) return;
   _tvCrumbs([{ label: _tvT('shows'), onclick: () => { tvCtx = { show: null, season: null }; tvReload(); } },
              { label: show.title }]);
   if (!d || !d.success) {
@@ -150,7 +152,8 @@ async function _tvEpisodes() {
   if (!list || !show) return;
   const q = new URLSearchParams({ show: show.rel_path, extras: '1' });
   if (tvCtx.season !== null && tvCtx.season !== undefined) q.set('season', String(tvCtx.season));
-  const d = await _tvGet('/api/tv/episodes?' + q.toString());
+  const d = await latestJson('tv_list', '/api/tv/episodes?' + q.toString());
+  if (d === undefined) return;
   const label = tvCtx.season === 0 ? _tvT('specials') : (tvCtx.season == null ? _tvT('unknown_season') : _tvT('season', { n: tvCtx.season }));
   _tvCrumbs([{ label: _tvT('shows'), onclick: () => { tvCtx = { show: null, season: null }; tvReload(); } },
              { label: show.title, onclick: () => { tvCtx.season = null; tvReload(); } },

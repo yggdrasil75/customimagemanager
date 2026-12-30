@@ -1620,7 +1620,8 @@ def _parse_search(search: str) -> tuple[str, list, list, list]:
                         if clause:
                             where.append(clause)
                             params += cp
-                            structured.append(("metadata", tok))
+                            test = module_host.search_entry_tests.get(prefix)
+                            structured.append(("entry", test, tok.split(':', 1)[1]) if test else ("metadata", tok))
                             continue
                     except Exception as e:
                         access_logger.error(f"search type handler '{prefix}' failed: {e}")
@@ -1860,8 +1861,11 @@ def _provider_results_stale(**_kw):
 
 def _provider_entries(text="", folder="", filters=None) -> list:
     """! @brief Every search provider's gallery entries (books, songs...) the requester may
-    see, library sections they keep out of the gallery included."""
+    see, library sections they keep out of the gallery included. The tokens that judge an
+    entry themselves (host.register_search_type entry=) are applied here, not handed on."""
     out = []
+    tests = [s for s in filters or () if s[0] == "entry"]
+    filters = [s for s in filters or () if s[0] != "entry"]
     if 'module_host' not in globals():
         return out
     feats = getattr(module_host, "search_provider_features", {})
@@ -1876,7 +1880,7 @@ def _provider_entries(text="", folder="", filters=None) -> list:
             continue
         # a provider's results obey the access policies like the files do, whether
         # or not the provider filtered them itself
-        out += [e for e in got if _entry_visible(e)]
+        out += [e for e in got if _entry_visible(e) and all(fn(value, e) for _, fn, value in tests)]
     return out
 
 

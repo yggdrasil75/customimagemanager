@@ -1,6 +1,8 @@
 /* Search & Sort: the filter builder. A funnel icon next to the sort icon in the
- * gallery search box opens a form (text, dates, people, tags, rating, media
- * kind, camera, location, favorites, archived, orientation, size). Applying it
+ * gallery search box opens a form (text, dates, media and file type, people, tags,
+ * rating, favorites, archived), with the less used filters (camera, place, near,
+ * orientation, size) in a second panel beside it. The media types are the ones this
+ * install supports (/api/search_sort/kinds). Applying it
  * writes search tokens into the box, which stays the single source of truth:
  * opening the form parses the box back into the fields, and every token the
  * form does not understand (sort:, tagpath:, person:, a range it can't show...) is
@@ -14,7 +16,7 @@
   const DATE_KEYS = ["date", "datetime", "dateoriginal", "capture_date", "capturedate", "datedigitized", "modified"];
   const DATE_FIELDS = ["date", "datetime", "dateoriginal", "capture_date", "datedigitized", "modified"]
     .map(k => [k, T("date_field." + k)]);
-  const KINDS = [["", T("any")], ["photo", T("kind.photo")], ["video", T("kind.video")], ["raw", T("kind.raw")]];
+  const KIND_ALIASES = { photos: "photo", image: "photo", images: "photo", videos: "video", raws: "raw" };
   const ORIENTS = [["", T("any")], ...["portrait", "landscape", "square", "wide", "ultrawide", "tall"]
     .map(k => [k, T("orient." + k)])];
   const DAY = "\\d{4}-\\d{2}-\\d{2}";
@@ -23,6 +25,8 @@
 
   let prefixes = null;          // Set of search-token prefixes this install answers ("fav:")
   let infoPromise = null;
+  let kinds = [];
+  let kindsPromise = null;
   const suggested = {};         // datalist id -> true once filled
 
   // tokens split on spaces outside double quotes (tag:"location:usa|north carolina")
@@ -34,12 +38,14 @@
   const tagValue = t => /[\s"]/.test(t) ? `"${t.replace(/"/g, "")}"` : t;
   /** @brief A tag: token's value without its quotes. */
   const unquote = v => v.replace(/^"|"$/g, "").trim();
+  /** @brief The extensions typed into the file type field: "epub, .PDF" -> ["epub", "pdf"]. */
+  const fileTypes = s => String(s || "").toLowerCase().split(/[\s,|]+/).map(e => e.replace(/\W/g, "")).filter(Boolean);
   const $ = id => document.getElementById(id);
 
   /** @brief An empty builder state. */
   function blank() {
     return { text: [], dateField: "date", from: "", to: "", people: [], tagsIn: [], tagsOut: [],
-             rating: "", kind: "", camera: "", location: "", near: "", fav: false, orient: "", minSide: "" };
+             rating: "", kind: "", exts: [], camera: "", location: "", near: "", fav: false, orient: "", minSide: "" };
   }
 
   /** @brief Fold one token into `st`. @return true when the builder owns it. */
@@ -73,8 +79,11 @@
       return true;
     }
     if (key === "rating" && /^>=\d+$/.test(val) && !st.rating) { st.rating = val.slice(2); return true; }
-    if (key === "kind" && !st.kind && KINDS.some(k => k[0] && k[0] === val.toLowerCase())) {
-      st.kind = val.toLowerCase(); return true;
+    if (key === "kind" && !st.kind && /^\w+$/.test(val)) {
+      st.kind = KIND_ALIASES[val.toLowerCase()] || val.toLowerCase(); return true;
+    }
+    if (key === "ext" && !st.exts.length && /^[\w.|]+$/.test(val) && fileTypes(val).length) {
+      st.exts = fileTypes(val); return true;
     }
     m = tok.match(/^exif:model:(.+)$/i);
     if (m && !st.camera) { st.camera = m[1].replace(/%/g, " "); return true; }
@@ -109,6 +118,7 @@
     out.push(...st.tagsIn.map(t => "tag:" + tagValue(t)), ...st.tagsOut.map(t => "-tag:" + tagValue(t)));
     if (st.rating) out.push(`rating:>=${st.rating}`);
     if (st.kind) out.push(`kind:${st.kind}`);
+    if (st.exts.length) out.push("ext:" + st.exts.join("|"));
     if (st.camera.trim()) out.push("exif:Model:" + st.camera.trim().replace(/\s+/g, "%"));
     if (st.location.trim()) out.push("location:" + squash(st.location));
     if (st.near.trim()) out.push("near:" + st.near.replace(/\s+/g, ""));
@@ -132,7 +142,7 @@
     st.from = v("sf_from"); st.to = v("sf_to");
     st.people = list(v("sf_people"));
     st.tagsIn = list(v("sf_tags_in")); st.tagsOut = list(v("sf_tags_out"));
-    st.rating = v("sf_rating"); st.kind = v("sf_kind"); st.camera = v("sf_camera");
+    st.rating = v("sf_rating"); st.kind = v("sf_kind"); st.exts = fileTypes(v("sf_ext")); st.camera = v("sf_camera");
     st.location = v("sf_location"); st.near = v("sf_near");
     st.fav = !!($("sf_fav") && $("sf_fav").checked);
     st.orient = v("sf_orient");
@@ -147,11 +157,66 @@
     set("sf_date_field", st.dateField); set("sf_from", st.from); set("sf_to", st.to);
     set("sf_people", st.people.join(", "));
     set("sf_tags_in", st.tagsIn.join(", ")); set("sf_tags_out", st.tagsOut.join(", "));
-    set("sf_rating", st.rating); set("sf_kind", st.kind); set("sf_camera", st.camera);
+    set("sf_rating", st.rating); fillKinds(st.kind); set("sf_ext", st.exts.join(", ")); set("sf_camera", st.camera);
     set("sf_location", st.location); set("sf_near", st.near);
     if ($("sf_fav")) $("sf_fav").checked = !!st.fav;
     if ($("sf_archived")) $("sf_archived").checked = typeof galleryView !== "undefined" && galleryView === "archive";
     set("sf_orient", st.orient); set("sf_min", st.minSide);
+  }
+
+  /** @brief The media menu: every supported type, plus `value` when the search names another. */
+  function fillKinds(value) {
+    const sel = $("sf_kind");
+    if (!sel) return;
+    const rows = [["", T("any")], ...kinds.map(k => [k.id, k.label])];
+    if (value && !kinds.some(k => k.id === value)) rows.push([value, value]);
+    sel.innerHTML = opts(rows);
+    sel.value = value;
+    fillTypes();
+  }
+
+  /** @brief File type suggestions: the chosen media type's, or everyone's. */
+  function fillTypes() {
+    const chosen = $("sf_kind").value;
+    const exts = new Set(kinds.filter(k => !chosen || k.id === chosen).flatMap(k => k.exts));
+    $("sf_ext_list").innerHTML = opts([...exts].sort().map(e => [e, ""]));
+  }
+
+  /** @brief The media types this install supports (loaded once). */
+  function loadKinds() {
+    if (!kindsPromise) {
+      kindsPromise = fetch("/api/search_sort/kinds").then(r => r.json()).then(d => {
+        kinds = (d && d.kinds) || [];
+        fillKinds($("sf_kind").value);
+      }).catch(() => { kindsPromise = null; });
+    }
+    return kindsPromise;
+  }
+
+  /** @brief Show or hide the advanced filters beside the form. */
+  function toggleAdvanced(open) {
+    $("sf_adv").classList.toggle("hidden", !open);
+    $("sf_more").setAttribute("aria-expanded", String(open));
+    place();
+  }
+
+  /** @brief Put the form under its button, inside the window, and the advanced filters on the
+   *  side that has room: right, else left, else below. */
+  function place() {
+    const pop = $("sf_pop"), btn = $("sf_btn");
+    if (!pop || !btn || pop.classList.contains("hidden")) return;
+    const edge = 12, gap = 6, at = btn.getBoundingClientRect();
+    const main = $("sf_main").offsetWidth, adv = $("sf_adv").offsetWidth;
+    let left = Math.max(edge, Math.min(at.right - main, window.innerWidth - main - edge));
+    let side = "row";
+    if (adv && left + main + gap + adv > window.innerWidth - edge) {
+      side = left - gap - adv >= edge ? "row-reverse" : "column";
+      if (side === "row-reverse") left -= gap + adv;
+    }
+    pop.style.flexDirection = side;
+    pop.style.left = left + "px";
+    pop.style.maxHeight = window.innerHeight - 2 * edge + "px";
+    pop.style.top = Math.max(edge, Math.min(at.bottom + 8, window.innerHeight - edge - pop.offsetHeight)) + "px";
   }
 
   /** @brief Token prefixes from /api/info's "search" section (loaded once). */
@@ -209,8 +274,13 @@
 
   /** @brief Show or hide the form; opening refills it from the box. */
   function toggle(force) {
-    const pop = $("sf_pop"), si = $("search_input");
-    if (!pop || !si) return;
+    const si = $("search_input");
+    if (!si) return;
+    if (!$("sf_pop")) {
+      if (force === false) return;
+      document.body.insertAdjacentHTML("beforeend", form());
+    }
+    const pop = $("sf_pop");
     const open = force !== undefined ? !!force : pop.classList.contains("hidden");
     pop.classList.toggle("hidden", !open);
     if (!open) return;
@@ -219,7 +289,10 @@
     fillForm(p.st);
     if ($("sf_sem_note")) $("sf_sem_note").classList.toggle("hidden", !p.semantic);
     applyVisibility();
-    loadInfo().then(applyVisibility);
+    toggleAdvanced(!!(p.st.camera || p.st.location || p.st.near || p.st.orient || p.st.minSide)
+      || !$("sf_adv").classList.contains("hidden"));
+    loadInfo().then(() => { applyVisibility(); place(); });
+    loadKinds();
   }
 
   /** @brief Write the form into the search box (keeping foreign tokens) and search. */
@@ -257,17 +330,19 @@
   const funnel = `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
       <path d="M1.5 2h13l-5 6v5l-3 1.5V8z"/></svg>`;
 
-  registerControlButton("search_tools",
-    `<span class="relative flex items-center" id="sf_wrap">
-       <button type="button" id="sf_btn" title="${esc(T("filters"))}" aria-label="${esc(T("filters"))}"
-         class="cim-btn cim-btn-neutral cim-btn-xs text-gray-300">${funnel}</button>
-       <div id="sf_pop" class="hidden absolute right-0 top-full mt-2 z-30 bg-gray-800 border border-gray-600 rounded shadow-lg p-2 w-72 flex flex-col gap-1.5 text-xs text-gray-200">
+  const panel = "sf-panel bg-gray-800 border border-gray-600 rounded shadow-lg p-2 flex flex-col gap-1.5";
+  /** @brief The form's markup, added to the page when it is first opened. */
+  const form = () => `<div id="sf_pop" class="hidden text-xs text-gray-200">
+       <div id="sf_main" class="${panel}">
          <div id="sf_sem_note" class="hidden text-amber-300">${esc(T("sem_note"))}</div>
          ${row(T("text"), `<input id="sf_text" type="text" class="${inp}" placeholder="${esc(T("text_ph"))}">`)}
          ${row(T("date"), `<div class="flex flex-col gap-1">
              <select id="sf_date_field" class="${inp}">${opts(DATE_FIELDS)}</select>
              <div class="flex gap-1 items-center"><input id="sf_from" type="date" class="${inp}" title="${esc(T("from"))}">
                <span class="text-gray-500">-</span><input id="sf_to" type="date" class="${inp}" title="${esc(T("to"))}"></div></div>`)}
+         ${row(T("media"), `<select id="sf_kind" class="${inp}"></select>`, "kind:")}
+         ${row(T("file_type"), `<input id="sf_ext" type="text" list="sf_ext_list" class="${inp}" placeholder="${esc(T("file_type_ph"))}">
+             <datalist id="sf_ext_list"></datalist>`, "ext:")}
          ${row(T("people"), `<input id="sf_people" type="text" list="sf_people_list" class="${inp}" placeholder="${esc(T("people_ph"))}">
              <datalist id="sf_people_list"></datalist>`, "name:")}
          ${row(T("tags"), `<div class="flex flex-col gap-1">
@@ -275,22 +350,32 @@
              <input id="sf_tags_out" type="text" class="${inp}" placeholder="${esc(T("tags_out_ph"))}"></div>`, "tag:")}
          ${row(T("rating"), `<select id="sf_rating" class="${inp}">${opts([["", T("any")], ["1", T("stars_min", { n: 1 })], ["2", T("stars_min", { n: 2 })],
              ["3", T("stars_min", { n: 3 })], ["4", T("stars_min", { n: 4 })], ["5", T("stars_5")]])}</select>`, "rating:")}
-         ${row(T("media"), `<select id="sf_kind" class="${inp}">${opts(KINDS)}</select>`, "kind:")}
+         <div class="flex gap-3 flex-wrap">
+           <label class="flex items-center gap-1 hidden" data-sf-need="fav:"><input id="sf_fav" type="checkbox"> ${esc(T("favorites"))}</label>
+           <label class="flex items-center gap-1 hidden" data-sf-need="view:archive" title="${esc(T("archived_tip"))}"><input id="sf_archived" type="checkbox"> ${esc(T("archived"))}</label>
+         </div>
+         <div class="flex items-center gap-1 pt-1 border-t border-gray-700">
+           ${cimButton({ label: T("advanced"), id: "sf_more", variant: "neutral", size: "xs" })}
+           <span class="flex-1"></span>
+           ${cimButton({ label: T("clear"), id: "sf_clear", variant: "neutral", size: "xs" })}
+           ${cimButton({ label: _t("common.apply"), id: "sf_apply", variant: "primary", size: "xs" })}
+         </div>
+       </div>
+       <div id="sf_adv" class="hidden ${panel}">
+         <div class="text-gray-400 font-medium">${esc(T("advanced"))}</div>
          ${row(T("camera"), `<input id="sf_camera" type="text" list="sf_camera_list" class="${inp}" placeholder="${esc(T("camera_ph"))}">
              <datalist id="sf_camera_list"></datalist>`, "exif:")}
          ${row(T("place"), `<input id="sf_location" type="text" class="${inp}" placeholder="${esc(T("place_ph"))}">`, "location:")}
          ${row(T("near"), `<input id="sf_near" type="text" class="${inp}" placeholder="${esc(T("near_ph"))}">`, "near:")}
          ${row(T("orientation"), `<select id="sf_orient" class="${inp}">${opts(ORIENTS)}</select>`, "ratio:")}
          ${row(T("short_side"), `<input id="sf_min" type="number" min="0" step="1" class="${inp}" placeholder="${esc(T("short_side_ph"))}">`)}
-         <div class="flex gap-3 flex-wrap">
-           <label class="flex items-center gap-1 hidden" data-sf-need="fav:"><input id="sf_fav" type="checkbox"> ${esc(T("favorites"))}</label>
-           <label class="flex items-center gap-1 hidden" data-sf-need="view:archive" title="${esc(T("archived_tip"))}"><input id="sf_archived" type="checkbox"> ${esc(T("archived"))}</label>
-         </div>
-         <div class="flex justify-end gap-1 pt-1 border-t border-gray-700">
-           ${cimButton({ label: T("clear"), id: "sf_clear", variant: "neutral", size: "xs" })}
-           ${cimButton({ label: _t("common.apply"), id: "sf_apply", variant: "primary", size: "xs" })}
-         </div>
        </div>
+     </div>`;
+
+  registerControlButton("search_tools",
+    `<span class="relative flex items-center" id="sf_wrap">
+       <button type="button" id="sf_btn" title="${esc(T("filters"))}" aria-label="${esc(T("filters"))}"
+         class="cim-btn cim-btn-neutral cim-btn-xs text-gray-300">${funnel}</button>
      </span>`);
 
   /** @brief Keep the box's text clear of the icons inside it. */
@@ -305,17 +390,22 @@
     if (!(t instanceof Element)) return;
     if (t.closest("#sf_btn")) { toggle(); return; }
     if (t.closest("#sf_apply")) { apply(); return; }
+    if (t.closest("#sf_more")) { toggleAdvanced($("sf_adv").classList.contains("hidden")); return; }
     if (t.closest("#sf_clear")) { clear(); return; }
     const pop = $("sf_pop");
     if (pop && !pop.classList.contains("hidden") && !t.closest("#sf_pop")) toggle(false);
   });
   document.addEventListener("keydown", e => {
-    if (!(e.target instanceof Element) || !e.target.closest("#sf_pop")) return;
-    if (e.key === "Enter") { e.preventDefault(); apply(); }
-    else if (e.key === "Escape") toggle(false);
+    const pop = $("sf_pop");
+    if (!pop || pop.classList.contains("hidden")) return;
+    if (e.key === "Escape") toggle(false);
+    else if (e.key === "Enter" && e.target instanceof Element && e.target.closest("#sf_pop") && !e.target.closest("button")) {
+      e.preventDefault(); apply();
+    }
   });
   document.addEventListener("input", e => { if (e.target.id === "search_input") sync(); });
-  window.addEventListener("resize", pad);
+  document.addEventListener("change", e => { if (e.target.id === "sf_kind") fillTypes(); });
+  window.addEventListener("resize", () => { pad(); place(); });
   setTimeout(pad, 0);
   sync();
 })();

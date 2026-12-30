@@ -400,3 +400,25 @@ test("a tab with kinds shows for the files, and in the media modes, of those kin
   b.run(`setMediaMode("m1"); setMediaMode("image")`);
   assert.equal(shown(), "lens,both,notes");
 });
+
+test("a text field's offered values follow another field", async () => {
+  const b = page();
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [
+    { id: "sg", title: "S", place: "left", where: { kind: "left", arg: null, host: null }, feature: null, web: true,
+      module_id: "t", order: 1, blocks: [{ type: "form", id: "f", title: null, fields_url: null, depends: [], actions: [], fields: [
+        F("media", "Media", "select", { options: [["", "Any"], ["book", "Books"]], default: "book" }),
+        F("ext", "Type", "text", { suggest: { by: "media", lists: { "": ["mp4", "epub"], book: ["epub"] } } }),
+        F("who", "Who", "text", { suggest: { url: "/api/t/people", list: "people", value: "name" } })] }] }] });
+  b.api.on("/api/t/people", { success: true, people: [{ name: "Ann" }] });
+  await b.tick(60);
+  b.window.setPane("sg");
+  await b.tick(40);
+  const offered = async key => {
+    const inp = b.document.querySelector(`[data-k="${key}"]`);
+    inp.dispatchEvent(new b.window.Event("focus"));
+    await b.tick(5);
+    return [...b.document.getElementById(inp.getAttribute("list")).options].map(o => o.value);
+  };
+  assert.deepEqual(await offered("ext"), ["epub"]);
+  assert.deepEqual(await offered("who"), ["Ann"]);
+});

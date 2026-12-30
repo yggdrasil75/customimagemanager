@@ -6,6 +6,11 @@
 .ss-sort-dir { color: var(--cim-gray-400, #9ca3af) }
 /* Filter builder (search_filter.js). */
 #sf_btn.sf-on { color: var(--cim-accent-400, #60a5fa) }
-#sf_pop { max-height: 70vh; overflow-y: auto; max-width: calc(100vw - 24px) }
-.sf-row:not(.hidden) { display: grid; grid-template-columns: 4.5rem 1fr; gap: 6px; align-items: start }
+#sf_pop:not(.hidden) { position: fixed; z-index: 50; display: flex; gap: 6px; align-items: flex-start; overflow-y: auto; max-width: calc(100vw - 24px) }
+.sf-panel { flex: none; max-width: 100% }
+#sf_main { width: 26rem }
+#sf_adv { width: 19rem }
+#sf_more[aria-expanded="true"] { color: var(--cim-accent-400, #60a5fa) }
+.sf-row input, .sf-row select { min-width: 0 }
+.sf-row:not(.hidden) { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: 6px; align-items: start }
 .sf-label { color: var(--cim-gray-400, #9ca3af); padding-top: 3px }

@@ -143,6 +143,35 @@ function refreshControlButtons(){
   document.querySelectorAll('[data-ext-area]').forEach(_applyExtButtonsTo);
 }
 
+/** @brief Requests by key where only the newest counts: {seq, ctl of the one on its way}. */
+const _latest = {};
+function _latestOf(key){ return _latest[key] = _latest[key] || {seq: 0, ctl: null}; }
+/** @brief Drop the request of `key` that is on its way: its answer is ignored. */
+function latestDrop(key){
+  const s = _latestOf(key);
+  s.seq++;
+  if(s.ctl) s.ctl.abort();
+  s.ctl = null;
+}
+/** @brief Which request of `key` is the newest: a number that changes with every one. */
+function latestSeq(key){ return _latestOf(key).seq; }
+/** @brief Is a request of `key` on its way? */
+function latestBusy(key){ return !!_latestOf(key).ctl; }
+/** @brief fetch() a JSON answer for something shown in one place (a search's results), so a
+ *  slow answer never replaces a newer one's: a new request of the same key cancels the last.
+ *  @return the answer; null when it failed; undefined when a newer request took over (leave
+ *          the page as it is). */
+async function latestJson(key, url, init){
+  latestDrop(key);
+  const s = _latestOf(key), mine = s.seq, ctl = s.ctl = new AbortController();
+  let data = null;
+  try{ data = await (await fetch(url, {...init, signal: ctl.signal})).json(); }catch(e){ data = null; }
+  if(mine !== s.seq) return undefined;
+  s.ctl = null;
+  return data;
+}
+Object.assign(window, {latestJson, latestDrop, latestSeq, latestBusy});
+
 // -- HTML helpers ---------------------------------------------------------------
 /** @brief HTML-escape for innerHTML templates. Core-owned: gallery.js/globals.js use it,
  *  so it must not depend on a module script (books/fetch/pipeline redefine it

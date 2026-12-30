@@ -11,3 +11,7 @@
 ## 1.0.3
 
 - Rescan is the job `movies_index` (live, priority 3) and pauses between two files for more urgent work.
+
+## 1.0.4
+
+- Search: a slow answer no longer replaces the results of a newer search.

@@ -587,6 +587,8 @@
     }
   },
   "module_ui": {
+    "narrow": "Filter",
+    "no_suggestions": "Nothing to suggest.",
     "select_image": "Select a file first.",
     "select_files": "Select some files first.",
     "action": "Action",

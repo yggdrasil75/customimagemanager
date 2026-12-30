@@ -43,6 +43,7 @@ select option:disabled {
   column-gap: 8px
 }
 
+#gallery_grid[aria-busy="true"] { opacity: .5; transition: opacity .15s .25s }
 .gallery-item {
   cursor: pointer;
   display: inline-block;

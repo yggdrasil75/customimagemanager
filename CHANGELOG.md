@@ -203,6 +203,7 @@
 - Editor top shows the same common fields for all files.
 - Files with no picture no longer keep previous file on screen.
 - Upload less verbose when verbose not enabled.
+- Fixed race conditions in search where typing too fast sometimes caused the first result to show up instead of the end result.
 - storage tiering updated visuals
 
 

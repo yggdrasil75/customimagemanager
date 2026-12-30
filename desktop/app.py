@@ -883,6 +883,11 @@ class Desktop:
     def on_key(self, key):
         """! @brief The web page's keys (globals.js): Left / Right / Home / End move through the
         gallery, Delete deletes the selection or the open file, Escape clears the selection."""
+        focused = dpg.get_focused_item()
+        if self.client and key in (dpg.mvKey_Return, dpg.mvKey_NumPadEnter) and focused \
+                and dpg.get_item_alias(focused) == "search_input":
+            self.gallery.search_now()
+            return
         if not self.client or self.typing():
             return
         if key == dpg.mvKey_F5:
