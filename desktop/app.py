@@ -155,7 +155,7 @@ class Desktop:
         self.timers = []                      # heap of (when, seq, fn)
         self._seq = 0
         # the open file and the selection (window.currentFile / selectedFiles)
-        self.current, self.meta, self.selected, self.anchor = None, {}, set(), None
+        self.current, self.meta, self.selected, self.anchor, self.opened = None, {}, set(), None, None
         self.meta_for = None                  # the file whose metadata self.meta holds
         self.regions, self.region_idx = [], -1
         self.regions_saved = "[]"             # self.regions as read from the file (JSON)
@@ -934,10 +934,7 @@ class Desktop:
             self.gallery.load(reset=False)
             return
         if target:
-            if self.selected:
-                self.set_selection(set())
-            self.anchor = target
-            self.open_file(target)
+            self.gallery.open_clicked(target)
 
     def on_click(self):
         self._tab_drag = self.tab_under_mouse()
@@ -1434,7 +1431,7 @@ class Desktop:
                 dpg.delete_item(win)
         self._drop_settings()
         panels.close_windows()
-        self.current, self.meta, self.meta_for, self.anchor = None, {}, None, None
+        self.current, self.meta, self.meta_for, self.anchor, self.opened = None, {}, None, None, None
         self.regions, self.region_idx, self.regions_saved = [], -1, "[]"
         self.state = {}
         self.viewer.clear()
@@ -1716,13 +1713,14 @@ class Desktop:
     ## @property _reads  Counts the metadata reads: only the last one's reply is shown.
     _reads = 0
 
-    def after_delete(self, key):
+    def after_delete(self, key, gone=()):
         """! @brief A file was deleted or moved: open its neighbour when it is the open one, list
-        again."""
+        again.
+        @param gone  the files that went with it."""
         if self.current != key:
             self.gallery.load()
             return
-        keys = self.gallery.keys()
+        keys = [k for k in self.gallery.keys() if k == key or k not in gone]
         nxt = layout.step(keys, key, "right") or layout.step(keys, key, "left")
         self.current, self.meta, self.meta_for, self.regions = None, {}, None, []
         self.viewer.clear()

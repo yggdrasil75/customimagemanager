@@ -205,6 +205,8 @@ class _CIMSelection extends Set {
 }
 window.selectedFiles = new _CIMSelection();   // rel_paths currently selected
 let lastClickedFile = null;      // for shift-range selection
+/** @brief The file last opened by a plain click or an arrow key: a Ctrl+click after it selects both. */
+let openedFile = null;
 let galleryFiles = [];           // current page's file list, in render order
 
 /** @brief Thumbnails load near the viewport and are dropped again once they are well out

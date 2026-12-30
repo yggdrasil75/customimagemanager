@@ -732,7 +732,7 @@ window.CIMNav=(function(){
   function open(f){
     if(!f) return false;
     if(selectedFiles.size){ selectedFiles.clear(); refreshSelectionUI(); }
-    lastClickedFile=f;
+    lastClickedFile=openedFile=f;
     window.selectFile(f);
     const t=[...document.querySelectorAll('.gallery-item')].find(el=>el.dataset.filename===f);
     if(t && typeof t.scrollIntoView==='function') t.scrollIntoView({block:'nearest'});
@@ -854,6 +854,9 @@ window.tileAction=tileAction;
 function handleGalleryClick(e, f){
   if(e.ctrlKey || e.metaKey){
     // Ctrl/Cmd: toggle this file in the selection set
+    if(!selectedFiles.size && openedFile && openedFile!==f && openedFile===window.currentFile
+       && [...document.querySelectorAll('.gallery-item')].some(t=>t.dataset.filename===openedFile)) selectedFiles.add(openedFile);
+    openedFile = null;
     toggleSelect(f);
     lastClickedFile = f;
   } else if(e.shiftKey && lastClickedFile){
@@ -868,7 +871,7 @@ function handleGalleryClick(e, f){
   } else {
     // Plain click: open in editor (but also track as last clicked)
     selectedFiles.clear();
-    lastClickedFile = f;
+    lastClickedFile = openedFile = f;
     selectFile(f);
     return;
   }

@@ -1793,3 +1793,53 @@ def test_a_compact_dialog_folds_its_side_group(window):
         view.fold("filter", not wide)
         assert (dpg.get_item_width(view.parent) > 600) is not wide
         view.close()
+
+
+def test_delete_asks_only_for_a_large_selection(window, monkeypatch):
+    d, sent = window, []
+    monkeypatch.setattr(d, "post", lambda path, body=None, **k: sent.append((path, body)))
+    d.current = "a.jpg"
+    d.controls.delete_current()
+    d.selected = {"a.jpg", "b.jpg"}
+    d.gallery.bulk_delete()
+    assert sent == [("/api/delete", {"filename": "a.jpg"}), ("/api/bulk_delete", {"filenames": ["a.jpg", "b.jpg"]})]
+    assert not dpg.does_item_exist("confirm_win")
+    d.selected = {"{}.jpg".format(i) for i in range(201)}
+    d.gallery.bulk_delete()
+    assert len(sent) == 2 and dpg.does_item_exist("confirm_win")
+    dpg.delete_item("confirm_win")
+
+
+def test_ctrl_click_after_a_click_selects_both(window, monkeypatch):
+    """The clicked file belongs to the selection; one opened by a search does not. Deleting
+    the open file with others opens the next one left."""
+    d = window
+    g, at, down = d.gallery, {"i": 0}, set()
+    g.entries = [{"filename": "{}.jpg".format(i), "kind": "image", "width": 4, "height": 4} for i in range(4)]
+    g.masonry = layout.masonry_for(g.entries, 400)
+    monkeypatch.setattr(dpg, "is_item_hovered", lambda item: item == "gallery_draw")
+    monkeypatch.setattr(dpg, "get_drawing_mouse_pos", lambda: [v + 3 for v in g.masonry.rects[at["i"]][:2]])
+    monkeypatch.setattr(dpg, "is_key_down", lambda k: k in down)
+    monkeypatch.setattr(d, "open_file", lambda key: setattr(d, "current", key))
+    monkeypatch.setattr(g, "load", lambda *a, **k: None)
+    monkeypatch.setattr(g, "foldered", lambda: False)
+
+    def click(i, ctrl=False):
+        at["i"] = i
+        down.clear()
+        down.update({dpg.mvKey_LControl} if ctrl else ())
+        g.click()
+    click(0)
+    assert d.current == "0.jpg" and not d.selected
+    click(1, ctrl=True)
+    assert d.selected == {"0.jpg", "1.jpg"}
+    sent = []
+    monkeypatch.setattr(d, "post", lambda path, body=None, then=None, **k: (sent.append(body), then({"success": True})))
+    g.bulk_delete()
+    assert sent == [{"filenames": ["0.jpg", "1.jpg"]}] and d.current == "2.jpg" and not d.selected
+    click(3, ctrl=True)
+    assert d.selected == {"3.jpg"}, "2.jpg was opened by the delete, not by a click"
+    click(3, ctrl=True)
+    click(2)
+    click(2, ctrl=True)
+    assert d.selected == {"2.jpg"}

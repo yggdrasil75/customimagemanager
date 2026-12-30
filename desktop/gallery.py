@@ -24,6 +24,8 @@ from .client import TransportError, path_url
 SOUND_EXT = (".mp3", ".flac", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma", ".aif", ".aiff", ".m4a", ".m4p")
 THUMB_CACHE = 600         # thumbnail textures kept (those on screen always are)
 THUMB_INFLIGHT = 24       # thumbnail requests at once
+## @brief A delete of more files than this is confirmed (the web's page size).
+ASK_ABOVE = 200
 ## @brief Seconds before a picture the server had none of is asked for again.
 MISSING_RETRY = 60
 # the tile, current (app.css .selected-item), multi-selected and hover colours: the
@@ -513,8 +515,7 @@ class GalleryPane:
                 n, a._nav_after_load = a._nav_after_load, None
                 keys = self.keys()
                 if len(keys) > n:
-                    a.anchor = keys[n]
-                    a.open_file(keys[n])
+                    self.open_clicked(keys[n])
             if searched and reset and not d.get("contains"):
                 keys = self.keys()
                 if keys and keys[0] != a.current:
@@ -696,6 +697,7 @@ class GalleryPane:
 
     # -- bulk ---------------------------------------------------------------------------------
     def bulk_delete(self):
+        """! @brief Delete the selection, asked first only when it is a large one (gallery.js bulkDelete)."""
         a = self.app
         names = sorted(a.selected)
         if not names:
@@ -703,8 +705,11 @@ class GalleryPane:
 
         def go():
             a.set_selection(set())
-            a.post("/api/bulk_delete", {"filenames": names}, label="delete", then=lambda r: self.load())
-        a.confirm("Delete {} file(s)? (Where the server keeps a trash, they go there.)".format(len(names)), go)
+            a.post("/api/bulk_delete", {"filenames": names}, label="delete",
+                   then=lambda r: a.after_delete(a.current if a.current in names else names[0], names))
+        if len(names) <= ASK_ABOVE:
+            return go()
+        a.confirm(schema.t("gallery.confirm_delete", "Delete {n} files? This can't be undone.", n=len(names)), go)
 
     def select_all_matching(self):
         """! @brief Every file the search matches, every page (gallery.js selectAllMatching)."""
@@ -950,18 +955,21 @@ class GalleryPane:
             return
         if shift:
             a.set_selection(a.selected | set(layout.span(self.keys(), a.anchor, key)))
+            a.opened = None
         elif ctrl:
-            a.set_selection(a.selected ^ {key})
-            a.anchor = key
+            first = {a.opened} if not a.selected and a.opened == a.current and a.opened in self.keys() else set()
+            a.set_selection(a.selected | first | {key} if key not in a.selected else a.selected - {key})
+            a.anchor, a.opened = key, None
         elif self.foldered():             # a press may start a drag: it opens when let go (release)
             self.press = e
         else:
             self.open_clicked(key)
 
     def open_clicked(self, key):
-        """! @brief A plain click on a file: it opens, the multi-selection goes."""
+        """! @brief A plain click on a file (or an arrow key to it): it opens, the multi-selection
+        goes; a Ctrl+click next adds to it."""
         a = self.app
-        a.anchor = key
+        a.anchor = a.opened = key
         if a.selected:
             a.set_selection(set())
         a.open_file(key)

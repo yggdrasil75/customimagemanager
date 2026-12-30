@@ -365,14 +365,12 @@ class ControlsPane:
         a.viewer.redraw()
 
     def delete_current(self):
+        """! @brief Delete the open file (gallery.js deleteCurrentFile)."""
         a = self.app
         key = a.current
         if not key:
             return
-
-        def go():
-            a.post("/api/delete", {"filename": key}, label="delete", then=lambda r: a.after_delete(key))
-        a.confirm("Delete {}? (Where the server keeps a trash, it goes there.)".format(key), go)
+        a.post("/api/delete", {"filename": key}, label="delete", then=lambda r: a.after_delete(key))
 
     def move_current(self):
         """! @brief Move the open file to another folder (gallery.js moveCurrentFile)."""

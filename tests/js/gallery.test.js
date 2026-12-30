@@ -128,6 +128,28 @@ test("a module's entry: its own thumbnail route; a kind declared opens 'select' 
   b.run(`selectedFiles.clear(); window.CIM_MODULE_UI.entry_kinds = [];`);
 });
 
+test("a Ctrl+click after a plain click selects both files", () => {
+  b.run(`selectedFiles.clear(); renderGallery(["1.jpg","2.jpg","3.jpg"].map(f=>({filename:f,kind:"image",width:4,height:4,tags:[]})))`);
+  const tiles = $("gallery_grid").querySelectorAll(".gallery-item");
+  const click = (i, ctrlKey) => tiles[i].dispatchEvent(new b.window.MouseEvent("click", { bubbles: true, ctrlKey }));
+  const picked = () => b.run(`[...selectedFiles].sort().join()`);
+  click(0, false);
+  assert.equal(picked(), "");
+  click(1, true);
+  assert.equal(picked(), "1.jpg,2.jpg");
+  click(0, true);
+  click(1, true);
+  click(2, true);
+  assert.equal(picked(), "3.jpg", "a file taken out stays out");
+  click(0, false);
+  click(0, true);
+  assert.equal(picked(), "1.jpg");
+  b.run(`window.currentFile="2.jpg"; selectedFiles.clear();`);
+  click(2, true);
+  assert.equal(picked(), "3.jpg", "a file nobody clicked is not taken along");
+  b.run(`selectedFiles.clear()`);
+});
+
 test("a module's gallery view (add_gallery_view) lists its route in the grid itself", async () => {
   b.run(`currentSearch=""; currentFolder=""; currentPage=2; selectedFiles.clear();`);
   b.api.on("/api/ui/trash/view/trash/list", { success: true, total: 1, page: 0, page_size: 200,
