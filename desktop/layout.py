@@ -84,6 +84,16 @@ def tile_size(e, kinds=None):
     return e.get("width") or 0, e.get("height") or 0
 
 
+def cover_uv(w, h, tw, th):
+    """! @brief The part of a w x h picture that fills a tw x th tile undistorted, centered.
+    @return (uv_min, uv_max)."""
+    if min(w, h, tw, th) <= 0:
+        return (0.0, 0.0), (1.0, 1.0)
+    k = (tw / th) / (w / h)
+    cx, cy = max(0.0, (1 - k) / 2), max(0.0, (1 - 1 / k) / 2)
+    return (cx, cy), (1 - cx, 1 - cy)
+
+
 def masonry_for(entries, width, column=COLUMN, gap=GAP, kinds=None):
     """! @brief A Masonry with one tile per gallery entry (tile_size)."""
     m = Masonry(width, column, gap)

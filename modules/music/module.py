@@ -54,7 +54,7 @@ from . import seasons as seas
 MANIFEST = {
     "id":          "music",
     "name":        "Music",
-    "version":     "2.1.8",
+    "version":     "2.1.9",
     "description": "Music library: artists/albums/songs, player, tag editor, audio "
                    "similarity (embeddings, clustering, shuffle-by).",
     "core":        False,
@@ -412,8 +412,23 @@ def register(host):
                                   f"AND rel_path IN ({q})", chunk).fetchall():
                 out[r["rel_path"]] = {"w": r["width"], "h": r["height"]}
         return out
-    # the gallery lists audio outside the sections as files: their tiles get the picture's size
-    host.register_file_enricher(lambda _db, paths: {p: {"song_art": d} for p, d in art_dims(paths).items()})
+
+    def tile_picture(rel, dims):
+        """! @brief The listing fields of a song's picture: its route and, once known, its shape
+        (a music video keeps the core's thumbnail).
+        @param dims  art_dims of the listing."""
+        out = {} if _is_video(rel) else {"thumb_url": f"/api/music/art/{quote(rel)}"}
+        d = dims.get(rel)
+        if d and d["w"] and d["h"]:
+            out.update(width=d["w"], height=d["h"])
+        return out
+
+    def song_tiles(_db, paths):
+        """! @brief The picture of the audio the gallery lists as files (outside the sections)."""
+        songs = [p for p in paths if p and _is_audio(p) and not _is_video(p)]
+        dims = art_dims(songs)
+        return {p: {**tile_picture(p, dims), **({"song_art": dims[p]} if p in dims else {})} for p in songs}
+    host.register_file_enricher(song_tiles)
 
     _backfill_busy = threading.Event()
 
@@ -1453,7 +1468,7 @@ def register(host):
                  "title": r["title"] or r["rel_path"].rsplit("/", 1)[-1],
                  "artist": r["albumartist"] or r["artist"] or "", "album": r["album"] or "",
                  "duration": r["duration"] or 0, "has_cover": r["has_cover"] != 0,
-                 "width": 1, "height": 1} for r in rows]
+                 "width": 1, "height": 1, **tile_picture(r["rel_path"], dims)} for r in rows]
     host.register_search_provider(query_music, feature="tab.music")
 
     ## @brief Fields /api/music/meta and the service's write_meta take: the audio writer's

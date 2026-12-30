@@ -478,10 +478,13 @@ def entry_key(e):
 
 def entry_thumb(e):
     """! @brief The rel_path whose thumbnail stands for the entry (a comic shows its cover),
-    or the module route that serves it (an entry's `thumb_url`, "/api/...")."""
-    url = str(e.get("thumb_url") or "")
+    or the module route that serves it (an entry's `thumb_url` or `cover_url`, "/api/...").
+    Empty for an entry whose `cover_url` is: it has no picture."""
+    url = str(e.get("thumb_url") or e.get("cover_url") or "")
     if url.startswith("/api/"):
         return url
+    if e.get("cover_url") == "":
+        return ""
     return e.get("cover") or e.get("filename") or e.get("rel_path") or ""
 
 

@@ -11,6 +11,8 @@ thumbnails in memory. Pages load one after another as the end comes into view
 """
 
 from collections import OrderedDict
+import textwrap
+import time
 import webbrowser
 
 import dearpygui.dearpygui as dpg
@@ -18,8 +20,12 @@ import dearpygui.dearpygui as dpg
 from . import imaging, layout, panels, schema
 from .client import TransportError, path_url
 
+## @brief Files whose tile shows a note when they have no picture.
+SOUND_EXT = (".mp3", ".flac", ".aac", ".ogg", ".oga", ".opus", ".wav", ".wma", ".aif", ".aiff", ".m4a", ".m4p")
 THUMB_CACHE = 600         # thumbnail textures kept (those on screen always are)
 THUMB_INFLIGHT = 24       # thumbnail requests at once
+## @brief Seconds before a picture the server had none of is asked for again.
+MISSING_RETRY = 60
 # the tile, current (app.css .selected-item), multi-selected and hover colours: the
 # palette's (app.colors, theme.py)
 BADGE_BG = (0, 0, 0, 170)
@@ -62,6 +68,7 @@ class GalleryPane:
         self.masonry = layout.Masonry(400)
         self.tex = OrderedDict()     # thumbnail rel -> (texture, w, h)
         self.wanted = set()          # thumbnail rels requested
+        self.missing = {}
         self.drawn = (None, None, None)
         self.hover = None
         self.width = 0
@@ -777,10 +784,13 @@ class GalleryPane:
             t = self.tex.get(rel)
             if t:
                 self.tex.move_to_end(rel)
-                dpg.draw_image(t[0], (x, y), (x + tw, y + th), parent="grid_tiles")
+                uv0, uv1 = layout.cover_uv(t[1], t[2], tw, th)
+                dpg.draw_image(t[0], (x, y), (x + tw, y + th), uv_min=uv0, uv_max=uv1, parent="grid_tiles")
             else:
                 dpg.draw_rectangle((x, y), (x + tw, y + th), fill=self.app.colors["tile"], color=self.app.colors["tile"], rounding=6,
                                    parent="grid_tiles")
+                if not rel or rel in self.missing:
+                    self.draw_note(e, x, y, tw, th)
                 if rel:
                     self.want(rel)
             key = schema.entry_key(e)
@@ -823,6 +833,18 @@ class GalleryPane:
         self.dirty = False
         self.hover = None
         self.evict(shown)
+
+    def draw_note(self, e, x, y, tw, th):
+        """! @brief The tile of an entry without a picture: its title, a note over a sound's."""
+        lines = textwrap.wrap(schema.plain(schema.entry_title(e)), max(6, int(tw // 8)))[:3]
+        top = y + th / 2 - 8 * len(lines)
+        if e.get("kind") == "audio" or schema.entry_key(e).lower().endswith(SOUND_EXT):
+            note, font = schema.fit_text("\u266a")
+            panels.bind_font(dpg.draw_text((x + tw / 2 - 8, top - 26), note, size=24, color=MUTED,
+                                           parent="grid_tiles"), font)
+        for n, line in enumerate(lines):
+            dpg.draw_text((x + max(4, (tw - 7 * len(line)) / 2), top + 16 * n), line, size=13, color=MUTED,
+                          parent="grid_tiles")
 
     def draw_folder(self, e, x, y, tw, th):
         """! @brief A folder's tile: a drawn folder (no font has to have one), its name, its file count."""
@@ -1126,7 +1148,8 @@ class GalleryPane:
 
     # -- thumbnails ---------------------------------------------------------------------------
     def want(self, rel):
-        if rel in self.wanted or len(self.wanted) >= THUMB_INFLIGHT:
+        if rel in self.wanted or len(self.wanted) >= THUMB_INFLIGHT \
+                or time.time() - self.missing.get(rel, 0) < MISSING_RETRY:
             return
         self.wanted.add(rel)
         a = self.app
@@ -1136,14 +1159,18 @@ class GalleryPane:
             # an entry's own thumbnail route (schema.entry_thumb), else the core's
             status, data = c.get_bytes(rel if rel.startswith("/api/") else path_url("/api/thumb/", rel, v=v))
             im = imaging.decode(data, cw) if status == 200 else None
-            return imaging.to_texture(im) if im is not None else None
+            return imaging.to_texture(im) if im is not None else status
 
         def done(r):
             if a.client is not c:
                 return                    # the last library's picture
             self.wanted.discard(rel)
-            if r is None or rel in self.tex:
+            if r == 404:
+                self.missing[rel] = time.time()
+                self.dirty = True
+            if isinstance(r, int) or rel in self.tex:
                 return
+            self.missing.pop(rel, None)
             w, h, buf = r
             self.tex[rel] = (dpg.add_static_texture(w, h, buf, parent="texreg"), w, h)
             self.dirty = True
@@ -1163,6 +1190,7 @@ class GalleryPane:
         for t in self.tex.values():
             dpg.delete_item(t[0])
         self.tex.clear()
+        self.missing.clear()
         self.dirty = True
 
 class ExtView:

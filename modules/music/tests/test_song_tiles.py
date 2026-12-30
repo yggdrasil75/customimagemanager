@@ -178,11 +178,20 @@ def test_thumbnail_settings_rebuild(app, client, host, songs):
     assert os.path.getmtime(ap) == before
 
 
+def test_a_track_in_the_gallery_names_its_picture(app, client, songs):
+    rel = songs("music/Art/Alb/art #1.mp3", (220, 20, 20))
+    files = client.get("/api/list?folder=music/Art/Alb").get_json()["files"]
+    item = next(f for f in files if f["filename"] == rel)
+    assert item["kind"] == "audio" and item["width"] == item["height"] > 1
+    assert client.get(item["thumb_url"]).status_code == 200
+
+
 def test_loose_song_in_gallery_list_and_player(app, client, songs):
     rel = songs("loose_songs/plain.mp3")
     files = client.get("/api/list?folder=loose_songs").get_json()["files"]
     item = next(f for f in files if f["filename"] == rel)
     assert item["song_art"]["w"] == 4 * item["song_art"]["h"]
+    assert item["width"] == 4 * item["height"] and client.get(item["thumb_url"]).status_code == 200
     d = client.get("/api/music/track?rel_path=" + rel).get_json()
     assert d["success"] and d["song"]["rel_path"] == rel
     assert d["song"]["title"] == "plain" and d["song"]["duration"] > 2

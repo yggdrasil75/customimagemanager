@@ -379,11 +379,22 @@ def test_row_action_key_and_context_lists():
     assert ui.arg_list(args, "filename") == ["x.jpg"] and ui.arg_list(args, "none") == []
 
 
-def test_entry_thumb_route_and_select_kind():
-    """! An entry's own thumbnail route wins over /api/thumb (only a route of this
-    server); entry kinds may be select-only."""
+def test_entry_thumb_route():
+    """! An entry's own thumbnail route wins over /api/thumb (only a route of this server)."""
     assert schema.entry_thumb({"filename": "a.jpg", "thumb_url": "/api/trash/thumb/7"}) == "/api/trash/thumb/7"
     assert schema.entry_thumb({"filename": "a.jpg", "thumb_url": "https://x/y.jpg"}) == "a.jpg"
+    assert schema.entry_thumb({"filename": "a.epub", "cover_url": "/api/x/cover/a.epub?v=1"}) == "/api/x/cover/a.epub?v=1"
+    assert schema.entry_thumb({"filename": "a.epub", "cover_url": ""}) == ""
+
+
+def test_a_picture_fills_its_tile_undistorted():
+    from desktop import layout
+    assert layout.cover_uv(100, 100, 50, 50) == ((0, 0), (1, 1)) == layout.cover_uv(0, 0, 5, 5)
+    assert layout.cover_uv(400, 100, 100, 100) == ((0.375, 0), (0.625, 1))
+    assert layout.cover_uv(100, 200, 100, 100) == ((0, 0.25), (1, 0.75))
+
+
+def test_entry_kinds_may_be_select_only():
     h = SimpleNamespace(ui={"entry_kinds": []}, _current_module="m")
     Host.add_entry_kind(h, "archived", opens="select")
     assert h.ui["entry_kinds"][0]["opens"] == "select"

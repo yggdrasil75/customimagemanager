@@ -37,3 +37,7 @@
 ## 2.1.8
 
 - Search: a slow answer no longer replaces the results of a newer search.
+
+## 2.1.9
+
+- Listed songs name their picture (`thumb_url`), so the desktop app shows it too.
