@@ -18,3 +18,4 @@
 - `would_wait(name, priority)`; `task(..., at_most=)` starts after that long at the latest.
 - `client_use.py`: tells somebody at work from a page left open, a video, music and an upload.
 - `every(priority=fn)`: a job whose urgency changes, also while it waits or runs.
+- `start(..., at_most=)`: starts beside the live jobs after that many seconds, for a job that must not wait for hours.

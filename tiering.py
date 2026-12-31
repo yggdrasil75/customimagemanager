@@ -798,6 +798,8 @@ _usage_lock = threading.Lock()
 ## @brief A full measurement walks media/ and every tier's objects (hours on big pools):
 # never more often than this, unless space was used / freed (usage_stale).
 USAGE_MIN_INTERVAL = 600.0
+## @brief How long a measurement waits for live jobs: a rebalance can be one for hours.
+MEASURE_WAIT_SECONDS = 60.0
 _usage_bg = {"running": False}
 ## @brief The walk under way, as far as it has got: {"media": {files, bytes}, "parts": {bucket:
 # [files, bytes]}, "tiers": [{name, path, files, bytes}]}, or None. Settings -> Storage shows
@@ -888,7 +890,7 @@ def _refresh_usage_bg():
             log.error(f"storage usage: {e}")
         finally:
             _usage_bg["running"] = False
-    thread_manager.start("storage_usage", run, priority=5)
+    thread_manager.start("storage_usage", run, priority=5, at_most=MEASURE_WAIT_SECONDS)
 
 
 def _partial_usage():
@@ -2032,7 +2034,7 @@ def _status_stats(max_age=30.0):
         finally:
             _status_lock.release()
     # the plan loads every file row and walks the tiers: never in the request
-    thread_manager.start("storage_plan", run, priority=5)
+    thread_manager.start("storage_plan", run, priority=5, at_most=MEASURE_WAIT_SECONDS)
     return _status_cache["stats"]
 
 

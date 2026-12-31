@@ -1,6 +1,8 @@
 """! @file
 @brief How urgent moving files is (tiering.priority_for), and that a full media/ disk is emptied
 at once: no idle wait, no throttle, only files that leave it."""
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -81,3 +83,33 @@ def test_rebalance_now_is_live(store):
     assert tiering.priority() == 10
     tiering._state["at_most"] = 3
     assert tiering.priority() == 3
+
+
+def test_measuring_does_not_wait_for_a_long_live_job(store, monkeypatch):
+    """A rebalance of a filling disk is a live job for hours: Settings -> Storage is measured
+    beside it, not after it."""
+    monkeypatch.setattr(tiering, "MEASURE_WAIT_SECONDS", 0.3, raising=False)
+    monkeypatch.setattr(tiering, "_usage_cache", {"at": 0.0, "value": None})
+    monkeypatch.setattr(tiering, "_status_cache", {"at": 0.0, "stats": []})
+    monkeypatch.setattr(tiering, "plan", lambda *a, **k: ([], [{"name": "near"}]))
+    done, started = threading.Event(), threading.Event()
+
+    def rebalancing():
+        with tiering.thread_manager.task("storage_tiering", priority=2):
+            started.set()
+            done.wait(30)
+    t = threading.Thread(target=rebalancing)
+    t.start()
+    try:
+        assert started.wait(5)
+        tiering._status_stats(0)
+        tiering._refresh_usage_bg()
+        assert tiering._status_lock.locked() and tiering._usage_bg["running"]
+        end = time.monotonic() + 5
+        while time.monotonic() < end and (tiering._status_lock.locked() or tiering._usage_bg["running"]):
+            time.sleep(0.05)
+        assert not tiering._status_lock.locked() and not tiering._usage_bg["running"]
+        assert tiering._status_cache["stats"] == [{"name": "near"}] and tiering._usage_cache["value"]
+    finally:
+        done.set()
+        t.join(5)

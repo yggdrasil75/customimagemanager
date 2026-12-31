@@ -351,6 +351,20 @@ def test_a_task_somebody_waits_for_starts_after_its_limit(tm):
         assert 0.25 < time.monotonic() - began < 3
 
 
+def test_a_background_job_with_a_limit_starts_beside_a_live_one(tm):
+    live, ran, held = Steps(tm), threading.Event(), threading.Event()
+    tm.start("moving", live, priority=2)
+    assert _wait(lambda: live.n > 3)
+    tm.start("measure", ran.set, priority=5, at_most=0.3)
+    assert not ran.wait(0.1) and ran.wait(3) and live.moves()
+    tm.pause_source("measure")
+    tm.start("measure", held.set, priority=5, at_most=0.1)
+    assert not held.wait(0.6), "an admin's pause has no limit"
+    tm.resume_source("measure")
+    live.stop.set()
+    assert held.wait(5)
+
+
 def test_a_schedules_priority_follows_its_function(tm):
     level = [9]
     job = Steps(tm)

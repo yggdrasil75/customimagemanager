@@ -384,7 +384,8 @@ class ThreadManager:
 
     def _wait_turn(self, job, starting=False, at_most=None):
         """! @brief Block until `job` may run. A running job is let on after
-        PAUSE_STEP_SECONDS, unless an admin paused it; one that starts after `at_most`."""
+        PAUSE_STEP_SECONDS, unless an admin paused it; one that starts after `at_most`
+        (a start() job an admin paused stays paused)."""
         give_up = None if at_most is None else time.monotonic() + at_most
         step_at = time.monotonic() + PAUSE_STEP_SECONDS
         with self._turn:
@@ -394,7 +395,7 @@ class ThreadManager:
                     break
                 if not starting and not held and time.monotonic() >= step_at:
                     break
-                if give_up is not None and time.monotonic() >= give_up:
+                if give_up is not None and time.monotonic() >= give_up and not (held and job.call):
                     break
                 if not starting and not job.paused:
                     job.paused = True
@@ -504,13 +505,14 @@ class ThreadManager:
         with self._performing(job, at_most):
             yield
 
-    def start(self, name, target, *args, priority=LIVE, key=None, **kwargs):
+    def start(self, name, target, *args, priority=LIVE, key=None, at_most=None, **kwargs):
         """! @brief Run target(*args, **kwargs) as the job `name` on a thread of its own: the
         replacement for threading.Thread in a batch job. A call equal to one still waiting
         for its turn is not queued twice.
         @param name      a stable name: what Stats & jobs lists and prioritizes.
         @param priority  1-4 live, 5-9 background, 10 only when idle.
         @param key       what this run is about, shown beside the name.
+        @param at_most   seconds to wait for its turn; then it runs beside the live jobs.
         @return the thread."""
         call = (target, args, kwargs)
         with self._lock:
@@ -519,18 +521,18 @@ class ThreadManager:
                     return j.thread
             job = _Job(name, key, waiting=True)
             job.call = call
-            job.thread = threading.Thread(target=self._run_thread, args=(job,), name=name, daemon=True)
+            job.thread = threading.Thread(target=self._run_thread, args=(job, at_most), name=name, daemon=True)
             self._add(job, priority)
         job.thread.start()
         return job.thread
 
-    def _run_thread(self, job):
+    def _run_thread(self, job, at_most=None):
         target, args, kwargs = job.call
         if self._priority_of(job) > LIVE_MAX:
             _nice_worker()
         error = None
         try:
-            with self._performing(job):
+            with self._performing(job, at_most):
                 try:
                     target(*args, **kwargs)
                 except BaseException as e:
