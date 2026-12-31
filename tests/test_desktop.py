@@ -1896,3 +1896,36 @@ def test_the_total_follows_a_delete_over_real_connections(app, upload, served):
     for left in range(5, -1, -1):
         c.post("/api/bulk_delete", {"filenames": [names[left]]})
         assert total() == {left}
+
+
+def test_a_refreshed_view_keeps_its_boxes(window):
+    """A polled view is filled anew in the same boxes, so its lists stay scrolled and its
+    sections folded as they were; a box is made again only when the view's shape changes."""
+    def view(n, **more):
+        return schema.view_blocks(dict({"lines": ["line {}".format(n)], "items": [{"title": "CPU {}".format(n)}],
+                                        "sections": [{"title": "More", "note": str(n), "view": {"lines": ["x"]}}],
+                                        "tabs": [{"id": "a", "label": "Jobs ({})".format(n), "view": {
+                                            "table": {"head": ["Job"], "rows": [["job {}".format(n)]]}}},
+                                            {"id": "b", "label": "Recent", "view": {"note": "none"}}]}, **more))["blocks"]
+    with dpg.window(tag="keep_probe"):
+        pass
+    tabs = {}
+    one = dpanels.draw_blocks(window, "keep_probe", view(1), None, 600, tabs=tabs)
+    two = dpanels.draw_blocks(window, "keep_probe", view(2), None, 600, tabs=tabs, was=one)
+    assert [d["box"] for d in one] == [d["box"] for d in two] == dpg.get_item_children("keep_probe", 1)
+    texts, labels = [], []
+
+    def walk(item):
+        for child in dpg.get_item_children(item, 1):
+            labels.append(dpg.get_item_label(child))
+            if "mvText" in dpg.get_item_type(child):
+                texts.append(dpg.get_value(child))
+            walk(child)
+    walk("keep_probe")
+    assert {"line 2", "CPU 2", "job 2"} <= set(texts) and not {"line 1", "CPU 1", "job 1"} & set(texts)
+    assert "Jobs (2)###a" in labels
+    box = tabs["frames"]["a"]
+    three = dpanels.draw_blocks(window, "keep_probe", view(3, items=[]), None, 600, tabs=tabs, was=two)
+    assert len(dpg.get_item_children("keep_probe", 1)) == len(three) == len(two) - 1
+    assert tabs["frames"]["a"] != box and not dpg.does_item_exist(box)
+    dpg.delete_item("keep_probe")

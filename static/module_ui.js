@@ -254,9 +254,10 @@
     const preBox = tail || el;
     const oldPre = preBox.querySelector("[data-ui-pre]");
     const atBottom = !oldPre || oldPre.scrollTop + oldPre.clientHeight >= oldPre.scrollHeight - 4;
+    const oldTop = oldPre ? oldPre.scrollTop : 0;
     if (tail) { el.innerHTML = h; tail.innerHTML = ph; } else el.innerHTML = h + ph;
     const pre = preBox.querySelector("[data-ui-pre]");
-    if (pre && atBottom) pre.scrollTop = pre.scrollHeight;
+    if (pre) pre.scrollTop = atBottom ? pre.scrollHeight : oldTop;
     box.querySelectorAll("button[data-ui-action]").forEach(b => { b.disabled = !!d.busy; });
     // a select an action reads its option from: filled from the view's list of {value, label}
     box.querySelectorAll("select[data-ui-options-from]").forEach(sel => {

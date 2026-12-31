@@ -360,16 +360,16 @@
     if (d.sections && d.sections.length) h += `<div class="space-y-2 mt-1">${d.sections.map(s =>
       `<details${s.open ? " open" : ""} class="bg-gray-900/40 rounded p-2"><summary class="cursor-pointer font-bold text-gray-300">${esc(s.title)}`
       + (s.note ? ` <span class="text-gray-500 font-normal">${esc(s.note)}</span>` : "") + `</summary>`
-      + `<div class="mt-1 max-h-64 overflow-y-auto">${viewHtml(s.view || {}, reg)}</div></details>`).join("")}</div>`;
+      + `<div data-keep="s:${esc(s.title)}" class="mt-1 max-h-64 overflow-y-auto">${viewHtml(s.view || {}, reg)}</div></details>`).join("")}</div>`;
     if (d.tabs && d.tabs.length) h += `<div data-vtabs class="mt-2"><div class="flex gap-1 border-b border-gray-700">${d.tabs.map(t =>
       `<button type="button" data-vtab="${esc(t.id)}" class="px-2 py-1 rounded-t text-[11px] text-gray-400">${esc(t.label)}</button>`).join("")}</div>`
-      + `<div class="h-64 overflow-y-auto border border-t-0 border-gray-700 rounded-b p-1">${d.tabs.map(t =>
+      + `<div data-vtab-box class="h-64 overflow-y-auto border border-t-0 border-gray-700 rounded-b p-1">${d.tabs.map(t =>
         `<div data-vtab-body="${esc(t.id)}">${viewHtml(t.view || {}, reg)}</div>`).join("")}</div></div>`;
     if (d.log && d.log.length) h += `<div class="mt-2 text-gray-500">${esc(T("module_ui.log"))}</div><ul class="text-[11px] text-gray-400">${d.log.map(l =>
       `<li>${esc(when(l.at))}${l.at ? " - " : ""}${esc(l.text)}</li>`).join("")}</ul>`;
     if (d.image && okSrc(d.image.src))
       h += `<img src="${esc(d.image.src)}" alt="${esc(d.image.alt || "")}" class="mt-2 rounded bg-white p-1" style="width:${+d.image.size || 160}px;height:auto">`;
-    if (d.pre != null) h += `<pre class="bg-black/60 border border-gray-700 rounded p-2 mt-2 max-h-56 overflow-auto text-[10px] font-mono whitespace-pre-wrap">${esc(Array.isArray(d.pre) ? d.pre.join("\n") : d.pre)}</pre>`;
+    if (d.pre != null) h += `<pre data-keep="pre" class="bg-black/60 border border-gray-700 rounded p-2 mt-2 max-h-56 overflow-auto text-[10px] font-mono whitespace-pre-wrap">${esc(Array.isArray(d.pre) ? d.pre.join("\n") : d.pre)}</pre>`;
     if (d.note) h += `<div class="text-[10px] text-gray-500 mt-1">${esc(d.note)}</div>`;
     if (d.link) h += `<a href="${esc(d.link.url)}" target="_blank" class="text-sky-400 hover:text-sky-300 text-[11px]">${esc(d.link.label || d.link.url)}</a>`;
     return h;
@@ -389,7 +389,7 @@
       el.innerHTML = "";
       el.dataset.panel = spec.id;
       if (spec.feature) el.setAttribute("data-feature", spec.feature);
-      this.vtab = {};           // a view's open tab, per status block
+      this.vtab = {}; this.vtop = {};           // a view's open tab, per status block
       this.waiting = new Set();
       // columns: the blocks side by side on a wide screen, split evenly in order
       const ncol = el.tagName === "SPAN" ? 1 : Math.max(1, +spec.columns || 1), blocks = spec.blocks || [];
@@ -453,6 +453,7 @@
       }
       if (again != null) this.timer = setTimeout(() => { if (this.visible()) this.refresh(); }, again * 1000);
     }
+    /** @brief Draw a status block; its scrolling boxes stay where they were. */
     showView(el, d) {
       if (!d || d.success === false) { el.innerHTML = `<div class="text-red-400">${esc((d && d.error) || "status unavailable")}</div>`; return; }
       if (d.view) d = Object.assign({}, d, d.view);
@@ -471,6 +472,9 @@
       }
       const block = this.el.closest("[data-panel-block]");    // a block strip: title and all
       if (block) block.classList.toggle("hidden", !!d.hidden);
+      const kept = {};
+      el.querySelectorAll("[data-keep]").forEach(x => { kept[x.dataset.keep] = x.scrollTop; });
+      const boxWas = el.querySelector("[data-vtab-box]"), boxTop = boxWas ? boxWas.scrollTop : 0;
       el.innerHTML = (d.state ? `<div class="${TONE[d.state_tone] || "text-gray-400"} mb-1">${esc(d.state)}</div>` : "")
         + (d.actions && d.actions.length ? `<div class="flex flex-wrap gap-1 mb-1">${rowButtons(d.actions, reg)}</div>` : "")
         + viewHtml(d, reg);
@@ -478,6 +482,8 @@
       const tabs = el.querySelector("[data-vtabs]");
       if (tabs) {
         const key = el.closest("[data-block]")?.dataset.block || "";
+        const box = tabs.querySelector("[data-vtab-box]"), tops = this.vtop[key] = this.vtop[key] || {};
+        if (boxWas) tops[this.vtab[key]] = boxTop;
         const pick = id => {
           this.vtab[key] = id;
           tabs.querySelectorAll("[data-vtab]").forEach(b => {
@@ -485,11 +491,13 @@
             b.classList.toggle("bg-gray-700", on); b.classList.toggle("text-white", on); b.classList.toggle("text-gray-400", !on);
           });
           tabs.querySelectorAll("[data-vtab-body]").forEach(x => x.classList.toggle("hidden", x.dataset.vtabBody !== id));
+          box.scrollTop = tops[id] || 0;
         };
         const ids = [...tabs.querySelectorAll("[data-vtab]")].map(b => b.dataset.vtab);
         pick(ids.includes(this.vtab[key]) ? this.vtab[key] : ids[0]);
-        tabs.querySelectorAll("[data-vtab]").forEach(b => b.addEventListener("click", () => pick(b.dataset.vtab)));
+        tabs.querySelectorAll("[data-vtab]").forEach(b => b.addEventListener("click", () => { tops[this.vtab[key]] = box.scrollTop; pick(b.dataset.vtab); }));
       }
+      el.querySelectorAll("[data-keep]").forEach(x => { x.scrollTop = kept[x.dataset.keep] || 0; });
       bindRowActs(el, reg, (a, b) => this.rowAction(a, b));
       // the view feeds the forms: option lists, values (untouched fields only), fields
       for (const f of Object.values(this.forms)) {

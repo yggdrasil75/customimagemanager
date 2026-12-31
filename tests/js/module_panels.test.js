@@ -437,3 +437,27 @@ test("a form's side group is folded until its button opens it", async () => {
   b.document.querySelector("[data-side]").click();
   assert.ok(!hidden("b"));
 });
+
+test("a refreshed view leaves each tab's list and each log where it was scrolled to", async () => {
+  const b = page({});
+  const spec = { id: "sc", title: "S", place: "left:tools", where: { kind: "left", arg: "tools", host: null },
+    feature: null, web: true, module_id: "t", order: 1, columns: 1, blocks: [{ type: "status", id: "v", url: "/api/t/sview", poll: null }] };
+  b.api.on("/api/module_ui", { buttons: [], sections: [], left_tabs: [], controls_tabs: [], tile_badges: [], panels: [spec] });
+  b.api.on("/api/t/sview", { success: true, pre: "log", sections: [{ title: "Zoo", open: true, view: { lines: ["z"] } }],
+    tabs: [{ id: "a", label: "A", view: { lines: ["in a"] } }, { id: "b", label: "B", view: { lines: ["in b"] } }] });
+  await b.tick(60);
+  const el = b.document.getElementById("panel_pane_sc"), refresh = async () => { b.window.CIMPanels.get("sc").refresh(); await b.tick(30); };
+  await refresh();
+  const box = () => el.querySelector("[data-vtab-box]"), first = box();
+  box().scrollTop = 300;
+  el.querySelector("pre").scrollTop = 40;
+  el.querySelector('[data-keep="s:Zoo"]').scrollTop = 20;
+  await refresh();
+  assert.notEqual(box(), first, "the view was drawn again");
+  assert.deepEqual([box().scrollTop, el.querySelector("pre").scrollTop, el.querySelector('[data-keep="s:Zoo"]').scrollTop], [300, 40, 20]);
+  el.querySelector('[data-vtab="b"]').click();
+  assert.equal(box().scrollTop, 0, "another tab starts at its own top");
+  await refresh();
+  el.querySelector('[data-vtab="a"]').click();
+  assert.equal(box().scrollTop, 300);
+});

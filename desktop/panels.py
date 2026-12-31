@@ -67,7 +67,7 @@ class PanelView:
         self.polling = False
         self._typing = {}
         self.sides = {}
-        self.vtab = {}          # a view's open tab, per status block
+        self.drawn = {}
         self.waiting = set()
         blocks = spec.get("blocks") or []
         ncol = 1 if compact else max(1, int(spec.get("columns") or 1))
@@ -160,8 +160,8 @@ class PanelView:
         if not dpg.does_item_exist(g):
             return
         v = schema.view_blocks(view)
-        dpg.delete_item(g, children_only=True)
         if self.compact:
+            dpg.delete_item(g, children_only=True)
             # an area strip: short lines and the view's buttons; hidden when it says so
             dpg.configure_item(self.root, show=not v["hidden"])
             if self.scope_strip:
@@ -180,15 +180,20 @@ class PanelView:
             return
         if getattr(self, "holder", None) and dpg.does_item_exist(self.holder):
             dpg.configure_item(self.holder, show=not v["hidden"])   # a block strip, title and all
+        if g not in self.drawn:
+            dpg.delete_item(g, children_only=True)
+            self.drawn[g] = {"head": dpg.add_group(parent=g), "body": dpg.add_group(parent=g), "blocks": (), "tabs": {}}
+        d = self.drawn[g]
+        dpg.delete_item(d["head"], children_only=True)
         if v["state"]:
-            add_fitted_text(v["state"], parent=g, color=tone(v["state_tone"]))
+            add_fitted_text(v["state"], parent=d["head"], color=tone(v["state_tone"]))
         if v["actions"]:
-            row = dpg.add_group(horizontal=True, parent=g)
+            row = dpg.add_group(horizontal=True, parent=d["head"])
             for a in v["actions"]:
                 labelled(dpg.add_button, a, parent=row, small=True,
                                callback=lambda s, x, u=a: self.row_action(u))
-        draw_blocks(self.app, g, v["blocks"], self.row_action, self.width,
-                    tabs=self.vtab.setdefault((block or {}).get("id", ""), {}))
+        d["blocks"] = draw_blocks(self.app, d["body"], v["blocks"], self.row_action, self.width,
+                                  tabs=d["tabs"], was=d["blocks"])
         for fid, (st, _g) in self.forms.items():
             redraw = st.set_options(v["options"])
             fd = v["forms"].get(fid)
@@ -859,94 +864,151 @@ def date_input(parent, kind, value, on_change, width=200, enabled=True):
     return box
 
 
-def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None):
+def keep_scroll(tabs):
+    """! @brief Note where a view's tabs are scrolled to, before they are drawn again."""
+    at = tabs.setdefault("at", {})
+    for tid, box in tabs.pop("frames", {}).items():
+        if dpg.does_item_exist(box):
+            at[tid] = dpg.get_y_scroll(box)
+
+
+def draw_blocks(app, parent, blocks, on_row_action=None, width=700, tabs=None, was=()):
     """! @brief A view's blocks (schema.view_blocks / status_blocks) as widgets.
-    @param tabs  {"open": tab id}: a view's tabs keep the open one across refreshes."""
+    @param tabs  {"open": tab id, "frames": {tab id: child window}, "at": {tab id: scroll}}: a
+                 view's tabs keep the open one and where each was scrolled to (keep_scroll).
+    @param was   what this returned for the view's last state, its widgets still in `parent`:
+                 their boxes stay, with their scroll and what is folded, and are filled anew.
+    @return [{shape, box, subs}], one per block."""
+    out, was = [], list(was)
     for b in blocks:
+        old = was.pop(0) if was else None
+        if old is not None and old["shape"] != _shape(b):
+            if tabs is not None:
+                keep_scroll(tabs)
+            for gone in [old] + was:
+                dpg.delete_item(gone["box"])
+            old, was = None, []
+        d = old or {"shape": _shape(b), "box": _block_box(parent, b), "subs": {}}
+        out.append(d)
         if b[0] == "section":
-            label = b[1] + ("  " + b[2] if b[2] else "")
-            with dpg.collapsing_header(label=label, parent=parent, default_open=b[3]) as sec:
-                fit(sec, label)
-                pass
-            draw_blocks(app, sec, b[4], on_row_action, width - 20)
-            continue
-        if b[0] == "tabs":
-            keep = tabs if tabs is not None else {}
-            with dpg.tab_bar(parent=parent, callback=lambda s, a: keep.update(
-                    open=dpg.get_item_user_data(a))) as bar:
-                for tid, label, sub in b[1]:
-                    with dpg.tab(label=label, user_data=tid) as t:
-                        with dpg.child_window(height=240, border=True) as box:
-                            pass
-                        draw_blocks(app, box, sub, on_row_action, width - 20)
-                    if keep.get("open") == tid:
-                        dpg.set_value(bar, t)
-            continue
-        if b[0] == "text":
-            add_fitted_text(b[1], parent=parent, wrap=width, color=tone(b[2]))
-        elif b[0] == "stars":       # without a handler: shown read-only
-            draw_stars(parent, b[1] if on_row_action else dict(b[1], url=None), on_row_action or (lambda a: None))
-        elif b[0] == "row":
-            with dpg.group(horizontal=True, parent=parent):
-                add_fitted_text(b[1] + ":", color=MUTED)
-                add_fitted_text(b[2], color=tone(b[3]))
-        elif b[0] == "progress":
-            dpg.add_progress_bar(default_value=b[2], overlay=b[1], width=min(width, 480), parent=parent)
-        elif b[0] == "table":
-            acts = b[3] if len(b) > 3 else []
-            with_acts = on_row_action is not None and any(acts)
-            ncols = max((len(r[0]) for r in b[2]), default=1)
-            with dpg.table(parent=parent, header_row=bool(b[1]), policy=dpg.mvTable_SizingStretchProp,
-                           borders_innerH=True):
-                for h in (b[1] or [""] * ncols):
-                    dpg.add_table_column(label=h)
-                if with_acts:
-                    dpg.add_table_column(label="")
-                for i, (cells, tn) in enumerate(b[2]):
-                    with dpg.table_row():
-                        for cell in cells:
-                            dpg.add_text(cell, color=tone(tn))
-                        if with_acts:
-                            with dpg.group(horizontal=True):
-                                for a in (acts[i] if i < len(acts) else []):
-                                    labelled(dpg.add_button, a, small=True,
-                                                   callback=lambda s, x, u=a: on_row_action(u))
-        elif b[0] == "item":
-            _t, title, badge, tn, lines, frac, acts, img = b
-            with dpg.child_window(parent=parent, autosize_x=True, auto_resize_y=True, border=True):
-                with dpg.group(horizontal=True) as row:
-                    if img:
-                        _draw_image(app, row, img, "", 48)
-                    dpg.add_text(title, color=tone(tn))
-                    if badge:
-                        dpg.add_text(badge, color=MUTED)
-                for text, lt in lines:
-                    dpg.add_text(text, wrap=width - 20, color=tone(lt or "muted"))
-                if frac is not None:
-                    dpg.add_progress_bar(default_value=frac, width=min(width - 20, 400))
-                if acts and on_row_action is not None:
-                    with dpg.group(horizontal=True):
-                        for a in acts:
-                            labelled(dpg.add_button, a, small=True,
-                                           callback=lambda s, x, u=a: on_row_action(u))
-        elif b[0] == "chart":
-            series, xlab = b[1], b[2]
-            with dpg.plot(parent=parent, height=180, width=-1):
-                dpg.add_plot_legend()
-                dpg.add_plot_axis(dpg.mvXAxis, label=xlab)
-                y = dpg.add_plot_axis(dpg.mvYAxis)
-                for name, pts in series:
-                    if pts:
-                        dpg.add_line_series([p[0] for p in pts], [p[1] for p in pts], label=name, parent=y)
-                dpg.fit_axis_data(y)
-        elif b[0] == "image":
-            _draw_image(app, parent, b[1], b[2], b[3])
+            fit(d["box"], b[1] + ("  " + b[2] if b[2] else "") + "###" + b[1])
+            d["subs"] = draw_blocks(app, d["box"], b[4], on_row_action, width - 20, was=d["subs"] or ())
+        elif b[0] == "tabs":
+            _draw_tabs(app, d, b[1], on_row_action, width, tabs if tabs is not None else {})
         elif b[0] == "pre":
-            dpg.add_input_text(default_value=b[1], parent=parent, multiline=True, readonly=True,
-                               width=-20, height=180)
-        elif b[0] == "link":
-            dpg.add_button(label=b[2] + " (open)", parent=parent, small=True,
-                           callback=lambda s, a, u=b[1]: webbrowser.open(u if "://" in u else app.api_url + u))
+            dpg.set_value(d["box"], b[1])
+        else:
+            dpg.delete_item(d["box"], children_only=True)
+            _draw_block(app, d["box"], b, on_row_action, width)
+    for gone in was:
+        dpg.delete_item(gone["box"])
+    return out
+
+
+def _shape(b):
+    """! @brief What two states of a block must share for one box to hold both."""
+    return (b[0], b[1]) if b[0] == "section" else (b[0], tuple(t[0] for t in b[1])) if b[0] == "tabs" else b[0]
+
+
+def _block_box(parent, b):
+    """! @brief The empty box of a block: a folding header, a tab bar, an item's frame,
+    a text box or a group."""
+    if b[0] == "section":
+        return dpg.add_collapsing_header(parent=parent, default_open=b[3])
+    if b[0] == "tabs":
+        return dpg.add_tab_bar(parent=parent)
+    if b[0] == "item":
+        return dpg.add_child_window(parent=parent, autosize_x=True, auto_resize_y=True, border=True)
+    if b[0] == "pre":
+        return dpg.add_input_text(parent=parent, multiline=True, readonly=True, width=-20, height=180)
+    return dpg.add_group(parent=parent)
+
+
+def _draw_tabs(app, d, tabs, on_row_action, width, keep):
+    """! @brief Fill a tab bar: new tabs open where the view's last ones were. A label's part
+    after ### is its identity, so a count in it may change."""
+    bar, new = d["box"], not d["subs"]
+    if new:
+        dpg.configure_item(bar, callback=lambda s, a: keep.update(open=dpg.get_item_user_data(a)))
+    for tid, label, sub in tabs:
+        name = "{}###{}".format(label, tid)
+        if new:
+            t = dpg.add_tab(label=name, parent=bar, user_data=tid)
+            box = dpg.add_child_window(parent=t, height=240, border=True)
+            d["subs"][tid] = {"tab": t, "box": box, "drawn": ()}
+            keep.setdefault("frames", {})[tid] = box
+            if keep.get("open") == tid:
+                dpg.set_value(bar, t)
+            if keep.get("at", {}).get(tid):
+                dpg.set_y_scroll(box, keep["at"][tid])
+        one = d["subs"][tid]
+        dpg.configure_item(one["tab"], label=name)
+        one["drawn"] = draw_blocks(app, one["box"], sub, on_row_action, width - 20, was=one["drawn"])
+
+
+def _draw_block(app, parent, b, on_row_action, width):
+    """! @brief One block without boxes of its own, into `parent`."""
+    if b[0] == "text":
+        add_fitted_text(b[1], parent=parent, wrap=width, color=tone(b[2]))
+    elif b[0] == "stars":       # without a handler: shown read-only
+        draw_stars(parent, b[1] if on_row_action else dict(b[1], url=None), on_row_action or (lambda a: None))
+    elif b[0] == "row":
+        with dpg.group(horizontal=True, parent=parent):
+            add_fitted_text(b[1] + ":", color=MUTED)
+            add_fitted_text(b[2], color=tone(b[3]))
+    elif b[0] == "progress":
+        dpg.add_progress_bar(default_value=b[2], overlay=b[1], width=min(width, 480), parent=parent)
+    elif b[0] == "table":
+        acts = b[3] if len(b) > 3 else []
+        with_acts = on_row_action is not None and any(acts)
+        ncols = max((len(r[0]) for r in b[2]), default=1)
+        with dpg.table(parent=parent, header_row=bool(b[1]), policy=dpg.mvTable_SizingStretchProp,
+                       borders_innerH=True):
+            for h in (b[1] or [""] * ncols):
+                dpg.add_table_column(label=h)
+            if with_acts:
+                dpg.add_table_column(label="")
+            for i, (cells, tn) in enumerate(b[2]):
+                with dpg.table_row():
+                    for cell in cells:
+                        dpg.add_text(cell, color=tone(tn))
+                    if with_acts:
+                        with dpg.group(horizontal=True):
+                            for a in (acts[i] if i < len(acts) else []):
+                                labelled(dpg.add_button, a, small=True,
+                                               callback=lambda s, x, u=a: on_row_action(u))
+    elif b[0] == "item":
+        _t, title, badge, tn, lines, frac, acts, img = b
+        with dpg.group(horizontal=True, parent=parent) as row:
+            if img:
+                _draw_image(app, row, img, "", 48)
+            dpg.add_text(title, color=tone(tn))
+            if badge:
+                dpg.add_text(badge, color=MUTED)
+        for text, lt in lines:
+            dpg.add_text(text, parent=parent, wrap=width - 20, color=tone(lt or "muted"))
+        if frac is not None:
+            dpg.add_progress_bar(parent=parent, default_value=frac, width=min(width - 20, 400))
+        if acts and on_row_action is not None:
+            with dpg.group(horizontal=True, parent=parent):
+                for a in acts:
+                    labelled(dpg.add_button, a, small=True,
+                                   callback=lambda s, x, u=a: on_row_action(u))
+    elif b[0] == "chart":
+        series, xlab = b[1], b[2]
+        with dpg.plot(parent=parent, height=180, width=-1):
+            dpg.add_plot_legend()
+            dpg.add_plot_axis(dpg.mvXAxis, label=xlab)
+            y = dpg.add_plot_axis(dpg.mvYAxis)
+            for name, pts in series:
+                if pts:
+                    dpg.add_line_series([p[0] for p in pts], [p[1] for p in pts], label=name, parent=y)
+            dpg.fit_axis_data(y)
+    elif b[0] == "image":
+        _draw_image(app, parent, b[1], b[2], b[3])
+    elif b[0] == "link":
+        dpg.add_button(label=b[2] + " (open)", parent=parent, small=True,
+                       callback=lambda s, a, u=b[1]: webbrowser.open(u if "://" in u else app.api_url + u))
 
 
 def ask_value(app, spec, then):
