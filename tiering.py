@@ -35,6 +35,7 @@ tombstone in the manifest): an object nothing points at is otherwise a lost file
 kept until it is relinked.
 """
 
+from collections import deque
 import os, json, stat, colorsys, time, uuid, shutil, sqlite3, hashlib, threading, logging, tempfile, urllib.parse
 
 try:
@@ -413,6 +414,35 @@ def _video_floor_tier(bitrate_mbps, cfg):
             return i
     return 0
 
+def _in_order(moves, held, goal, floor=0.0):
+    """! @brief Planned moves so that no tier runs low while it waits for its files: the next
+    move always leaves the fullest tier for the emptiest one, media/ first.
+    @param held   bytes each tier holds now.
+    @param goal   bytes each tier holds once every file is where it belongs.
+    @param floor  a move that takes its tier under this share of its goal is left for a
+                  later run, unless it is marked `must`."""
+    held = list(held)
+
+    def full(i):
+        return float("inf") if i is None or goal[i] <= 0 else held[i] / goal[i]
+    ways = {}
+    for m in moves:
+        ways.setdefault((m["from"], m["to"], m.pop("must", True)), deque()).append(m)
+    out = []
+    while ways:
+        way = max(ways, key=lambda w: (full(w[0]), -full(w[1])))
+        src, dst, must = way
+        m = ways[way].popleft()
+        if not ways[way]:
+            del ways[way]
+        if src is not None:
+            if not must and held[src] - m["size"] < goal[src] * floor:
+                continue
+            held[src] -= m["size"]
+        held[dst] += m["size"]
+        out.append(m)
+    return out
+
 def plan(db=None, aggressive=False, pin_tiered=False):
     """! @brief Plan moves.
     @param aggressive  ignore hysteresis: every file off its target tier moves.
@@ -468,23 +498,28 @@ def plan(db=None, aggressive=False, pin_tiered=False):
     # 3) compare with where files are, with hysteresis
     hyst = cfg["hysteresis"]
     moves = []
+    held = [sum(f["size"] for f in files if f["cur"] == i) for i in range(len(tiers))]
     tier_actual = {}  # tier index -> bytes on disk, walked once per plan (not once per file)
     for f in files:
         tgt, cur = assign[f["rel"]], f["cur"]
         if cur == tgt:
             continue
         # An untiered file is always placed; a tiered one moves only when its tier is
-        # meaningfully off budget or too slow for it.
+        # meaningfully off budget or too slow for it, or the one it belongs on is short.
+        must = True
         if cur is not None and not aggressive and not f.get("slowest"):
             too_slow = (f["streamed"] and cur > _video_floor_tier(f["bitrate"], cfg))
             if cur not in tier_actual:
                 tier_actual[cur] = _tier_usage_bytes(cur, cfg)
             actual_used = tier_actual[cur]
             off_budget = actual_used > budget[cur] * (1 + hyst)
-            if not too_slow and not off_budget and abs(cur - tgt) <= 1:
+            short = held[tgt] < used[tgt] * (1 - hyst)
+            if not too_slow and not off_budget and not short and abs(cur - tgt) <= 1:
                 continue
+            must = too_slow
         moves.append({"rel": f["rel"], "from": cur, "to": tgt, "size": f["size"],
-                      "indexed": f["indexed"]})
+                      "indexed": f["indexed"], "must": must})
+    moves = _in_order(moves, held, used, 0.0 if aggressive else 1 - hyst)
 
     _state.update(files=len(files), misplaced=len(moves), planned_at=time.monotonic())
 

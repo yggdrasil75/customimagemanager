@@ -251,3 +251,45 @@ def test_a_move_waits_for_room_on_its_disk(monkeypatch):
     assert tiering._run_moves(moves, cfg, run, True)
     assert done == ["out", "in"]
     assert (run["done"], run["errors"], run["planned"]) == (2, 0, 2)
+
+
+def _follow(moves, files, budgets):
+    """! @brief The lowest share of its budget each tier fell to while `moves` ran, and the last."""
+    held = [sum(f["size"] for f in files if f["cur"] == i) for i in range(len(budgets))]
+    low = [h / b for h, b in zip(held, budgets)]
+    for m in moves:
+        held[m["from"]] -= m["size"]
+        held[m["to"]] += m["size"]
+        low = [min(a, h / b) for a, h, b in zip(low, held, budgets)]
+    return low, [h / b for h, b in zip(held, budgets)]
+
+
+@pytest.mark.parametrize("aggressive", [False, True])
+def test_a_tier_does_not_run_low_while_it_waits_for_its_files(plan, monkeypatch, aggressive):
+    """The SSD both gives files to the NVMe and gets files from the HDD. Whatever order the
+    library lists them in, it gets before it gives below its target."""
+    files, _caps, _run = plan
+    files += [_f("v%03d.mkv" % i, 10, "video", bitrate=100 - i * 0.1) for i in range(400)]
+    for i, f in enumerate(files):
+        f["cur"] = 1 if i < 120 else 2
+    monkeypatch.setattr(tiering, "_tier_usage_bytes",
+                        lambda i, cfg: sum(f["size"] for f in files if f["cur"] == i))
+    moves, stats = tiering.plan(aggressive=aggressive)
+    budgets = [t["budget_bytes"] for t in stats]
+    assert any(m["from"] == 1 for m in moves) and any(m["to"] == 1 for m in moves)
+    assert "must" not in moves[0]
+    low, end = _follow(moves, files, budgets)
+    assert low[1] > 0.94 and low[2] > 0.94
+    assert all(0.94 < e < 1.06 for e in end), "one run gets every tier to its target"
+
+
+def test_a_short_tier_keeps_its_files_until_it_is_refilled():
+    """A scheduled run leaves a move out of a tier under its goal for later, unless the file
+    has to go (too slow there)."""
+    def mv(rel, a, b, must=False):
+        return {"rel": rel, "from": a, "to": b, "size": 10, "must": must}
+    goal, held = [100, 100, 100], [100, 50, 150]
+    order = lambda moves, floor: [m["rel"] for m in tiering._in_order(moves, held, goal, floor)]
+    assert order([mv("out", 1, 0), mv("slow", 1, 0, True)], 0.95) == ["slow"]
+    assert order([mv("out", 1, 0), mv("in", 2, 1)], 0.0) == ["in", "out"]
+    assert order([mv("in", 2, 1), {"rel": "new", "from": None, "to": 1, "size": 10}], 0.95) == ["new", "in"]
